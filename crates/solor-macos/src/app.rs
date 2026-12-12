@@ -23,7 +23,7 @@ use objc2_app_kit::{
     NSEventModifierFlags, NSEventType, NSPasteboardItem,
 };
 use objc2_foundation::{
-    NSArray, NSNotification, NSObject, NSObjectProtocol, NSPoint, NSRect, NSString,
+    NSArray, NSNotification, NSObject, NSObjectProtocol, NSPoint, NSRect, NSString, NSURL,
 };
 use solor::{
     layout::Origin,
@@ -965,6 +965,20 @@ define_class!(
                 AppState::dismiss_grabbing_if_outside(&state, None);
             }
         }
+
+        #[unsafe(method(application:openURLs:))]
+        fn application_open_urls(&self, _application: &NSApplication, urls: &NSArray<NSURL>) {
+            let count = urls.count();
+            let mut incoming = Vec::with_capacity(count);
+            for idx in 0..count {
+                let url = urls.objectAtIndex(idx);
+                if let Some(s) = url.absoluteString() {
+                    incoming.push(s.to_string());
+                }
+            }
+            crate::url_requests::deliver_open_urls(incoming);
+            invoke_main_tick();
+        }
     }
 );
 
@@ -1300,6 +1314,7 @@ impl MacOs {
 
         delegate.ivars().setup.set(std::ptr::null_mut());
         app.setDelegate(None);
+        crate::url_requests::close_url_requests();
         let active_drag_id = state.borrow().active_drag.as_ref().map(|d| d.id);
         if let Some(id) = active_drag_id {
             AppState::finish_active_drag(&state, id, NSDragOperation::None, false, true);

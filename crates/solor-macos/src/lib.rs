@@ -23,14 +23,20 @@ mod life;
 mod menu;
 mod motion;
 mod popup;
+mod resources;
 mod sharing;
+mod url_requests;
 mod wake;
 mod window;
 
 pub use app::{MacApplication, MacOs};
 pub use font::system_ui_font;
+pub use resources::{
+    app_lifecycle, observe_app_lifecycle, observe_memory_trim, observe_thermal_state, thermal_state,
+};
 pub use sharing::share;
 pub use solor::platform::ApplicationSender;
+pub use url_requests::{UrlRequests, open_url_requests};
 
 /// Opens a URL with the default application through AppKit.
 pub fn open_url(url: &str) -> anyhow::Result<()> {

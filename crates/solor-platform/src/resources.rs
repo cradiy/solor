@@ -3,7 +3,7 @@ use solor::platform::{MemoryTrimLevel, ThermalState, WindowSubscription};
 
 /// Receives system memory-reclamation requests on the UI thread, including in the background.
 ///
-/// Supported on Android. Each request is advisory.
+/// Supported on Android and macOS. Each request is advisory.
 pub fn observe_memory_trim(
     listener: impl FnMut(MemoryTrimLevel) + 'static,
 ) -> Result<WindowSubscription> {
@@ -11,7 +11,11 @@ pub fn observe_memory_trim(
     {
         solor_android::observe_memory_trim(listener)
     }
-    #[cfg(not(target_os = "android"))]
+    #[cfg(target_os = "macos")]
+    {
+        solor_macos::observe_memory_trim(listener)
+    }
+    #[cfg(not(any(target_os = "android", target_os = "macos")))]
     {
         drop(listener);
         Err(std::io::Error::from(std::io::ErrorKind::Unsupported).into())
@@ -20,13 +24,17 @@ pub fn observe_memory_trim(
 
 /// Reads the latest thermal state on the UI thread.
 ///
-/// Supported when Android's thermal status service is available on API 29 or newer.
+/// Supported on Android (API 29+) and macOS.
 pub fn thermal_state() -> Result<ThermalState> {
     #[cfg(target_os = "android")]
     {
         solor_android::thermal_state()
     }
-    #[cfg(not(target_os = "android"))]
+    #[cfg(target_os = "macos")]
+    {
+        solor_macos::thermal_state()
+    }
+    #[cfg(not(any(target_os = "android", target_os = "macos")))]
     {
         Err(std::io::Error::from(std::io::ErrorKind::Unsupported).into())
     }
@@ -34,7 +42,7 @@ pub fn thermal_state() -> Result<ThermalState> {
 
 /// Receives subsequent changes to thermal state on the UI thread.
 ///
-/// Supported when Android's thermal status service is available on API 29 or newer.
+/// Supported on Android (API 29+) and macOS.
 pub fn observe_thermal_state(
     listener: impl FnMut(ThermalState) + 'static,
 ) -> Result<WindowSubscription> {
@@ -42,7 +50,11 @@ pub fn observe_thermal_state(
     {
         solor_android::observe_thermal_state(listener)
     }
-    #[cfg(not(target_os = "android"))]
+    #[cfg(target_os = "macos")]
+    {
+        solor_macos::observe_thermal_state(listener)
+    }
+    #[cfg(not(any(target_os = "android", target_os = "macos")))]
     {
         drop(listener);
         Err(std::io::Error::from(std::io::ErrorKind::Unsupported).into())

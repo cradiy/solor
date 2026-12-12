@@ -111,13 +111,17 @@ pub fn run_window_with<R: Render>(
 
 /// Reads the application's current foreground or background state on the UI thread.
 ///
-/// Android reports Activity visibility and Web reports document visibility.
-/// Keyboard focus is independent. Hosts without lifecycle support return an
-/// unsupported error.
+/// Android reports Activity visibility, macOS reports application activation and
+/// occlusion state, and Web reports document visibility. Keyboard focus is
+/// independent. Hosts without lifecycle support return an unsupported error.
 pub fn app_lifecycle() -> Result<AppLifecycle> {
     #[cfg(target_os = "android")]
     {
         solor_android::app_lifecycle()
+    }
+    #[cfg(target_os = "macos")]
+    {
+        solor_macos::app_lifecycle()
     }
     #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
     {
@@ -125,6 +129,7 @@ pub fn app_lifecycle() -> Result<AppLifecycle> {
     }
     #[cfg(not(any(
         target_os = "android",
+        target_os = "macos",
         all(target_arch = "wasm32", target_os = "unknown")
     )))]
     {
@@ -144,12 +149,17 @@ pub fn observe_app_lifecycle(
     {
         solor_android::observe_app_lifecycle(listener)
     }
+    #[cfg(target_os = "macos")]
+    {
+        solor_macos::observe_app_lifecycle(listener)
+    }
     #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
     {
         solor_web::observe_app_lifecycle(listener)
     }
     #[cfg(not(any(
         target_os = "android",
+        target_os = "macos",
         all(target_arch = "wasm32", target_os = "unknown")
     )))]
     {
@@ -175,26 +185,28 @@ pub async fn open_url(url: &str) -> Result<()> {
 pub struct UrlRequests {
     #[cfg(target_os = "android")]
     inner: solor_android::UrlRequests,
-    #[cfg(not(target_os = "android"))]
+    #[cfg(target_os = "macos")]
+    inner: solor_macos::UrlRequests,
+    #[cfg(not(any(target_os = "android", target_os = "macos")))]
     _unavailable: std::convert::Infallible,
 }
 
 impl UrlRequests {
     /// Waits for the next URL in delivery order. Returns `None` when the window closes.
     pub async fn next(&mut self) -> Option<String> {
-        #[cfg(target_os = "android")]
+        #[cfg(any(target_os = "android", target_os = "macos"))]
         {
             self.inner.next().await
         }
-        #[cfg(not(target_os = "android"))]
+        #[cfg(not(any(target_os = "android", target_os = "macos")))]
         match self._unavailable {}
     }
 }
 
 /// Opens the URL request reader from a UI task. One reader may be active per window.
 ///
-/// Android delivers deep links through this reader. Other platforms return an
-/// unsupported error.
+/// Android and macOS deliver incoming URLs through this reader. Other platforms
+/// return an unsupported error.
 pub fn open_url_requests() -> Result<UrlRequests> {
     #[cfg(target_os = "android")]
     {
@@ -202,7 +214,13 @@ pub fn open_url_requests() -> Result<UrlRequests> {
             inner: solor_android::open_url_requests()?,
         })
     }
-    #[cfg(not(target_os = "android"))]
+    #[cfg(target_os = "macos")]
+    {
+        Ok(UrlRequests {
+            inner: solor_macos::open_url_requests()?,
+        })
+    }
+    #[cfg(not(any(target_os = "android", target_os = "macos")))]
     {
         Err(std::io::Error::new(
             std::io::ErrorKind::Unsupported,
