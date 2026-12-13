@@ -19,7 +19,10 @@ use solor::{
     style::{Corners, Property, StyleRefinement},
 };
 
-use super::shared::{IntoValueBinding, ValueBinding, ValueTransition, circle_points};
+use super::shared::{
+    FrameClock, IntoValueBinding, SPRING_FOLLOW, SPRING_PRESS, SpringState, ValueBinding,
+    ValueTransition, circle_points, scale_fill_alpha, smoothstep,
+};
 use crate::{
     appearance::{SliderSpec, SliderState, SliderStyle, WidgetThemeRuntime, resolve_widget_theme},
     style::ControlSize,
@@ -30,6 +33,26 @@ type SliderStyleFn = Rc<dyn Fn(&mut SliderStyle, SliderState)>;
 type SliderStyleCxFn = Rc<dyn Fn(&mut SliderStyle, SliderState, &ReadContext<'_>) -> Result<()>>;
 type SliderDecoratorFn =
     Box<dyn FnOnce(Div, Signal<SliderState>, Signal<SliderStyle>, &mut Context<'_>) -> Div>;
+
+struct SliderSpringState {
+    val: SpringState,
+    press: SpringState,
+    stretch: f32,
+    prev_frac: f32,
+    clock: FrameClock,
+}
+
+impl SliderSpringState {
+    fn settled(initial_frac: f32) -> Self {
+        Self {
+            val: SpringState::settled(initial_frac),
+            press: SpringState::settled(0.0),
+            stretch: 0.0,
+            prev_frac: initial_frac,
+            clock: FrameClock::default(),
+        }
+    }
+}
 
 /// Finite minimum, maximum, and optional step increment anchored at [`Self::min`].
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -338,6 +361,9 @@ impl Render for Slider {
             .map(|v| range.fraction(*v))
             .unwrap_or(0.0);
         let anim_frac = cx.signal(initial_frac);
+        let press_val = cx.signal(0.0_f32);
+        let stretch_val = cx.signal(0.0_f32);
+        let spring_active = cx.signal(false);
 
         let variant = self.variant;
         let size = self.size;
@@ -414,6 +440,15 @@ impl Render for Slider {
                         return Ok(true);
                     }
                 }
+                if v_has_lens(r.read(visual)?.thumb_lens_backdrop.as_ref()) {
+                    let target_frac = dragging
+                        .unwrap_or_else(|| range.fraction(*r.read(snapped_value).unwrap_or(&0.0)));
+                    let press_target = if *r.read(pressed)? { 1.0_f32 } else { 0.0_f32 };
+                    return Ok(*r.read(spring_active)?
+                        || (*r.read(anim_frac)? - target_frac).abs() > 1e-4
+                        || (*r.read(press_val)? - press_target).abs() > 1e-4
+                        || r.read(stretch_val)?.abs() >= 5e-4);
+                }
                 if dragging.is_some() {
                     return Ok(false);
                 }
@@ -421,6 +456,10 @@ impl Render for Slider {
                 Ok((*r.read(anim_frac)? - target).abs() > 1e-3)
             })
             .expect("slider anim tick signal");
+
+        fn v_has_lens(lens: Option<&crate::SurfaceBackdrop>) -> bool {
+            lens.is_some()
+        }
 
         let (initial_reduced_motion, initial_touch) = theme_runtime
             .and_then(|rt| {
@@ -438,6 +477,7 @@ impl Render for Slider {
         let on_change = self.on_change;
         let drag_state: Rc<RefCell<Option<SliderDrag>>> = Rc::new(RefCell::new(None));
         let slide_state = Rc::new(RefCell::new(ValueTransition::new(initial_frac)));
+        let spring_state = Rc::new(RefCell::new(SliderSpringState::settled(initial_frac)));
 
         let adjustable_value = Property::from_signal(snapped_value, |v| *v);
         let mut adjustable = Adjustable::new(adjustable_value, {
@@ -483,6 +523,7 @@ impl Render for Slider {
             .on_focus_visible(move |visible, cx| cx.set(focus_visible, visible))
             .on_pointer_down({
                 let drag_state = Rc::clone(&drag_state);
+                let spring_state = Rc::clone(&spring_state);
                 let on_change = on_change.clone();
                 move |event, cx| {
                     if !event.is_primary_action() || *cx.read(is_disabled)? {
@@ -492,35 +533,67 @@ impl Render for Slider {
                     cx.set(pressed, true)?;
 
                     let v = cx.read(visual)?;
-                    let thumb_w = v.thumb_width.get().max(2.0);
-                    let pad_x = thumb_w * 0.5;
                     let bounds = event.bounds();
-                    let travel = (bounds.size.width.get() - thumb_w).max(0.0);
-                    let track_origin_x = bounds.origin.x.get() + pad_x;
-                    let local_x = event.sample.position.x.get() - track_origin_x;
+                    let full_w = bounds.size.width.get();
+                    let thumb_w = v.thumb_width.get().max(0.0).min(full_w);
+                    let thumb_h = v.thumb_height.get().max(0.0);
+                    let has_thumb = thumb_w > 0.0 && thumb_h > 0.0;
+                    let split_track = has_thumb && v.track_gap.get() > 0.0;
                     let current_val = *cx.read(snapped_value)?;
                     let cur_frac = range.fraction(current_val);
-                    let thumb_center = cur_frac * travel;
+                    let (track_origin_x, travel, thumb_center) =
+                        if v.inset_thumb && has_thumb && !wavy && !split_track {
+                            let inset = (thumb_w * 0.5).min(full_w * 0.5);
+                            (
+                                bounds.origin.x.get(),
+                                full_w.max(0.0),
+                                (cur_frac * full_w).clamp(inset, (full_w - inset).max(inset)),
+                            )
+                        } else {
+                            let pad_x = if has_thumb { thumb_w * 0.5 } else { 0.0 };
+                            let tr = (full_w - pad_x * 2.0).max(0.0);
+                            (bounds.origin.x.get() + pad_x, tr, cur_frac * tr)
+                        };
+                    let local_x = event.sample.position.x.get() - track_origin_x;
 
-                    let grab_offset = if (local_x - thumb_center).abs() <= thumb_w * 0.65 {
-                        local_x - thumb_center
-                    } else {
-                        if travel > 0.0 {
-                            let frac = (local_x / travel).clamp(0.0, 1.0);
-                            cx.set(drag_frac, Some(frac))?;
-                            cx.set(anim_frac, frac)?;
-                            let next = range.value_at(frac);
-                            if (next - current_val).abs() > 0.0 {
-                                if let Some(sig) = value_writer {
-                                    let _ = cx.set(sig, next);
+                    let has_lens_anim =
+                        v.thumb_lens_backdrop.is_some() && *cx.read(animations_enabled)?;
+                    let grab_offset =
+                        if has_thumb && (local_x - thumb_center).abs() <= thumb_w * 0.65 {
+                            let mut st = spring_state.borrow_mut();
+                            st.val.snap(cur_frac);
+                            st.prev_frac = cur_frac;
+                            drop(st);
+                            cx.set(drag_frac, Some(cur_frac))?;
+                            cx.set(anim_frac, cur_frac)?;
+                            if has_lens_anim {
+                                cx.set(spring_active, true)?;
+                            }
+                            local_x - cur_frac * travel
+                        } else {
+                            if travel > 0.0 {
+                                let frac = (local_x / travel).clamp(0.0, 1.0);
+                                let mut st = spring_state.borrow_mut();
+                                st.val.snap(frac);
+                                st.prev_frac = frac;
+                                drop(st);
+                                cx.set(drag_frac, Some(frac))?;
+                                cx.set(anim_frac, frac)?;
+                                if has_lens_anim {
+                                    cx.set(spring_active, true)?;
                                 }
-                                if let Some(cb) = &on_change {
-                                    cb(next, cx)?;
+                                let next = range.value_at(frac);
+                                if (next - current_val).abs() > 0.0 {
+                                    if let Some(sig) = value_writer {
+                                        let _ = cx.set(sig, next);
+                                    }
+                                    if let Some(cb) = &on_change {
+                                        cb(next, cx)?;
+                                    }
                                 }
                             }
-                        }
-                        0.0
-                    };
+                            0.0
+                        };
 
                     *drag_state.borrow_mut() = Some(SliderDrag {
                         pointer_id: event.pointer_id(),
@@ -533,6 +606,7 @@ impl Render for Slider {
             })
             .on_pointer_move({
                 let drag_state = Rc::clone(&drag_state);
+                let spring_state = Rc::clone(&spring_state);
                 let on_change = on_change;
                 move |event, cx| {
                     let Some(drag) = *drag_state.borrow() else {
@@ -548,8 +622,14 @@ impl Render for Slider {
                         ((event.sample.position.x.get() - drag.track_origin_x - drag.grab_offset)
                             / drag.travel)
                             .clamp(0.0, 1.0);
+                    let has_lens_anim = cx.read(visual)?.thumb_lens_backdrop.is_some()
+                        && *cx.read(animations_enabled)?;
                     cx.set(drag_frac, Some(frac))?;
                     cx.set(anim_frac, frac)?;
+                    spring_state.borrow_mut().val.snap(frac);
+                    if has_lens_anim {
+                        cx.set(spring_active, true)?;
+                    }
                     let current_val = *cx.read(snapped_value)?;
                     let next = range.value_at(frac);
                     if (next - current_val).abs() > 0.0 {
@@ -628,7 +708,60 @@ impl Render for Slider {
                     let elapsed = now.saturating_sub(origin).as_secs_f32();
                     cx.set(wave_phase, (elapsed / 1.4).rem_euclid(1.0))?;
                 }
-                if cx.read(drag_frac)?.is_none() {
+                if cx.read(visual)?.thumb_lens_backdrop.is_some() {
+                    let drag = *cx.read(drag_frac)?;
+                    let target_frac = match drag {
+                        Some(f) => f,
+                        None => range.fraction(*cx.read(snapped_value)?),
+                    };
+                    let target_press = if *cx.read(pressed)? { 1.0_f32 } else { 0.0_f32 };
+                    let was_active = *cx.read(spring_active)?;
+                    let cur_frac = *cx.read(anim_frac)?;
+                    let mut st = spring_state.borrow_mut();
+                    if !was_active {
+                        st.val.snap(cur_frac);
+                        st.prev_frac = cur_frac;
+                    }
+                    let dt = st.clock.dt(now);
+                    let (moving_val, vel, next_frac) = if drag.is_some() {
+                        st.val.snap(target_frac);
+                        let v = if dt > 1e-4 {
+                            (target_frac - st.prev_frac) / dt
+                        } else {
+                            0.0
+                        };
+                        st.prev_frac = target_frac;
+                        (false, v, target_frac)
+                    } else {
+                        let m = st
+                            .val
+                            .step(target_frac, SPRING_FOLLOW.0, SPRING_FOLLOW.1, dt);
+                        st.prev_frac = st.val.value;
+                        (m, st.val.velocity, st.val.value.clamp(0.0, 1.0))
+                    };
+                    let moving_press =
+                        st.press
+                            .step(target_press, SPRING_PRESS.0, SPRING_PRESS.1, dt);
+                    let raw_stretch = (vel * 0.035).clamp(-0.045, 0.045);
+                    st.stretch += (raw_stretch - st.stretch) * (dt * 14.0).min(1.0);
+                    if !moving_val && vel.abs() < 1e-3 && st.stretch.abs() < 5e-4 {
+                        st.stretch = 0.0;
+                    }
+                    let moving = moving_val
+                        || moving_press
+                        || st.stretch.abs() >= 5e-4
+                        || (drag.is_some() && vel.abs() > 1e-3);
+                    let next_press = st.press.value;
+                    let next_stretch = st.stretch;
+                    if !moving {
+                        st.clock.reset();
+                    }
+                    drop(st);
+                    cx.set(anim_frac, next_frac)?;
+                    cx.set(press_val, next_press)?;
+                    cx.set(stretch_val, next_stretch)?;
+                    cx.set(spring_active, moving)?;
+                } else if cx.read(drag_frac)?.is_none() {
                     let target = range.fraction(*cx.read(snapped_value)?);
                     let current = *cx.read(anim_frac)?;
                     if (current - target).abs() > 1e-3 {
@@ -652,34 +785,45 @@ impl Render for Slider {
                 let frac = match *paint_cx.read(drag_frac)? {
                     Some(p) => p.clamp(0.0, 1.0),
                     None if anim_on => paint_cx.read(anim_frac)?.clamp(0.0, 1.0),
-                    None => range.fraction(*paint_cx.read(snapped_value)?),
+                    None => range
+                        .fraction(*paint_cx.read(snapped_value)?)
+                        .clamp(0.0, 1.0),
                 };
 
-                let thumb_w = v.thumb_width.get().max(2.0).min(w);
-                let thumb_h = if wavy {
-                    v.thumb_height.get().max(10.0).min(h).min(28.0)
+                let thumb_w = v.thumb_width.get().max(0.0).min(w);
+                let thumb_h = v.thumb_height.get().max(0.0).min(h);
+                let has_thumb = thumb_w > 0.0 && thumb_h > 0.0;
+                let split_gap = if has_thumb {
+                    v.track_gap.get().max(0.0)
                 } else {
-                    v.thumb_height.get().max(10.0).min(h)
+                    0.0
                 };
-                let pad_x = thumb_w * 0.5;
-                let track_w = (w - thumb_w).max(0.0);
+                let split_track = split_gap > 0.0;
+                let (pad_x, track_w, thumb_cx) =
+                    if v.inset_thumb && has_thumb && !wavy && !split_track {
+                        let inset = (thumb_w * 0.5).min(w * 0.5);
+                        (0.0_f32, w, (w * frac).clamp(inset, (w - inset).max(inset)))
+                    } else {
+                        let px_pad = if has_thumb { thumb_w * 0.5 } else { 0.0 };
+                        let tw = (w - px_pad * 2.0).max(0.0);
+                        (px_pad, tw, px_pad + tw * frac)
+                    };
                 let center_y = h * 0.5;
-                let track_h = v.track_height.get().max(2.0).min(h);
+                let track_h = v.track_height.get().max(0.0).min(h);
                 let track_r = v.track_radius.get().max(0.0);
                 let thumb_r = v.thumb_radius.get().max(0.0);
                 let track_y = center_y - track_h * 0.5;
 
-                let thumb_cx = pad_x + track_w * frac;
                 let thumb_x = thumb_cx - thumb_w * 0.5;
                 let thumb_y = center_y - thumb_h * 0.5;
-                let bar_handle = thumb_h > thumb_w * 1.5;
 
                 // Track background & fill
-                if track_w > 0.0 {
+                if track_w > 0.0 && (wavy || track_h > 0.0) {
                     if wavy {
                         let stroke = 4.0_f32.min(h * 0.35);
                         let cap_r = stroke * 0.5;
-                        let gap = 6.0_f32;
+                        let gap = split_gap;
+                        let thumb_span_w = if has_thumb { thumb_w } else { 0.0 };
                         let amp = ((h - stroke) * 0.28).clamp(2.0, 3.6);
                         let wavelength = 28.0_f32;
                         let cur_phase = if anim_on {
@@ -736,7 +880,7 @@ impl Render for Slider {
                         }
 
                         let inactive_start =
-                            (thumb_x + thumb_w + gap).clamp(pad_x, pad_x + track_w);
+                            (thumb_x + thumb_span_w + gap).clamp(pad_x, pad_x + track_w);
                         let inactive_w = (pad_x + track_w - inactive_start).max(0.0);
                         if inactive_w > 0.0 {
                             paint_cx.fill_rounded_rect(
@@ -752,8 +896,8 @@ impl Render for Slider {
                                 v.track_bg.clone(),
                             )?;
                         }
-                    } else if bar_handle {
-                        let gap = 6.0_f32;
+                    } else if split_track {
+                        let gap = split_gap;
                         let outer_r = (track_h * 0.5).min(track_r);
                         let inner_r = 2.0_f32.min(outer_r);
                         let active_end = (thumb_x - gap).clamp(pad_x, pad_x + track_w);
@@ -798,8 +942,9 @@ impl Render for Slider {
                                 },
                                 v.track_bg.clone(),
                             )?;
-                            // End-stop dot on the inactive track when split around a vertical bar handle.
-                            if inactive_w >= 12.0
+                            // End-stop dot on the inactive track when split around the handle.
+                            if v.track_end_dot
+                                && inactive_w >= 12.0
                                 && let Fill::Solid(dot_color) = v.fill_bg
                             {
                                 paint_cx.fill_circle(
@@ -827,13 +972,18 @@ impl Render for Slider {
                         )?;
                         let fill_w = track_w * frac;
                         if fill_w > 0.0 {
+                            let draw_fill_w = if v.inset_thumb && has_thumb {
+                                fill_w.max(track_h).min(track_w)
+                            } else {
+                                fill_w
+                            };
                             paint_cx.fill_rounded_rect(
                                 Origin {
                                     x: px(pad_x),
                                     y: px(track_y),
                                 },
                                 Size {
-                                    width: px(fill_w),
+                                    width: px(draw_fill_w),
                                     height: px(track_h),
                                 },
                                 Corners::all(px(track_r)),
@@ -843,81 +993,176 @@ impl Render for Slider {
                     }
                 }
 
-                let thumb_origin = Origin {
-                    x: px(thumb_x),
-                    y: px(thumb_y),
-                };
-                let thumb_size = Size {
-                    width: px(thumb_w),
-                    height: px(thumb_h),
-                };
-                let thumb_radii = Corners::all(px(thumb_r));
+                if has_thumb {
+                    let thumb_origin = Origin {
+                        x: px(thumb_x),
+                        y: px(thumb_y),
+                    };
+                    let thumb_size = Size {
+                        width: px(thumb_w),
+                        height: px(thumb_h),
+                    };
+                    let thumb_radii = Corners::all(px(thumb_r));
 
-                if let Some(ring_color) = v.focus_ring_color {
-                    if bar_handle {
-                        let expand = 3.0_f32;
-                        paint_cx.fill_rounded_rect(
-                            Origin {
-                                x: px(thumb_x - expand),
-                                y: px(thumb_y - expand),
-                            },
-                            Size {
-                                width: px(thumb_w + expand * 2.0),
-                                height: px(thumb_h + expand * 2.0),
-                            },
-                            Corners::all(px(thumb_r + expand)),
-                            Fill::Solid(Rgba::new(
-                                ring_color.red,
-                                ring_color.green,
-                                ring_color.blue,
-                                (f32::from(ring_color.alpha) * 0.28).round() as u8,
-                            )),
-                        )?;
+                    if let Some(ring_color) = v.focus_ring_color {
+                        if split_track || (thumb_h - thumb_w).abs() > 0.5 {
+                            let expand = 3.0_f32;
+                            paint_cx.fill_rounded_rect(
+                                Origin {
+                                    x: px(thumb_x - expand),
+                                    y: px(thumb_y - expand),
+                                },
+                                Size {
+                                    width: px(thumb_w + expand * 2.0),
+                                    height: px(thumb_h + expand * 2.0),
+                                },
+                                Corners::all(px(thumb_r + expand)),
+                                Fill::Solid(Rgba::new(
+                                    ring_color.red,
+                                    ring_color.green,
+                                    ring_color.blue,
+                                    (f32::from(ring_color.alpha) * 0.28).round() as u8,
+                                )),
+                            )?;
+                        } else {
+                            let ring = circle_points(thumb_cx, center_y, thumb_w * 0.5 + 3.0, 24);
+                            paint_cx.stroke_polygon(ring, px(2.0), ring_color)?;
+                        }
+                    }
+
+                    if let Some(lens) = &v.thumb_lens_backdrop {
+                        let p = if anim_on {
+                            *paint_cx.read(press_val)?
+                        } else if *paint_cx.read(pressed)? {
+                            1.0
+                        } else {
+                            0.0
+                        };
+                        let stretch = if anim_on {
+                            *paint_cx.read(stretch_val)?
+                        } else {
+                            0.0
+                        };
+                        let p_clamped = p.clamp(-0.12, 1.18);
+                        let p_unit = p_clamped.clamp(0.0, 1.0);
+                        let shadow_fade = (1.0 - p_unit / 0.35).clamp(0.0, 1.0);
+                        if shadow_fade > 0.01 {
+                            for shadow in v.thumb_shadows.iter().filter(|s| !s.inset) {
+                                let mut faded = *shadow;
+                                faded.color.alpha =
+                                    (f32::from(faded.color.alpha) * shadow_fade).round() as u8;
+                                if faded.color.alpha > 0 {
+                                    paint_cx.paint_shadow(
+                                        thumb_origin,
+                                        thumb_size,
+                                        thumb_radii,
+                                        faded,
+                                    )?;
+                                }
+                            }
+                        }
+                        let lens_fade = smoothstep(0.0, 0.50, p_unit);
+                        if lens_fade > 0.005 {
+                            let base_scale =
+                                (1.0 + (lens.scale - 1.0) * p_clamped).clamp(0.85, 1.9);
+                            let sx = (base_scale * (1.0 + stretch.abs())).clamp(0.8, 2.0);
+                            let sy = (base_scale * (1.0 - stretch.abs() * 0.45)).clamp(0.8, 2.0);
+                            lens.paint_in_transformed(
+                                paint_cx,
+                                thumb_origin,
+                                thumb_size,
+                                sx,
+                                sy,
+                                None,
+                                lens_fade,
+                            )?;
+                        }
+                        let white_alpha = 1.0 - smoothstep(0.04, 0.72, p_unit);
+                        if white_alpha > 0.005 {
+                            paint_cx.fill_rounded_rect(
+                                thumb_origin,
+                                thumb_size,
+                                thumb_radii,
+                                scale_fill_alpha(v.thumb_bg.clone(), white_alpha),
+                            )?;
+                        }
                     } else {
-                        let ring = circle_points(thumb_cx, center_y, thumb_w * 0.5 + 3.0, 24);
-                        paint_cx.stroke_polygon(ring, px(2.0), ring_color)?;
+                        for shadow in v.thumb_shadows.iter().filter(|s| !s.inset) {
+                            paint_cx.paint_shadow(
+                                thumb_origin,
+                                thumb_size,
+                                thumb_radii,
+                                *shadow,
+                            )?;
+                        }
+                        if let Some(backdrop) = &v.thumb_backdrop {
+                            backdrop.paint_in(paint_cx, thumb_origin, thumb_size)?;
+                        }
+
+                        let border_w = v.thumb_border_width.get().max(0.0).min(thumb_w * 0.45);
+                        if border_w > 0.0 {
+                            paint_cx.fill_rounded_rect(
+                                thumb_origin,
+                                thumb_size,
+                                thumb_radii,
+                                Fill::Solid(v.thumb_border_color),
+                            )?;
+                            let inner_w = (thumb_w - 2.0 * border_w).max(0.0);
+                            let inner_h = (thumb_h - 2.0 * border_w).max(0.0);
+                            if inner_w > 0.0 && inner_h > 0.0 {
+                                paint_cx.fill_rounded_rect(
+                                    Origin {
+                                        x: px(thumb_x + border_w),
+                                        y: px(thumb_y + border_w),
+                                    },
+                                    Size {
+                                        width: px(inner_w),
+                                        height: px(inner_h),
+                                    },
+                                    Corners::all(px((thumb_r - border_w).max(0.0))),
+                                    v.thumb_bg,
+                                )?;
+                            }
+                        } else {
+                            paint_cx.fill_rounded_rect(
+                                thumb_origin,
+                                thumb_size,
+                                thumb_radii,
+                                v.thumb_bg,
+                            )?;
+                        }
+
+                        for shadow in v.thumb_shadows.iter().filter(|s| s.inset) {
+                            paint_cx.paint_shadow(
+                                thumb_origin,
+                                thumb_size,
+                                thumb_radii,
+                                *shadow,
+                            )?;
+                        }
                     }
-                }
-
-                for shadow in v.thumb_shadows.iter().filter(|s| !s.inset) {
-                    paint_cx.paint_shadow(thumb_origin, thumb_size, thumb_radii, *shadow)?;
-                }
-
-                let border_w = v.thumb_border_width.get().max(0.0).min(thumb_w * 0.45);
-                if border_w > 0.0 {
+                } else if let Some(ring_color) = v.focus_ring_color
+                    && track_w > 0.0
+                    && track_h > 0.0
+                {
+                    let expand = 3.0_f32;
                     paint_cx.fill_rounded_rect(
-                        thumb_origin,
-                        thumb_size,
-                        thumb_radii,
-                        Fill::Solid(v.thumb_border_color),
+                        Origin {
+                            x: px(pad_x - expand),
+                            y: px(track_y - expand),
+                        },
+                        Size {
+                            width: px(track_w + expand * 2.0),
+                            height: px(track_h + expand * 2.0),
+                        },
+                        Corners::all(px(track_r + expand)),
+                        Fill::Solid(Rgba::new(
+                            ring_color.red,
+                            ring_color.green,
+                            ring_color.blue,
+                            (f32::from(ring_color.alpha) * 0.28).round() as u8,
+                        )),
                     )?;
-                    let inner_w = (thumb_w - 2.0 * border_w).max(0.0);
-                    let inner_h = (thumb_h - 2.0 * border_w).max(0.0);
-                    if inner_w > 0.0 && inner_h > 0.0 {
-                        paint_cx.fill_rounded_rect(
-                            Origin {
-                                x: px(thumb_x + border_w),
-                                y: px(thumb_y + border_w),
-                            },
-                            Size {
-                                width: px(inner_w),
-                                height: px(inner_h),
-                            },
-                            Corners::all(px((thumb_r - border_w).max(0.0))),
-                            v.thumb_bg,
-                        )?;
-                    }
-                } else {
-                    paint_cx.fill_rounded_rect(
-                        thumb_origin,
-                        thumb_size,
-                        thumb_radii,
-                        v.thumb_bg,
-                    )?;
-                }
-
-                for shadow in v.thumb_shadows.iter().filter(|s| s.inset) {
-                    paint_cx.paint_shadow(thumb_origin, thumb_size, thumb_radii, *shadow)?;
                 }
 
                 Ok(())

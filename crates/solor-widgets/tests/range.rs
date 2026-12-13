@@ -482,3 +482,259 @@ fn slider_thumb_paints_theme_aware_shadows_and_clears_when_disabled() -> Result<
 
     Ok(())
 }
+
+#[test]
+fn slider_inset_thumb_clamps_thumb_inside_full_width_track_and_drags_from_zero() -> Result<()> {
+    let mut ui = Ui::new();
+    let val = ui.context().signal(0.0_f64);
+    let view = ui.mount(component(move |_| {
+        div().w(px(300.0)).h(px(60.0)).child(
+            Slider::new(val)
+                .w(px(200.0))
+                .transition_duration(Duration::ZERO)
+                .style_with(|s, _| {
+                    s.inset_thumb = true;
+                    s.track_height = px(8.0);
+                    s.thumb_width = px(34.0);
+                    s.thumb_height = px(18.0);
+                }),
+        )
+    }))?;
+
+    accept(&mut ui, view, 300.0, 60.0)?;
+    let slider = find_nodes_by_role(&ui, view, Role::Slider)?[0];
+    let rect = view_rect(&ui, view, slider)?;
+    let cy = rect.origin.y.get() + rect.size.height.get() * 0.5;
+
+    // Paint geometry at 0%: track spans full 200px, thumb sits flush inside [0..34], zero active fill.
+    let mut zero_draws = Vec::new();
+    paint_subtree(&ui, view, slider, &mut zero_draws)?;
+    let rects_at_zero: Vec<(f32, f32)> = zero_draws
+        .iter()
+        .filter_map(|d| match d {
+            Draw::Fill { origin, size, .. } => Some((origin.x.get(), size.width.get())),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        rects_at_zero
+            .iter()
+            .any(|&(x, w)| x.abs() < 0.01 && (w - 200.0).abs() < 0.01),
+        "full-width track should span 0..200: {rects_at_zero:?}"
+    );
+    assert!(
+        rects_at_zero
+            .iter()
+            .any(|&(x, w)| x.abs() < 0.01 && (w - 34.0).abs() < 0.01),
+        "resting thumb at 0% should be clamped flush at left edge: {rects_at_zero:?}"
+    );
+
+    // Grab the clamped thumb at x=10 and drag right by 100px -> value must start smoothly from 0%
+    // to ~50% (not jump backwards/forwards).
+    let start_x = rect.origin.x.get() + 10.0;
+    ui.dispatch_pointer(view, Down(mouse_sample(1, start_x, cy), Primary))?;
+    ui.dispatch_pointer(view, Move(mouse_sample(1, start_x + 100.0, cy)))?;
+    ui.dispatch_pointer(view, Up(mouse_sample(1, start_x + 100.0, cy), Primary))?;
+    accept(&mut ui, view, 300.0, 60.0)?;
+    let after_drag = *ui.context().read(val)?;
+    assert!(
+        (after_drag - 50.0).abs() <= 1.0,
+        "expected drag of half track to land near 50, got {after_drag}"
+    );
+
+    // Jump near 100% and confirm thumb clamps flush inside right edge [166..200].
+    let near_end_x = rect.origin.x.get() + 198.0;
+    ui.dispatch_pointer(view, Down(mouse_sample(2, near_end_x, cy), Primary))?;
+    ui.dispatch_pointer(view, Up(mouse_sample(2, near_end_x, cy), Primary))?;
+    accept(&mut ui, view, 300.0, 60.0)?;
+    let near_end_val = *ui.context().read(val)?;
+    assert!(near_end_val >= 98.0);
+
+    let mut end_draws = Vec::new();
+    paint_subtree(&ui, view, slider, &mut end_draws)?;
+    let rects_at_end: Vec<(f32, f32)> = end_draws
+        .iter()
+        .filter_map(|d| match d {
+            Draw::Fill { origin, size, .. } => Some((origin.x.get(), size.width.get())),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        rects_at_end
+            .iter()
+            .any(|&(x, w)| (x - 166.0).abs() < 0.01 && (w - 34.0).abs() < 0.01),
+        "clamped thumb near 100% should stop flush at x=166: {rects_at_end:?}"
+    );
+
+    Ok(())
+}
+
+#[test]
+fn slider_respects_zero_thumb_without_split_track_and_fills_parent_width() -> Result<()> {
+    let mut ui = Ui::new();
+    let view = ui.mount(component(|cx| {
+        let runtime = WidgetThemeRuntime::new(cx, NeutralTheme::light());
+        provide_widget_theme(
+            runtime,
+            div()
+                .w(px(368.0))
+                .h(px(40.0))
+                .child(Slider::new(50.0).style_with(|s, _| {
+                    s.thumb_width = px(0.0);
+                    s.thumb_height = px(0.0);
+                    s.track_height = px(4.0);
+                })),
+        )
+    }))?;
+
+    accept(&mut ui, view, 368.0, 40.0)?;
+    let slider = find_nodes_by_role(&ui, view, Role::Slider)?[0];
+    let rect = view_rect(&ui, view, slider)?;
+    assert!(
+        (rect.size.width.get() - 368.0).abs() < 0.1,
+        "default slider should fill 368px parent width, got {}",
+        rect.size.width.get()
+    );
+
+    let mut draws = Vec::new();
+    paint_subtree(&ui, view, slider, &mut draws)?;
+
+    let fills: Vec<(f32, f32, f32)> = draws
+        .iter()
+        .filter_map(|d| match d {
+            Draw::Fill { origin, size, .. } => {
+                Some((origin.x.get(), size.width.get(), size.height.get()))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        fills.len(),
+        2,
+        "expected only continuous track + active fill (no clamped thumb or split gap): {fills:?}"
+    );
+    assert!(
+        (fills[0].0 - 0.0).abs() < 0.01
+            && (fills[0].1 - 368.0).abs() < 0.01
+            && (fills[0].2 - 4.0).abs() < 0.01,
+        "expected continuous 368x4 track fill, got {:?}",
+        fills[0]
+    );
+    assert!(
+        (fills[1].0 - 0.0).abs() < 0.01
+            && (fills[1].1 - 184.0).abs() < 0.01
+            && (fills[1].2 - 4.0).abs() < 0.01,
+        "expected continuous 184x4 active fill, got {:?}",
+        fills[1]
+    );
+
+    Ok(())
+}
+
+#[test]
+fn progress_respects_zero_and_hairline_thickness_explicit_wavy_end_dot_and_fills_parent_width()
+-> Result<()> {
+    fn collect_fills(draws: &[Draw], out: &mut Vec<(f32, f32, f32)>) {
+        for draw in draws {
+            match draw {
+                Draw::Fill { origin, size, .. } => {
+                    out.push((origin.x.get(), size.width.get(), size.height.get()));
+                }
+                Draw::Group { draws, .. } => collect_fills(draws, out),
+                _ => {}
+            }
+        }
+    }
+
+    // 1. Default linear Progress bar fills a 368px parent width instead of capping at 240px.
+    let mut ui = Ui::new();
+    let thickness_sig = ui.context().signal(px(1.0));
+    let view = ui.mount(component(move |cx| {
+        let runtime = WidgetThemeRuntime::new(cx, NeutralTheme::light());
+        provide_widget_theme(
+            runtime,
+            div().w(px(368.0)).h(px(40.0)).child(
+                Progress::new(0.5_f32)
+                    .shape(ProgressShape::Bar)
+                    .style_with_cx(move |s, _, r| {
+                        s.thickness = *r.read(thickness_sig)?;
+                        Ok(())
+                    }),
+            ),
+        )
+    }))?;
+    accept(&mut ui, view, 368.0, 40.0)?;
+    let bar = find_nodes_by_role(&ui, view, Role::ProgressBar)?[0];
+    let rect = view_rect(&ui, view, bar)?;
+    assert!(
+        (rect.size.width.get() - 368.0).abs() < 0.1,
+        "linear progress should fill 368px parent width, got {}",
+        rect.size.width.get()
+    );
+
+    // 2. Hairline 1px thickness is preserved (not clamped up to 2px).
+    let mut hairline_draws = Vec::new();
+    paint_subtree(&ui, view, bar, &mut hairline_draws)?;
+    let mut hairline_fills = Vec::new();
+    collect_fills(&hairline_draws, &mut hairline_fills);
+    assert_eq!(hairline_fills.len(), 2, "{hairline_fills:?}");
+    assert!(
+        (hairline_fills[0].1 - 368.0).abs() < 0.01 && (hairline_fills[0].2 - 1.0).abs() < 0.01,
+        "expected 368x1 track fill, got {:?}",
+        hairline_fills[0]
+    );
+    assert!(
+        (hairline_fills[1].1 - 184.0).abs() < 0.01 && (hairline_fills[1].2 - 1.0).abs() < 0.01,
+        "expected 184x1 active fill, got {:?}",
+        hairline_fills[1]
+    );
+
+    // 3. Zero thickness emits no bar draws.
+    ui.context().set(thickness_sig, px(0.0))?;
+    accept(&mut ui, view, 368.0, 40.0)?;
+    let mut zero_draws = Vec::new();
+    paint_subtree(&ui, view, bar, &mut zero_draws)?;
+    let mut zero_fills = Vec::new();
+    collect_fills(&zero_draws, &mut zero_fills);
+    assert!(
+        zero_fills.is_empty(),
+        "0px progress thickness must draw nothing: {zero_fills:?}"
+    );
+
+    // 4. Wavy progress honors track_end_dot = false and track_gap = px(0.0).
+    let mut wavy_ui = Ui::new();
+    let wavy_view = wavy_ui.mount(component(|cx| {
+        let runtime = WidgetThemeRuntime::new(cx, NeutralTheme::light());
+        provide_widget_theme(
+            runtime,
+            div().w(px(240.0)).h(px(32.0)).child(
+                Progress::new(0.5_f32)
+                    .shape(ProgressShape::Wavy)
+                    .animated(false)
+                    .style_with(|s, _| {
+                        s.thickness = px(4.0);
+                        s.track_gap = px(0.0);
+                        s.track_end_dot = false;
+                    }),
+            ),
+        )
+    }))?;
+    accept(&mut wavy_ui, wavy_view, 240.0, 32.0)?;
+    let wavy = find_nodes_by_role(&wavy_ui, wavy_view, Role::ProgressBar)?[0];
+    let mut wavy_draws = Vec::new();
+    paint_subtree(&wavy_ui, wavy_view, wavy, &mut wavy_draws)?;
+    let mut wavy_fills = Vec::new();
+    collect_fills(&wavy_draws, &mut wavy_fills);
+    assert_eq!(
+        wavy_fills.len(),
+        2,
+        "expected active + inactive bars without end-stop dot: {wavy_fills:?}"
+    );
+    assert!(
+        (wavy_fills[1].0 - 120.0).abs() < 0.01 && (wavy_fills[1].1 - 120.0).abs() < 0.01,
+        "0px track_gap should start inactive wavy bar flush at 50%: {:?}",
+        wavy_fills[1]
+    );
+
+    Ok(())
+}

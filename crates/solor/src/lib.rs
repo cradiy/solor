@@ -608,6 +608,7 @@ struct Instance {
     paint_reads: RefCell<Vec<SignalId>>,
     observers: RefCell<HashMap<NodeId, Vec<(SignalId, BindingId)>>>,
     pointer: pointer::PointerRouter,
+    mouse_position: Signal<Option<layout::Origin>>,
     fixed_draws: frame::FixedDraws,
     units: UnitResolver,
     repaints: Repaints,
@@ -1379,6 +1380,7 @@ impl Instance {
 
     fn dispose(self, state: &mut Runtime<()>) -> Result<()> {
         self.cancel_focused_preedit(state);
+        let _ = state.remove_signal(self.mouse_position);
         for tracked in self.tracked_scroll.values() {
             tracked.detach(state);
         }
@@ -2067,6 +2069,7 @@ impl Ui {
         root_node.owned = std::mem::take(&mut mount.owned);
         drop(mount);
         let root = root_node.id;
+        let mouse_position = self.state.get_mut().create_signal(None::<layout::Origin>);
         let mut instance = Instance {
             focus_targets: HashMap::new(),
             anchor_targets: HashMap::new(),
@@ -2090,6 +2093,7 @@ impl Ui {
             paint_reads: Default::default(),
             observers: Default::default(),
             pointer: Default::default(),
+            mouse_position,
             fixed_draws: Default::default(),
             units,
             repaints: Repaints::default(),

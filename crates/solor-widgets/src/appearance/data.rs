@@ -1843,6 +1843,8 @@ pub struct TabStripStyle {
     pub tab_gap: Pixels,
     /// Tab corner radius (top corners when using chrome wings, all corners otherwise).
     pub tab_radius: Pixels,
+    /// Whether tabs render concave bottom chrome wings (`false` renders standalone pill/rounded tabs).
+    pub chrome_wings: bool,
     /// Resting inactive tab paint.
     pub tab_rest: TabStripTabPaint,
     /// Hovered inactive tab paint.
@@ -1928,6 +1930,7 @@ impl TabStripStyle {
             tab_padding_x: px(10.0),
             tab_gap: px(8.0),
             tab_radius: px(10.0),
+            chrome_wings: !matches!(spec.variant, Some("pill" | "compact")),
             tab_rest: TabStripTabPaint {
                 bg: Fill::Solid(TRANSPARENT),
                 fg: palette.foreground_muted,

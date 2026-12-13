@@ -1714,8 +1714,8 @@ impl Render for TagsInput {
                     let snap = r.read(suggestions_sig)?;
                     let filtered = r.read(filtered_sig)?;
                     let tv = &r.read(visual)?.style;
-                    let row_h = tv.option_min_height.get().max(24.0);
-                    let group_h = tv.group_min_height.get().max(20.0);
+                    let row_h = tv.option_min_height.get().max(0.0);
+                    let group_h = tv.group_min_height.get().max(0.0);
                     let total: f32 = filtered
                         .rows
                         .iter()
@@ -1958,7 +1958,7 @@ impl Render for TagsInput {
                             .expect("chip remove fg");
                         let remove_icon_size = cx
                             .derived(move |r| {
-                                let s = (r.read(chip_visual)?.remove_size.get() * 0.65).max(8.0);
+                                let s = (r.read(chip_visual)?.remove_size.get() * 0.65).max(0.0);
                                 Ok(Length::from(px(s)))
                             })
                             .expect("chip remove icon size");
@@ -2121,7 +2121,7 @@ impl Render for TagsInput {
                 .expect("tags_input clear fg");
             let clear_icon_size = cx
                 .derived(move |r| {
-                    let s = (r.read(visual)?.style.clear_size.get() * 0.65).max(8.0);
+                    let s = (r.read(visual)?.style.clear_size.get() * 0.65).max(0.0);
                     Ok(Length::from(px(s)))
                 })
                 .expect("tags_input clear icon size");

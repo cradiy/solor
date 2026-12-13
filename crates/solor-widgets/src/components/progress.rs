@@ -367,276 +367,287 @@ impl Render for Progress {
             .expect("progress phase_active signal");
         let anim_start = Rc::new(Cell::new(None::<Duration>));
 
-        let graphic = div()
-            .flex()
-            .items_center()
-            .justify_center()
-            .flex_shrink(0.0)
-            .bind_base_style(visual, true, |v, s| {
-                s.w(v.graphic_width).h(v.graphic_height)
-            })
-            .paint(move |paint_cx| {
-                let v = paint_cx.read(visual)?.clone();
-                let current_val = *paint_cx.read(normalized)?;
-                let anim_on = *paint_cx.read(animate_indeterminate)?;
-                let cur_phase = if anim_on {
-                    *paint_cx.read(phase)?
-                } else {
-                    0.25
-                };
-                let w = paint_cx.size.width.get();
-                let h = paint_cx.size.height.get();
-                if w <= 0.0 || h <= 0.0 {
-                    return Ok(());
-                }
-                let raw_thickness = v.thickness.get().max(2.0);
-                let raw_track_radius = v.track_radius.get().max(0.0);
+        let graphic = div().flex().items_center().justify_center();
+        let graphic = match shape {
+            ProgressShape::Bar | ProgressShape::Wavy => graphic
+                .flex_1()
+                .min_w(px(0.0))
+                .bind_base_style(visual, true, |v, s| s.h(v.graphic_height)),
+            ProgressShape::Ring | ProgressShape::WavyRing => graphic
+                .flex_shrink(0.0)
+                .bind_base_style(visual, true, |v, s| {
+                    s.w(v.graphic_width).h(v.graphic_height)
+                }),
+        }
+        .paint(move |paint_cx| {
+            let v = paint_cx.read(visual)?.clone();
+            let current_val = *paint_cx.read(normalized)?;
+            let anim_on = *paint_cx.read(animate_indeterminate)?;
+            let cur_phase = if anim_on {
+                *paint_cx.read(phase)?
+            } else {
+                0.25
+            };
+            let w = paint_cx.size.width.get();
+            let h = paint_cx.size.height.get();
+            if w <= 0.0 || h <= 0.0 {
+                return Ok(());
+            }
+            let raw_thickness = v.thickness.get().max(0.0);
+            if raw_thickness <= 0.0 {
+                return Ok(());
+            }
+            let raw_track_radius = v.track_radius.get().max(0.0);
 
-                match shape {
-                    ProgressShape::Bar => {
-                        let thickness = raw_thickness.min(h).min(w);
-                        if thickness <= 0.0 {
-                            return Ok(());
+            match shape {
+                ProgressShape::Bar => {
+                    let thickness = raw_thickness.min(h).min(w);
+                    if thickness <= 0.0 {
+                        return Ok(());
+                    }
+                    let y = (h - thickness) * 0.5;
+                    let radius = raw_track_radius.min(thickness * 0.5);
+                    paint_cx.fill_rounded_rect(
+                        Origin {
+                            x: px(0.0),
+                            y: px(y),
+                        },
+                        Size {
+                            width: px(w),
+                            height: px(thickness),
+                        },
+                        Corners::all(px(radius)),
+                        v.track_fill,
+                    )?;
+
+                    let (start_frac, end_frac) = match current_val {
+                        Some(val) => (0.0, val),
+                        None => {
+                            let center = (1.0 - (cur_phase * TAU).cos()) * 0.5;
+                            (center * 0.68, center * 0.68 + 0.32)
                         }
-                        let y = (h - thickness) * 0.5;
-                        let radius = raw_track_radius.min(thickness * 0.5);
-                        paint_cx.fill_rounded_rect(
-                            Origin {
-                                x: px(0.0),
-                                y: px(y),
-                            },
-                            Size {
-                                width: px(w),
-                                height: px(thickness),
-                            },
-                            Corners::all(px(radius)),
-                            v.track_fill,
-                        )?;
+                    };
+                    if end_frac > start_frac {
+                        let fill_w = (w * (end_frac - start_frac)).max(0.0);
+                        if fill_w > 0.0 {
+                            paint_cx.fill_rounded_rect(
+                                Origin {
+                                    x: px(w * start_frac),
+                                    y: px(y),
+                                },
+                                Size {
+                                    width: px(fill_w),
+                                    height: px(thickness),
+                                },
+                                Corners::all(px(radius.min(fill_w * 0.5))),
+                                v.fill_fill,
+                            )?;
+                        }
+                    }
+                }
+                ProgressShape::Wavy => {
+                    let stroke = raw_thickness.min(h * 0.45);
+                    if stroke <= 0.0 {
+                        return Ok(());
+                    }
+                    let cap_r = stroke * 0.5;
+                    let center_y = h * 0.5;
+                    let amp = ((h - stroke) * 0.42).clamp(0.0, 4.0);
+                    let wavelength = 28.0_f32;
+                    let gap = v.track_gap.get().max(0.0);
 
-                        let (start_frac, end_frac) = match current_val {
-                            Some(val) => (0.0, val),
-                            None => {
-                                let center = (1.0 - (cur_phase * TAU).cos()) * 0.5;
-                                (center * 0.68, center * 0.68 + 0.32)
+                    let (start_frac, end_frac) = match current_val {
+                        Some(val) => (0.0, val),
+                        None => {
+                            let center = (1.0 - (cur_phase * TAU).cos()) * 0.5;
+                            (center * 0.65, center * 0.65 + 0.35)
+                        }
+                    };
+
+                    let active_start = (w * start_frac + cap_r).min(w - cap_r);
+                    let active_end = (w * end_frac - cap_r).max(0.0);
+
+                    let wave_flowing =
+                        anim_on && current_val.is_none_or(|val| val > 0.0 && val < 1.0);
+                    if active_end > active_start + 1.0 {
+                        if wave_flowing {
+                            let span = active_end - active_start;
+                            let steps = (span / 3.0).ceil().max(4.0) as usize;
+                            let pts: Vec<Origin> = (0..=steps)
+                                .map(|i| {
+                                    let t = i as f32 / steps as f32;
+                                    let x = active_start + span * t;
+                                    let edge = ((active_end - x) / 6.0).clamp(0.0, 1.0);
+                                    let y = center_y
+                                        + amp * edge * ((x / wavelength - cur_phase) * TAU).sin();
+                                    Origin { x: px(x), y: px(y) }
+                                })
+                                .collect();
+                            if let Some(&first) = pts.first() {
+                                paint_cx.fill_circle(first, px(cap_r), v.fill_color)?;
                             }
-                        };
-                        if end_frac > start_frac {
-                            let fill_w = (w * (end_frac - start_frac)).max(0.0);
-                            if fill_w > 0.0 {
+                            if let Some(&last) = pts.last() {
+                                paint_cx.fill_circle(last, px(cap_r), v.fill_color)?;
+                            }
+                            paint_cx.stroke_polyline(pts, px(stroke), v.fill_color)?;
+                        } else {
+                            let bar_x = w * start_frac;
+                            let bar_w = (w * end_frac - bar_x).max(0.0);
+                            if bar_w > 0.0 {
                                 paint_cx.fill_rounded_rect(
                                     Origin {
-                                        x: px(w * start_frac),
-                                        y: px(y),
+                                        x: px(bar_x),
+                                        y: px(center_y - stroke * 0.5),
                                     },
                                     Size {
-                                        width: px(fill_w),
-                                        height: px(thickness),
+                                        width: px(bar_w),
+                                        height: px(stroke),
                                     },
-                                    Corners::all(px(radius.min(fill_w * 0.5))),
+                                    Corners::all(px(cap_r.min(bar_w * 0.5))),
                                     v.fill_fill,
                                 )?;
                             }
                         }
                     }
-                    ProgressShape::Wavy => {
-                        let stroke = raw_thickness.min(h * 0.45).max(2.0);
-                        let cap_r = stroke * 0.5;
-                        let center_y = h * 0.5;
-                        let amp = ((h - stroke) * 0.42).clamp(2.0, 4.0);
-                        let wavelength = 28.0_f32;
-                        let gap = 6.0_f32;
 
-                        let (start_frac, end_frac) = match current_val {
-                            Some(val) => (0.0, val),
-                            None => {
-                                let center = (1.0 - (cur_phase * TAU).cos()) * 0.5;
-                                (center * 0.65, center * 0.65 + 0.35)
-                            }
-                        };
-
-                        let active_start = (w * start_frac + cap_r).min(w - cap_r);
-                        let active_end = (w * end_frac - cap_r).max(0.0);
-
-                        let wave_flowing =
-                            anim_on && current_val.is_none_or(|val| val > 0.0 && val < 1.0);
-                        if active_end > active_start + 1.0 {
-                            if wave_flowing {
-                                let span = active_end - active_start;
-                                let steps = (span / 3.0).ceil().max(4.0) as usize;
-                                let pts: Vec<Origin> = (0..=steps)
-                                    .map(|i| {
-                                        let t = i as f32 / steps as f32;
-                                        let x = active_start + span * t;
-                                        let edge = ((active_end - x) / 6.0).clamp(0.0, 1.0);
-                                        let y = center_y
-                                            + amp
-                                                * edge
-                                                * ((x / wavelength - cur_phase) * TAU).sin();
-                                        Origin { x: px(x), y: px(y) }
-                                    })
-                                    .collect();
-                                if let Some(&first) = pts.first() {
-                                    paint_cx.fill_circle(first, px(cap_r), v.fill_color)?;
-                                }
-                                if let Some(&last) = pts.last() {
-                                    paint_cx.fill_circle(last, px(cap_r), v.fill_color)?;
-                                }
-                                paint_cx.stroke_polyline(pts, px(stroke), v.fill_color)?;
-                            } else {
-                                let bar_x = w * start_frac;
-                                let bar_w = (w * end_frac - bar_x).max(0.0);
-                                if bar_w > 0.0 {
-                                    paint_cx.fill_rounded_rect(
-                                        Origin {
-                                            x: px(bar_x),
-                                            y: px(center_y - stroke * 0.5),
-                                        },
-                                        Size {
-                                            width: px(bar_w),
-                                            height: px(stroke),
-                                        },
-                                        Corners::all(px(cap_r.min(bar_w * 0.5))),
-                                        v.fill_fill,
-                                    )?;
-                                }
-                            }
+                    let inactive_start = if end_frac > 0.0 {
+                        (w * end_frac + gap).clamp(0.0, w)
+                    } else {
+                        0.0
+                    };
+                    let inactive_w = (w - inactive_start).max(0.0);
+                    if inactive_w > 0.0 {
+                        let y = center_y - stroke * 0.5;
+                        let r = raw_track_radius.min(cap_r).min(inactive_w * 0.5);
+                        paint_cx.fill_rounded_rect(
+                            Origin {
+                                x: px(inactive_start),
+                                y: px(y),
+                            },
+                            Size {
+                                width: px(inactive_w),
+                                height: px(stroke),
+                            },
+                            Corners::all(px(r)),
+                            v.track_fill.clone(),
+                        )?;
+                        if v.track_end_dot && current_val.is_some() && inactive_w >= stroke * 2.5 {
+                            paint_cx.fill_circle(
+                                Origin {
+                                    x: px(w - cap_r),
+                                    y: px(center_y),
+                                },
+                                px(cap_r),
+                                v.fill_color,
+                            )?;
                         }
+                    }
 
-                        let inactive_start = if end_frac > 0.0 {
-                            (w * end_frac + gap).clamp(0.0, w)
-                        } else {
-                            0.0
-                        };
-                        let inactive_w = (w - inactive_start).max(0.0);
-                        if inactive_w > 0.0 {
+                    if current_val.is_none() && start_frac > 0.0 {
+                        let lead_w = (w * start_frac - gap).max(0.0);
+                        if lead_w > 0.0 {
                             let y = center_y - stroke * 0.5;
-                            let r = raw_track_radius.min(cap_r).min(inactive_w * 0.5);
+                            let r = raw_track_radius.min(cap_r).min(lead_w * 0.5);
                             paint_cx.fill_rounded_rect(
                                 Origin {
-                                    x: px(inactive_start),
+                                    x: px(0.0),
                                     y: px(y),
                                 },
                                 Size {
-                                    width: px(inactive_w),
+                                    width: px(lead_w),
                                     height: px(stroke),
                                 },
                                 Corners::all(px(r)),
-                                v.track_fill.clone(),
+                                v.track_fill,
                             )?;
-                            if current_val.is_some() && inactive_w >= stroke * 2.5 {
-                                paint_cx.fill_circle(
-                                    Origin {
-                                        x: px(w - cap_r),
-                                        y: px(center_y),
-                                    },
-                                    px(cap_r),
-                                    v.fill_color,
-                                )?;
-                            }
-                        }
-
-                        if current_val.is_none() && start_frac > 0.0 {
-                            let lead_w = (w * start_frac - gap).max(0.0);
-                            if lead_w > 0.0 {
-                                let y = center_y - stroke * 0.5;
-                                let r = raw_track_radius.min(cap_r).min(lead_w * 0.5);
-                                paint_cx.fill_rounded_rect(
-                                    Origin {
-                                        x: px(0.0),
-                                        y: px(y),
-                                    },
-                                    Size {
-                                        width: px(lead_w),
-                                        height: px(stroke),
-                                    },
-                                    Corners::all(px(r)),
-                                    v.track_fill,
-                                )?;
-                            }
-                        }
-                    }
-                    ProgressShape::Ring | ProgressShape::WavyRing => {
-                        let diameter = w.min(h);
-                        let stroke = raw_thickness.min(diameter * 0.4).max(1.5);
-                        let is_wavy_ring = shape == ProgressShape::WavyRing
-                            && anim_on
-                            && current_val.is_none_or(|val| val > 0.0 && val < 1.0);
-                        let wave_amp = if is_wavy_ring {
-                            (diameter * 0.055).clamp(1.6, 2.8)
-                        } else {
-                            0.0
-                        };
-                        let ring_radius = (diameter - stroke) * 0.5 - wave_amp;
-                        if ring_radius <= 0.0 {
-                            return Ok(());
-                        }
-                        let cx_pt = w * 0.5;
-                        let cy_pt = h * 0.5;
-                        let cap_r = stroke * 0.5;
-
-                        let full_ring = circle_points(cx_pt, cy_pt, ring_radius, 48);
-                        paint_cx.stroke_polygon(full_ring, px(stroke), v.track_color)?;
-
-                        let (start_angle, sweep) = match current_val {
-                            Some(val) => (-FRAC_PI_2, val * TAU),
-                            None => (
-                                cur_phase * TAU - FRAC_PI_2,
-                                (0.20 + 0.22 * (1.0 - (cur_phase * TAU).cos()) * 0.5) * TAU,
-                            ),
-                        };
-                        if sweep >= TAU - 1e-3 && !is_wavy_ring {
-                            let arc_pts = circle_points(cx_pt, cy_pt, ring_radius, 48);
-                            paint_cx.stroke_polygon(arc_pts, px(stroke), v.fill_color)?;
-                        } else if sweep > 1e-3 {
-                            let sample_count = if is_wavy_ring { 72.0 } else { 48.0 };
-                            let steps = ((sweep / TAU) * sample_count).ceil().max(6.0) as usize;
-                            let lobes = 8.0_f32;
-                            let pts: Vec<Origin> = (0..=steps)
-                                .map(|i| {
-                                    let t = i as f32 / steps as f32;
-                                    let angle = start_angle + sweep * t;
-                                    let edge = if is_wavy_ring {
-                                        let lead = (t * 8.0).clamp(0.0, 1.0);
-                                        let trail = ((1.0 - t) * 8.0).clamp(0.0, 1.0);
-                                        lead.min(trail)
-                                    } else {
-                                        0.0
-                                    };
-                                    let r = ring_radius
-                                        + wave_amp
-                                            * edge
-                                            * (lobes * angle - cur_phase * TAU * 2.0).sin();
-                                    Origin {
-                                        x: px(cx_pt + r * angle.cos()),
-                                        y: px(cy_pt + r * angle.sin()),
-                                    }
-                                })
-                                .collect();
-                            if is_wavy_ring {
-                                if let Some(&first) = pts.first() {
-                                    paint_cx.fill_circle(first, px(cap_r), v.fill_color)?;
-                                }
-                                if let Some(&last) = pts.last() {
-                                    paint_cx.fill_circle(last, px(cap_r), v.fill_color)?;
-                                }
-                            }
-                            paint_cx.stroke_polyline(pts, px(stroke), v.fill_color)?;
                         }
                     }
                 }
-                Ok(())
-            })
-            .on_frame_when(phase_active, move |now, cx| {
-                let origin = match anim_start.get() {
-                    Some(t) => t,
-                    None => {
-                        anim_start.set(Some(now));
-                        now
+                ProgressShape::Ring | ProgressShape::WavyRing => {
+                    let diameter = w.min(h);
+                    let stroke = raw_thickness.min(diameter * 0.4);
+                    if stroke <= 0.0 {
+                        return Ok(());
                     }
-                };
-                let elapsed = now.saturating_sub(origin).as_secs_f32();
-                cx.set(phase, (elapsed / 1.4).rem_euclid(1.0))
-            });
+                    let is_wavy_ring = shape == ProgressShape::WavyRing
+                        && anim_on
+                        && current_val.is_none_or(|val| val > 0.0 && val < 1.0);
+                    let wave_amp = if is_wavy_ring {
+                        (diameter * 0.055).clamp(1.6, 2.8)
+                    } else {
+                        0.0
+                    };
+                    let ring_radius = (diameter - stroke) * 0.5 - wave_amp;
+                    if ring_radius <= 0.0 {
+                        return Ok(());
+                    }
+                    let cx_pt = w * 0.5;
+                    let cy_pt = h * 0.5;
+                    let cap_r = stroke * 0.5;
+
+                    let full_ring = circle_points(cx_pt, cy_pt, ring_radius, 48);
+                    paint_cx.stroke_polygon(full_ring, px(stroke), v.track_color)?;
+
+                    let (start_angle, sweep) = match current_val {
+                        Some(val) => (-FRAC_PI_2, val * TAU),
+                        None => (
+                            cur_phase * TAU - FRAC_PI_2,
+                            (0.20 + 0.22 * (1.0 - (cur_phase * TAU).cos()) * 0.5) * TAU,
+                        ),
+                    };
+                    if sweep >= TAU - 1e-3 && !is_wavy_ring {
+                        let arc_pts = circle_points(cx_pt, cy_pt, ring_radius, 48);
+                        paint_cx.stroke_polygon(arc_pts, px(stroke), v.fill_color)?;
+                    } else if sweep > 1e-3 {
+                        let sample_count = if is_wavy_ring { 72.0 } else { 48.0 };
+                        let steps = ((sweep / TAU) * sample_count).ceil().max(6.0) as usize;
+                        let lobes = 8.0_f32;
+                        let pts: Vec<Origin> = (0..=steps)
+                            .map(|i| {
+                                let t = i as f32 / steps as f32;
+                                let angle = start_angle + sweep * t;
+                                let edge = if is_wavy_ring {
+                                    let lead = (t * 8.0).clamp(0.0, 1.0);
+                                    let trail = ((1.0 - t) * 8.0).clamp(0.0, 1.0);
+                                    lead.min(trail)
+                                } else {
+                                    0.0
+                                };
+                                let r = ring_radius
+                                    + wave_amp
+                                        * edge
+                                        * (lobes * angle - cur_phase * TAU * 2.0).sin();
+                                Origin {
+                                    x: px(cx_pt + r * angle.cos()),
+                                    y: px(cy_pt + r * angle.sin()),
+                                }
+                            })
+                            .collect();
+                        if is_wavy_ring {
+                            if let Some(&first) = pts.first() {
+                                paint_cx.fill_circle(first, px(cap_r), v.fill_color)?;
+                            }
+                            if let Some(&last) = pts.last() {
+                                paint_cx.fill_circle(last, px(cap_r), v.fill_color)?;
+                            }
+                        }
+                        paint_cx.stroke_polyline(pts, px(stroke), v.fill_color)?;
+                    }
+                }
+            }
+            Ok(())
+        })
+        .on_frame_when(phase_active, move |now, cx| {
+            let origin = match anim_start.get() {
+                Some(t) => t,
+                None => {
+                    anim_start.set(Some(now));
+                    now
+                }
+            };
+            let elapsed = now.saturating_sub(origin).as_secs_f32();
+            cx.set(phase, (elapsed / 1.4).rem_euclid(1.0))
+        });
 
         let label_user_style = self.user_style.clone();
         let pct_label = move || {
@@ -659,7 +670,9 @@ impl Render for Progress {
                 .flex_row()
                 .items_center()
                 .flex_shrink(0.0)
-                .bind_base_style(visual, true, |v, s| s.gap(v.gap).opacity(v.opacity))
+                .bind_base_style(visual, true, |v, s| {
+                    s.w(v.graphic_width).gap(v.gap).opacity(v.opacity)
+                })
                 .child(graphic)
                 .child_when(show_pct, pct_label),
             ProgressShape::Ring | ProgressShape::WavyRing => div()

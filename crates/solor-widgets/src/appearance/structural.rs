@@ -9,7 +9,9 @@ use solor::{
     style::{BorderStyle, BoxShadow, Cursor},
 };
 
-use super::{FocusRingStyle, ThemeMode, ThemePalette, color_mix, color_with_alpha};
+use super::{
+    FocusRingStyle, SurfaceBackdrop, ThemeMode, ThemePalette, color_mix, color_with_alpha,
+};
 use crate::{AvatarShape, ControlSize, TitleBarPlatform};
 
 const TRANSPARENT: Rgba = Rgba::new(0, 0, 0, 0);
@@ -537,6 +539,8 @@ pub struct DisclosureStyle {
     pub root_radius: Pixels,
     /// Outer container background fill.
     pub root_bg: Fill,
+    /// Optional GPU/CPU optical backdrop effect painted behind the disclosure container.
+    pub root_backdrop: Option<SurfaceBackdrop>,
     /// Outer container border thickness.
     pub root_border_width: Pixels,
     /// Outer container border style.
@@ -555,6 +559,8 @@ pub struct DisclosureStyle {
     pub trigger_gap: Pixels,
     /// Trigger corner radius.
     pub trigger_radius: Pixels,
+    /// Whether expanding flattens bottom trigger corners (`0px`) to join the content panel cleanly.
+    pub flatten_trigger_bottom_when_open: bool,
     /// Trigger background fill.
     pub trigger_bg: Fill,
     /// Trigger opacity.
@@ -637,6 +643,7 @@ impl DisclosureStyle {
         Self {
             root_radius: px(8.0),
             root_bg: Fill::Solid(root_bg),
+            root_backdrop: None,
             root_border_width: root_bw,
             root_border_style: if root_bw.get() > 0.0 {
                 BorderStyle::Solid
@@ -650,6 +657,7 @@ impl DisclosureStyle {
             trigger_padding_x: trigger_px,
             trigger_gap,
             trigger_radius: px(8.0),
+            flatten_trigger_bottom_when_open: spec.variant != Some("ghost"),
             trigger_bg: Fill::Solid(trigger_bg),
             trigger_opacity: if state.disabled { 0.45 } else { 1.0 },
             trigger_cursor: if state.disabled {
@@ -698,12 +706,16 @@ pub struct AccordionStyle {
     pub radius: Pixels,
     /// Outer container background fill.
     pub bg: Fill,
+    /// Optional GPU/CPU optical backdrop effect painted behind the accordion container.
+    pub backdrop: Option<SurfaceBackdrop>,
     /// Outer container border thickness.
     pub border_width: Pixels,
     /// Outer container border style.
     pub border_style: BorderStyle,
     /// Outer container border color.
     pub border_color: Rgba,
+    /// Whether the final item hides its bottom separator divider (e.g. inside an outer bordered frame).
+    pub hide_last_divider: bool,
 }
 
 impl AccordionStyle {
@@ -714,33 +726,41 @@ impl AccordionStyle {
                 gap: px(0.0),
                 radius: px(8.0),
                 bg: Fill::Solid(palette.surface),
+                backdrop: None,
                 border_width: px(1.0),
                 border_style: BorderStyle::Solid,
                 border_color: palette.border,
+                hide_last_divider: true,
             },
             Some("card") => Self {
                 gap: px(8.0),
                 radius: px(0.0),
                 bg: Fill::Solid(TRANSPARENT),
+                backdrop: None,
                 border_width: px(0.0),
                 border_style: BorderStyle::None,
                 border_color: TRANSPARENT,
+                hide_last_divider: false,
             },
             Some("ghost") => Self {
                 gap: px(2.0),
                 radius: px(0.0),
                 bg: Fill::Solid(TRANSPARENT),
+                backdrop: None,
                 border_width: px(0.0),
                 border_style: BorderStyle::None,
                 border_color: TRANSPARENT,
+                hide_last_divider: false,
             },
             _ => Self {
                 gap: px(0.0),
                 radius: px(0.0),
                 bg: Fill::Solid(TRANSPARENT),
+                backdrop: None,
                 border_width: px(0.0),
                 border_style: BorderStyle::None,
                 border_color: TRANSPARENT,
+                hide_last_divider: false,
             },
         }
     }
@@ -753,6 +773,8 @@ pub struct AccordionItemStyle {
     pub item_radius: Pixels,
     /// Item background fill.
     pub item_bg: Fill,
+    /// Optional GPU/CPU optical backdrop effect painted behind each accordion item.
+    pub item_backdrop: Option<SurfaceBackdrop>,
     /// Full item border thickness (used by `"card"`).
     pub item_border_width: Pixels,
     /// Full item border style.
@@ -771,6 +793,8 @@ pub struct AccordionItemStyle {
     pub trigger_gap: Pixels,
     /// Trigger corner radius.
     pub trigger_radius: Pixels,
+    /// Whether expanding flattens bottom trigger corners (`0px`) to join the content panel cleanly.
+    pub flatten_trigger_bottom_when_open: bool,
     /// Trigger background fill.
     pub trigger_bg: Fill,
     /// Trigger opacity.
@@ -886,6 +910,7 @@ impl AccordionItemStyle {
         Self {
             item_radius,
             item_bg: Fill::Solid(item_bg),
+            item_backdrop: None,
             item_border_width: item_bw,
             item_border_style: if item_bw.get() > 0.0 {
                 BorderStyle::Solid
@@ -899,6 +924,7 @@ impl AccordionItemStyle {
             trigger_padding_x: trigger_px,
             trigger_gap,
             trigger_radius,
+            flatten_trigger_bottom_when_open: spec.variant == Some("card"),
             trigger_bg: Fill::Solid(trigger_bg),
             trigger_opacity: if state.disabled { 0.45 } else { 1.0 },
             trigger_cursor: if state.disabled {
@@ -1380,7 +1406,9 @@ pub struct SplitPaneStyle {
     pub handle_focus_ring: Rgba,
     /// Disabled sash opacity.
     pub handle_disabled_opacity: f32,
-    /// Grip pill thickness (visible when `handle_thickness >= grip_thickness + 1px`).
+    /// Whether the center grip pill is drawn on the resize sash.
+    pub show_grip: bool,
+    /// Grip pill thickness.
     pub grip_thickness: Pixels,
     /// Grip pill length along the split axis.
     pub grip_length: Pixels,
@@ -1412,6 +1440,7 @@ impl SplitPaneStyle {
             handle_focus_bg: palette.focus_ring,
             handle_focus_ring: palette.focus_ring,
             handle_disabled_opacity: 0.45,
+            show_grip: false,
             grip_thickness: px(4.0),
             grip_length: px(28.0),
             grip_radius: px(2.0),
@@ -1425,6 +1454,7 @@ impl SplitPaneStyle {
                 style.handle_rest_bg = TRANSPARENT;
             }
             Some("grip") => {
+                style.show_grip = true;
                 style.handle_thickness = px(6.0);
                 style.handle_active_thickness = px(6.0);
                 style.handle_rest_bg = palette.canvas;

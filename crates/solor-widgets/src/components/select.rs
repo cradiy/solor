@@ -1,25 +1,32 @@
 //! Anchored dropdown selection widget (`Select`) with keyboard navigation and scrolling list.
-use std::{cell::RefCell, rc::Rc, time::Duration};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+    time::Duration,
+};
 
 use crate::{Interactive, Pressable};
 use anyhow::Result;
 use solor::{
     AnchorHandle, AnchorOptions, Context, Div, FocusHandle, Instant, IntoElement, Length, Overlay,
-    OverlayPlacement, ParentElement, Pixels, ReadContext, Render, ScrollHandle, SemanticHandle,
-    SharedString, Signal, StyleRefinement, Styled, Transition, TransitionProperty, component, div,
+    OverlayAlignment, OverlayPlacement, ParentElement, Pixels, ReadContext, Render, ScrollHandle,
+    SemanticHandle, SharedString, Signal, StyleRefinement, Styled, Transition, TransitionProperty,
+    component, div,
     keyboard::{Key, NamedKey, Shortcut},
     layout::{Origin, Size},
+    percent,
+    platform::SurfaceRect,
     px,
     semantics::Role,
-    style::{Background, BorderStyle, Display, Property},
+    style::{Background, BorderStyle, Corners, Display, PointerEvents, Property, Transform},
     text,
 };
 
 use super::{
     ThemedScrollbar,
     shared::{
-        EntranceMotion, IntoSelectionValue, SelectionValue, key_context,
-        placement_entrance_transform,
+        EntranceMotion, IntoSelectionValue, PopupMorphSpring, PopupMorphTarget, PopupOpeningMode,
+        SelectionValue, key_context, placement_entrance_transform, relative_trigger_box,
     },
 };
 use crate::{
@@ -989,17 +996,28 @@ impl Render for Select {
 
         let overlay_anchor = anchor;
         let overlay_placement = self.placement;
+        let overlay_alignment = OverlayAlignment::Start;
         let overlay_match_width = self.match_trigger_width;
         let max_popup_height = self.max_popup_height;
         let empty_label = self.empty_label;
+        let exiting = cx.signal(false);
+        let trigger_bounds: Rc<Cell<Option<SurfaceRect>>> = Rc::new(Cell::new(None));
+        let mounted = cx
+            .derived(move |r| {
+                let is_open = *r.read(effective_open)?;
+                let is_exiting = *r.read(exiting)?;
+                Ok(is_open || is_exiting)
+            })
+            .expect("select popup mounted");
 
-        let popup_overlay = Overlay::new(Property::from_signal(effective_open, |&open| open), {
+        let popup_overlay = Overlay::new(Property::from_signal(mounted, |&open| open), {
             let cfg = Rc::clone(&cfg);
             let options = Rc::clone(&options);
             let resolved_icons = Rc::clone(&resolved_icons);
             let scroll_handle = scroll_handle.clone();
             let commit_index = Rc::clone(&commit_index);
             let empty_label = empty_label.clone();
+            let trigger_bounds = Rc::clone(&trigger_bounds);
             move || {
                 let cfg = Rc::clone(&cfg);
                 let options = Rc::clone(&options);
@@ -1007,22 +1025,44 @@ impl Render for Select {
                 let scroll_handle = scroll_handle.clone();
                 let commit_index = Rc::clone(&commit_index);
                 let empty_label = empty_label.clone();
+                let trigger_bounds = Rc::clone(&trigger_bounds);
                 component(move |cx| {
                     let pv = cx.read(popup_visual).expect("popup visual").clone();
-                    let entrance =
-                        EntranceMotion::new(cx, pv.animations_enabled, cfg.transition_duration);
+                    let use_spring = pv.style.spring_motion;
+                    let entrance = (!use_spring).then(|| {
+                        EntranceMotion::new(cx, pv.animations_enabled, cfg.transition_duration)
+                    });
+                    let spring = use_spring.then(|| {
+                        PopupMorphSpring::new(
+                            cx,
+                            effective_open,
+                            exiting,
+                            None,
+                            PopupOpeningMode::Stretch,
+                            pv.animations_enabled,
+                        )
+                    });
+                    let panel_bounds: Rc<Cell<Option<SurfaceRect>>> = Rc::new(Cell::new(None));
                     let check_icon = resolved_icons.resolve(BuiltinIcon::Check);
 
                     let mut popup_shell = div()
-                        .min_w(px(140.0))
                         .max_h(max_popup_height)
                         .relative()
                         .flex()
                         .flex_col()
                         .items_stretch()
-                        .bind_base_style(popup_visual, true, |v, s| {
+                        .pointer_events(Property::from_signal(effective_open, |&o| {
+                            if o {
+                                PointerEvents::Auto
+                            } else {
+                                PointerEvents::None
+                            }
+                        }))
+                        .bind_base_style(popup_visual, true, move |v, s| {
                             let st = &v.style;
-                            s.rounded(st.radius)
+                            let styled = s
+                                .min_w(st.min_width)
+                                .rounded(st.radius)
                                 .bg(Background::Fixed(st.bg.clone()))
                                 .border(st.border_width)
                                 .border_style(if st.border_width.get() > 0.0 {
@@ -1030,17 +1070,90 @@ impl Render for Select {
                                 } else {
                                     BorderStyle::None
                                 })
-                                .border_color(st.border_color)
-                                .shadow(Rc::clone(&st.shadows))
-                        })
-                        .opacity(Property::from_signal(entrance.progress(), |&p| p))
-                        .transform(Property::from_signal(entrance.progress(), move |&p| {
-                            placement_entrance_transform(overlay_placement, p, 6.0)
-                        }))
-                        .on_frame_when(entrance.active(), {
-                            let entrance = entrance.clone();
-                            move |now, cx| entrance.step(now, cx)
+                                .border_color(st.border_color);
+                            if !use_spring {
+                                styled.shadow(Rc::clone(&st.shadows))
+                            } else {
+                                styled
+                            }
                         });
+                    if let Some(sp) = spring.clone() {
+                        let sample_sig = sp.sample();
+                        let panel_bounds_paint = Rc::clone(&panel_bounds);
+                        let trigger_bounds_paint = Rc::clone(&trigger_bounds);
+                        let panel_bounds_step = Rc::clone(&panel_bounds);
+                        let trigger_bounds_step = Rc::clone(&trigger_bounds);
+                        popup_shell = popup_shell
+                            .paint(move |paint_cx| {
+                                let pb = paint_cx.view_bounds();
+                                panel_bounds_paint.set(Some(pb));
+                                let v = paint_cx.read(popup_visual)?;
+                                let sample = *paint_cx.read(sample_sig)?;
+                                let (panel_box, trig_box) = relative_trigger_box(
+                                    pb,
+                                    trigger_bounds_paint.get(),
+                                    overlay_placement,
+                                    overlay_alignment,
+                                );
+                                let geom =
+                                    sample.evaluate(panel_box, trig_box, v.style.radius.get());
+                                let radii = Corners::all(px(geom.radius));
+                                if geom.shadow_fade > 0.01 {
+                                    for shadow in v.style.shadows.iter().filter(|s| !s.inset) {
+                                        let mut s = *shadow;
+                                        s.color.alpha =
+                                            (f32::from(s.color.alpha) * geom.shadow_fade).round()
+                                                as u8;
+                                        if s.color.alpha > 0 {
+                                            paint_cx.paint_shadow(
+                                                geom.origin,
+                                                geom.size,
+                                                radii,
+                                                s,
+                                            )?;
+                                        }
+                                    }
+                                }
+                                if let Some(backdrop) = &v.style.backdrop {
+                                    backdrop.paint_in_morphed(
+                                        paint_cx,
+                                        geom.origin,
+                                        geom.size,
+                                        Some(geom.shader_radius),
+                                        None,
+                                        geom.glass_fade,
+                                    )?;
+                                }
+                                Ok(())
+                            })
+                            .on_frame_when(sp.needs_tick(cx), move |now, cx| {
+                                let r = cx.read(popup_visual)?.style.radius.get();
+                                sp.step(
+                                    now,
+                                    PopupMorphTarget {
+                                        panel: panel_bounds_step.get(),
+                                        trigger: trigger_bounds_step.get(),
+                                        placement: overlay_placement,
+                                        alignment: overlay_alignment,
+                                        panel_radius: r,
+                                    },
+                                    cx,
+                                )
+                            });
+                    } else if let Some(ent) = entrance {
+                        popup_shell = popup_shell
+                            .opacity(Property::from_signal(ent.progress(), |&p| p))
+                            .transform(Property::from_signal(ent.progress(), move |&p| {
+                                placement_entrance_transform(overlay_placement, p, 6.0)
+                            }))
+                            .on_frame_when(ent.active(), move |now, cx| ent.step(now, cx));
+                        popup_shell = crate::appearance::attach_surface_backdrop(
+                            popup_shell,
+                            popup_visual,
+                            |v| v.style.backdrop.as_ref(),
+                            cx,
+                        );
+                    }
                     if overlay_match_width {
                         popup_shell = popup_shell.w_full();
                     }
@@ -1064,6 +1177,28 @@ impl Render for Select {
                         .role(Role::ListBox)
                         .track_semantics(listbox_sem)
                         .labelled_by(trigger_sem);
+                    if let Some(sp) = spring.as_ref() {
+                        let pose_sig = sp.content_pose();
+                        let active_sig = sp.active();
+                        let content_tr = cx
+                            .derived(move |r| {
+                                if !*r.read(active_sig)? {
+                                    Ok(Rc::from([]))
+                                } else {
+                                    let (tx, ty, sx, sy, _) = *r.read(pose_sig)?;
+                                    Ok(Rc::from([
+                                        Transform::Translate(px(tx).into(), px(ty).into()),
+                                        Transform::Scale(sx, sy),
+                                    ]))
+                                }
+                            })
+                            .expect("select list transform");
+                        list = list
+                            .transform_origin_x(percent(50.0))
+                            .transform_origin_y(percent(50.0))
+                            .opacity(Property::from_signal(pose_sig, |&(_, _, _, _, op)| op))
+                            .transform(Property::from_signal(content_tr, Clone::clone));
+                    }
 
                     if options.is_empty() {
                         list = list.child(
@@ -1315,6 +1450,20 @@ impl Render for Select {
                     .outline_color(v.focus_ring.color)
                     .cursor(st.cursor)
             })
+            .paint({
+                let trigger_bounds = Rc::clone(&trigger_bounds);
+                move |paint_cx| {
+                    trigger_bounds.set(Some(paint_cx.view_bounds()));
+                    Ok(())
+                }
+            });
+        trigger = crate::appearance::attach_surface_backdrop(
+            trigger,
+            trigger_visual,
+            |v| v.style.backdrop.as_ref(),
+            cx,
+        );
+        trigger = trigger
             .transition(
                 [
                     TransitionProperty::BackgroundColor,

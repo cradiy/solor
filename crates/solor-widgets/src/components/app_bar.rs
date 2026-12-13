@@ -198,6 +198,14 @@ impl Render for AppBar {
                 .bind_base_style(visual, true, |v, s| {
                     s.h(v.height).px(v.padding_x).gap(v.gap)
                 });
+        if insets_sig.is_none() {
+            bar_row = crate::appearance::attach_surface_backdrop(
+                bar_row,
+                visual,
+                |v| v.backdrop.as_ref(),
+                cx,
+            );
+        }
 
         if let Some(leading) = self.leading {
             bar_row = bar_row.child(leading);
@@ -264,24 +272,28 @@ impl Render for AppBar {
                     Ok(Length::from(px(h + top)))
                 })
                 .expect("app bar safe area height");
-            apply_chrome(
-                div()
-                    .w_full()
-                    .flex()
-                    .flex_col()
-                    .items_stretch()
-                    .h(Property::from_signal(total_height, |&h| h))
-                    .pt(Property::from_signal(insets, |i| {
-                        AbsoluteLength::from(i.safe_area.top.saturating_sub(i.consumed.top))
-                    }))
-                    .pl(Property::from_signal(insets, |i| {
-                        AbsoluteLength::from(i.safe_area.left.saturating_sub(i.consumed.left))
-                    }))
-                    .pr(Property::from_signal(insets, |i| {
-                        AbsoluteLength::from(i.safe_area.right.saturating_sub(i.consumed.right))
-                    }))
-                    .child(bar_row.h(Length::Auto).flex_1()),
-            )
+            let safe_wrapper = div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .items_stretch()
+                .h(Property::from_signal(total_height, |&h| h))
+                .pt(Property::from_signal(insets, |i| {
+                    AbsoluteLength::from(i.safe_area.top.saturating_sub(i.consumed.top))
+                }))
+                .pl(Property::from_signal(insets, |i| {
+                    AbsoluteLength::from(i.safe_area.left.saturating_sub(i.consumed.left))
+                }))
+                .pr(Property::from_signal(insets, |i| {
+                    AbsoluteLength::from(i.safe_area.right.saturating_sub(i.consumed.right))
+                }));
+            let safe_wrapper = crate::appearance::attach_surface_backdrop(
+                safe_wrapper,
+                visual,
+                |v| v.backdrop.as_ref(),
+                cx,
+            );
+            apply_chrome(safe_wrapper.child(bar_row.h(Length::Auto).flex_1()))
         } else {
             apply_chrome(bar_row)
         };

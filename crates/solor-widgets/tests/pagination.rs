@@ -326,10 +326,7 @@ fn pagination_simple_quick_jumper_hide_single_page_and_disabled() -> Result<()> 
         state: KeyState::Down,
         repeat: false,
         key: Key::Character('a'),
-        modifiers: Modifiers {
-            control: true,
-            ..Default::default()
-        },
+        modifiers: Modifiers::secondary_key(),
     };
     assert!(jump_ui.dispatch_key(jump_view, &select_all)?);
     for ch in ['9', '9'] {

@@ -672,3 +672,37 @@ fn tab_strip_hover_preview_respects_delay_and_default_card_rendering() -> Result
 
     Ok(())
 }
+
+#[test]
+fn tab_strip_chrome_wings_and_compact_min_width_are_explicit() -> Result<()> {
+    // Setting style.chrome_wings = false disables concave bottom wings even without "pill"/"compact" variant,
+    // and min_tab_width = 16px is NOT clamped up to 24px.
+    let mut ui = Ui::new();
+    let tabs = ui.context().signal(vec![
+        TabItem::new("a", "A"),
+        TabItem::new("b", "B"),
+        TabItem::new("c", "C"),
+        TabItem::new("d", "D"),
+    ]);
+
+    let view = ui.mount(component(move |_| {
+        div().w_full().h_full().child(
+            TabStrip::new(tabs)
+                .min_tab_width(px(16.0))
+                .max_tab_width(px(16.0))
+                .spring_animations(false)
+                .style_with(|s| {
+                    s.chrome_wings = false;
+                }),
+        )
+    }))?;
+    accept(&mut ui, view, 400.0, 120.0)?;
+    let b = tab_bounds(&mut ui, view, "A")?.expect("tab A");
+    assert!(
+        (b.size.width.get() - 16.0).abs() < 0.5,
+        "explicit 16px tab width must not be clamped to 24px, got {}",
+        b.size.width.get()
+    );
+
+    Ok(())
+}

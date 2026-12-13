@@ -154,17 +154,13 @@ struct DrawerLayoutPaddings {
     extent_bonus: Pixels,
 }
 
-fn compute_drawer_insets(
-    side: DrawerSide,
-    backdrop_padding: f32,
-    insets: WindowInsets,
-) -> DrawerInsets {
+fn compute_drawer_insets(side: DrawerSide, floating: bool, insets: WindowInsets) -> DrawerInsets {
     let eff = insets.effective();
     let top = eff.top.get();
     let right = eff.right.get();
     let bottom = eff.bottom.get();
     let left = eff.left.get();
-    if backdrop_padding > 0.0 {
+    if floating {
         return DrawerInsets {
             backdrop_top: top,
             backdrop_right: right,
@@ -363,7 +359,7 @@ fn step_drawer_motion(
 }
 
 fn clamp_extent(val: Pixels, min_ext: Pixels, max_ext: Pixels) -> Pixels {
-    let lo = min_ext.max(px(120.0));
+    let lo = min_ext.max(px(0.0));
     let hi = max_ext.max(lo);
     px(val.get().clamp(lo.get(), hi.get()))
 }
@@ -375,7 +371,7 @@ fn apply_surface_borders(
 ) -> solor::Div {
     surface.bind_base_style(visual, true, move |v, s| {
         let st = &v.style;
-        let is_floating = st.surface_radius.get() > 0.0;
+        let is_floating = st.floating;
         let bw = |target: DrawerSide| {
             if is_floating || side == target {
                 st.surface_border_width
@@ -679,7 +675,7 @@ impl Drawer {
 
     /// Sets an initial/fixed extent (width for Left/Right, height for Top/Bottom).
     pub fn extent(mut self, extent: Pixels) -> Self {
-        self.extent = Some(extent.max(px(120.0)));
+        self.extent = Some(extent.max(px(0.0)));
         self
     }
 
@@ -697,13 +693,13 @@ impl Drawer {
 
     /// Sets the minimum clamped extent during resizing (defaults to `min(240px, initial_extent)`).
     pub fn min_extent(mut self, min: Pixels) -> Self {
-        self.min_extent = Some(min.max(px(120.0)));
+        self.min_extent = Some(min.max(px(0.0)));
         self
     }
 
     /// Sets the maximum clamped extent during resizing (`960px` by default).
     pub fn max_extent(mut self, max: Pixels) -> Self {
-        self.max_extent = max.max(px(120.0));
+        self.max_extent = max.max(px(0.0));
         self
     }
 
@@ -901,7 +897,7 @@ impl Render for Drawer {
             if resizable {
                 self.extent.map_or(px(240.0), |e| px(240.0).min(e))
             } else {
-                px(120.0)
+                self.extent.map_or(px(120.0), |e| px(120.0).min(e))
             }
         });
         let max_extent = self.max_extent;
@@ -1010,7 +1006,7 @@ impl Render for Drawer {
                             let st = &r.read(drawer_visual)?.style;
                             let bp = st.backdrop_padding.get();
                             let wi = *r.read(insets_sig)?;
-                            let di = compute_drawer_insets(side, bp, wi);
+                            let di = compute_drawer_insets(side, st.floating, wi);
                             let base_top = if has_body && !has_header {
                                 (st.surface_padding.top.get()
                                     - st.body_padding.top.get().min(DEFAULT_BODY_CLIP_INSET))
@@ -1148,7 +1144,7 @@ impl Render for Drawer {
                                 if measured > 1.0 {
                                     measured
                                 } else {
-                                    cx.read(rendered_extent)?.get().max(120.0)
+                                    cx.read(rendered_extent)?.get().max(1.0)
                                 }
                             };
                             let animated = cx.read(drawer_visual)?.animations_enabled

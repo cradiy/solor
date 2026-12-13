@@ -459,3 +459,62 @@ fn split_pane_nested_horizontal_and_vertical_work_independently() -> Result<()> 
 
     Ok(())
 }
+
+#[test]
+fn split_pane_show_grip_is_explicit_not_inferred_from_thickness() -> Result<()> {
+    fn collect_fill_sizes(draws: &[solor::Draw], out: &mut Vec<(f32, f32)>) {
+        for draw in draws {
+            match draw {
+                solor::Draw::Fill { size, .. } => {
+                    out.push((size.width.get(), size.height.get()));
+                }
+                solor::Draw::Group { draws, .. } => collect_fill_sizes(draws, out),
+                _ => {}
+            }
+        }
+    }
+
+    // 1. Thick handle (8px) with show_grip = false must NOT draw a grip pill.
+    let mut ui_no_grip = Ui::new();
+    let view_no_grip = ui_no_grip.mount(component(|_| {
+        SplitPane::horizontal(div().w_full().h_full(), div().w_full().h_full()).style_with(|s| {
+            s.show_grip = false;
+            s.handle_thickness = px(8.0);
+            s.grip_thickness = px(4.0);
+            s.grip_length = px(28.0);
+        })
+    }))?;
+    accept(&mut ui_no_grip, view_no_grip, 300.0, 200.0)?;
+    let draws_no_grip = ui_no_grip.record_frame(view_no_grip)?.into_parts().0;
+    let mut fills_no_grip = Vec::new();
+    collect_fill_sizes(&draws_no_grip, &mut fills_no_grip);
+    assert!(
+        !fills_no_grip
+            .iter()
+            .any(|&(w, h)| (w - 4.0).abs() < 0.1 && (h - 28.0).abs() < 0.1),
+        "show_grip=false must not paint a grip pill even when handle_thickness=8px: {fills_no_grip:?}"
+    );
+
+    // 2. Thin handle (4px) with grip_thickness=4px and show_grip=true DOES draw the grip pill.
+    let mut ui_with_grip = Ui::new();
+    let view_with_grip = ui_with_grip.mount(component(|_| {
+        SplitPane::horizontal(div().w_full().h_full(), div().w_full().h_full()).style_with(|s| {
+            s.show_grip = true;
+            s.handle_thickness = px(4.0);
+            s.grip_thickness = px(4.0);
+            s.grip_length = px(28.0);
+        })
+    }))?;
+    accept(&mut ui_with_grip, view_with_grip, 300.0, 200.0)?;
+    let draws_with_grip = ui_with_grip.record_frame(view_with_grip)?.into_parts().0;
+    let mut fills_with_grip = Vec::new();
+    collect_fill_sizes(&draws_with_grip, &mut fills_with_grip);
+    assert!(
+        fills_with_grip
+            .iter()
+            .any(|&(w, h)| (w - 4.0).abs() < 0.1 && (h - 28.0).abs() < 0.1),
+        "show_grip=true must paint 4x28 grip pill even when handle_thickness=4px: {fills_with_grip:?}"
+    );
+
+    Ok(())
+}

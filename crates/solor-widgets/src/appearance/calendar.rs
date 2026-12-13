@@ -8,8 +8,8 @@ use solor::{
 };
 
 use super::{
-    DEFAULT_TRANSITION_DURATION, FocusRingStyle, ThemeMode, ThemePalette, color_mix,
-    color_with_alpha,
+    DEFAULT_TRANSITION_DURATION, FocusRingStyle, SurfaceBackdrop, ThemeMode, ThemePalette,
+    color_mix, color_with_alpha,
 };
 use crate::ControlSize;
 
@@ -609,5 +609,88 @@ impl YearCalendarStyle {
         }
 
         style
+    }
+}
+
+// ============================================================================
+// DateReel
+// ============================================================================
+
+/// Immutable configuration passed to [`super::WidgetTheme::date_reel_style`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DateReelSpec<'a> {
+    /// Optional visual variant.
+    pub variant: Option<&'a str>,
+}
+
+/// Resolved visual style for a [`crate::DateReel`] cylindrical wheel picker.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DateReelStyle {
+    /// Single slot row height along the drum face.
+    pub row_height: Pixels,
+    /// Number of visible rows across the drum viewport.
+    pub visible_rows: usize,
+    /// Wheel item font size.
+    pub font_size: Pixels,
+    /// Selected center row font weight (`100..=900`).
+    pub font_weight: u16,
+    /// Outer container corner radius.
+    pub radius: Pixels,
+    /// Container background fill when no `backdrop` overrides it.
+    pub bg: Fill,
+    /// Container border thickness.
+    pub border_width: Pixels,
+    /// Container border color.
+    pub border_color: Rgba,
+    /// Optional optical backdrop applied behind the wheel housing.
+    pub backdrop: Option<SurfaceBackdrop>,
+    /// Container shadows.
+    pub shadows: Rc<[BoxShadow]>,
+    /// Center selection band fill when no `band_backdrop` overrides it.
+    pub band_bg: Fill,
+    /// Center selection band hairline border color.
+    pub band_border_color: Rgba,
+    /// Center selection band corner radius.
+    pub band_radius: Pixels,
+    /// Optional optical backdrop inside the unified center selection band.
+    pub band_backdrop: Option<SurfaceBackdrop>,
+    /// Selected row foreground color.
+    pub text_color: Rgba,
+    /// Secondary (adjacent wheel slot) text color.
+    pub muted_text_color: Rgba,
+    /// Divider / colon separator text color.
+    pub separator_color: Rgba,
+    /// Focus-visible outline ring on an active wheel column.
+    pub focus_ring: FocusRingStyle,
+}
+
+impl DateReelStyle {
+    /// Derives default neutral [`DateReelStyle`] from `palette`.
+    pub fn from_palette(palette: ThemePalette, _mode: ThemeMode, _spec: DateReelSpec<'_>) -> Self {
+        Self {
+            row_height: px(36.0),
+            visible_rows: 5,
+            font_size: px(16.0),
+            font_weight: 600,
+            radius: px(16.0),
+            bg: Fill::Solid(palette.surface),
+            border_width: px(1.0),
+            border_color: palette.border,
+            backdrop: None,
+            shadows: Rc::from([BoxShadow::new(px(0.0), px(4.0), palette.shadow).blur(px(14.0))]),
+            band_bg: Fill::Solid(color_with_alpha(palette.surface_sunken, 0.85)),
+            band_border_color: color_with_alpha(palette.border_strong, 0.45),
+            band_radius: px(10.0),
+            band_backdrop: None,
+            text_color: palette.foreground,
+            muted_text_color: palette.foreground_secondary,
+            separator_color: palette.foreground_muted,
+            focus_ring: FocusRingStyle::solid(palette.focus_ring, px(2.0), px(1.0)),
+        }
+    }
+
+    /// Minimal unstyled fallback used when no [`super::WidgetTheme`] is provided.
+    pub fn unstyled(spec: DateReelSpec<'_>) -> Self {
+        Self::from_palette(ThemePalette::default(), ThemeMode::Light, spec)
     }
 }

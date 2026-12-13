@@ -28,7 +28,7 @@ use crate::{
     Interactive, Pressable,
     appearance::{
         DEFAULT_TRANSITION_DURATION, InputSpec, InputState, InputStyle, WidgetThemeRuntime,
-        resolve_widget_theme,
+        attach_surface_backdrop, resolve_widget_theme,
     },
     icon::{BuiltinIcon, IconContext, IconSource, WidgetIcons, resolve_icons},
     scrollbar,
@@ -1488,6 +1488,8 @@ impl Render for TextInput {
             frame.style().refine(&user_style);
         }
 
+        frame = attach_surface_backdrop(frame, visual, |v| v.backdrop.as_ref(), cx);
+
         let resolved_icons = resolve_icons(cx, &self.icons);
         let adornment_fg = (!self.leading.is_empty() || !self.trailing.is_empty()).then(|| {
             cx.derived(move |r| Ok(r.read(visual)?.action_fg))
@@ -1665,14 +1667,14 @@ impl Render for TextInput {
                         _ => 34.0,
                     };
                     let top_margin = if !floated {
-                        ((box_h - v.line_height.get()) * 0.5).max(2.0)
+                        ((box_h - v.line_height.get()) * 0.5).max(0.0)
                     } else if is_outlined {
                         -8.0
                     } else {
                         6.0
                     };
                     let left_offset = if floated && is_outlined {
-                        (v.padding.left.get() - 4.0).max(4.0)
+                        (v.padding.left.get() - 4.0).max(0.0)
                     } else {
                         v.padding.left.get()
                     };
@@ -2124,7 +2126,8 @@ impl Render for TextArea {
                     }
                     Ok(())
                 }
-            })
+            });
+        frame = attach_surface_backdrop(frame, visual, |v| v.backdrop.as_ref(), cx)
             .child(body_row)
             .child(
                 div()

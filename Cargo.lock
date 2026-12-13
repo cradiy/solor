@@ -3467,6 +3467,7 @@ dependencies = [
  "anyhow",
  "kurbo",
  "solor",
+ "solor-render-cpu",
 ]
 
 [[package]]
@@ -3479,6 +3480,7 @@ dependencies = [
  "solor",
  "solor-effects",
  "solor-io",
+ "solor-liquid-glass",
  "solor-material3",
  "solor-media",
  "solor-media-backend",
@@ -3539,6 +3541,19 @@ dependencies = [
  "wgpu",
  "xcursor",
  "xkbcommon",
+]
+
+[[package]]
+name = "solor-liquid-glass"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "solor",
+ "solor-effects",
+ "solor-neutral",
+ "solor-platform",
+ "solor-render-cpu",
+ "solor-widgets",
 ]
 
 [[package]]

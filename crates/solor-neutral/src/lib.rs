@@ -22,17 +22,17 @@ use solor_widgets::{
     DisclosureStyle, DividerSpec, DividerStyle, DrawerSide, DrawerSpec, DrawerStyle,
     EmptyStateSpec, EmptyStateStyle, FeedbackSpec, FieldChrome, FloatingToolbarItemStyle,
     FloatingToolbarStyle, FocusRingStyle, InputSpec, InputState, InputStyle, LabelPlacement,
-    ListItemSpec, ListItemState, ListItemStyle, MenuItemState, MenuItemStyle, MenuSpec, MenuStyle,
-    NavigationBarItemStyle, NavigationBarStyle, NavigationItemState, NavigationRailItemStyle,
-    NavigationRailStyle, NumberInputSpec, NumberInputState, NumberInputStyle, PaginationItemKind,
-    PaginationItemState, PaginationItemStyle, PaginationSpec, PaginationStyle, PopoverSpec,
-    PopoverStyle, ProgressShape, ProgressSpec, ProgressState, ProgressStyle, RadioSpec, RadioState,
-    RadioStyle, ReorderRowState, ReorderableListSpec, ReorderableListStyle, ScrollAreaSpec,
-    ScrollAreaStyle, SegmentItemStyle, SegmentState, SegmentedSpec, SegmentedStyle,
-    SelectOptionState, SelectOptionStyle, SelectPopupStyle, SelectSpec, SelectTriggerState,
-    SelectTriggerStyle, SkeletonSpec, SkeletonStyle, SliderSpec, SliderState, SliderStyle,
-    SplitPaneSpec, SplitPaneStyle, SwitchSpec, SwitchState, SwitchStyle, TabItemState,
-    TabItemStyle, TabStripButtonPaint, TabStripSpec, TabStripStyle, TabStripTabPaint,
+    ListItemSpec, ListItemState, ListItemStyle, MenuItemState, MenuItemStyle, MenuOpeningMode,
+    MenuSpec, MenuStyle, NavigationBarItemStyle, NavigationBarStyle, NavigationItemState,
+    NavigationRailItemStyle, NavigationRailStyle, NumberInputSpec, NumberInputState,
+    NumberInputStyle, PaginationItemKind, PaginationItemState, PaginationItemStyle, PaginationSpec,
+    PaginationStyle, PopoverSpec, PopoverStyle, ProgressShape, ProgressSpec, ProgressState,
+    ProgressStyle, RadioSpec, RadioState, RadioStyle, ReorderRowState, ReorderableListSpec,
+    ReorderableListStyle, ScrollAreaSpec, ScrollAreaStyle, SegmentItemStyle, SegmentState,
+    SegmentedSpec, SegmentedStyle, SelectOptionState, SelectOptionStyle, SelectPopupStyle,
+    SelectSpec, SelectTriggerState, SelectTriggerStyle, SkeletonSpec, SkeletonStyle, SliderSpec,
+    SliderState, SliderStyle, SplitPaneSpec, SplitPaneStyle, SwitchSpec, SwitchState, SwitchStyle,
+    TabItemState, TabItemStyle, TabStripButtonPaint, TabStripSpec, TabStripStyle, TabStripTabPaint,
     TableCheckboxState, TableCheckboxStyle, TableHeaderCellStyle, TableHeaderState, TableRowState,
     TableRowStyle, TableSpec, TableStyle, TabsSpec, TabsStyle, TagChipState, TagChipStyle, TagSpec,
     TagState, TagStyle, TagSuggestionState, TagSuggestionStyle, TagsInputFrameState, TagsInputSpec,
@@ -486,6 +486,7 @@ impl WidgetTheme for NeutralTheme {
             gap,
             radius: Corners::all(radius),
             bg: Fill::Solid(bg),
+            backdrop: None,
             border_width,
             border_style,
             border_fill: Fill::Solid(border_color),
@@ -546,6 +547,7 @@ impl WidgetTheme for NeutralTheme {
             gap: px(10.0),
             radius: Corners::all(px(12.0)),
             bg: Fill::Solid(bg),
+            backdrop: None,
             fg: p.foreground,
             border_width,
             border_style: BorderStyle::Solid,
@@ -691,6 +693,7 @@ impl WidgetTheme for NeutralTheme {
             indicator_height: box_size,
             indicator_radius: radius,
             indicator_bg: Fill::Solid(bg),
+            cap_backdrop: None,
             indicator_border_width: px(1.5),
             indicator_border_style: BorderStyle::Solid,
             indicator_border_color: border,
@@ -760,6 +763,7 @@ impl WidgetTheme for NeutralTheme {
             track_padding_y: px(2.0),
             track_radius: px(999.0),
             track_bg: Fill::Solid(track_bg),
+            track_backdrop: None,
             track_border_width: px(1.0),
             track_border_style: BorderStyle::Solid,
             track_border_color: if invalid { p.error } else { TRANSPARENT },
@@ -772,6 +776,8 @@ impl WidgetTheme for NeutralTheme {
             thumb_width: None,
             thumb_height: None,
             thumb_bg: Fill::Solid(p.surface_contrast),
+            thumb_backdrop: None,
+            thumb_lens_backdrop: None,
             thumb_border_width: px(0.0),
             thumb_border_style: BorderStyle::None,
             thumb_border_color: TRANSPARENT,
@@ -890,6 +896,7 @@ impl WidgetTheme for NeutralTheme {
             gap,
             radius: Corners::all(radius),
             bg: Fill::Solid(bg),
+            backdrop: None,
             border_width: px(1.0),
             border_style: BorderStyle::Solid,
             border_fill: Fill::Solid(border_color),
@@ -1069,6 +1076,7 @@ impl WidgetTheme for NeutralTheme {
             indicator_size,
             indicator_radius: px(999.0),
             indicator_bg: Fill::Solid(bg),
+            cap_backdrop: None,
             indicator_border_width: px(1.5),
             indicator_border_style: BorderStyle::Solid,
             indicator_border_color: border,
@@ -1121,12 +1129,15 @@ impl WidgetTheme for NeutralTheme {
             accent
         };
         SliderStyle {
-            width: px(280.0).into(),
+            width: percent(100.0),
             height: height.into(),
             opacity: if state.disabled { 0.55 } else { 1.0 },
             track_height: track_h,
             track_radius: px(999.0),
             track_bg: Fill::Solid(p.surface_sunken),
+            track_gap: px(0.0),
+            track_end_dot: false,
+            inset_thumb: false,
             fill_bg: Fill::Solid(if state.disabled {
                 p.fill_disabled
             } else {
@@ -1136,6 +1147,8 @@ impl WidgetTheme for NeutralTheme {
             thumb_height: thumb_d,
             thumb_radius: px(999.0),
             thumb_bg: Fill::Solid(p.surface_contrast),
+            thumb_backdrop: None,
+            thumb_lens_backdrop: None,
             thumb_border_width: px(2.0),
             thumb_border_color: thumb_border,
             thumb_shadows: if state.disabled {
@@ -1184,6 +1197,17 @@ impl WidgetTheme for NeutralTheme {
             panel_border_color: p.edge_subtle,
             panel_fg: p.foreground,
             panel_font_size: px(14.0),
+            list_padding_x: px(0.0),
+            list_padding_y: px(0.0),
+            list_radius: px(0.0),
+            list_bg: Fill::Solid(Rgba::new(0, 0, 0, 0)),
+            list_shadows: Rc::from([]),
+            list_backdrop: None,
+            sliding_indicator: false,
+            indicator_bg: Fill::Solid(Rgba::new(0, 0, 0, 0)),
+            indicator_radius: px(0.0),
+            indicator_shadows: Rc::from([]),
+            indicator_lens_backdrop: None,
         }
     }
 
@@ -1218,12 +1242,15 @@ impl WidgetTheme for NeutralTheme {
             padding_y: px(4.0),
             radius: px(999.0),
             bg: Fill::Solid(p.surface_sunken),
+            backdrop: None,
             border_width: px(0.0),
             border_style: BorderStyle::None,
             border_color: TRANSPARENT,
             divider_width: px(0.0),
             opacity: if disabled { 0.55 } else { 1.0 },
             indicator_bg: Fill::Solid(p.surface_raised),
+            indicator_backdrop: None,
+            indicator_lens_backdrop: None,
             indicator_radius: px(999.0),
             indicator_shadows: if disabled {
                 Rc::clone(&self.empty_shadows)
@@ -1246,6 +1273,13 @@ impl WidgetTheme for NeutralTheme {
     fn button_group_chrome(&self) -> ButtonGroupChrome {
         ButtonGroupChrome {
             gap: px(0.0),
+            padding: Edges::all(px(0.0)),
+            radius: px(0.0),
+            bg: Fill::Solid(TRANSPARENT),
+            shadows: Rc::clone(&self.empty_shadows),
+            backdrop: None,
+            separator_height: px(0.0),
+            separator_color: TRANSPARENT,
             divider_width: px(1.0),
             divider_color: color_with_alpha(self.palette.on_primary, 0.28),
         }
@@ -1378,6 +1412,7 @@ impl WidgetTheme for NeutralTheme {
             } else {
                 p.surface
             }),
+            backdrop: None,
             fg: p.foreground,
             border_width: px(1.0),
             border_color: p.edge,
@@ -1397,11 +1432,18 @@ impl WidgetTheme for NeutralTheme {
         NavigationBarStyle {
             height: px(60.0),
             padding_x: px(8.0),
+            padding_y: px(0.0),
             gap: px(4.0),
             radius: px(12.0),
             bg: Fill::Solid(p.surface),
+            backdrop: None,
             border_width: px(1.0),
             border_color: p.edge,
+            sliding_indicator: false,
+            indicator_bg: Fill::Solid(TRANSPARENT),
+            indicator_radius: px(999.0),
+            indicator_shadows: Rc::clone(&self.empty_shadows),
+            indicator_lens_backdrop: None,
         }
     }
 
@@ -1451,6 +1493,7 @@ impl WidgetTheme for NeutralTheme {
             gap: px(4.0),
             radius: px(12.0),
             bg: Fill::Solid(p.surface_raised),
+            backdrop: None,
             border_width: px(1.0),
             border_color: p.edge,
             shadows: Rc::clone(&self.card_shadow),
@@ -1502,6 +1545,7 @@ impl WidgetTheme for NeutralTheme {
             shortcut_font_size: px(11.5),
             shortcut_font_weight: 400,
             opacity: 1.0,
+            backdrop: None,
         }
     }
 
@@ -1518,6 +1562,8 @@ impl WidgetTheme for NeutralTheme {
             gap: px(10.0),
             radius: px(10.0),
             bg: Fill::Solid(p.surface_raised),
+            backdrop: None,
+            spring_motion: false,
             border_width: px(1.0),
             border_style: BorderStyle::Solid,
             border_color: p.edge,
@@ -1557,6 +1603,13 @@ impl WidgetTheme for NeutralTheme {
             gap: px(2.0),
             radius: px(8.0),
             bg: Fill::Solid(p.surface_raised),
+            backdrop: None,
+            opening_mode: if spec.variant == Some("menu") {
+                MenuOpeningMode::Grow
+            } else {
+                MenuOpeningMode::Stretch
+            },
+            spring_motion: false,
             border_width: px(1.0),
             border_style: BorderStyle::Solid,
             border_color: p.edge,
@@ -1798,12 +1851,14 @@ impl WidgetTheme for NeutralTheme {
             } else {
                 Cursor::Pointer
             },
+            backdrop: None,
         }
     }
 
     fn select_popup_style(&self, _spec: SelectSpec<'_>) -> SelectPopupStyle {
         let p = &self.palette;
         SelectPopupStyle {
+            min_width: px(140.0).into(),
             padding: Edges::all(px(4.0)),
             gap: px(2.0),
             radius: px(8.0),
@@ -1818,6 +1873,8 @@ impl WidgetTheme for NeutralTheme {
             empty_font_size: px(13.0),
             row_stride_plain: 34.0,
             row_stride_desc: 48.0,
+            backdrop: None,
+            spring_motion: false,
         }
     }
 
@@ -1902,6 +1959,8 @@ impl WidgetTheme for NeutralTheme {
             surface_gap: px(16.0),
             surface_radius: px(12.0),
             surface_bg: Fill::Solid(p.surface_raised),
+            surface_backdrop: None,
+            spring_motion: false,
             surface_border_width: px(1.0),
             surface_border_style: BorderStyle::Solid,
             surface_border_color: p.edge,
@@ -1949,6 +2008,7 @@ impl WidgetTheme for NeutralTheme {
         DrawerStyle {
             backdrop_bg: p.scrim,
             backdrop_padding: if floating { px(12.0) } else { px(0.0) },
+            floating,
             default_extent,
             surface_padding: Edges::all(pad),
             surface_gap: px(16.0),
@@ -2067,6 +2127,7 @@ impl WidgetTheme for NeutralTheme {
             close_hover_fg: p.foreground,
             close_press_bg: Fill::Solid(p.fill_pressed),
             close_focus_ring: FocusRingStyle::solid(p.focus, px(2.0), px(1.0)),
+            backdrop: None,
         }
     }
 
@@ -2581,6 +2642,7 @@ impl WidgetTheme for NeutralTheme {
         DisclosureStyle {
             root_radius: px(8.0),
             root_bg: Fill::Solid(root_bg),
+            root_backdrop: None,
             root_border_width: root_bw,
             root_border_style: if root_bw.get() > 0.0 {
                 BorderStyle::Solid
@@ -2594,6 +2656,7 @@ impl WidgetTheme for NeutralTheme {
             trigger_padding_x: trigger_px,
             trigger_gap,
             trigger_radius: px(8.0),
+            flatten_trigger_bottom_when_open: spec.variant != Some("ghost"),
             trigger_bg: Fill::Solid(trigger_bg),
             trigger_opacity: if state.disabled { 0.45 } else { 1.0 },
             trigger_cursor: if state.disabled {
@@ -2633,33 +2696,41 @@ impl WidgetTheme for NeutralTheme {
                 gap: px(0.0),
                 radius: px(8.0),
                 bg: Fill::Solid(p.surface),
+                backdrop: None,
                 border_width: px(1.0),
                 border_style: BorderStyle::Solid,
                 border_color: p.edge,
+                hide_last_divider: true,
             },
             Some("card") => AccordionStyle {
                 gap: px(8.0),
                 radius: px(0.0),
                 bg: Fill::Solid(TRANSPARENT),
+                backdrop: None,
                 border_width: px(0.0),
                 border_style: BorderStyle::None,
                 border_color: TRANSPARENT,
+                hide_last_divider: false,
             },
             Some("ghost") => AccordionStyle {
                 gap: px(2.0),
                 radius: px(0.0),
                 bg: Fill::Solid(TRANSPARENT),
+                backdrop: None,
                 border_width: px(0.0),
                 border_style: BorderStyle::None,
                 border_color: TRANSPARENT,
+                hide_last_divider: false,
             },
             _ => AccordionStyle {
                 gap: px(0.0),
                 radius: px(0.0),
                 bg: Fill::Solid(TRANSPARENT),
+                backdrop: None,
                 border_width: px(0.0),
                 border_style: BorderStyle::None,
                 border_color: TRANSPARENT,
+                hide_last_divider: false,
             },
         }
     }
@@ -2745,6 +2816,7 @@ impl WidgetTheme for NeutralTheme {
         AccordionItemStyle {
             item_radius,
             item_bg: Fill::Solid(item_bg),
+            item_backdrop: None,
             item_border_width: item_bw,
             item_border_style: if item_bw.get() > 0.0 {
                 BorderStyle::Solid
@@ -2758,6 +2830,7 @@ impl WidgetTheme for NeutralTheme {
             trigger_padding_x: trigger_px,
             trigger_gap,
             trigger_radius,
+            flatten_trigger_bottom_when_open: spec.variant == Some("card"),
             trigger_bg: Fill::Solid(trigger_bg),
             trigger_opacity: if state.disabled { 0.45 } else { 1.0 },
             trigger_cursor: if state.disabled {
@@ -3036,6 +3109,7 @@ impl WidgetTheme for NeutralTheme {
             handle_focus_bg: p.focus,
             handle_focus_ring: p.focus,
             handle_disabled_opacity: 0.45,
+            show_grip: false,
             grip_thickness: px(4.0),
             grip_length: px(28.0),
             grip_radius: px(2.0),
@@ -3049,6 +3123,7 @@ impl WidgetTheme for NeutralTheme {
                 style.handle_rest_bg = TRANSPARENT;
             }
             Some("grip") => {
+                style.show_grip = true;
                 style.handle_thickness = px(6.0);
                 style.handle_active_thickness = px(6.0);
                 style.handle_rest_bg = p.canvas;
@@ -4021,6 +4096,7 @@ impl WidgetTheme for NeutralTheme {
             tab_padding_x: tab_px,
             tab_gap: px(6.0),
             tab_radius: px(8.0),
+            chrome_wings: !matches!(spec.variant, Some("pill" | "compact")),
             tab_rest: TabStripTabPaint {
                 bg: Fill::Solid(TRANSPARENT),
                 fg: p.foreground_secondary,

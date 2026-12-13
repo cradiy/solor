@@ -303,6 +303,12 @@ impl Delivery<'_> {
         ))
     }
 
+    fn sync_mouse_position(&mut self) -> Result<()> {
+        let next = self.instance.pointer.hover.active_mouse_position();
+        self.state.set(self.instance.mouse_position, next)?;
+        Ok(())
+    }
+
     fn hover_changed(&mut self) -> Result<()> {
         let mut hover = std::mem::take(&mut self.instance.pointer.hover);
         let changes = hover.reconcile(
@@ -2546,6 +2552,7 @@ impl Ui {
             }
             let router = &mut delivery.instance.pointer;
             router.hover.observe(input);
+            delivery.sync_mouse_position()?;
             let hover = delivery.hover_changed();
             let routed = match input {
                 PointerInput::Down(sample, button) => delivery.down(sample, button),
@@ -2611,6 +2618,7 @@ impl Ui {
             delivery.instance.pointer.touch_scroll = None;
             delivery.instance.pointer.touch_fling = None;
             delivery.instance.pointer.hover.clear();
+            delivery.sync_mouse_position()?;
             delivery.hover_changed().and(delivery.cancel_ids(ids))
         })
     }

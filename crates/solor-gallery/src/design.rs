@@ -16,6 +16,7 @@ use solor::{
     text,
 };
 use solor_effects::TransitionPreset;
+use solor_liquid_glass::LiquidGlassTheme;
 use solor_material3::{
     ColorSpec, Elevation, FabMenu, FabMenuItem, LoadingIndicator, M3ColorRoles, M3InputExt,
     Material3Theme, MotionScheme, SchemeOptions, SchemeVariant, ShapeScale, SpringToken, TypeRole,
@@ -38,7 +39,11 @@ use solor_widgets::{
 
 use crate::label;
 
-const DESIGNS: [(&str, &str); 2] = [("neutral", "Neutral"), ("material3", "Material 3")];
+const DESIGNS: [(&str, &str); 3] = [
+    ("neutral", "Neutral"),
+    ("material3", "Material 3"),
+    ("liquid_glass", "Liquid Glass"),
+];
 const SEEDS: [u32; 6] = [0x6750a4, 0x0b57d0, 0x146c2e, 0xb3261e, 0x8c4f00, 0x006a6a];
 const CONTRASTS: [(&str, f32); 3] = [("Standard", 0.0), ("Medium", 0.5), ("High", 1.0)];
 const TRANSITIONS: [(&str, &str, TransitionPreset); 7] = [
@@ -272,7 +277,7 @@ impl DesignControls {
                         && async_cx.read(controls.use_system_accent, |v| *v)?
                     {
                         async_cx.set(controls.seed, color)?;
-                        if async_cx.read(controls.material, |v| *v)? {
+                        if async_cx.read(controls.design, |v| v.as_str() != "neutral")? {
                             controls.apply_async(&async_cx)?;
                         }
                     }
@@ -301,10 +306,10 @@ impl DesignControls {
         options: SchemeOptions,
         mode: ThemeMode,
     ) -> Rc<dyn WidgetTheme> {
-        if design == "material3" {
-            Rc::new(Material3Theme::new(options, mode))
-        } else {
-            Rc::new(NeutralTheme::new(mode))
+        match design {
+            "material3" => Rc::new(Material3Theme::new(options, mode)),
+            "liquid_glass" => Rc::new(LiquidGlassTheme::new(mode).with_accent(options.seed)),
+            _ => Rc::new(NeutralTheme::new(mode)),
         }
     }
 
@@ -375,7 +380,7 @@ impl DesignControls {
     /// Compact design switch for the gallery header.
     pub(super) fn switch(&self) -> impl IntoElement + use<> {
         let controls = self.clone();
-        div().w(px(208.)).child(
+        div().w(px(312.)).child(
             Segmented::new(
                 DESIGNS.map(|(id, name)| Segment::new(id, name)),
                 self.design,
@@ -470,7 +475,7 @@ impl DesignControls {
                     .on_click(move |cx| {
                         cx.set(controls.use_system_accent, false)?;
                         cx.set(controls.seed, color)?;
-                        if *cx.read(controls.material)? {
+                        if cx.read(controls.design)?.as_str() != "neutral" {
                             controls.apply(cx)?;
                         }
                         Ok(())

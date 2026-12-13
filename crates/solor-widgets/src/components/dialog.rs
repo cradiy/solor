@@ -10,13 +10,16 @@ use solor::{
     platform::WindowInsets,
     provide_context, px,
     semantics::Role,
-    style::{Background, BorderStyle, Cursor, Display, Property, StyleRefinement, Transform},
+    style::{
+        Background, BorderStyle, Corners, Cursor, Display, PointerEvents, Property,
+        StyleRefinement, Transform,
+    },
     text,
 };
 
 use super::{
     Button, ThemedScrollbar,
-    shared::{EntranceMotion, key_context},
+    shared::{EntranceMotion, SpringOverlayMotion, key_context, smoothstep},
 };
 use crate::{
     appearance::{
@@ -382,7 +385,16 @@ impl Render for Dialog {
         let registry_holder: Rc<RefCell<Option<DialogDefaultActionRegistry>>> =
             Rc::new(RefCell::new(None));
 
-        let mut modal_overlay = Overlay::new(Property::from_signal(open, |&v| v), {
+        let exiting = cx.signal(false);
+        let mounted = cx
+            .derived(move |r| {
+                let is_open = *r.read(open)?;
+                let is_exiting = *r.read(exiting)?;
+                Ok(is_open || is_exiting)
+            })
+            .expect("dialog mounted");
+
+        let mut modal_overlay = Overlay::new(Property::from_signal(mounted, |&v| v), {
             let resolved_icons = Rc::clone(&resolved_icons);
             let close_dialog = Rc::clone(&close_dialog);
             let registry_holder = Rc::clone(&registry_holder);
@@ -441,14 +453,24 @@ impl Render for Dialog {
                         })
                         .expect("dialog visual");
 
-                    let initial = cx.read(dialog_visual).expect("dialog visual");
-                    let timing = if initial.animations_enabled {
+                    let (use_spring, animations_enabled) = {
+                        let initial = cx.read(dialog_visual).expect("dialog visual");
+                        (initial.style.spring_motion, initial.animations_enabled)
+                    };
+                    let timing = if animations_enabled {
                         transition_duration
                     } else {
                         Duration::ZERO
                     };
-                    let entrance = EntranceMotion::new(cx, initial.animations_enabled, timing);
-                    let entrance_progress = entrance.progress();
+                    let entrance =
+                        (!use_spring).then(|| EntranceMotion::new(cx, animations_enabled, timing));
+                    let spring = use_spring.then(|| {
+                        SpringOverlayMotion::dialog(cx, open, exiting, animations_enabled)
+                    });
+                    let entrance_progress = spring
+                        .as_ref()
+                        .map(|s| s.progress())
+                        .unwrap_or_else(|| entrance.as_ref().unwrap().progress());
                     let backdrop_fill = cx
                         .derived(move |r| {
                             let p = *r.read(entrance_progress)?;
@@ -491,11 +513,16 @@ impl Render for Dialog {
                             } else {
                                 st.surface_padding.bottom.get()
                             };
-                            s.w(st.surface_width)
+                            let mut styled = s
+                                .w(st.surface_width)
                                 .min_w(st.surface_min_width)
                                 .pt(px(top))
                                 .pb(px(bottom))
-                                .gap(if has_body { px(0.0) } else { st.surface_gap })
+                                .gap(if has_body || use_spring {
+                                    px(0.0)
+                                } else {
+                                    st.surface_gap
+                                })
                                 .rounded(st.surface_radius)
                                 .border(st.surface_border_width)
                                 .border_style(if st.surface_border_width.get() > 0.0 {
@@ -505,26 +532,14 @@ impl Render for Dialog {
                                 })
                                 .border_color(st.surface_border_color)
                                 .bg(Background::Fixed(st.surface_bg.clone()))
-                                .shadow(Rc::clone(&st.surface_shadows))
                                 .outline_style(v.focus_ring.style)
                                 .outline_width(v.focus_ring.width)
                                 .outline_offset(v.focus_ring.offset)
-                                .outline_color(v.focus_ring.color)
-                        })
-                        .opacity(Property::from_signal(entrance_progress, |&p| p))
-                        .transform(Property::from_signal(entrance_progress, |&p| {
-                            if p >= 1.0 - 1e-4 {
-                                Rc::from([])
-                            } else {
-                                Rc::from([Transform::Translate(
-                                    px(0.0).into(),
-                                    px(12.0 * (1.0 - p)).into(),
-                                )])
+                                .outline_color(v.focus_ring.color);
+                            if !use_spring {
+                                styled = styled.shadow(Rc::clone(&st.surface_shadows));
                             }
-                        }))
-                        .on_frame_when(entrance.active(), {
-                            let entrance = entrance.clone();
-                            move |now, cx| entrance.step(now, cx)
+                            styled
                         })
                         .flex()
                         .flex_col()
@@ -536,10 +551,139 @@ impl Render for Dialog {
                         .on_blur(move |cx| cx.set(surface_focus_visible, false))
                         // Absorb interior presses so clicking empty areas inside the surface does not hit the backdrop.
                         .on_pointer_down(|_, _| Ok(()));
+                    if let Some(sp) = spring.clone() {
+                        let scale_sig = sp.scale_xy();
+                        let prog_sig = sp.progress();
+                        surface = surface
+                            .relative()
+                            .paint(move |paint_cx| {
+                                let v = paint_cx.read(dialog_visual)?;
+                                let st = &v.style;
+                                let (sx, sy) = *paint_cx.read(scale_sig)?;
+                                let p = *paint_cx.read(prog_sig)?;
+                                let pad_top = if has_body && !has_header {
+                                    (st.surface_padding.top.get()
+                                        - st.body_padding.top.get().min(DEFAULT_BODY_CLIP_INSET))
+                                    .max(0.0)
+                                } else {
+                                    st.surface_padding.top.get()
+                                };
+                                let pad_bottom = if has_body && !has_footer {
+                                    (st.surface_padding.bottom.get()
+                                        - st.body_padding.bottom.get().min(DEFAULT_BODY_CLIP_INSET))
+                                    .max(0.0)
+                                } else {
+                                    st.surface_padding.bottom.get()
+                                };
+                                let w = paint_cx.size.width.get();
+                                let h = paint_cx.size.height.get();
+                                let full_origin = solor::layout::Origin {
+                                    x: px(0.0),
+                                    y: px(-pad_top),
+                                };
+                                let full_size = solor::layout::Size {
+                                    width: px(w),
+                                    height: px(h + pad_top + pad_bottom),
+                                };
+                                let fw = full_size.width.get();
+                                let fh = full_size.height.get();
+                                let rw = (fw * sx.max(0.1)).max(1.0);
+                                let rh = (fh * sy.max(0.1)).max(1.0);
+                                let sh_origin = solor::layout::Origin {
+                                    x: px((fw - rw) * 0.5),
+                                    y: px(-pad_top + (fh - rh) * 0.5),
+                                };
+                                let sh_size = solor::layout::Size {
+                                    width: px(rw),
+                                    height: px(rh),
+                                };
+                                let r = st.surface_radius.get().min(rw * 0.5).min(rh * 0.5);
+                                let radii = Corners::all(px(r));
+                                let sh_fade = smoothstep(0.0, 0.75, p);
+                                if sh_fade > 0.01 {
+                                    for shadow in st.surface_shadows.iter().filter(|s| !s.inset) {
+                                        let mut s = *shadow;
+                                        s.color.alpha =
+                                            (f32::from(s.color.alpha) * sh_fade).round() as u8;
+                                        if s.color.alpha > 0 {
+                                            paint_cx.paint_shadow(sh_origin, sh_size, radii, s)?;
+                                        }
+                                    }
+                                }
+                                if let Some(bd) = &st.surface_backdrop {
+                                    let fade = smoothstep(0.0, 0.72, p);
+                                    bd.paint_in_transformed(
+                                        paint_cx,
+                                        full_origin,
+                                        full_size,
+                                        sx,
+                                        sy,
+                                        None,
+                                        fade,
+                                    )?;
+                                }
+                                Ok(())
+                            })
+                            .on_frame_when(sp.needs_tick(cx), move |now, cx| sp.step(now, cx));
+                    } else if let Some(ent) = entrance {
+                        surface = surface
+                            .opacity(Property::from_signal(entrance_progress, |&p| p))
+                            .transform(Property::from_signal(entrance_progress, |&p| {
+                                if p >= 1.0 - 1e-4 {
+                                    Rc::from([])
+                                } else {
+                                    Rc::from([Transform::Translate(
+                                        px(0.0).into(),
+                                        px(12.0 * (1.0 - p)).into(),
+                                    )])
+                                }
+                            }))
+                            .on_frame_when(ent.active(), move |now, cx| ent.step(now, cx));
+                        surface = crate::appearance::attach_surface_backdrop(
+                            surface,
+                            dialog_visual,
+                            |v| v.style.surface_backdrop.as_ref(),
+                            cx,
+                        );
+                    }
 
                     if auto_focus_surface {
                         surface = surface.focusable().auto_focus();
                     }
+
+                    let mut content_host = spring.map(|sp| {
+                        let prog_sig = sp.progress();
+                        let scale_sig = sp.scale_xy();
+                        let active_sig = sp.active();
+                        let scale_tr = cx
+                            .derived(move |r| {
+                                if !*r.read(active_sig)? {
+                                    Ok(Rc::from([]))
+                                } else {
+                                    let (sx, sy) = *r.read(scale_sig)?;
+                                    Ok(Rc::from([Transform::Scale(sx, sy)]))
+                                }
+                            })
+                            .expect("dialog content scale");
+                        div()
+                            .w_full()
+                            .flex_1()
+                            .min_h(px(0.0))
+                            .flex()
+                            .flex_col()
+                            .items_stretch()
+                            .bind_base_style(dialog_visual, true, move |v, s| {
+                                s.gap(if has_body {
+                                    px(0.0)
+                                } else {
+                                    v.style.surface_gap
+                                })
+                            })
+                            .opacity(Property::from_signal(prog_sig, |&p| {
+                                smoothstep(0.0, 0.72, p)
+                            }))
+                            .transform(Property::from_signal(scale_tr, Clone::clone))
+                    });
 
                     if has_header {
                         let mut text_col = div()
@@ -673,7 +817,11 @@ impl Render for Dialog {
                             header_row = header_row.child(close_btn);
                         }
 
-                        surface = surface.child(header_row);
+                        if let Some(host) = content_host.take() {
+                            content_host = Some(host.child(header_row));
+                        } else {
+                            surface = surface.child(header_row);
+                        }
                     }
 
                     if let Some(body_factory) = body {
@@ -716,7 +864,11 @@ impl Render for Dialog {
                                     .overlay_vertical(px(4.0), px(4.0), px(2.0)),
                             );
 
-                        surface = surface.child(body_container);
+                        if let Some(host) = content_host.take() {
+                            content_host = Some(host.child(body_container));
+                        } else {
+                            surface = surface.child(body_container);
+                        }
                     }
 
                     if let Some(footer_factory) = footer {
@@ -740,7 +892,15 @@ impl Render for Dialog {
                             })
                             .flex_shrink(0.0)
                             .child(provide_context(footer_registry, footer_factory()));
-                        surface = surface.child(footer_row);
+                        if let Some(host) = content_host.take() {
+                            content_host = Some(host.child(footer_row));
+                        } else {
+                            surface = surface.child(footer_row);
+                        }
+                    }
+
+                    if let Some(host) = content_host {
+                        surface = surface.child(host);
                     }
 
                     if let Some(decorator) = decorator {
@@ -751,6 +911,13 @@ impl Render for Dialog {
                     let backdrop = div()
                         .w_full()
                         .h_full()
+                        .pointer_events(Property::from_signal(open, |&o| {
+                            if o {
+                                PointerEvents::Auto
+                            } else {
+                                PointerEvents::None
+                            }
+                        }))
                         .flex()
                         .flex_col()
                         .items_center()

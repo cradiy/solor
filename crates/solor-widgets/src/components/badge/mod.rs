@@ -625,11 +625,16 @@ impl IntoElement for Badge {
                 })
             };
 
+            let has_backdrop = cx
+                .derived(move |r| Ok(r.read(visual)?.backdrop.is_some()))
+                .expect("badge backdrop visibility");
+
             let build_body = {
                 let handle = handle.clone();
                 let finish_if_needed = Rc::clone(&finish_if_needed);
                 move || {
                     let mut pill = div()
+                        .relative()
                         .flex()
                         .flex_row()
                         .items_center()
@@ -646,7 +651,8 @@ impl IntoElement for Badge {
                                 } else {
                                     BorderStyle::None
                                 })
-                                .border_fill(v.border_fill.clone());
+                                .border_fill(v.border_fill.clone())
+                                .shadow(Rc::clone(&v.shadows));
                             if pv.is_dot {
                                 s.w(v.dot_size).min_w(v.dot_size).h(v.dot_size).px(px(0.0))
                             } else {
@@ -656,7 +662,20 @@ impl IntoElement for Badge {
                                     .px(v.padding_x)
                             }
                         })
-                        .role(Role::Status);
+                        .role(Role::Status)
+                        .child_when(has_backdrop, move || {
+                            div()
+                                .absolute()
+                                .inset(px(0.0))
+                                .pointer_events(PointerEvents::None)
+                                .paint(move |paint_cx| {
+                                    let style = paint_cx.read(visual)?;
+                                    if let Some(backdrop) = &style.backdrop {
+                                        backdrop.paint(paint_cx)?;
+                                    }
+                                    Ok(())
+                                })
+                        });
 
                     if let Some(a11y) = a11y_label.clone() {
                         pill = pill.label(a11y);

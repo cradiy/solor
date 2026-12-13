@@ -3,9 +3,9 @@ use std::{cell::RefCell, rc::Rc, time::Duration};
 
 use anyhow::Result;
 use solor::{
-    AbsoluteLength, AnyElement, Context, Div, FocusHandle, IntoElement, Length, ReadContext,
-    Render, Rgba, SemanticHandle, SharedString, Signal, StyleRefinement, Styled, Transition,
-    TransitionProperty, div,
+    AbsoluteLength, AnyElement, Context, Div, FocusHandle, IntoElement, Length, Pixels,
+    ReadContext, Render, Rgba, SemanticHandle, SharedString, Signal, StyleRefinement, Styled,
+    Transition, TransitionProperty, div,
     layout::Size,
     px,
     semantics::{Role, SemanticAction, SemanticActionKind},
@@ -18,7 +18,8 @@ use crate::{
     Interactive, Pressable, RovingFocus, RovingItem, RovingOrientation,
     appearance::{
         AccordionItemStyle, AccordionSpec, AccordionStyle, DisclosureSpec, DisclosureState,
-        DisclosureStyle, UnstyledTheme, WidgetTheme, WidgetThemeRuntime, resolve_widget_theme,
+        DisclosureStyle, UnstyledTheme, WidgetTheme, WidgetThemeRuntime, attach_surface_backdrop,
+        resolve_widget_theme,
     },
     icon::{BuiltinIcon, IconContext, IconSource, WidgetIcons, resolve_icons},
     style::ControlSize,
@@ -90,6 +91,18 @@ fn chevron_transform_for_progress(progress: f32, max_angle_deg: f32) -> Rc<[Tran
     } else {
         Rc::from([])
     }
+}
+
+fn trigger_bottom_radius(
+    open: bool,
+    flatten_when_open: bool,
+    trigger_radius: Pixels,
+) -> AbsoluteLength {
+    AbsoluteLength::from(if open && flatten_when_open {
+        px(0.0)
+    } else {
+        trigger_radius
+    })
 }
 
 fn step_chevron_frame(
@@ -581,6 +594,17 @@ impl Render for Disclosure {
                 },
             );
 
+        let trigger_bottom_r = cx
+            .derived(move |r| {
+                let v = r.read(visual)?;
+                Ok(trigger_bottom_radius(
+                    *r.read(open_sig)?,
+                    v.flatten_trigger_bottom_when_open,
+                    v.trigger_radius,
+                ))
+            })
+            .expect("disclosure trigger bottom radius");
+
         let mut trigger = div()
             .w_full()
             .flex()
@@ -598,9 +622,14 @@ impl Render for Disclosure {
             .gap(Property::from_signal(visual, |v| {
                 AbsoluteLength::from(v.trigger_gap)
             }))
-            .rounded(Property::from_signal(visual, |v| {
+            .rounded_tl(Property::from_signal(visual, |v| {
                 AbsoluteLength::from(v.trigger_radius)
             }))
+            .rounded_tr(Property::from_signal(visual, |v| {
+                AbsoluteLength::from(v.trigger_radius)
+            }))
+            .rounded_bl(Property::from_signal(trigger_bottom_r, |&r| r))
+            .rounded_br(Property::from_signal(trigger_bottom_r, |&r| r))
             .bg(Property::from_signal(visual, |v| {
                 Background::Fixed(v.trigger_bg.clone())
             }))
@@ -744,7 +773,8 @@ impl Render for Disclosure {
                     .border_style(v.root_border_style)
                     .border_color(v.root_border_color)
                     .shadow(v.root_shadows.clone())
-            })
+            });
+        root = attach_surface_backdrop(root, visual, |v| v.root_backdrop.as_ref(), cx)
             .child(trigger)
             .child(region);
         root.style().refine(&self.user_style);
@@ -1114,7 +1144,6 @@ impl Render for Accordion {
         let mode = self.mode;
         let collapsible = self.collapsible;
         let on_change = self.on_change;
-        let has_outer_border = variant.as_deref() == Some("bordered");
         let item_style_hook = self.item_style_hook;
 
         let mut container = div()
@@ -1131,6 +1160,7 @@ impl Render for Accordion {
                     .border_color(v.border_color)
             })
             .role(Role::Group);
+        container = attach_surface_backdrop(container, root_visual, |v| v.backdrop.as_ref(), cx);
 
         if let Some(label) = self.accessible_label {
             container = container.label(label);
@@ -1257,6 +1287,17 @@ impl Render for Accordion {
                         )
                     });
 
+            let trigger_bottom_r = cx
+                .derived(move |r| {
+                    let v = r.read(visual)?;
+                    Ok(trigger_bottom_radius(
+                        *r.read(is_open)?,
+                        v.flatten_trigger_bottom_when_open,
+                        v.trigger_radius,
+                    ))
+                })
+                .expect("accordion trigger bottom radius");
+
             let mut trigger = div()
                 .w_full()
                 .flex()
@@ -1274,9 +1315,14 @@ impl Render for Accordion {
                 .gap(Property::from_signal(visual, |v| {
                     AbsoluteLength::from(v.trigger_gap)
                 }))
-                .rounded(Property::from_signal(visual, |v| {
+                .rounded_tl(Property::from_signal(visual, |v| {
                     AbsoluteLength::from(v.trigger_radius)
                 }))
+                .rounded_tr(Property::from_signal(visual, |v| {
+                    AbsoluteLength::from(v.trigger_radius)
+                }))
+                .rounded_bl(Property::from_signal(trigger_bottom_r, |&r| r))
+                .rounded_br(Property::from_signal(trigger_bottom_r, |&r| r))
                 .bg(Property::from_signal(visual, |v| {
                     Background::Fixed(v.trigger_bg.clone())
                 }))
@@ -1406,7 +1452,23 @@ impl Render for Accordion {
                 .child(item.content);
 
             let is_last = index + 1 == item_count;
-            let show_bottom_divider = !has_outer_border || !is_last;
+            let bottom_border = cx
+                .derived(move |r| {
+                    let v = r.read(visual)?;
+                    if v.item_border_width.get() > 0.0 {
+                        return Ok((v.item_border_width, v.item_border_style));
+                    }
+                    let rv = r.read(root_visual)?;
+                    if is_last && rv.hide_last_divider {
+                        return Ok((px(0.0), BorderStyle::None));
+                    }
+                    if v.item_divider_width.get() > 0.0 {
+                        Ok((v.item_divider_width, BorderStyle::Solid))
+                    } else {
+                        Ok((px(0.0), BorderStyle::None))
+                    }
+                })
+                .expect("accordion item bottom border");
 
             let mut item_box = div()
                 .w_full()
@@ -1424,18 +1486,14 @@ impl Render for Accordion {
                 }))
                 .border_style(Property::from_signal(visual, |v| v.item_border_style))
                 .border_color(Property::from_signal(visual, |v| v.item_border_color))
-                .shadow(Property::from_signal(visual, |v| v.item_shadows.clone()))
+                .border_b(Property::from_signal(bottom_border, |(w, _)| {
+                    AbsoluteLength::from(*w)
+                }))
+                .border_bottom_style(Property::from_signal(bottom_border, |(_, st)| *st))
+                .shadow(Property::from_signal(visual, |v| v.item_shadows.clone()));
+            item_box = attach_surface_backdrop(item_box, visual, |v| v.item_backdrop.as_ref(), cx)
                 .child(trigger)
                 .child(region);
-
-            if show_bottom_divider {
-                item_box = item_box
-                    .border_b(Property::from_signal(visual, |v| {
-                        AbsoluteLength::from(v.item_divider_width)
-                    }))
-                    .border_bottom_style(BorderStyle::Solid)
-                    .border_bottom_color(Property::from_signal(visual, |v| v.item_border_color));
-            }
 
             container = container.child(item_box);
         }

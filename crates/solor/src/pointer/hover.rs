@@ -57,6 +57,9 @@ impl Hover {
     pub(super) fn clear(&mut self) {
         self.mice.clear();
     }
+    pub(super) fn active_mouse_position(&self) -> Option<crate::layout::Origin> {
+        self.mice.last().map(|m| m.sample.position)
+    }
     pub(super) fn retire(&mut self, id: NodeId) {
         self.inside.retain(|(node, _)| *node != id);
     }

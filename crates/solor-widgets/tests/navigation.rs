@@ -434,6 +434,7 @@ fn segmented_indicator_paints_theme_aware_shadows_and_clears_when_disabled() -> 
         }
         fn segmented_style(&self, spec: SegmentedSpec<'_>, disabled: bool) -> SegmentedStyle {
             let mut style = SegmentedStyle::unstyled(spec, disabled);
+            style.indicator_lens_backdrop = None;
             if !disabled {
                 let alpha = if self.0.is_dark() { 96 } else { 36 };
                 style.indicator_shadows = std::rc::Rc::from([BoxShadow::new(
@@ -671,6 +672,53 @@ fn app_bar_and_navigation_bar_apply_safe_area_only_when_opted_in() -> Result<()>
     let edge_nav = find_by_label(Role::Region, "EdgeNav")?;
     // NavigationBar safe area uses safe_area.bottom (24px), not ime.bottom (300px).
     assert!((edge_nav.size.height.get() - inline_nav.size.height.get() - 24.0).abs() < 1.0);
+
+    Ok(())
+}
+
+#[test]
+fn tabs_sliding_indicator_works_without_list_backdrop() -> Result<()> {
+    let mut ui = Ui::new();
+    let selected = ui.context().signal(SharedString::from("first"));
+    let indicator_fill = rgb(0x336699);
+
+    let view = ui.mount(component(move |_| {
+        div().w(px(320.0)).h(px(120.0)).child(
+            Tabs::new(
+                [Tab::new("first", "Alpha"), Tab::new("second", "Beta")],
+                selected,
+            )
+            .style_with(move |s| {
+                s.list_backdrop = None;
+                s.sliding_indicator = true;
+                s.indicator_bg = solor::Fill::Solid(indicator_fill);
+                s.indicator_radius = px(8.0);
+                s.list_padding_x = px(4.0);
+                s.list_padding_y = px(4.0);
+            }),
+        )
+    }))?;
+    accept(&mut ui, view, 320.0, 120.0)?;
+    // Frame 0 populates child tab bounds during paint; frame 1 paints the measured indicator pill.
+    let f0 = ui.record_frame(view)?;
+    ui.accept_pointer_frame(f0.into_pointer_frame())?;
+    ui.dispatch_frame(view, Duration::from_millis(16))?;
+    accept(&mut ui, view, 320.0, 120.0)?;
+    let tablist = find_nodes_by_role(&ui, view, Role::TabList)?[0];
+    let mut draws = Vec::new();
+    paint_subtree(&ui, view, tablist, &mut draws)?;
+
+    fn has_fill(draws: &[Draw], target: solor::Rgba) -> bool {
+        draws.iter().any(|d| match d {
+            Draw::Fill { fill, .. } => *fill == solor::Fill::Solid(target),
+            Draw::Group { draws, .. } => has_fill(draws, target),
+            _ => false,
+        })
+    }
+    assert!(
+        has_fill(&draws, indicator_fill),
+        "sliding_indicator=true must render its indicator pill even with list_backdrop=None"
+    );
 
     Ok(())
 }

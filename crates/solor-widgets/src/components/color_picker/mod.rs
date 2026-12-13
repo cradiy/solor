@@ -102,7 +102,7 @@ impl TrackPadding {
             Self::None => (0.0, 0.0),
             Self::VerticalHalfBar(half_bar) => (0.0, half_bar.min(rect.height * 0.45)),
             Self::HorizontalHalfHeight => {
-                ((rect.height * 0.5).max(5.0).min(rect.width * 0.45), 0.0)
+                ((rect.height * 0.5).min(rect.width * 0.45).max(0.0), 0.0)
             }
         }
     }
@@ -489,9 +489,14 @@ fn render_sv_area(
             let my = px(((1.0_f32 - val.clamp(0.0, 1.0)) * h).clamp(0.0, h));
             let center = Origin { x: mx, y: my };
             let r = c.marker_size.get() * 0.5;
-            paint_cx.fill_circle(center, px(r + 1.0), Fill::Solid(Rgba::new(0, 0, 0, 150)))?;
-            paint_cx.fill_circle(center, px(r), Fill::Solid(c.marker_color))?;
-            paint_cx.fill_circle(center, px((r - 2.2).max(2.0)), Fill::Solid(hsva.to_rgba()))?;
+            if r > 0.0 {
+                paint_cx.fill_circle(center, px(r + 1.0), Fill::Solid(Rgba::new(0, 0, 0, 150)))?;
+                paint_cx.fill_circle(center, px(r), Fill::Solid(c.marker_color))?;
+                let inner_r = r - 2.2;
+                if inner_r > 0.0 {
+                    paint_cx.fill_circle(center, px(inner_r), Fill::Solid(hsva.to_rgba()))?;
+                }
+            }
             Ok(())
         });
 
@@ -647,19 +652,28 @@ fn render_hue_track(
             paint_cx.fill_rounded_rect(zero, track_size, Corners::all(c.hue_radius), grad)?;
 
             if horizontal {
-                let r = (h * 0.5).max(5.0).min(w * 0.45);
+                let r = (h * 0.5).min(w * 0.45).max(0.0);
                 let cx_pt = px((r + hue * (w - 2.0 * r).max(0.0)).clamp(r, w - r));
                 let center = Origin {
                     x: cx_pt,
                     y: px(h * 0.5),
                 };
-                paint_cx.fill_circle(center, px(r + 1.0), Fill::Solid(Rgba::new(0, 0, 0, 140)))?;
-                paint_cx.fill_circle(center, px(r), Fill::Solid(c.marker_color))?;
-                paint_cx.fill_circle(
-                    center,
-                    px((r - 2.5).max(2.0)),
-                    Fill::Solid(Hsva::new(hue, 1.0, 1.0, 1.0).to_rgba()),
-                )?;
+                if r > 0.0 {
+                    paint_cx.fill_circle(
+                        center,
+                        px(r + 1.0),
+                        Fill::Solid(Rgba::new(0, 0, 0, 140)),
+                    )?;
+                    paint_cx.fill_circle(center, px(r), Fill::Solid(c.marker_color))?;
+                    let inner_r = r - 2.5;
+                    if inner_r > 0.0 {
+                        paint_cx.fill_circle(
+                            center,
+                            px(inner_r),
+                            Fill::Solid(Hsva::new(hue, 1.0, 1.0, 1.0).to_rgba()),
+                        )?;
+                    }
+                }
             } else {
                 let bar_h = 5.0_f32.min(h * 0.9);
                 let y = hue * (h - bar_h).max(0.0);
@@ -1318,7 +1332,7 @@ impl Render for AlphaSlider {
                 .unwrap_or(Fill::Solid(opaque));
                 paint_cx.fill_rounded_rect(zero, track_size, radii, alpha_grad)?;
 
-                let thumb_r = (h * 0.5).max(5.0).min(w * 0.45);
+                let thumb_r = (h * 0.5).min(w * 0.45).max(0.0);
                 let thumb_x =
                     px((thumb_r + alpha * (w - 2.0 * thumb_r).max(0.0))
                         .clamp(thumb_r, w - thumb_r));
@@ -1326,23 +1340,24 @@ impl Render for AlphaSlider {
                     x: thumb_x,
                     y: px(h * 0.5),
                 };
-                paint_cx.fill_circle(
-                    center,
-                    px(thumb_r + 1.0),
-                    Fill::Solid(Rgba::new(0, 0, 0, 145)),
-                )?;
-                paint_cx.fill_circle(center, px(thumb_r), Fill::Solid(c.marker_color))?;
-                let thumb_color = Rgba::new(
-                    opaque.red,
-                    opaque.green,
-                    opaque.blue,
-                    (alpha * 255.0).round() as u8,
-                );
-                paint_cx.fill_circle(
-                    center,
-                    px((thumb_r - 2.5).max(2.0)),
-                    Fill::Solid(thumb_color),
-                )?;
+                if thumb_r > 0.0 {
+                    paint_cx.fill_circle(
+                        center,
+                        px(thumb_r + 1.0),
+                        Fill::Solid(Rgba::new(0, 0, 0, 145)),
+                    )?;
+                    paint_cx.fill_circle(center, px(thumb_r), Fill::Solid(c.marker_color))?;
+                    let thumb_color = Rgba::new(
+                        opaque.red,
+                        opaque.green,
+                        opaque.blue,
+                        (alpha * 255.0).round() as u8,
+                    );
+                    let inner_r = thumb_r - 2.5;
+                    if inner_r > 0.0 {
+                        paint_cx.fill_circle(center, px(inner_r), Fill::Solid(thumb_color))?;
+                    }
+                }
                 Ok(())
             });
 

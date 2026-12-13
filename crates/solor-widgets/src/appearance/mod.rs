@@ -5,6 +5,7 @@
 //! customize any widget directly via `solor::Styled`, `.style_with(...)`, `.style_with_cx(...)`,
 //! and `.decorate(...)`, or plug in a peer theme crate (such as `solor-neutral` or
 //! `solor-material3`) implementing [`WidgetTheme`].
+mod backdrop;
 mod calendar;
 mod controls;
 mod data;
@@ -20,19 +21,26 @@ use solor::{
     provide_context, px, rgb, rgba,
 };
 
+pub(crate) use backdrop::attach_surface_backdrop;
+pub use backdrop::{
+    BackdropCursorLightParamsFn, BackdropFadeParamsFn, BackdropLightParamsFn, BackdropMotion,
+    BackdropRadiusParamsFn, SurfaceBackdrop,
+};
+
 pub use calendar::{
-    CalendarSpec, CalendarStyle, DatePickerSpec, DatePickerState, DatePickerStyle,
-    YearCalendarSpec, YearCalendarStyle,
+    CalendarSpec, CalendarStyle, DatePickerSpec, DatePickerState, DatePickerStyle, DateReelSpec,
+    DateReelStyle, YearCalendarSpec, YearCalendarStyle,
 };
 pub use controls::{
-    AlertSpec, AlertStyle, AppBarSpec, AppBarState, AppBarStyle, BadgeSpec, BadgeStyle,
-    ButtonGroupChrome, ButtonGroupItemStyle, ButtonGroupSlot, ButtonGroupSpec, ButtonGroupState,
-    DividerSpec, DividerStyle, FloatingToolbarItemStyle, FloatingToolbarStyle,
+    ActionButtonPhase, ActionButtonSpec, ActionButtonState, ActionButtonStyle, AlertSpec,
+    AlertStyle, AppBarSpec, AppBarState, AppBarStyle, BadgeSpec, BadgeStyle, ButtonGroupChrome,
+    ButtonGroupItemStyle, ButtonGroupSlot, ButtonGroupSpec, ButtonGroupState, CounterSpec,
+    CounterStyle, DividerSpec, DividerStyle, FloatingToolbarItemStyle, FloatingToolbarStyle,
     NavigationBarItemStyle, NavigationBarStyle, NavigationItemState, NavigationRailItemStyle,
     NavigationRailStyle, ProgressSpec, ProgressState, ProgressStyle, RadioSpec, RadioState,
-    RadioStyle, SegmentItemStyle, SegmentState, SegmentedSpec, SegmentedStyle, SliderSpec,
-    SliderState, SliderStyle, TabItemState, TabItemStyle, TabsSpec, TabsStyle, TagSpec, TagState,
-    TagStyle,
+    RadioStyle, SegmentItemStyle, SegmentState, SegmentedSpec, SegmentedStyle, SlideToConfirmPhase,
+    SlideToConfirmSpec, SlideToConfirmState, SlideToConfirmStyle, SliderSpec, SliderState,
+    SliderStyle, TabItemState, TabItemStyle, TabsSpec, TabsStyle, TagSpec, TagState, TagStyle,
 };
 pub use data::{
     ColorPickerSpec, ColorPickerStyle, ColorPickerTriggerState, ColorPickerTriggerStyle,
@@ -47,7 +55,7 @@ pub use data::{
 };
 pub use overlays::{
     BottomSheetSpec, BottomSheetStyle, DialogSpec, DialogStyle, DrawerSpec, DrawerStyle,
-    MenuItemState, MenuItemStyle, MenuSpec, MenuStyle, PopoverSpec, PopoverStyle,
+    MenuItemState, MenuItemStyle, MenuOpeningMode, MenuSpec, MenuStyle, PopoverSpec, PopoverStyle,
     SelectOptionState, SelectOptionStyle, SelectPopupStyle, SelectSpec, SelectTriggerState,
     SelectTriggerStyle, ToastSpec, ToastStyle, TooltipSpec, TooltipStyle,
 };
@@ -734,6 +742,34 @@ pub trait WidgetTheme: 'static {
         state: TreeCheckboxState,
     ) -> TreeCheckboxStyle {
         TreeCheckboxStyle::from_palette(self.palette(), self.mode(), spec, state)
+    }
+
+    /// Resolves typed styles for an [`crate::ActionButton`].
+    fn action_button_style(
+        &self,
+        spec: ActionButtonSpec<'_>,
+        state: ActionButtonState,
+    ) -> ActionButtonStyle {
+        ActionButtonStyle::from_palette(self.palette(), self.mode(), spec, state)
+    }
+
+    /// Resolves typed styles for a [`crate::SlideToConfirm`] control.
+    fn slide_to_confirm_style(
+        &self,
+        spec: SlideToConfirmSpec<'_>,
+        state: SlideToConfirmState,
+    ) -> SlideToConfirmStyle {
+        SlideToConfirmStyle::from_palette(self.palette(), self.mode(), spec, state)
+    }
+
+    /// Resolves typed styles for a [`crate::Counter`] numeric drum readout.
+    fn counter_style(&self, spec: CounterSpec<'_>) -> CounterStyle {
+        CounterStyle::from_palette(self.palette(), self.mode(), spec)
+    }
+
+    /// Resolves typed styles for a [`crate::DateReel`] cylindrical wheel picker.
+    fn date_reel_style(&self, spec: DateReelSpec<'_>) -> DateReelStyle {
+        DateReelStyle::from_palette(self.palette(), self.mode(), spec)
     }
 }
 

@@ -13,7 +13,7 @@ use solor::{
     text,
 };
 
-use super::interaction::LazyFeedback;
+use super::{interaction::LazyFeedback, shared::attach_glass_cap};
 use crate::{
     Interactive, Pressable,
     appearance::{
@@ -449,6 +449,25 @@ impl Render for Checkbox {
                 let mark_icon_cx = mark_icon_cx.clone();
                 solor::component(move |cx| mixed_icon.render(&mark_icon_cx, cx))
             });
+
+        let cap_pressed = cx
+            .derived(move |r| Ok(r.read(interaction)?.pressed))
+            .expect("checkbox cap pressed");
+        let cap_disabled = cx
+            .derived({
+                let disabled_prop = disabled_prop.clone();
+                move |r| Ok(r.read_prop(&disabled_prop)?)
+            })
+            .expect("checkbox cap disabled");
+        indicator = attach_glass_cap(
+            indicator,
+            visual,
+            |v| v.cap_backdrop.as_ref(),
+            cap_pressed,
+            cap_disabled,
+            reduced_motion,
+            cx,
+        );
 
         let on_change = self.on_change;
         let dis_press = disabled_prop.clone();

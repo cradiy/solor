@@ -377,13 +377,7 @@ fn keyboard_stepping_commit_revert_and_custom_key_bindings() -> Result<()> {
     // Clear text, type "77", press Escape -> reverts back to "21".
     assert!(ui.dispatch_key(
         view,
-        &key_down_with(
-            Key::Character('a'),
-            Modifiers {
-                control: true,
-                ..Default::default()
-            }
-        )
+        &key_down_with(Key::Character('a'), Modifiers::secondary_key(),)
     )?);
     for ch in ['7', '7'] {
         assert!(ui.dispatch_key(view, &key_down(Key::Character(ch)))?);
@@ -401,13 +395,7 @@ fn keyboard_stepping_commit_revert_and_custom_key_bindings() -> Result<()> {
     // Type "45" and press Enter -> commits 45.0.
     assert!(ui.dispatch_key(
         view,
-        &key_down_with(
-            Key::Character('a'),
-            Modifiers {
-                control: true,
-                ..Default::default()
-            }
-        )
+        &key_down_with(Key::Character('a'), Modifiers::secondary_key(),)
     )?);
     for ch in ['4', '5'] {
         assert!(ui.dispatch_key(view, &key_down(Key::Character(ch)))?);
@@ -471,10 +459,7 @@ fn text_editing_commit_blur_clamping_and_invalid_revert() -> Result<()> {
         state: KeyState::Down,
         repeat: false,
         key: Key::A,
-        modifiers: Modifiers {
-            control: true,
-            ..Default::default()
-        },
+        modifiers: Modifiers::secondary_key(),
     };
     let select_all = KeyEvent {
         key: Key::Character('a'),
@@ -561,13 +546,7 @@ fn external_controlled_signal_updates_spinbutton_without_clobbering_active_edit(
     accept(&mut ui, view, 420.0, 160.0)?;
     assert!(ui.dispatch_key(
         view,
-        &key_down_with(
-            Key::Character('a'),
-            Modifiers {
-                control: true,
-                ..Default::default()
-            }
-        )
+        &key_down_with(Key::Character('a'), Modifiers::secondary_key(),)
     )?);
     for ch in ['9', '9'] {
         assert!(ui.dispatch_key(view, &key_down(Key::Character(ch)))?);

@@ -8,7 +8,7 @@ use solor::{
     style::{BorderStyle, BoxShadow, Cursor},
 };
 
-use super::{FocusRingStyle, ThemeMode, ThemePalette, color_with_alpha};
+use super::{FocusRingStyle, SurfaceBackdrop, ThemeMode, ThemePalette, color_with_alpha};
 use crate::{ControlSize, DrawerSide, FeedbackSpec, ToastKind};
 
 const TRANSPARENT: Rgba = Rgba::new(0, 0, 0, 0);
@@ -57,6 +57,8 @@ pub struct TooltipStyle {
     pub shortcut_font_weight: u16,
     /// Bubble opacity.
     pub opacity: f32,
+    /// Optional backdrop effect (e.g. liquid glass) painted behind tooltip content.
+    pub backdrop: Option<SurfaceBackdrop>,
 }
 
 impl TooltipStyle {
@@ -95,6 +97,7 @@ impl TooltipStyle {
             shortcut_font_size: px(11.5),
             shortcut_font_weight: 400,
             opacity: 1.0,
+            backdrop: None,
         }
     }
 
@@ -130,6 +133,10 @@ pub struct PopoverStyle {
     pub radius: Pixels,
     /// Card background fill.
     pub bg: Fill,
+    /// Optional GPU/CPU optical backdrop effect painted behind popover content.
+    pub backdrop: Option<SurfaceBackdrop>,
+    /// Whether popup open/close uses spring morph motion instead of linear entrance fade/slide.
+    pub spring_motion: bool,
     /// Border thickness.
     pub border_width: Pixels,
     /// Border stroke style.
@@ -190,6 +197,8 @@ impl PopoverStyle {
             gap: px(10.0),
             radius: px(10.0),
             bg: Fill::Solid(palette.surface_raised),
+            backdrop: None,
+            spring_motion: false,
             border_width: px(1.0),
             border_style: BorderStyle::Solid,
             border_color: palette.border,
@@ -255,6 +264,16 @@ pub struct MenuItemState {
     pub destructive: bool,
 }
 
+/// Entrance geometry animation mode used when a menu opens with spring motion.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum MenuOpeningMode {
+    /// Expands vertically from the anchor edge while keeping width near full panel width.
+    #[default]
+    Stretch,
+    /// Grows from a small corner/anchor origin (typical of compact floating context/pill menus).
+    Grow,
+}
+
 /// Resolved panel style for [`crate::DropdownMenu`] and [`crate::ContextMenu`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct MenuStyle {
@@ -268,6 +287,12 @@ pub struct MenuStyle {
     pub radius: Pixels,
     /// Panel background fill.
     pub bg: Fill,
+    /// Optional GPU/CPU optical backdrop effect painted behind menu items.
+    pub backdrop: Option<SurfaceBackdrop>,
+    /// Opening animation mode used when [`Self::spring_motion`] is enabled.
+    pub opening_mode: MenuOpeningMode,
+    /// Whether panel open/close uses spring morph motion instead of linear entrance fade/slide.
+    pub spring_motion: bool,
     /// Panel border thickness.
     pub border_width: Pixels,
     /// Panel border stroke style.
@@ -316,6 +341,13 @@ impl MenuStyle {
             gap: px(2.0),
             radius: px(8.0),
             bg: Fill::Solid(palette.surface_raised),
+            backdrop: None,
+            opening_mode: if spec.variant == Some("menu") {
+                MenuOpeningMode::Grow
+            } else {
+                MenuOpeningMode::Stretch
+            },
+            spring_motion: false,
             border_width: px(1.0),
             border_style: BorderStyle::Solid,
             border_color: palette.border,
@@ -584,6 +616,8 @@ pub struct SelectTriggerStyle {
     pub focus_ring: FocusRingStyle,
     /// Pointer cursor.
     pub cursor: Cursor,
+    /// Optional backdrop effect (e.g. liquid glass) painted behind trigger content.
+    pub backdrop: Option<SurfaceBackdrop>,
 }
 
 impl SelectTriggerStyle {
@@ -675,6 +709,7 @@ impl SelectTriggerStyle {
             } else {
                 Cursor::Pointer
             },
+            backdrop: None,
         }
     }
 
@@ -687,6 +722,8 @@ impl SelectTriggerStyle {
 /// Resolved popup container style for [`crate::Select`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct SelectPopupStyle {
+    /// Minimum popup width.
+    pub min_width: Length,
     /// Popup inner padding.
     pub padding: Edges<Pixels>,
     /// Vertical gap between option rows.
@@ -715,12 +752,17 @@ pub struct SelectPopupStyle {
     pub row_stride_plain: f32,
     /// Estimated row height with description for keyboard scroll-reveal.
     pub row_stride_desc: f32,
+    /// Optional backdrop effect (e.g. liquid glass) painted behind popup options.
+    pub backdrop: Option<SurfaceBackdrop>,
+    /// Whether popup open/close uses spring stretch motion instead of linear entrance fade/slide.
+    pub spring_motion: bool,
 }
 
 impl SelectPopupStyle {
     /// Derives default [`SelectPopupStyle`] from `palette`.
     pub fn from_palette(palette: ThemePalette, _mode: ThemeMode, _spec: SelectSpec<'_>) -> Self {
         Self {
+            min_width: px(140.0).into(),
             padding: Edges::all(px(4.0)),
             gap: px(2.0),
             radius: px(8.0),
@@ -735,6 +777,8 @@ impl SelectPopupStyle {
             empty_font_size: px(13.0),
             row_stride_plain: 34.0,
             row_stride_desc: 48.0,
+            backdrop: None,
+            spring_motion: false,
         }
     }
 
@@ -903,6 +947,10 @@ pub struct DialogStyle {
     pub surface_radius: Pixels,
     /// Dialog surface background fill.
     pub surface_bg: Fill,
+    /// Optional GPU/CPU optical backdrop effect painted behind dialog surface content.
+    pub surface_backdrop: Option<SurfaceBackdrop>,
+    /// Whether dialog open/close uses spring scale motion instead of linear entrance fade/slide.
+    pub spring_motion: bool,
     /// Dialog surface border thickness.
     pub surface_border_width: Pixels,
     /// Dialog surface border stroke style.
@@ -969,6 +1017,8 @@ impl DialogStyle {
             surface_gap: px(16.0),
             surface_radius: px(12.0),
             surface_bg: Fill::Solid(palette.surface_raised),
+            surface_backdrop: None,
+            spring_motion: false,
             surface_border_width: px(1.0),
             surface_border_style: BorderStyle::Solid,
             surface_border_color: palette.border,
@@ -1029,6 +1079,8 @@ pub struct DrawerStyle {
     pub backdrop_bg: Rgba,
     /// Optional floating inset around the drawer backdrop (`0px` for edge-docked drawers).
     pub backdrop_padding: Pixels,
+    /// Whether the drawer floats detached from viewport edges (`true` paints all 4 surface borders and all-edge insets).
+    pub floating: bool,
     /// Default width (left/right) or height (top/bottom) when no explicit extent is set.
     pub default_extent: Pixels,
     /// Drawer surface inner padding.
@@ -1113,6 +1165,7 @@ impl DrawerStyle {
         Self {
             backdrop_bg: palette.scrim,
             backdrop_padding: if floating { px(12.0) } else { px(0.0) },
+            floating,
             default_extent,
             surface_padding: Edges::all(px(20.0)),
             surface_gap: px(16.0),
@@ -1333,6 +1386,8 @@ pub struct ToastStyle {
     pub close_press_bg: Fill,
     /// Focus-visible ring on the close button.
     pub close_focus_ring: FocusRingStyle,
+    /// Optional backdrop effect (e.g. liquid glass) painted behind toast content.
+    pub backdrop: Option<SurfaceBackdrop>,
 }
 
 impl ToastStyle {
@@ -1382,6 +1437,7 @@ impl ToastStyle {
             close_hover_fg: palette.foreground,
             close_press_bg: Fill::Solid(color_with_alpha(palette.foreground, 0.14)),
             close_focus_ring: FocusRingStyle::solid(palette.focus_ring, px(2.0), px(1.0)),
+            backdrop: None,
         }
     }
 

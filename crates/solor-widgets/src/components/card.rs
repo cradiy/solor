@@ -198,6 +198,8 @@ impl Render for Card {
         if let Some(user_style) = self.user_style {
             card.style().refine(&user_style);
         }
+        card =
+            crate::appearance::attach_surface_backdrop(card, visual, |v| v.backdrop.as_ref(), cx);
         if !reduced_motion {
             let timing = Transition::new(Duration::from_millis(160)).ease_out();
             card = card.transition(

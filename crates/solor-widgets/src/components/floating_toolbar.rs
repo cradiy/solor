@@ -193,6 +193,12 @@ impl<T: Clone + PartialEq + 'static> Render for FloatingToolbar<T> {
                     .shadow(Rc::clone(&v.shadows))
             })
             .role(Role::Group);
+        bar = crate::appearance::attach_surface_backdrop(
+            bar,
+            bar_visual,
+            |v| v.backdrop.as_ref(),
+            cx,
+        );
 
         for item in self.items {
             let hovered = cx.signal(false);

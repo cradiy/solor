@@ -769,7 +769,7 @@ impl Render for SplitPane {
         let show_grip = cx
             .derived(move |r| {
                 let vis = r.read(visual)?;
-                Ok(vis.handle_thickness.get() >= vis.grip_thickness.get() + 1.0)
+                Ok(vis.show_grip && vis.grip_thickness.get() > 0.0 && vis.grip_length.get() > 0.0)
             })
             .expect("split_pane show grip");
 

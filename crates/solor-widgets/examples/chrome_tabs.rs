@@ -21,11 +21,14 @@ use std::{
 
 use anyhow::Result;
 use solor::{
-    Pixels, Rgba, SharedString, Signal, Styled, Ui, component, div,
-    layout::{Origin, Size},
-    px, rgb,
-    style::{Background, BorderStyle, BoxShadow, Property},
+    Pixels, Rgba, SharedString, Signal, Styled, Ui, component, div, px, rgb,
+    style::{Background, BorderStyle, Property},
     text,
+};
+#[cfg(target_os = "linux")]
+use solor::{
+    layout::{Origin, Size},
+    style::BoxShadow,
 };
 #[cfg(target_os = "linux")]
 use solor_neutral::NeutralPalette;
@@ -35,9 +38,11 @@ use solor_platform::{
 };
 #[cfg(target_os = "linux")]
 use solor_platform::{DragSourceWindowPolicy, SystemDragEnd, SystemDragOptions};
+#[cfg(target_os = "linux")]
+use solor_widgets::TabDetachRequest;
 use solor_widgets::{
-    Button, ControlSize, TabDetachOutcome, TabDetachRequest, TabItem, TabStrip, TabStripHandle,
-    ThemePalette, TitleBar, WidgetThemeRuntime, provide_widget_theme,
+    Button, ControlSize, TabDetachOutcome, TabItem, TabStrip, TabStripHandle, ThemePalette,
+    TitleBar, WidgetThemeRuntime, provide_widget_theme,
 };
 
 const PALETTE: [u32; 6] = [0x3b82f6, 0x8b5cf6, 0x06b6d4, 0x22c55e, 0xf59e0b, 0xec4899];
@@ -113,12 +118,14 @@ impl WorkspaceHub {
         }
     }
 
+    #[cfg(target_os = "linux")]
     fn clear_all_external_hovers(&mut self) {
         for entry in self.windows.values() {
             entry.strip_handle.set_external_hover(None);
         }
     }
 
+    #[cfg(target_os = "linux")]
     fn key_for_handle(&self, target: &WindowHandle) -> Option<usize> {
         self.windows
             .iter()

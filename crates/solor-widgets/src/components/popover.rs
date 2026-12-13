@@ -1,5 +1,9 @@
 //! Anchored floating content popover ([`Popover`]) for filters, forms, and inspector cards.
-use std::{cell::RefCell, rc::Rc, time::Duration};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+    time::Duration,
+};
 
 use crate::{Interactive, Pressable};
 use anyhow::Result;
@@ -8,15 +12,23 @@ use solor::{
     Overlay, OverlayAlignment, OverlayPlacement, ParentElement, Pixels, ReadContext, Render, Rgba,
     ScrollHandle, SharedString, Signal, Styled, Transition, TransitionProperty, component, div,
     keyboard::{Key, NamedKey},
+    percent,
+    platform::SurfaceRect,
     px,
     semantics::Role,
-    style::{Background, BorderStyle, Cursor, Property, StyleRefinement},
+    style::{
+        Background, BorderStyle, Corners, Cursor, PointerEvents, Property, StyleRefinement,
+        Transform,
+    },
     text,
 };
 
 use super::{
     Button, ThemedScrollbar,
-    shared::{EntranceMotion, key_context, placement_entrance_transform},
+    shared::{
+        EntranceMotion, PopupMorphSpring, PopupMorphTarget, PopupOpeningMode, key_context,
+        placement_entrance_transform, relative_trigger_box,
+    },
 };
 use crate::{
     appearance::{
@@ -395,6 +407,7 @@ impl Render for Popover {
         let max_height = self.max_height;
         let transition_duration = self.transition_duration;
         let placement = self.placement;
+        let alignment = self.alignment;
         let content_factory = self.content;
 
         let default_label: Property<SharedString> = match &self.trigger {
@@ -406,10 +419,22 @@ impl Render for Popover {
             .or_else(|| title.clone())
             .unwrap_or(default_label);
 
-        let popup_overlay = Overlay::new(Property::from_signal(effective_open, |&v| v), {
+        let exiting = cx.signal(false);
+        let trigger_bounds: Rc<Cell<Option<SurfaceRect>>> = Rc::new(Cell::new(None));
+        let trigger_fx = cx.signal((1.0_f32, 0.0_f32, 0.0_f32));
+        let mounted = cx
+            .derived(move |r| {
+                let is_open = *r.read(effective_open)?;
+                let is_exiting = *r.read(exiting)?;
+                Ok(is_open || is_exiting)
+            })
+            .expect("popover mounted");
+
+        let popup_overlay = Overlay::new(Property::from_signal(mounted, |&v| v), {
             let resolved_icons = Rc::clone(&resolved_icons);
             let set_open = Rc::clone(&set_open);
             let trigger_handle = trigger_handle.clone();
+            let trigger_bounds = Rc::clone(&trigger_bounds);
             move || {
                 let variant = variant.clone();
                 let style_override = style_override.clone();
@@ -423,6 +448,7 @@ impl Render for Popover {
                 let title = title.clone();
                 let description = description.clone();
                 let panel_label = panel_label.clone();
+                let trigger_bounds = Rc::clone(&trigger_bounds);
 
                 component(move |cx| {
                     let focus_visible = cx.signal(false);
@@ -459,13 +485,28 @@ impl Render for Popover {
                         })
                         .expect("popover visual");
 
-                    let initial = cx.read(visual).expect("popover visual");
-                    let timing = if initial.animations_enabled {
+                    let (use_spring, animations_enabled) = {
+                        let initial = cx.read(visual).expect("popover visual");
+                        (initial.style.spring_motion, initial.animations_enabled)
+                    };
+                    let timing = if animations_enabled {
                         transition_duration
                     } else {
                         Duration::ZERO
                     };
-                    let entrance = EntranceMotion::new(cx, initial.animations_enabled, timing);
+                    let entrance =
+                        (!use_spring).then(|| EntranceMotion::new(cx, animations_enabled, timing));
+                    let spring = use_spring.then(|| {
+                        PopupMorphSpring::new(
+                            cx,
+                            effective_open,
+                            exiting,
+                            Some(trigger_fx),
+                            PopupOpeningMode::Morph,
+                            animations_enabled,
+                        )
+                    });
+                    let panel_bounds: Rc<Cell<Option<SurfaceRect>>> = Rc::new(Cell::new(None));
 
                     let scroll_handle = ScrollHandle::new();
 
@@ -473,9 +514,17 @@ impl Render for Popover {
                         .max_w(max_width)
                         .max_h(max_height)
                         .relative()
-                        .bind_base_style(visual, true, |v, s| {
+                        .pointer_events(Property::from_signal(effective_open, |&o| {
+                            if o {
+                                PointerEvents::Auto
+                            } else {
+                                PointerEvents::None
+                            }
+                        }))
+                        .bind_base_style(visual, true, move |v, s| {
                             let st = &v.style;
-                            s.min_w(st.min_width)
+                            let mut styled = s
+                                .min_w(st.min_width)
                                 .rounded(st.radius)
                                 .border(st.border_width)
                                 .border_style(if st.border_width.get() > 0.0 {
@@ -485,19 +534,14 @@ impl Render for Popover {
                                 })
                                 .border_color(st.border_color)
                                 .bg(Background::Fixed(st.bg.clone()))
-                                .shadow(Rc::clone(&st.shadows))
                                 .outline_style(v.focus_ring.style)
                                 .outline_width(v.focus_ring.width)
                                 .outline_offset(v.focus_ring.offset)
-                                .outline_color(v.focus_ring.color)
-                        })
-                        .opacity(Property::from_signal(entrance.progress(), |&p| p))
-                        .transform(Property::from_signal(entrance.progress(), move |&p| {
-                            placement_entrance_transform(placement, p, 6.0)
-                        }))
-                        .on_frame_when(entrance.active(), {
-                            let entrance = entrance.clone();
-                            move |now, cx| entrance.step(now, cx)
+                                .outline_color(v.focus_ring.color);
+                            if !use_spring {
+                                styled = styled.shadow(Rc::clone(&st.shadows));
+                            }
+                            styled
                         })
                         .flex()
                         .flex_col()
@@ -509,6 +553,83 @@ impl Render for Popover {
                         .label(panel_label)
                         .on_focus_visible(move |vis, cx| cx.set(focus_visible, vis))
                         .on_blur(move |cx| cx.set(focus_visible, false));
+                    if let Some(sp) = spring.clone() {
+                        let sample_sig = sp.sample();
+                        let panel_bounds_paint = Rc::clone(&panel_bounds);
+                        let trigger_bounds_paint = Rc::clone(&trigger_bounds);
+                        let panel_bounds_step = Rc::clone(&panel_bounds);
+                        let trigger_bounds_step = Rc::clone(&trigger_bounds);
+                        panel = panel
+                            .paint(move |paint_cx| {
+                                let pb = paint_cx.view_bounds();
+                                panel_bounds_paint.set(Some(pb));
+                                let v = paint_cx.read(visual)?;
+                                let sample = *paint_cx.read(sample_sig)?;
+                                let (panel_box, trig_box) = relative_trigger_box(
+                                    pb,
+                                    trigger_bounds_paint.get(),
+                                    placement,
+                                    alignment,
+                                );
+                                let geom =
+                                    sample.evaluate(panel_box, trig_box, v.style.radius.get());
+                                let radii = Corners::all(px(geom.radius));
+                                if geom.shadow_fade > 0.01 {
+                                    for shadow in v.style.shadows.iter().filter(|s| !s.inset) {
+                                        let mut s = *shadow;
+                                        s.color.alpha =
+                                            (f32::from(s.color.alpha) * geom.shadow_fade).round()
+                                                as u8;
+                                        if s.color.alpha > 0 {
+                                            paint_cx.paint_shadow(
+                                                geom.origin,
+                                                geom.size,
+                                                radii,
+                                                s,
+                                            )?;
+                                        }
+                                    }
+                                }
+                                if let Some(backdrop) = &v.style.backdrop {
+                                    backdrop.paint_in_morphed(
+                                        paint_cx,
+                                        geom.origin,
+                                        geom.size,
+                                        Some(geom.shader_radius),
+                                        None,
+                                        geom.glass_fade,
+                                    )?;
+                                }
+                                Ok(())
+                            })
+                            .on_frame_when(sp.needs_tick(cx), move |now, cx| {
+                                let r = cx.read(visual)?.style.radius.get();
+                                sp.step(
+                                    now,
+                                    PopupMorphTarget {
+                                        panel: panel_bounds_step.get(),
+                                        trigger: trigger_bounds_step.get(),
+                                        placement,
+                                        alignment,
+                                        panel_radius: r,
+                                    },
+                                    cx,
+                                )
+                            });
+                    } else if let Some(ent) = entrance {
+                        panel = panel
+                            .opacity(Property::from_signal(ent.progress(), |&p| p))
+                            .transform(Property::from_signal(ent.progress(), move |&p| {
+                                placement_entrance_transform(placement, p, 6.0)
+                            }))
+                            .on_frame_when(ent.active(), move |now, cx| ent.step(now, cx));
+                        panel = crate::appearance::attach_surface_backdrop(
+                            panel,
+                            visual,
+                            |v| v.style.backdrop.as_ref(),
+                            cx,
+                        );
+                    }
 
                     let mut viewport = div()
                         .flex()
@@ -526,6 +647,28 @@ impl Render for Popover {
                                 .pr(st.padding.right)
                                 .gap(st.gap)
                         });
+                    if let Some(sp) = spring {
+                        let pose_sig = sp.content_pose();
+                        let active_sig = sp.active();
+                        let content_tr = cx
+                            .derived(move |r| {
+                                if !*r.read(active_sig)? {
+                                    Ok(Rc::from([]))
+                                } else {
+                                    let (tx, ty, sx, sy, _) = *r.read(pose_sig)?;
+                                    Ok(Rc::from([
+                                        Transform::Translate(px(tx).into(), px(ty).into()),
+                                        Transform::Scale(sx, sy),
+                                    ]))
+                                }
+                            })
+                            .expect("popover content transform");
+                        viewport = viewport
+                            .transform_origin_x(percent(50.0))
+                            .transform_origin_y(percent(50.0))
+                            .opacity(Property::from_signal(pose_sig, |&(_, _, _, _, op)| op))
+                            .transform(Property::from_signal(content_tr, Clone::clone));
+                    }
 
                     let has_header = title.is_some() || description.is_some() || show_close_button;
                     if has_header {
@@ -707,6 +850,7 @@ impl Render for Popover {
                     .selected(Property::from_signal(effective_open, |&open| open))
                     .expanded(Property::from_signal(effective_open, |&open| open))
                     .transition_duration(self.transition_duration)
+                    .popup_handoff(trigger_fx)
                     .on_key_down({
                         let disabled_prop = disabled_prop.clone();
                         let set_open = Rc::clone(&set_open);
@@ -751,7 +895,12 @@ impl Render for Popover {
             }
             PopoverTriggerKind::Custom(make) => {
                 let func = make.borrow_mut().take().expect("popover custom trigger");
-                func(trigger_handle)
+                div()
+                    .opacity(Property::from_signal(trigger_fx, |&(vis, _, _)| {
+                        vis.clamp(0.0, 1.0)
+                    }))
+                    .child(func(trigger_handle))
+                    .into_element()
             }
         };
 
@@ -760,6 +909,10 @@ impl Render for Popover {
             .items_center()
             .flex_shrink(0.0)
             .track_anchor(anchor)
+            .paint(move |paint_cx| {
+                trigger_bounds.set(Some(paint_cx.view_bounds()));
+                Ok(())
+            })
             .child(trigger_el)
             .overlay(popup_overlay)
     }

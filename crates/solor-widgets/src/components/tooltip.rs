@@ -7,10 +7,11 @@ use solor::{
     OverlayPlacement, ParentElement, Pixels, ReadContext, SharedString, Signal, Styled, TaskHandle,
     component, div,
     keyboard::{Key, NamedKey},
+    layout::Origin,
     px,
     semantics::Role,
     sleep,
-    style::{Background, BorderStyle, Property, StyleRefinement},
+    style::{Background, BorderStyle, Corners, Property, StyleRefinement},
     text,
 };
 
@@ -458,6 +459,7 @@ impl IntoElement for Tooltip {
                             .expect("tooltip visual");
 
                         let initial = cx.read(visual).expect("tooltip visual");
+                        let has_backdrop = initial.style.backdrop.is_some();
                         let entrance = EntranceMotion::new(
                             cx,
                             initial.animations_enabled,
@@ -488,9 +490,10 @@ impl IntoElement for Tooltip {
                             .flex_row()
                             .items_center()
                             .max_w(max_width)
-                            .bind_base_style(visual, true, |v, s| {
+                            .bind_base_style(visual, true, move |v, s| {
                                 let st = &v.style;
-                                s.pt(st.padding.top)
+                                let s = s
+                                    .pt(st.padding.top)
                                     .pr(st.padding.right)
                                     .pb(st.padding.bottom)
                                     .pl(st.padding.left)
@@ -503,10 +506,13 @@ impl IntoElement for Tooltip {
                                     } else {
                                         BorderStyle::None
                                     })
-                                    .border_color(st.border_color)
-                                    .shadow(Rc::clone(&st.shadows))
+                                    .border_color(st.border_color);
+                                if !has_backdrop {
+                                    s.shadow(Rc::clone(&st.shadows))
+                                } else {
+                                    s
+                                }
                             })
-                            .opacity(Property::from_signal(effective_opacity, |&o| o))
                             .on_frame_when(entrance.active(), {
                                 let entrance = entrance.clone();
                                 move |now, cx| entrance.step(now, cx)
@@ -517,8 +523,56 @@ impl IntoElement for Tooltip {
                                     state.borrow_mut().popup_hovered = entered;
                                     TooltipState::sync(&state, cx)
                                 }
-                            })
-                            .child(div().min_w(px(0.0)).flex_shrink(1.0).child(label_el));
+                            });
+
+                        if has_backdrop {
+                            bubble = bubble.paint(move |paint_cx| {
+                                let v = paint_cx.read(visual)?;
+                                let fade_t = *paint_cx.read(effective_opacity)?;
+                                let pad = v.style.padding;
+                                let box_origin = Origin {
+                                    x: px(-pad.left.get()),
+                                    y: px(-pad.top.get()),
+                                };
+                                let box_size = solor::layout::Size {
+                                    width: px(paint_cx.size.width.get()
+                                        + pad.left.get()
+                                        + pad.right.get()),
+                                    height: px(paint_cx.size.height.get()
+                                        + pad.top.get()
+                                        + pad.bottom.get()),
+                                };
+                                let radii = Corners::all(v.style.radius);
+                                if fade_t > 0.01 {
+                                    for shadow in v.style.shadows.iter().filter(|s| !s.inset) {
+                                        let mut s = *shadow;
+                                        s.color.alpha =
+                                            (f32::from(s.color.alpha) * fade_t).round() as u8;
+                                        if s.color.alpha > 0 {
+                                            paint_cx
+                                                .paint_shadow(box_origin, box_size, radii, s)?;
+                                        }
+                                    }
+                                }
+                                if let Some(backdrop) = &v.style.backdrop {
+                                    backdrop.paint_in_transformed(
+                                        paint_cx, box_origin, box_size, 1.0, 1.0, None, fade_t,
+                                    )?;
+                                }
+                                Ok(())
+                            });
+                            bubble = bubble.child(
+                                div()
+                                    .min_w(px(0.0))
+                                    .flex_shrink(1.0)
+                                    .opacity(Property::from_signal(effective_opacity, |&o| o))
+                                    .child(label_el),
+                            );
+                        } else {
+                            bubble = bubble
+                                .opacity(Property::from_signal(effective_opacity, |&o| o))
+                                .child(div().min_w(px(0.0)).flex_shrink(1.0).child(label_el));
+                        }
 
                         if let Some(shortcut_prop) = shortcut_prop {
                             let has_shortcut = cx
@@ -528,7 +582,7 @@ impl IntoElement for Tooltip {
                                 })
                                 .expect("tooltip has shortcut");
                             bubble = bubble.child_when(has_shortcut, move || {
-                                div().flex_shrink(0.0).child(
+                                let mut shortcut_wrap = div().flex_shrink(0.0).child(
                                     text(shortcut_prop.clone())
                                         .whitespace_nowrap()
                                         .bind_base_style(visual, true, |v, s| {
@@ -537,7 +591,12 @@ impl IntoElement for Tooltip {
                                                 .text_size(st.shortcut_font_size)
                                                 .font_weight(st.shortcut_font_weight)
                                         }),
-                                )
+                                );
+                                if has_backdrop {
+                                    shortcut_wrap = shortcut_wrap
+                                        .opacity(Property::from_signal(effective_opacity, |&o| o));
+                                }
+                                shortcut_wrap
                             });
                         }
 

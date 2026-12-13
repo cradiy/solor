@@ -1,0 +1,681 @@
+//! Offscreen CPU rasterization contract tests for [`solor_effects::LiquidGlass`].
+use anyhow::Result;
+use solor::{
+    Rgba, Styled, Ui, component, div,
+    platform::{WindowBackground, WindowHandler},
+    px,
+    raster::{DeviceSize, RasterScale},
+    rgb,
+};
+use solor_effects::{GlassLight, LiquidGlass};
+use solor_render_cpu::CpuWindow;
+
+fn render_glass_over_backdrop(
+    glass: LiquidGlass,
+    light: GlassLight,
+    left_color: Rgba,
+    right_color: Rgba,
+) -> Result<Vec<[u8; 4]>> {
+    let mut window = CpuWindow::mount_with_background(
+        Ui::new(),
+        component(move |_| {
+            div()
+                .w_full()
+                .h_full()
+                .relative()
+                .child(
+                    div()
+                        .absolute()
+                        .left(px(0.0))
+                        .top(px(0.0))
+                        .w(px(60.0))
+                        .h(px(80.0))
+                        .bg(left_color),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .left(px(60.0))
+                        .top(px(0.0))
+                        .w(px(60.0))
+                        .h(px(80.0))
+                        .bg(right_color),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .left(px(20.0))
+                        .top(px(16.0))
+                        .w(px(80.0))
+                        .h(px(48.0))
+                        .child(
+                            glass.apply_with_light(
+                                div().w_full().h_full().child(
+                                    div()
+                                        .absolute()
+                                        .left(px(36.0))
+                                        .top(px(20.0))
+                                        .size(px(8.0))
+                                        .bg(rgb(0x00ff00)),
+                                ),
+                                light,
+                            ),
+                        ),
+                )
+        }),
+        WindowBackground::Opaque,
+    )?;
+
+    let size = solor::layout::Size {
+        width: px(120.0),
+        height: px(80.0),
+    };
+    let frame = window.frame(size, RasterScale::ONE)?;
+    assert_eq!(
+        frame.size,
+        DeviceSize {
+            width: 120,
+            height: 80
+        }
+    );
+    Ok(frame.rgba.as_chunks::<4>().0.to_vec())
+}
+
+fn luma(px: [u8; 4]) -> f32 {
+    0.2126 * f32::from(px[0]) + 0.7152 * f32::from(px[1]) + 0.0722 * f32::from(px[2])
+}
+
+#[test]
+fn liquid_glass_renders_on_cpu_preserves_exterior_and_lights_press() -> Result<()> {
+    let resting = render_glass_over_backdrop(
+        LiquidGlass::regular().radius(px(16.0)),
+        GlassLight::studio(),
+        rgb(0xd9383a),
+        rgb(0x2266dd),
+    )?;
+
+    // Pixel at (2, 2) outside the glass & drop shadow stays pure untouched red.
+    assert_eq!(resting[2 * 120 + 2], [0xd9, 0x38, 0x3a, 0xff]);
+    // Pixel at (20, 16) sits outside the 16px rounded corner (only touched by subtle drop shadow, not glass tint).
+    assert!(resting[16 * 120 + 20][0] <= 0xd9 && resting[16 * 120 + 20][1] <= 0x38);
+    // Pixel well outside the right half remains pure blue.
+    assert_eq!(resting[2 * 120 + 115], [0x22, 0x66, 0xdd, 0xff]);
+
+    // Foreground green square inside the glass stays crisp and unmodified.
+    assert_eq!(resting[40 * 120 + 60], [0, 255, 0, 255]);
+
+    // Glass interior over the red half is visibly tinted/frosted relative to raw background.
+    let glass_left = resting[40 * 120 + 36];
+    assert_ne!(glass_left, [0xd9, 0x38, 0x3a, 0xff]);
+
+    // Directional rim specular glint on a uniform grey backdrop: lit top-left corner (25, 21)
+    // gleams substantially brighter than perpendicular unlit top-right corner (95, 21).
+    let uniform = render_glass_over_backdrop(
+        LiquidGlass::clear().radius(px(16.0)),
+        GlassLight::studio(),
+        rgb(0x707880),
+        rgb(0x707880),
+    )?;
+    assert!(
+        luma(uniform[21 * 120 + 25]) > luma(uniform[21 * 120 + 95]) + 15.0,
+        "lit top-left corner ({:?}) should gleam brighter than unlit top-right corner ({:?})",
+        uniform[21 * 120 + 25],
+        uniform[21 * 120 + 95],
+    );
+
+    // Clear low-frost glass also renders cleanly over the split edge without CPU error.
+    let clear = render_glass_over_backdrop(
+        LiquidGlass::clear().radius(px(14.0)),
+        GlassLight::studio(),
+        rgb(0xd9383a),
+        rgb(0x2266dd),
+    )?;
+    assert_eq!(clear[40 * 120 + 60], [0, 255, 0, 255]);
+
+    // Press glow near (0.25, 0.5) brightens pixels at (x=40, y=40) inside the box.
+    let glowing = render_glass_over_backdrop(
+        LiquidGlass::regular().radius(px(16.0)),
+        GlassLight::at(0.25, 0.5).press_glow(1.0),
+        rgb(0xd9383a),
+        rgb(0x2266dd),
+    )?;
+    assert!(
+        luma(glowing[40 * 120 + 40]) > luma(resting[40 * 120 + 40]) + 5.0,
+        "press glow should brighten glass luminance near press point"
+    );
+    let glow_px = glowing[40 * 120 + 40];
+    assert!(
+        glow_px[0] > glow_px[2] + 40,
+        "press glow over red backdrop ({glow_px:?}) should preserve color saturation without white wash"
+    );
+    Ok(())
+}
+
+#[test]
+fn paint_scaled_preserves_bright_backdrop_and_transparent_fallback_stays_translucent() -> Result<()>
+{
+    // 1. Scaled glass over a bright warm backdrop must preserve bright warm colors (no black group isolation)
+    //    and expand symmetrically beyond resting edge pixels.
+    let mut scaled_window = CpuWindow::mount_with_background(
+        Ui::new(),
+        component(|_| {
+            div().w_full().h_full().relative().bg(rgb(0xffb480)).child(
+                div()
+                    .absolute()
+                    .left(px(20.0))
+                    .top(px(16.0))
+                    .w(px(80.0))
+                    .h(px(48.0))
+                    .paint(|cx| {
+                        LiquidGlass::clear().radius(px(12.0)).paint_scaled(
+                            cx,
+                            GlassLight::at(0.6, 0.4).cursor_lean(0.72),
+                            1.10,
+                        )
+                    }),
+            )
+        }),
+        WindowBackground::Opaque,
+    )?;
+    let size = solor::layout::Size {
+        width: px(120.0),
+        height: px(80.0),
+    };
+    let scaled_frame = scaled_window.frame(size, RasterScale::ONE)?;
+    let scaled_px = scaled_frame.rgba.as_chunks::<4>().0;
+    let center = scaled_px[40 * 120 + 60];
+    assert!(
+        center[0] > 180 && center[1] > 120 && center[2] > 80 && center[3] == 0xff,
+        "scaled glass center ({center:?}) should preserve bright warm backdrop"
+    );
+
+    // Compare against unscaled glass: symmetric 1.10x expansion shifts the lit top edge outward by ~2px.
+    let mut resting_window = CpuWindow::mount_with_background(
+        Ui::new(),
+        component(|_| {
+            div().w_full().h_full().relative().bg(rgb(0xffb480)).child(
+                div()
+                    .absolute()
+                    .left(px(20.0))
+                    .top(px(16.0))
+                    .w(px(80.0))
+                    .h(px(48.0))
+                    .paint(|cx| {
+                        LiquidGlass::clear().radius(px(12.0)).paint_scaled(
+                            cx,
+                            GlassLight::at(0.6, 0.4).cursor_lean(0.72),
+                            1.0,
+                        )
+                    }),
+            )
+        }),
+        WindowBackground::Opaque,
+    )?;
+    let resting_frame = resting_window.frame(size, RasterScale::ONE)?;
+    let resting_px = resting_frame.rgba.as_chunks::<4>().0;
+    // Pixel (60, 14) sits 2px above the unscaled top edge (y=16), inside the 1.10x top edge (y=13.6).
+    assert_eq!(resting_px[14 * 120 + 60], [0xff, 0xb4, 0x80, 0xff]);
+    assert_ne!(
+        scaled_px[14 * 120 + 60],
+        [0xff, 0xb4, 0x80, 0xff],
+        "scaled glass should expand backdrop effect symmetrically into outer rim pixels"
+    );
+
+    // 2. Over a fully transparent (0, 0, 0, 0) canvas, glass remains light and translucent (not opaque black).
+    let mut transparent_window = CpuWindow::mount_with_background(
+        Ui::new(),
+        component(|_| {
+            div().w_full().h_full().relative().child(
+                div()
+                    .absolute()
+                    .left(px(20.0))
+                    .top(px(16.0))
+                    .w(px(80.0))
+                    .h(px(48.0))
+                    .paint(|cx| {
+                        LiquidGlass::clear()
+                            .radius(px(12.0))
+                            .paint(cx, GlassLight::studio());
+                        Ok(())
+                    }),
+            )
+        }),
+        WindowBackground::Transparent,
+    )?;
+    let transparent_frame = transparent_window.frame(size, RasterScale::ONE)?;
+    let transparent_px = transparent_frame.rgba.as_chunks::<4>().0;
+    let trans_center = transparent_px[40 * 120 + 60];
+    assert!(
+        trans_center[3] > 0 && trans_center[3] < 80,
+        "transparent backdrop glass should stay translucent (got {trans_center:?})"
+    );
+    Ok(())
+}
+
+#[test]
+fn convex_lens_indents_bar_edge_concavely_with_clean_interior() -> Result<()> {
+    // Dark canvas (#101824) with a bright horizontal bar (#d8e0f0 at y = 20..60).
+    // A 100x50 bell-profile meniscus pill lens at (20, 15) overhangs 5px above/below the bar:
+    // outward meniscus refraction pulls the dark exterior inward along the top/bottom bar edge
+    // (concave dent at y = 21) while leaving the interior text zone sharp and unbent.
+    let mut window = CpuWindow::mount_with_background(
+        Ui::new(),
+        component(|_| {
+            div()
+                .w_full()
+                .h_full()
+                .relative()
+                .bg(rgb(0x101824))
+                .child(
+                    div()
+                        .absolute()
+                        .left(px(0.0))
+                        .top(px(20.0))
+                        .w(px(140.0))
+                        .h(px(40.0))
+                        .bg(rgb(0xd8e0f0)),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .left(px(20.0))
+                        .top(px(15.0))
+                        .w(px(100.0))
+                        .h(px(50.0))
+                        .paint(|cx| {
+                            LiquidGlass::clear()
+                                .lens()
+                                .frost(0.0)
+                                .bevel(px(12.0))
+                                .refraction(px(4.0))
+                                .dispersion(0.35)
+                                .magnification(0.03)
+                                .tint(Rgba::new(255, 255, 255, 14))
+                                .paint(cx, GlassLight::studio());
+                            Ok(())
+                        }),
+                )
+        }),
+        WindowBackground::Opaque,
+    )?;
+
+    let size = solor::layout::Size {
+        width: px(140.0),
+        height: px(80.0),
+    };
+    let frame = window.frame(size, RasterScale::ONE)?;
+    let px_buf = frame.rgba.as_chunks::<4>().0;
+
+    let exterior = px_buf[10 * 140 + 10];
+    assert_eq!(exterior, [0x10, 0x18, 0x24, 0xff]);
+
+    let center = px_buf[40 * 140 + 70];
+    let concave_dent = px_buf[21 * 140 + 70];
+    let corner_bar = px_buf[22 * 140 + 31];
+    let interior_text_zone = px_buf[30 * 140 + 70];
+
+    assert!(
+        luma(concave_dent) < luma(center) - 55.0,
+        "bar top inside lens ({concave_dent:?}) should be pulled dark by concave outward meniscus vs center ({center:?})"
+    );
+    assert!(
+        luma(corner_bar) > luma(exterior) + 80.0,
+        "corner bar edge ({corner_bar:?}) should stay bright without corner-claw artifacts vs exterior ({exterior:?})"
+    );
+    assert!(
+        (luma(interior_text_zone) - luma(center)).abs() < 15.0,
+        "interior text zone ({interior_text_zone:?}) should stay sharp and close to center ({center:?})"
+    );
+    Ok(())
+}
+
+#[test]
+fn convex_lens_indents_end_cap_concentrically_matching_top_and_bottom() -> Result<()> {
+    // Dark canvas (#101824) with a bright rounded-pill track (#d8e0f0) inset 5px inside
+    // a 100x50 lens on all four sides (left=25, top=20, w=90, h=40, rounded=999).
+    // Isotropic 360-degree meniscus refraction must indent the left end-cap identically
+    // to the top/bottom bar edges.
+    let mut window = CpuWindow::mount_with_background(
+        Ui::new(),
+        component(|_| {
+            div()
+                .w_full()
+                .h_full()
+                .relative()
+                .bg(rgb(0x101824))
+                .child(
+                    div()
+                        .absolute()
+                        .left(px(25.0))
+                        .top(px(20.0))
+                        .w(px(90.0))
+                        .h(px(40.0))
+                        .rounded(px(999.0))
+                        .bg(rgb(0xd8e0f0)),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .left(px(20.0))
+                        .top(px(15.0))
+                        .w(px(100.0))
+                        .h(px(50.0))
+                        .paint(|cx| {
+                            LiquidGlass::clear()
+                                .lens()
+                                .frost(0.0)
+                                .bevel(px(12.0))
+                                .refraction(px(4.0))
+                                .dispersion(0.35)
+                                .magnification(0.03)
+                                .tint(Rgba::new(255, 255, 255, 14))
+                                .paint(cx, GlassLight::studio());
+                            Ok(())
+                        }),
+                )
+        }),
+        WindowBackground::Opaque,
+    )?;
+
+    let size = solor::layout::Size {
+        width: px(140.0),
+        height: px(80.0),
+    };
+    let frame = window.frame(size, RasterScale::ONE)?;
+    let px_buf = frame.rgba.as_chunks::<4>().0;
+
+    let center = px_buf[40 * 140 + 70];
+    let top_indent = px_buf[21 * 140 + 70];
+    let left_indent = px_buf[40 * 140 + 26];
+
+    assert!(
+        luma(top_indent) < luma(center) - 55.0,
+        "top rim ({top_indent:?}) should pull dark exterior into bright track vs center ({center:?})"
+    );
+    assert!(
+        luma(left_indent) < luma(center) - 55.0,
+        "left end-cap ({left_indent:?}) should pull dark exterior into bright track vs center ({center:?})"
+    );
+    assert!(
+        (luma(left_indent) - luma(top_indent)).abs() < 25.0,
+        "left end-cap indent ({left_indent:?}) should match top indent ({top_indent:?}) symmetrically"
+    );
+    Ok(())
+}
+
+#[test]
+fn frosted_panel_rim_stays_softly_frosted_without_chromatic_text_stripes() -> Result<()> {
+    let mut window = CpuWindow::mount_with_background(
+        Ui::new(),
+        component(|_| {
+            div()
+                .w_full()
+                .h_full()
+                .relative()
+                .bg(rgb(0xf6d8ec))
+                .child(
+                    div()
+                        .absolute()
+                        .left(px(10.0))
+                        .top(px(26.0))
+                        .w(px(140.0))
+                        .h(px(2.0))
+                        .bg(rgb(0x181c28)),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .left(px(16.0))
+                        .top(px(20.0))
+                        .w(px(128.0))
+                        .h(px(84.0))
+                        .paint(|cx| {
+                            LiquidGlass::regular()
+                                .radius(px(16.0))
+                                .bevel(px(20.0))
+                                .refraction(px(7.5))
+                                .frost(0.74)
+                                .dispersion(0.20)
+                                .paint(cx, GlassLight::studio());
+                            Ok(())
+                        }),
+                )
+        }),
+        WindowBackground::Opaque,
+    )?;
+
+    let size = solor::layout::Size {
+        width: px(160.0),
+        height: px(120.0),
+    };
+    let frame = window.frame(size, RasterScale::ONE)?;
+    let px_buf = frame.rgba.as_chunks::<4>().0;
+
+    let mut min_luma = f32::MAX;
+    let mut lumas = Vec::with_capacity(23);
+    for y in 20..=42 {
+        let p = px_buf[y * 160 + 80];
+        let rb_split = (i32::from(p[0]) - i32::from(p[2])).abs();
+        assert!(
+            rb_split <= 28,
+            "frosted rim pixel at y={y} ({p:?}) should not exhibit neon cyan/magenta dispersion splitting (|R-B|={rb_split})"
+        );
+        let l = luma(p);
+        min_luma = min_luma.min(l);
+        lumas.push(l);
+    }
+
+    assert!(
+        min_luma > 145.0,
+        "frosted rim minimum luma ({min_luma:.1}) should remain softly blurred over dark background stroke"
+    );
+
+    let local_minima = lumas
+        .windows(3)
+        .filter(|w| w[1] + 6.0 < w[0] && w[1] + 6.0 < w[2])
+        .count();
+    assert!(
+        local_minima <= 1,
+        "monotonic frosted rim should not fold dark background stroke into multiple minima (found {local_minima}, lumas={lumas:.1?})"
+    );
+    Ok(())
+}
+
+#[test]
+fn fade_params_dissolves_glass_cleanly_to_background() -> Result<()> {
+    let base = LiquidGlass::regular().radius(px(16.0));
+    let full = base.params(GlassLight::studio());
+    assert_eq!(LiquidGlass::with_fade_params(full, 1.0), full);
+    let dissolved = LiquidGlass::with_fade_params(full, 0.0);
+
+    let shader = base.into_shader();
+    let cpu = LiquidGlass::cpu_filter();
+    let mut window = CpuWindow::mount_with_background(
+        Ui::new(),
+        component(move |_| {
+            div().w_full().h_full().relative().bg(rgb(0x4a78c2)).child(
+                div()
+                    .absolute()
+                    .left(px(16.0))
+                    .top(px(16.0))
+                    .w(px(88.0))
+                    .h(px(48.0))
+                    .paint({
+                        let shader = shader.clone();
+                        let cpu = cpu.clone();
+                        move |cx| {
+                            cx.backdrop_effect_with_cpu(shader.clone(), dissolved, cpu.clone());
+                            Ok(())
+                        }
+                    }),
+            )
+        }),
+        WindowBackground::Opaque,
+    )?;
+
+    let frame = window.frame(
+        solor::layout::Size {
+            width: px(120.0),
+            height: px(80.0),
+        },
+        RasterScale::ONE,
+    )?;
+    let px_buf = frame.rgba.as_chunks::<4>().0;
+    let raw = [0x4a, 0x78, 0xc2, 0xff];
+    // Both rim (17, 17) and interior (60, 40) match the untouched background cleanly.
+    assert_eq!(px_buf[17 * 120 + 17], raw);
+    assert_eq!(px_buf[40 * 120 + 60], raw);
+    Ok(())
+}
+
+#[test]
+fn cursor_light_orbits_rim_highlight_360_without_singularity() -> Result<()> {
+    fn render_aimed(dx: f32, dy: f32, lean: f32) -> Result<Vec<[u8; 4]>> {
+        let glass = LiquidGlass::clear().radius(px(16.0));
+        let shader = glass.into_shader();
+        let cpu = LiquidGlass::cpu_filter();
+        let params =
+            LiquidGlass::with_cursor_light_params(glass.params(GlassLight::studio()), dx, dy, lean);
+        let mut window = CpuWindow::mount_with_background(
+            Ui::new(),
+            component(move |_| {
+                div().w_full().h_full().relative().bg(rgb(0x687078)).child(
+                    div()
+                        .absolute()
+                        .left(px(20.0))
+                        .top(px(16.0))
+                        .w(px(80.0))
+                        .h(px(48.0))
+                        .paint({
+                            let shader = shader.clone();
+                            let cpu = cpu.clone();
+                            move |cx| {
+                                cx.backdrop_effect_with_cpu(shader.clone(), params, cpu.clone());
+                                Ok(())
+                            }
+                        }),
+                )
+            }),
+            WindowBackground::Opaque,
+        )?;
+        let frame = window.frame(
+            solor::layout::Size {
+                width: px(120.0),
+                height: px(80.0),
+            },
+            RasterScale::ONE,
+        )?;
+        Ok(frame.rgba.as_chunks::<4>().0.to_vec())
+    }
+
+    let corner_peak = |buf: &[[u8; 4]],
+                       xs: std::ops::RangeInclusive<usize>,
+                       ys: std::ops::RangeInclusive<usize>|
+     -> f32 {
+        let mut best = 0.0_f32;
+        for y in ys {
+            for x in xs.clone() {
+                best = best.max(luma(buf[y * 120 + x]));
+            }
+        }
+        best
+    };
+
+    // Aimed top-right (1, -1): top-right corner outshines top-left and bottom-right.
+    let tr_aim = render_aimed(1.0, -1.0, 0.85)?;
+    let tr_at_tl = corner_peak(&tr_aim, 23..=27, 19..=23);
+    let tr_at_tr = corner_peak(&tr_aim, 93..=97, 19..=23);
+    let tr_at_br = corner_peak(&tr_aim, 93..=97, 57..=61);
+    assert!(
+        tr_at_tr > tr_at_tl + 12.0 && tr_at_tr > tr_at_br + 12.0,
+        "top-right aim should move brightest rim to top-right: tl={tr_at_tl:.1}, tr={tr_at_tr:.1}, br={tr_at_br:.1}"
+    );
+
+    // Aimed bottom-right (1, 1) — directly opposite studio light (-1, -1): no cancellation, br wins.
+    let br_aim = render_aimed(1.0, 1.0, 0.85)?;
+    let br_at_tl = corner_peak(&br_aim, 23..=27, 19..=23);
+    let br_at_tr = corner_peak(&br_aim, 93..=97, 19..=23);
+    let br_at_br = corner_peak(&br_aim, 93..=97, 57..=61);
+    assert!(
+        br_at_br > br_at_tl + 10.0 && br_at_br > br_at_tr + 12.0,
+        "bottom-right aim opposite studio light should flip peak cleanly: tl={br_at_tl:.1}, tr={br_at_tr:.1}, br={br_at_br:.1}"
+    );
+
+    // Aimed bottom-left (-1, 1): bottom-left corner outshines top-left and bottom-right.
+    let bl_aim = render_aimed(-1.0, 1.0, 0.85)?;
+    let bl_at_tl = corner_peak(&bl_aim, 23..=27, 19..=23);
+    let bl_at_bl = corner_peak(&bl_aim, 23..=27, 57..=61);
+    let bl_at_br = corner_peak(&bl_aim, 93..=97, 57..=61);
+    assert!(
+        bl_at_bl > bl_at_tl + 12.0 && bl_at_bl > bl_at_br + 12.0,
+        "bottom-left aim should move brightest rim to bottom-left: tl={bl_at_tl:.1}, bl={bl_at_bl:.1}, br={bl_at_br:.1}"
+    );
+
+    Ok(())
+}
+
+#[test]
+fn cursor_light_on_wide_pill_does_not_squash_vertical_aim() -> Result<()> {
+    fn render_pill(dy: f32) -> Result<Vec<[u8; 4]>> {
+        let glass = LiquidGlass::clear().pill();
+        let shader = glass.into_shader();
+        let cpu = LiquidGlass::cpu_filter();
+        let params = LiquidGlass::with_cursor_light_params(
+            glass.params(GlassLight::studio()),
+            0.0,
+            dy,
+            0.85,
+        );
+        let mut window = CpuWindow::mount_with_background(
+            Ui::new(),
+            component(move |_| {
+                div().w_full().h_full().relative().bg(rgb(0x687078)).child(
+                    div()
+                        .absolute()
+                        .left(px(20.0))
+                        .top(px(22.0))
+                        .w(px(200.0))
+                        .h(px(36.0))
+                        .paint({
+                            let shader = shader.clone();
+                            let cpu = cpu.clone();
+                            move |cx| {
+                                cx.backdrop_effect_with_cpu(shader.clone(), params, cpu.clone());
+                                Ok(())
+                            }
+                        }),
+                )
+            }),
+            WindowBackground::Opaque,
+        )?;
+        let frame = window.frame(
+            solor::layout::Size {
+                width: px(240.0),
+                height: px(80.0),
+            },
+            RasterScale::ONE,
+        )?;
+        Ok(frame.rgba.as_chunks::<4>().0.to_vec())
+    }
+
+    let edge_peak = |buf: &[[u8; 4]], ys: std::ops::RangeInclusive<usize>| -> f32 {
+        ys.map(|y| luma(buf[y * 240 + 120])).fold(0.0_f32, f32::max)
+    };
+
+    let up = render_pill(-1.0)?;
+    let up_top = edge_peak(&up, 22..=25);
+    let up_bot = edge_peak(&up, 55..=58);
+    assert!(
+        up_top > up_bot + 10.0,
+        "upward aim on wide 200x36 pill should brighten top rim over bottom: top={up_top:.1}, bot={up_bot:.1}"
+    );
+
+    let down = render_pill(1.0)?;
+    let down_top = edge_peak(&down, 22..=25);
+    let down_bot = edge_peak(&down, 55..=58);
+    assert!(
+        down_bot > down_top + 8.0,
+        "downward aim on wide 200x36 pill should brighten bottom rim over top: top={down_top:.1}, bot={down_bot:.1}"
+    );
+    Ok(())
+}

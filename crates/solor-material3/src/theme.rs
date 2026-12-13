@@ -19,24 +19,25 @@ use solor_widgets::{
     DisclosureStyle, DividerSpec, DividerStyle, DrawerSide, DrawerSpec, DrawerStyle,
     EmptyStateSpec, EmptyStateStyle, FeedbackSpec, FieldChrome, FloatingToolbarItemStyle,
     FloatingToolbarStyle, FocusRingStyle, InputSpec, InputState, InputStyle, LabelPlacement,
-    ListItemSpec, ListItemState, ListItemStyle, MenuItemState, MenuItemStyle, MenuSpec, MenuStyle,
-    NavigationBarItemStyle, NavigationBarStyle, NavigationItemState, NavigationRailItemStyle,
-    NavigationRailStyle, NumberInputSpec, NumberInputState, NumberInputStyle, PaginationItemKind,
-    PaginationItemState, PaginationItemStyle, PaginationSpec, PaginationStyle, PopoverSpec,
-    PopoverStyle, ProgressShape, ProgressSpec, ProgressState, ProgressStyle, RadioSpec, RadioState,
-    RadioStyle, ReorderRowState, ReorderableListSpec, ReorderableListStyle, RippleMode,
-    ScrollAreaSpec, ScrollAreaStyle, SegmentItemStyle, SegmentState, SegmentedSpec, SegmentedStyle,
-    SelectOptionState, SelectOptionStyle, SelectPopupStyle, SelectSpec, SelectTriggerState,
-    SelectTriggerStyle, SkeletonSpec, SkeletonStyle, SliderSpec, SliderState, SliderStyle,
-    SplitPaneSpec, SplitPaneStyle, SwitchSpec, SwitchState, SwitchStyle, TabItemState,
-    TabItemStyle, TabStripButtonPaint, TabStripSpec, TabStripStyle, TabStripTabPaint,
-    TableCheckboxState, TableCheckboxStyle, TableHeaderCellStyle, TableHeaderState, TableRowState,
-    TableRowStyle, TableSpec, TableStyle, TabsSpec, TabsStyle, TagChipState, TagChipStyle, TagSpec,
-    TagState, TagStyle, TagSuggestionState, TagSuggestionStyle, TagsInputFrameState, TagsInputSpec,
-    TagsInputStyle, ThemeMode, ThemePalette, TitleBarButtonStyle, TitleBarPlatform, TitleBarSpec,
-    TitleBarStyle, ToastKind, ToastSpec, ToastStyle, TooltipSpec, TooltipStyle, TreeCheckboxState,
-    TreeCheckboxStyle, TreeRowState, TreeRowStyle, TreeViewSpec, TreeViewStyle, WidgetTheme,
-    YearCalendarSpec, YearCalendarStyle, ZoomViewSpec, ZoomViewStyle, color_mix, color_with_alpha,
+    ListItemSpec, ListItemState, ListItemStyle, MenuItemState, MenuItemStyle, MenuOpeningMode,
+    MenuSpec, MenuStyle, NavigationBarItemStyle, NavigationBarStyle, NavigationItemState,
+    NavigationRailItemStyle, NavigationRailStyle, NumberInputSpec, NumberInputState,
+    NumberInputStyle, PaginationItemKind, PaginationItemState, PaginationItemStyle, PaginationSpec,
+    PaginationStyle, PopoverSpec, PopoverStyle, ProgressShape, ProgressSpec, ProgressState,
+    ProgressStyle, RadioSpec, RadioState, RadioStyle, ReorderRowState, ReorderableListSpec,
+    ReorderableListStyle, RippleMode, ScrollAreaSpec, ScrollAreaStyle, SegmentItemStyle,
+    SegmentState, SegmentedSpec, SegmentedStyle, SelectOptionState, SelectOptionStyle,
+    SelectPopupStyle, SelectSpec, SelectTriggerState, SelectTriggerStyle, SkeletonSpec,
+    SkeletonStyle, SliderSpec, SliderState, SliderStyle, SplitPaneSpec, SplitPaneStyle, SwitchSpec,
+    SwitchState, SwitchStyle, TabItemState, TabItemStyle, TabStripButtonPaint, TabStripSpec,
+    TabStripStyle, TabStripTabPaint, TableCheckboxState, TableCheckboxStyle, TableHeaderCellStyle,
+    TableHeaderState, TableRowState, TableRowStyle, TableSpec, TableStyle, TabsSpec, TabsStyle,
+    TagChipState, TagChipStyle, TagSpec, TagState, TagStyle, TagSuggestionState,
+    TagSuggestionStyle, TagsInputFrameState, TagsInputSpec, TagsInputStyle, ThemeMode,
+    ThemePalette, TitleBarButtonStyle, TitleBarPlatform, TitleBarSpec, TitleBarStyle, ToastKind,
+    ToastSpec, ToastStyle, TooltipSpec, TooltipStyle, TreeCheckboxState, TreeCheckboxStyle,
+    TreeRowState, TreeRowStyle, TreeViewSpec, TreeViewStyle, WidgetTheme, YearCalendarSpec,
+    YearCalendarStyle, ZoomViewSpec, ZoomViewStyle, color_mix, color_with_alpha,
 };
 
 use crate::{
@@ -400,6 +401,7 @@ impl WidgetTheme for Material3Theme {
             gap,
             radius: Corners::all(radius),
             bg: Fill::Solid(bg),
+            backdrop: None,
             border_width,
             border_style,
             border_fill: Fill::Solid(border_color),
@@ -477,6 +479,7 @@ impl WidgetTheme for Material3Theme {
             gap: px(10.0),
             radius: Corners::all(radius),
             bg: Fill::Solid(bg),
+            backdrop: None,
             fg: r.on_surface,
             border_width,
             border_style: BorderStyle::Solid,
@@ -648,6 +651,7 @@ impl WidgetTheme for Material3Theme {
             indicator_height: box_size,
             indicator_radius: px(2.0),
             indicator_bg: Fill::Solid(indicator_bg),
+            cap_backdrop: None,
             indicator_border_width: px(2.0),
             indicator_border_style: BorderStyle::Solid,
             indicator_border_color: indicator_border,
@@ -747,6 +751,7 @@ impl WidgetTheme for Material3Theme {
             track_padding_y: px(4.0),
             track_radius: ShapeScale::Full.radius(),
             track_bg: Fill::Solid(track_bg),
+            track_backdrop: None,
             track_border_width: track_border_w,
             track_border_style: BorderStyle::Solid,
             track_border_color,
@@ -755,6 +760,8 @@ impl WidgetTheme for Material3Theme {
             thumb_width: Some(thumb_extent),
             thumb_height: Some(thumb_extent),
             thumb_bg: Fill::Solid(thumb_bg),
+            thumb_backdrop: None,
+            thumb_lens_backdrop: None,
             thumb_border_width: px(0.0),
             thumb_border_style: BorderStyle::None,
             thumb_border_color: TRANSPARENT,
@@ -814,6 +821,7 @@ impl WidgetTheme for Material3Theme {
                 gap: px(12.0),
                 radius: Corners::all(ShapeScale::Full.radius()),
                 bg: Fill::Solid(bg),
+                backdrop: None,
                 border_width: px(0.0),
                 border_style: BorderStyle::Solid,
                 border_fill: Fill::Solid(TRANSPARENT),
@@ -980,6 +988,7 @@ impl WidgetTheme for Material3Theme {
             gap: px(12.0),
             radius,
             bg: Fill::Solid(bg),
+            backdrop: None,
             border_width,
             border_style: BorderStyle::Solid,
             border_fill: Fill::Solid(border_color),
@@ -1338,6 +1347,8 @@ impl WidgetTheme for Material3Theme {
             padding_x: pad_x,
             radius: ShapeScale::Full.radius(),
             bg: Fill::Solid(bg),
+            backdrop: None,
+            shadows: self.shadows(Elevation::Level0),
             border_width: px(0.0),
             border_style: BorderStyle::None,
             border_fill: Fill::Solid(TRANSPARENT),
@@ -1398,6 +1409,7 @@ impl WidgetTheme for Material3Theme {
             indicator_size,
             indicator_radius: ShapeScale::Full.radius(),
             indicator_bg: Fill::Solid(TRANSPARENT),
+            cap_backdrop: None,
             indicator_border_width: px(2.0),
             indicator_border_style: BorderStyle::Solid,
             indicator_border_color: border_color,
@@ -1453,17 +1465,26 @@ impl WidgetTheme for Material3Theme {
             )
         };
         SliderStyle {
-            width: px(280.0).into(),
+            width: percent(100.0),
             height: height.into(),
             opacity: 1.0,
             track_height: track_h,
             track_radius: ShapeScale::Full.radius(),
             track_bg: Fill::Solid(track_color),
+            track_gap: px(6.0),
+            track_end_dot: true,
+            inset_thumb: false,
             fill_bg: Fill::Solid(fill_color),
             thumb_width: thumb_w,
-            thumb_height: thumb_h,
+            thumb_height: if spec.wavy {
+                thumb_h.min(px(28.0))
+            } else {
+                thumb_h
+            },
             thumb_radius: ShapeScale::Full.radius(),
             thumb_bg: Fill::Solid(fill_color),
+            thumb_backdrop: None,
+            thumb_lens_backdrop: None,
             thumb_border_width: px(0.0),
             thumb_border_color: TRANSPARENT,
             thumb_shadows: self.shadows(Elevation::Level0),
@@ -1496,7 +1517,7 @@ impl WidgetTheme for Material3Theme {
                 ControlSize::Md => (px(if is_wavy { 16.0 } else { 4.0 }), px(4.0)),
                 ControlSize::Lg => (px(if is_wavy { 20.0 } else { 8.0 }), px(8.0)),
             };
-            (px(240.0).into(), h.into(), thick)
+            (percent(100.0), h.into(), thick)
         };
 
         let fill_color = match spec.variant {
@@ -1517,6 +1538,8 @@ impl WidgetTheme for Material3Theme {
             thickness,
             track_radius: ShapeScale::Full.radius(),
             track_fill: Fill::Solid(track_color),
+            track_gap: if is_wavy { px(6.0) } else { px(0.0) },
+            track_end_dot: is_wavy,
             track_color,
             fill_fill: Fill::Solid(fill_color),
             fill_color,
@@ -1541,6 +1564,17 @@ impl WidgetTheme for Material3Theme {
             panel_border_color: TRANSPARENT,
             panel_fg: r.on_surface,
             panel_font_size: body.size,
+            list_padding_x: px(0.0),
+            list_padding_y: px(0.0),
+            list_radius: px(0.0),
+            list_bg: Fill::Solid(TRANSPARENT),
+            list_shadows: Rc::from([]),
+            list_backdrop: None,
+            sliding_indicator: false,
+            indicator_bg: Fill::Solid(TRANSPARENT),
+            indicator_radius: px(0.0),
+            indicator_shadows: Rc::from([]),
+            indicator_lens_backdrop: None,
         }
     }
 
@@ -1660,6 +1694,7 @@ impl WidgetTheme for Material3Theme {
             padding_y: px(0.0),
             radius: ShapeScale::Full.radius(),
             bg: Fill::Solid(TRANSPARENT),
+            backdrop: None,
             border_width: px(1.0),
             border_style: BorderStyle::Solid,
             border_color: if disabled { disabled_border } else { r.outline },
@@ -1670,6 +1705,8 @@ impl WidgetTheme for Material3Theme {
             } else {
                 r.secondary_container
             }),
+            indicator_backdrop: None,
+            indicator_lens_backdrop: None,
             indicator_radius: ShapeScale::Full.radius(),
             indicator_shadows: self.shadows(Elevation::Level0),
             sliding_indicator: false,
@@ -1756,6 +1793,13 @@ impl WidgetTheme for Material3Theme {
     fn button_group_chrome(&self) -> ButtonGroupChrome {
         ButtonGroupChrome {
             gap: px(2.0),
+            padding: Edges::all(px(0.0)),
+            radius: px(0.0),
+            bg: Fill::Solid(TRANSPARENT),
+            shadows: self.shadows(Elevation::Level0),
+            backdrop: None,
+            separator_height: px(0.0),
+            separator_color: TRANSPARENT,
             divider_width: px(0.0),
             divider_color: TRANSPARENT,
         }
@@ -1926,6 +1970,7 @@ impl WidgetTheme for Material3Theme {
             } else {
                 r.surface
             }),
+            backdrop: None,
             fg: r.on_surface,
             border_width: px(0.0),
             border_color: TRANSPARENT,
@@ -1945,11 +1990,18 @@ impl WidgetTheme for Material3Theme {
         NavigationBarStyle {
             height: px(76.0),
             padding_x: px(12.0),
+            padding_y: px(0.0),
             gap: px(8.0),
             radius: ShapeScale::Large.radius(),
             bg: Fill::Solid(r.surface_container),
+            backdrop: None,
             border_width: px(0.0),
             border_color: TRANSPARENT,
+            sliding_indicator: false,
+            indicator_bg: Fill::Solid(TRANSPARENT),
+            indicator_radius: px(999.0),
+            indicator_shadows: Rc::from([]),
+            indicator_lens_backdrop: None,
         }
     }
 
@@ -2085,6 +2137,7 @@ impl WidgetTheme for Material3Theme {
             gap: px(4.0),
             radius: ShapeScale::Full.radius(),
             bg: Fill::Solid(r.surface_container_high),
+            backdrop: None,
             border_width: px(1.0),
             border_color: r.outline_variant,
             shadows: self.shadows(Elevation::Level3),
@@ -2176,6 +2229,7 @@ impl WidgetTheme for Material3Theme {
                 shortcut_font_size: label.size,
                 shortcut_font_weight: label.weight,
                 opacity: 1.0,
+                backdrop: None,
             };
         }
         // Official M3 Plain Tooltip: ExtraSmall (4dp), inverse_surface / inverse_on_surface, BodySmall.
@@ -2201,6 +2255,7 @@ impl WidgetTheme for Material3Theme {
             shortcut_font_size: px(11.0),
             shortcut_font_weight: 500,
             opacity: 1.0,
+            backdrop: None,
         }
     }
 
@@ -2219,6 +2274,8 @@ impl WidgetTheme for Material3Theme {
             gap: px(12.0),
             radius: ShapeScale::Medium.radius(),
             bg: Fill::Solid(r.surface_container),
+            backdrop: None,
+            spring_motion: false,
             border_width: px(0.0),
             border_style: BorderStyle::None,
             border_color: TRANSPARENT,
@@ -2273,6 +2330,13 @@ impl WidgetTheme for Material3Theme {
             } else {
                 r.surface_container
             }),
+            backdrop: None,
+            opening_mode: if spec.variant == Some("menu") {
+                MenuOpeningMode::Grow
+            } else {
+                MenuOpeningMode::Stretch
+            },
+            spring_motion: false,
             border_width: px(0.0),
             border_style: BorderStyle::None,
             border_color: TRANSPARENT,
@@ -2554,6 +2618,7 @@ impl WidgetTheme for Material3Theme {
             } else {
                 Cursor::Pointer
             },
+            backdrop: None,
         }
     }
 
@@ -2561,6 +2626,7 @@ impl WidgetTheme for Material3Theme {
         let r = &self.roles;
         let body = TypeRole::BodyMedium.style();
         SelectPopupStyle {
+            min_width: px(140.0).into(),
             padding: Edges {
                 top: px(8.0),
                 right: px(4.0),
@@ -2580,6 +2646,8 @@ impl WidgetTheme for Material3Theme {
             empty_font_size: body.size,
             row_stride_plain: 44.0,
             row_stride_desc: 60.0,
+            backdrop: None,
+            spring_motion: false,
         }
     }
 
@@ -2684,6 +2752,8 @@ impl WidgetTheme for Material3Theme {
             surface_gap: px(16.0),
             surface_radius: ShapeScale::ExtraLarge.radius(),
             surface_bg: Fill::Solid(r.surface_container_high),
+            surface_backdrop: None,
+            spring_motion: false,
             surface_border_width: px(0.0),
             surface_border_style: BorderStyle::None,
             surface_border_color: TRANSPARENT,
@@ -2734,6 +2804,7 @@ impl WidgetTheme for Material3Theme {
         DrawerStyle {
             backdrop_bg: color_with_alpha(r.scrim, 0.32),
             backdrop_padding: if floating { px(12.0) } else { px(0.0) },
+            floating,
             default_extent,
             surface_padding: Edges::all(pad),
             surface_gap: px(16.0),
@@ -2863,6 +2934,7 @@ impl WidgetTheme for Material3Theme {
             close_hover_fg: r.inverse_on_surface,
             close_press_bg: Fill::Solid(color_with_alpha(r.inverse_on_surface, STATE_PRESSED)),
             close_focus_ring: FocusRingStyle::solid(r.inverse_primary, px(2.0), px(2.0)),
+            backdrop: None,
         }
     }
 
@@ -3445,6 +3517,7 @@ impl WidgetTheme for Material3Theme {
         DisclosureStyle {
             root_radius,
             root_bg: Fill::Solid(root_bg),
+            root_backdrop: None,
             root_border_width: root_bw,
             root_border_style: if root_bw.get() > 0.0 {
                 BorderStyle::Solid
@@ -3458,6 +3531,7 @@ impl WidgetTheme for Material3Theme {
             trigger_padding_x: trigger_px,
             trigger_gap,
             trigger_radius: root_radius,
+            flatten_trigger_bottom_when_open: spec.variant != Some("ghost"),
             trigger_bg: Fill::Solid(trigger_bg),
             trigger_opacity: 1.0,
             trigger_cursor: if state.disabled {
@@ -3497,33 +3571,41 @@ impl WidgetTheme for Material3Theme {
                 gap: px(0.0),
                 radius: ShapeScale::Large.radius(),
                 bg: Fill::Solid(r.surface_container_low),
+                backdrop: None,
                 border_width: px(1.0),
                 border_style: BorderStyle::Solid,
                 border_color: r.outline_variant,
+                hide_last_divider: true,
             },
             Some("card") => AccordionStyle {
                 gap: px(10.0),
                 radius: px(0.0),
                 bg: Fill::Solid(TRANSPARENT),
+                backdrop: None,
                 border_width: px(0.0),
                 border_style: BorderStyle::None,
                 border_color: TRANSPARENT,
+                hide_last_divider: false,
             },
             Some("ghost") => AccordionStyle {
                 gap: px(4.0),
                 radius: px(0.0),
                 bg: Fill::Solid(TRANSPARENT),
+                backdrop: None,
                 border_width: px(0.0),
                 border_style: BorderStyle::None,
                 border_color: TRANSPARENT,
+                hide_last_divider: false,
             },
             _ => AccordionStyle {
                 gap: px(0.0),
                 radius: px(0.0),
                 bg: Fill::Solid(TRANSPARENT),
+                backdrop: None,
                 border_width: px(0.0),
                 border_style: BorderStyle::None,
                 border_color: TRANSPARENT,
+                hide_last_divider: false,
             },
         }
     }
@@ -3622,6 +3704,7 @@ impl WidgetTheme for Material3Theme {
         AccordionItemStyle {
             item_radius,
             item_bg: Fill::Solid(item_bg),
+            item_backdrop: None,
             item_border_width: item_bw,
             item_border_style: if item_bw.get() > 0.0 {
                 BorderStyle::Solid
@@ -3635,6 +3718,7 @@ impl WidgetTheme for Material3Theme {
             trigger_padding_x: trigger_px,
             trigger_gap,
             trigger_radius,
+            flatten_trigger_bottom_when_open: spec.variant == Some("card"),
             trigger_bg: Fill::Solid(trigger_bg),
             trigger_opacity: 1.0,
             trigger_cursor: if state.disabled {
@@ -3938,6 +4022,7 @@ impl WidgetTheme for Material3Theme {
             handle_focus_bg: r.secondary,
             handle_focus_ring: r.secondary,
             handle_disabled_opacity: DISABLED_CONTENT,
+            show_grip: false,
             grip_thickness: px(4.0),
             grip_length: px(32.0),
             grip_radius: ShapeScale::Full.radius(),
@@ -3951,6 +4036,7 @@ impl WidgetTheme for Material3Theme {
                 style.handle_rest_bg = TRANSPARENT;
             }
             Some("grip") => {
+                style.show_grip = true;
                 style.handle_thickness = px(6.0);
                 style.handle_active_thickness = px(6.0);
                 style.handle_rest_bg = r.surface_container_high;
@@ -5055,6 +5141,7 @@ impl WidgetTheme for Material3Theme {
             } else {
                 ShapeScale::Medium.radius()
             },
+            chrome_wings: !matches!(spec.variant, Some("pill" | "compact")),
             tab_rest: TabStripTabPaint {
                 bg: Fill::Solid(TRANSPARENT),
                 fg: r.on_surface_variant,

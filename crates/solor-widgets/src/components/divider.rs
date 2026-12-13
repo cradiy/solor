@@ -154,7 +154,7 @@ impl Divider {
 
     /// Overrides the hairline stroke thickness in logical pixels.
     pub fn thickness(mut self, thickness: Pixels) -> Self {
-        self.thickness = Some(thickness.max(px(1.0)));
+        self.thickness = Some(thickness.max(px(0.0)));
         self
     }
 
@@ -250,7 +250,7 @@ impl Render for Divider {
                     None => DividerStyle::unstyled(spec),
                 };
                 if let Some(t) = thickness_override {
-                    resolved.line_thickness = t.max(px(1.0));
+                    resolved.line_thickness = t.max(px(0.0));
                 }
                 if let Some(st) = style_override {
                     resolved.line_style = st;
@@ -264,7 +264,7 @@ impl Render for Divider {
                 if let Some(f) = &custom_style_cx {
                     f(&mut resolved, r)?;
                 }
-                resolved.line_thickness = resolved.line_thickness.max(px(1.0));
+                resolved.line_thickness = resolved.line_thickness.max(px(0.0));
                 Ok(resolved)
             })
             .expect("divider derived visual signal");

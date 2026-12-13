@@ -336,6 +336,11 @@ pub enum CpuLayerEffect {
 pub struct CpuSubtreeFilter(Rc<RasterFilter>);
 
 impl CpuSubtreeFilter {
+    /// Wraps a software filter callback matching a GPU backdrop or subtree pass.
+    pub fn new(filter: impl Fn(&mut [[u8; 4]], FilterRegion, [f32; 4]) + 'static) -> Self {
+        Self(Rc::new(filter))
+    }
+
     /// Transforms tightly packed premultiplied RGBA8 pixels in place.
     pub fn rasterize(&self, pixels: &mut [[u8; 4]], region: FilterRegion, params: [f32; 4]) {
         (self.0)(pixels, region, params)
@@ -584,6 +589,8 @@ pub enum Draw {
         shader: LayerShader,
         /// Per-draw shader parameters.
         params: [f32; 4],
+        /// Equivalent backdrop filter for software rendering.
+        cpu: Option<CpuSubtreeFilter>,
     },
     /// Composites content through the alpha of an independently painted mask.
     Masked {
@@ -756,6 +763,7 @@ pub struct PaintContext<'a> {
     next_frame: bool,
     state: &'a Runtime<()>,
     reads: &'a RefCell<Vec<SignalId>>,
+    mouse_position: Signal<Option<Origin>>,
 }
 
 fn collect_contours(
@@ -985,6 +993,12 @@ impl<'paint> PaintContext<'paint> {
         }
     }
 
+    /// Returns the active mouse position in view-local logical pixels, if a mouse is present
+    /// in this view, and subscribes this element to repaint when it moves or leaves.
+    pub fn mouse_position(&self) -> Result<Option<Origin>> {
+        Ok(*self.read(self.mouse_position)?)
+    }
+
     /// Reads the inherited foreground and tracks a bound color for repaint.
     pub fn text_color(&self) -> Result<crate::Ink> {
         match self.text_color {
@@ -1151,7 +1165,17 @@ impl<'paint> PaintContext<'paint> {
     /// with a transparent border. `previous_texel_size()` and `output_texel_size()` give the
     /// normalized UV spacing of the input and output texels for the current pass.
     pub fn backdrop_effect(&mut self, shader: impl Into<LayerShader>, params: [f32; 4]) {
-        self.record_backdrop_effect(self.origin, self.size, shader.into(), params);
+        self.record_backdrop_effect(self.origin, self.size, shader.into(), params, None);
+    }
+
+    /// Applies a backdrop shader paired with a software fallback filter over the current element.
+    pub fn backdrop_effect_with_cpu(
+        &mut self,
+        shader: impl Into<LayerShader>,
+        params: [f32; 4],
+        cpu: CpuSubtreeFilter,
+    ) {
+        self.record_backdrop_effect(self.origin, self.size, shader.into(), params, Some(cpu));
     }
 
     /// Applies a backdrop shader within a content-local rectangle. Shader UVs span this
@@ -1164,12 +1188,35 @@ impl<'paint> PaintContext<'paint> {
         shader: impl Into<LayerShader>,
         params: [f32; 4],
     ) -> Result<()> {
+        self.record_backdrop_effect_in(offset, size, shader.into(), params, None)
+    }
+
+    /// Applies a backdrop shader and matching software fallback filter within a content-local rectangle.
+    pub fn backdrop_effect_in_with_cpu(
+        &mut self,
+        offset: Origin,
+        size: Size,
+        shader: impl Into<LayerShader>,
+        params: [f32; 4],
+        cpu: CpuSubtreeFilter,
+    ) -> Result<()> {
+        self.record_backdrop_effect_in(offset, size, shader.into(), params, Some(cpu))
+    }
+
+    fn record_backdrop_effect_in(
+        &mut self,
+        offset: Origin,
+        size: Size,
+        shader: LayerShader,
+        params: [f32; 4],
+        cpu: Option<CpuSubtreeFilter>,
+    ) -> Result<()> {
         size.validate()?;
         let origin = self
             .origin
             .checked_add(offset)
             .context("invalid backdrop origin")?;
-        self.record_backdrop_effect(origin, size, shader.into(), params);
+        self.record_backdrop_effect(origin, size, shader, params, cpu);
         Ok(())
     }
 
@@ -1179,6 +1226,7 @@ impl<'paint> PaintContext<'paint> {
         size: Size,
         shader: LayerShader,
         params: [f32; 4],
+        cpu: Option<CpuSubtreeFilter>,
     ) {
         self.commands.push(Draw::BackdropEffect {
             clip: self.clip.clone(),
@@ -1186,6 +1234,7 @@ impl<'paint> PaintContext<'paint> {
             size,
             shader,
             params,
+            cpu,
         });
     }
 
@@ -2260,6 +2309,7 @@ impl MountedNode {
             next_frame: false,
             state,
             reads: &instance.paint_reads,
+            mouse_position: instance.mouse_position,
         };
         let mode = match self.paint_mode {
             RefreshPolicy::Fixed(mode) => mode,

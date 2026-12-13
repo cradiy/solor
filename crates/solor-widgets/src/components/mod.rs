@@ -1,6 +1,7 @@
 //! Interactive styled UI components built on Solor primitives.
 
 pub mod accordion;
+pub mod action_button;
 pub mod alert;
 pub mod app_bar;
 pub mod avatar;
@@ -15,6 +16,8 @@ pub mod checkbox;
 pub mod color_picker;
 pub mod combobox;
 pub mod command_palette;
+pub mod counter;
+pub mod date_reel;
 pub mod dialog;
 pub mod divider;
 pub mod drawer;
@@ -39,6 +42,7 @@ pub mod segmented;
 pub mod select;
 mod shared;
 pub mod skeleton;
+pub mod slide_to_confirm;
 pub mod slider;
 pub mod split_pane;
 pub mod switch;
@@ -55,6 +59,7 @@ pub mod tree_view;
 pub mod zoom_view;
 
 pub use accordion::{Accordion, AccordionItem, AccordionMode, ChevronPlacement, Disclosure};
+pub use action_button::ActionButton;
 pub use alert::{Alert, AlertKind};
 pub use app_bar::AppBar;
 pub use avatar::{Avatar, AvatarGroup, AvatarShape, AvatarStatus};
@@ -82,6 +87,8 @@ pub use combobox::{
     Combobox, ComboboxAction, ComboboxOption, ComboboxOptions, IntoComboboxOptions,
 };
 pub use command_palette::{CommandItem, CommandPalette, CommandPaletteAction, IntoCommandItems};
+pub use counter::Counter;
+pub use date_reel::{DateReel, DateReelLabels, DateReelMode, DateReelValue};
 pub use dialog::{AlertDialog, Dialog};
 pub use divider::{Divider, DividerLabelAlign, DividerOrientation};
 pub use drawer::{Drawer, DrawerSide};
@@ -113,6 +120,7 @@ pub use shared::{
     IntoSelectionValue, IntoValueBinding, SelectionValue, ShortcutHint, ValueBinding, key_context,
 };
 pub use skeleton::{Skeleton, SkeletonAnimation, SkeletonShape};
+pub use slide_to_confirm::SlideToConfirm;
 pub use slider::{InvalidSliderRange, Slider, SliderRange};
 pub use split_pane::{SplitAxis, SplitPane, SplitSizing};
 pub use switch::{Switch, SwitchContent};

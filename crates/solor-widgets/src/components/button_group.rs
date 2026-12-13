@@ -1,11 +1,13 @@
 //! Connected [`ButtonGroup`] and [`SplitButton`] widgets styled through [`crate::WidgetTheme`].
-use std::{rc::Rc, time::Duration};
+use std::{cell::RefCell, rc::Rc, time::Duration};
 
 use crate::{Interactive, Pressable};
 use anyhow::Result;
 use solor::{
     Context, Div, Fill, IntoElement, Length, ReadContext, Render, SharedString, Signal, Styled,
-    Transition, TransitionProperty, div, px,
+    Transition, TransitionProperty, div,
+    layout::Origin,
+    px,
     semantics::Role,
     style::{Background, BorderStyle, Cursor, PointerEvents, Property, StyleRefinement},
     text,
@@ -13,7 +15,10 @@ use solor::{
 
 use super::{
     interaction::LazyFeedback,
-    shared::{IntoValueBinding, ValueBinding},
+    shared::{
+        FrameClock, IntoValueBinding, SPRING_HOVER_X, SPRING_HOVER_Y, SPRING_PRESS, SpringState,
+        ValueBinding,
+    },
 };
 use crate::{
     appearance::{
@@ -183,18 +188,80 @@ impl<T: Clone + PartialEq + 'static> Render for ButtonGroup<T> {
             .and_then(|rt| cx.read(rt.state_signal()).ok().map(|s| s.reduced_motion))
             .unwrap_or(false);
 
+        struct GroupJellyState {
+            grow_x: SpringState,
+            grow_y: SpringState,
+            press: SpringState,
+            clock: FrameClock,
+        }
+        let has_backdrop = cx
+            .derived(move |r| Ok(r.read(group_chrome)?.backdrop.is_some()))
+            .expect("button group backdrop visibility");
+        let has_separator = cx
+            .derived(move |r| Ok(r.read(group_chrome)?.separator_height.get() > 0.0))
+            .expect("button group separator visibility");
+        let group_hovered = cx.signal(false);
+        let jelly_pose = cx.signal((1.0_f32, 1.0_f32));
+        let jelly_active = cx.signal(false);
+        let jelly_settled_for = cx.signal((false, false));
+        let jelly_state = Rc::new(RefCell::new(GroupJellyState {
+            grow_x: SpringState::settled(0.0),
+            grow_y: SpringState::settled(0.0),
+            press: SpringState::settled(0.0),
+            clock: FrameClock::default(),
+        }));
+
         let mut row = div()
+            .relative()
             .flex()
             .flex_row()
             .items_center()
-            .bind_base_style(group_chrome, true, |c, s| s.gap(c.gap))
-            .role(Role::Group);
+            .bind_base_style(group_chrome, true, |c, s| {
+                s.gap(c.gap)
+                    .pt(c.padding.top)
+                    .pr(c.padding.right)
+                    .pb(c.padding.bottom)
+                    .pl(c.padding.left)
+                    .rounded(c.radius)
+                    .bg(Background::Fixed(c.bg.clone()))
+                    .shadow(Rc::clone(&c.shadows))
+            })
+            .role(Role::Group)
+            .on_hover(move |entered, cx| cx.set(group_hovered, entered))
+            .child_when(has_backdrop, move || {
+                div()
+                    .absolute()
+                    .inset(px(0.0))
+                    .pointer_events(PointerEvents::None)
+                    .paint(move |paint_cx| {
+                        let chrome = paint_cx.read(group_chrome)?;
+                        if let Some(backdrop) = &chrome.backdrop {
+                            if backdrop.motion.is_some() {
+                                let (sx, sy) = *paint_cx.read(jelly_pose)?;
+                                backdrop.paint_in_transformed(
+                                    paint_cx,
+                                    Origin::default(),
+                                    paint_cx.size,
+                                    backdrop.scale * sx,
+                                    backdrop.scale_y.unwrap_or(backdrop.scale) * sy,
+                                    None,
+                                    1.0,
+                                )?;
+                            } else {
+                                backdrop.paint(paint_cx)?;
+                            }
+                        }
+                        Ok(())
+                    })
+            });
 
         let unselected_variant: Option<Rc<str>> = self.variant.map(Rc::from);
         let active_variant: Option<Rc<str>> = self.selected_variant.map(Rc::from);
         let size = self.size;
         let item_override = self.item_override;
         let item_cx_override = self.item_cx_override;
+        let mut item_pressed_sigs = Vec::with_capacity(count);
+        let mut item_disabled_sigs = Vec::with_capacity(count);
 
         for (index, item) in self.items.into_iter().enumerate() {
             let slot = if count <= 1 {
@@ -210,6 +277,7 @@ impl<T: Clone + PartialEq + 'static> Render for ButtonGroup<T> {
             let hovered = cx.signal(false);
             let pressed = cx.signal(false);
             let focus_visible = cx.signal(false);
+            item_pressed_sigs.push(pressed);
 
             let selected_sig = self.selected;
             let item_value = item.value.clone();
@@ -221,6 +289,7 @@ impl<T: Clone + PartialEq + 'static> Render for ButtonGroup<T> {
             let is_disabled = cx
                 .derived(move |r| Ok(item_disabled || r.read_prop(&group_disabled)?))
                 .expect("button group disabled signal");
+            item_disabled_sigs.push(is_disabled);
 
             let visual = cx
                 .derived({
@@ -404,8 +473,110 @@ impl<T: Clone + PartialEq + 'static> Render for ButtonGroup<T> {
                     .transition([TransitionProperty::TextColor], timing),
             );
 
+            if index > 0 {
+                row = row.child_when(has_separator, move || {
+                    div()
+                        .flex_shrink(0.0)
+                        .w(px(1.0))
+                        .pointer_events(PointerEvents::None)
+                        .bind_base_style(group_chrome, true, |c, s| {
+                            s.h(c.separator_height)
+                                .bg(Background::Fixed(Fill::Solid(c.separator_color)))
+                        })
+                });
+            }
             row = row.child(seg);
         }
+
+        let any_item_pressed = cx
+            .derived(move |r| {
+                for &sig in &item_pressed_sigs {
+                    if *r.read(sig)? {
+                        return Ok(true);
+                    }
+                }
+                Ok(false)
+            })
+            .expect("button group any pressed");
+        let all_disabled = cx
+            .derived(move |r| {
+                if item_disabled_sigs.is_empty() {
+                    return Ok(true);
+                }
+                for &sig in &item_disabled_sigs {
+                    if !*r.read(sig)? {
+                        return Ok(false);
+                    }
+                }
+                Ok(true)
+            })
+            .expect("button group all disabled");
+        let jelly_needs_tick = cx
+            .derived(move |r| {
+                if reduced_motion || *r.read(all_disabled)? {
+                    return Ok(false);
+                }
+                if r.read(group_chrome)?
+                    .backdrop
+                    .as_ref()
+                    .and_then(|b| b.motion)
+                    .is_none()
+                {
+                    return Ok(false);
+                }
+                let hov = *r.read(group_hovered)?;
+                let prs = *r.read(any_item_pressed)?;
+                Ok(*r.read(jelly_active)? || (hov || prs, prs) != *r.read(jelly_settled_for)?)
+            })
+            .expect("button group jelly tick");
+
+        row = row.on_frame_when(jelly_needs_tick, move |now, cx| {
+            let Some(motion) = cx
+                .read(group_chrome)?
+                .backdrop
+                .as_ref()
+                .and_then(|b| b.motion)
+            else {
+                jelly_state.borrow_mut().clock.reset();
+                cx.set(jelly_pose, (1.0, 1.0))?;
+                cx.set(jelly_active, false)?;
+                return Ok(());
+            };
+            let dis = *cx.read(all_disabled)?;
+            let prs = !dis && *cx.read(any_item_pressed)?;
+            let hov = !dis && (*cx.read(group_hovered)? || prs);
+            let target_hov = if hov { 1.0 } else { 0.0 };
+            let target_prs = if prs { 1.0 } else { 0.0 };
+            let mut st = jelly_state.borrow_mut();
+            let dt = st.clock.dt(now);
+            let ax = st
+                .grow_x
+                .step(target_hov, SPRING_HOVER_X.0, SPRING_HOVER_X.1, dt);
+            let ay = st
+                .grow_y
+                .step(target_hov, SPRING_HOVER_Y.0, SPRING_HOVER_Y.1, dt);
+            let ap = st
+                .press
+                .step(target_prs, SPRING_PRESS.0, SPRING_PRESS.1, dt);
+            let moving = ax || ay || ap;
+            let sx = (1.0
+                + (motion.hover_scale_x - 1.0) * st.grow_x.value
+                + (motion.press_scale - motion.hover_scale_x).max(0.0) * st.press.value)
+                .clamp(0.85, 1.35);
+            let sy = (1.0
+                + (motion.hover_scale_y - 1.0) * st.grow_y.value
+                + (motion.press_scale - motion.hover_scale_y).max(0.0) * st.press.value)
+                .clamp(0.85, 1.35);
+            if !moving {
+                st.clock.reset();
+            }
+            drop(st);
+            cx.set(jelly_pose, (sx, sy))?;
+            if !moving {
+                cx.set(jelly_settled_for, (hov, prs))?;
+            }
+            cx.set(jelly_active, moving)
+        });
 
         if let Some(decorator) = self.decorator {
             row = decorator(row, cx);

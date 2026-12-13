@@ -19,6 +19,12 @@ pub(crate) struct RepairIndex {
     backdrop_inputs: std::collections::BTreeMap<usize, Clip>,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct RepairSeed<'a> {
+    pub(crate) clear_byte: u8,
+    pub(crate) prefix_snapshot: Option<(usize, &'a Surface)>,
+}
+
 impl RepairIndex {
     pub(crate) fn new(draws: &[Draw], scale: RasterScale, canvas: Clip) -> Self {
         let mut index = Self::default();
@@ -30,7 +36,7 @@ impl RepairIndex {
         index
     }
 
-    pub(crate) fn damage(
+    pub(crate) fn raw_damage(
         &mut self,
         previous: &solor::ViewFrame,
         current: &solor::ViewFrame,
@@ -87,28 +93,130 @@ impl RepairIndex {
                 }
             }
         }
-        // A repair that intersects a filter must reconstruct its source pixels.
-        // Merging nearby repairs may reach another filter, so repeat until stable.
-        while self.backdrop_inputs.values().any(|input| {
+        Ok(damage)
+    }
+
+    pub(crate) fn has_backdrop_before(&self, prefix: usize, damage: &Damage) -> bool {
+        self.backdrop_inputs.range(..prefix).any(|(_, &input)| {
             damage
                 .rects()
                 .iter()
-                .any(|rect| !rect.intersect(*input).empty() && rect.union(*input) != *rect)
+                .any(|rect| !rect.intersect(input).empty())
+        })
+    }
+
+    pub(crate) fn prefix_worth_caching(
+        &self,
+        prefix: usize,
+        damage: &Damage,
+        draws: &[Draw],
+        scale: RasterScale,
+    ) -> bool {
+        if self.has_backdrop_before(prefix, damage) {
+            return true;
+        }
+        let limit = prefix.min(draws.len());
+        let mut intersecting = 0usize;
+        for draw in draws[..limit].iter().rev() {
+            if !damage.rects().is_empty()
+                && damage
+                    .rects()
+                    .iter()
+                    .all(|&rect| matches!(opaque_cover(draw, scale, rect), Ok(Some(_))))
+            {
+                break;
+            }
+            let Ok(bounds) = super::device_bounds(draw, scale) else {
+                return true;
+            };
+            if bounds.empty()
+                || !damage
+                    .rects()
+                    .iter()
+                    .any(|rect| !rect.intersect(bounds).empty())
+            {
+                continue;
+            }
+            let non_trivial = match draw {
+                Draw::Fill { fill, .. } => !matches!(fill, solor::Fill::Solid(_)),
+                Draw::Polygon { .. }
+                | Draw::Polyline { .. }
+                | Draw::Shadow { .. }
+                | Draw::Svg { .. }
+                | Draw::LayerPair { .. }
+                | Draw::Group { .. }
+                | Draw::Masked { .. }
+                | Draw::BackdropBlur { .. }
+                | Draw::BackdropEffect { .. } => true,
+                _ => false,
+            };
+            if non_trivial {
+                return true;
+            }
+            intersecting += 1;
+            if intersecting >= 4 {
+                return true;
+            }
+        }
+        false
+    }
+
+    pub(crate) fn expand_backdrop_damage(&self, mut damage: Damage, min_index: usize) -> Damage {
+        // A repair that intersects a filter >= min_index must reconstruct its source pixels.
+        // Backdrops strictly below min_index are already preserved in the prefix snapshot.
+        while self.backdrop_inputs.range(min_index..).any(|(_, &input)| {
+            damage
+                .rects()
+                .iter()
+                .any(|rect| !rect.intersect(input).empty() && rect.union(input) != *rect)
         }) {
             let mut expanded = Damage::default();
             for &rect in damage.rects() {
-                let area = self.backdrop_inputs.values().fold(rect, |area, input| {
-                    if area.intersect(*input).empty() {
-                        area
-                    } else {
-                        area.union(*input)
-                    }
-                });
+                let area =
+                    self.backdrop_inputs
+                        .range(min_index..)
+                        .fold(rect, |area, (_, &input)| {
+                            if area.intersect(input).empty() {
+                                area
+                            } else {
+                                area.union(input)
+                            }
+                        });
                 expanded.include(area);
             }
             damage = expanded;
         }
-        Ok(damage)
+        damage
+    }
+
+    pub(crate) fn expand_backdrop_damage_before(
+        &self,
+        mut damage: Damage,
+        max_index: usize,
+    ) -> Damage {
+        while self.backdrop_inputs.range(..max_index).any(|(_, &input)| {
+            damage
+                .rects()
+                .iter()
+                .any(|rect| !rect.intersect(input).empty() && rect.union(input) != *rect)
+        }) {
+            let mut expanded = Damage::default();
+            for &rect in damage.rects() {
+                let area =
+                    self.backdrop_inputs
+                        .range(..max_index)
+                        .fold(rect, |area, (_, &input)| {
+                            if area.intersect(input).empty() {
+                                area
+                            } else {
+                                area.union(input)
+                            }
+                        });
+                expanded.include(area);
+            }
+            damage = expanded;
+        }
+        damage
     }
 
     pub(crate) fn repair(
@@ -117,7 +225,7 @@ impl RepairIndex {
         draws: &[Draw],
         scale: RasterScale,
         clip: Clip,
-        clear_byte: u8,
+        seed: RepairSeed<'_>,
         caches: &mut ViewCaches,
     ) -> Result<()> {
         let step = if self.blocks.is_empty() {
@@ -125,9 +233,16 @@ impl RepairIndex {
         } else {
             BLOCK_SIZE
         };
-        let mut background = [clear_byte; 4];
-        let mut start = 0;
+        let snap_count = seed.prefix_snapshot.map_or(0, |(c, _)| c);
+        let mut background = [seed.clear_byte; 4];
+        let mut start = snap_count;
+        let mut found_cover = false;
         'search: for (i, block) in draws.chunks(step).enumerate().rev() {
+            let block_start = i * step;
+            let block_end = block_start + block.len();
+            if block_end <= snap_count {
+                break;
+            }
             if let Some(slot) = self.blocks.get_mut(i) {
                 if matches!(slot, Block::Unmeasured) {
                     *slot = Block::Measured(draw_bounds(block, scale));
@@ -138,15 +253,24 @@ impl RepairIndex {
                     continue;
                 }
             }
-            for (offset, draw) in block.iter().enumerate().rev() {
+            let min_offset = snap_count.saturating_sub(block_start);
+            for (offset, draw) in block.iter().enumerate().skip(min_offset).rev() {
                 if let Some(color) = opaque_cover(draw, scale, clip)? {
                     background = [color.red, color.green, color.blue, 255];
-                    start = i * step + offset + 1;
+                    start = block_start + offset + 1;
+                    found_cover = true;
                     break 'search;
                 }
             }
         }
-        surface.clear_region(clip, background);
+        if !found_cover
+            && let Some((count, snap_surface)) = seed.prefix_snapshot.filter(|(c, _)| *c > 0)
+        {
+            surface.copy_region(snap_surface, clip);
+            start = count;
+        } else {
+            surface.clear_region(clip, background);
+        }
         let mut replay = caches.replay();
         for (i, block) in draws.chunks(step).enumerate().skip(start / step) {
             if let Some(Block::Measured(bounds)) = self.blocks.get(i)
@@ -166,7 +290,7 @@ impl RepairIndex {
 }
 
 impl Surface {
-    pub(super) fn clear_region(&mut self, clip: Clip, background: [u8; 4]) {
+    pub(crate) fn clear_region(&mut self, clip: Clip, background: [u8; 4]) {
         let stride = self.size.width as usize * 4;
         let start = clip.top as usize * stride + clip.left as usize * 4;
         let row = start..start + (clip.right - clip.left) as usize * 4;

@@ -1148,10 +1148,10 @@ impl Render for Combobox {
             Some("invalid") => {
                 text_input = text_input.invalid(true);
             }
-            Some(v @ ("filled" | "subtle" | "outlined")) => {
+            Some(v) => {
                 text_input = text_input.variant(v);
             }
-            _ => {}
+            None => {}
         }
 
         let open_on_focus = self.open_on_focus;

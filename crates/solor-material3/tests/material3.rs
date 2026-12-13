@@ -2581,3 +2581,62 @@ fn material3_theme_renders_m3e_data_widgets_and_switches_live() -> Result<()> {
     assert!(has_fill(f_dark.draws(), dark_surface_container_high));
     Ok(())
 }
+
+#[test]
+fn material3_slider_zero_thumb_disables_split_track_and_end_dot() -> Result<()> {
+    use solor::{Draw, Styled, component, div, layout::Size, px};
+    use solor_widgets::{Slider, WidgetThemeRuntime, provide_widget_theme};
+
+    let mut ui = Ui::new();
+    let runtime = WidgetThemeRuntime::new(&mut ui.context(), Material3Theme::light());
+    let view = ui.mount(component(move |_| {
+        provide_widget_theme(
+            runtime,
+            div()
+                .w(px(368.0))
+                .h(px(44.0))
+                .child(Slider::new(50.0).style_with(|s, _| {
+                    s.thumb_width = px(0.0);
+                    s.thumb_height = px(0.0);
+                    s.track_height = px(4.0);
+                })),
+        )
+    }))?;
+    ui.flush()?;
+    ui.layout(
+        view,
+        Size {
+            width: px(368.0),
+            height: px(44.0),
+        },
+    )?;
+    let frame = ui.record_frame(view)?;
+
+    let fills: Vec<(f32, f32, f32)> = frame
+        .draws()
+        .iter()
+        .filter_map(|d| match d {
+            Draw::Fill { origin, size, .. } => {
+                Some((origin.x.get(), size.width.get(), size.height.get()))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        fills.len(),
+        2,
+        "expected only continuous track + active fill (no bar handle or split gap): {fills:?}"
+    );
+    assert!(
+        (fills[0].1 - 368.0).abs() < 0.01 && (fills[0].2 - 4.0).abs() < 0.01,
+        "expected full 368x4 continuous track, got {:?}",
+        fills[0]
+    );
+    assert!(
+        (fills[1].1 - 184.0).abs() < 0.01 && (fills[1].2 - 4.0).abs() < 0.01,
+        "expected 184x4 continuous active fill, got {:?}",
+        fills[1]
+    );
+
+    Ok(())
+}

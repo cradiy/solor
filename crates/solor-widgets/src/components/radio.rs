@@ -13,7 +13,7 @@ use solor::{
     text,
 };
 
-use super::interaction::LazyFeedback;
+use super::{interaction::LazyFeedback, shared::attach_glass_cap};
 use crate::{
     appearance::{RadioSpec, RadioState, RadioStyle, WidgetThemeRuntime, resolve_widget_theme},
     style::ControlSize,
@@ -576,6 +576,15 @@ impl Render for RadioGroup {
                             .bg(Background::Fixed(v.dot_bg.clone()))
                     })
                 });
+            let indicator = attach_glass_cap(
+                indicator,
+                visual,
+                |v| v.cap_backdrop.as_ref(),
+                pressed,
+                item_disabled_sig,
+                initial_reduced_motion,
+                cx,
+            );
 
             let press_behavior = Pressable::new({
                 let on_change = on_change.clone();

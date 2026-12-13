@@ -9,7 +9,9 @@ use solor::{
     style::{BorderStyle, BoxShadow, Corners, Cursor},
 };
 
-use super::{FocusRingStyle, ThemeMode, ThemePalette, color_mix, color_with_alpha};
+use super::{
+    FocusRingStyle, SurfaceBackdrop, ThemeMode, ThemePalette, color_mix, color_with_alpha,
+};
 use crate::{
     components::{
         alert::AlertKind, divider::DividerOrientation, interaction::FeedbackSpec,
@@ -513,6 +515,10 @@ pub struct BadgeStyle {
     pub radius: Pixels,
     /// Badge fill.
     pub bg: Fill,
+    /// Optional GPU/CPU optical backdrop effect painted behind badge content.
+    pub backdrop: Option<SurfaceBackdrop>,
+    /// Badge elevation shadows.
+    pub shadows: Rc<[BoxShadow]>,
     /// Border thickness.
     pub border_width: Pixels,
     /// Border stroke style.
@@ -553,6 +559,8 @@ impl BadgeStyle {
             padding_x: pad_x,
             radius: px(999.0),
             bg: Fill::Solid(bg),
+            backdrop: None,
+            shadows: Rc::from([]),
             border_width: px(0.0),
             border_style: BorderStyle::Solid,
             border_fill: Fill::Solid(TRANSPARENT),
@@ -617,6 +625,8 @@ pub struct RadioStyle {
     pub indicator_radius: Pixels,
     /// Indicator background fill.
     pub indicator_bg: Fill,
+    /// Optional clear overhanging optical backdrop cap painted above the well and active dot.
+    pub cap_backdrop: Option<SurfaceBackdrop>,
     /// Indicator border thickness.
     pub indicator_border_width: Pixels,
     /// Indicator border stroke style.
@@ -691,6 +701,7 @@ impl RadioStyle {
             indicator_size,
             indicator_radius: px(999.0),
             indicator_bg: Fill::Solid(bg),
+            cap_backdrop: None,
             indicator_border_width: px(1.5),
             indicator_border_style: BorderStyle::Solid,
             indicator_border_color: border,
@@ -764,6 +775,14 @@ pub struct SliderStyle {
     pub track_radius: Pixels,
     /// Inactive track fill.
     pub track_bg: Fill,
+    /// Gap on each side of the thumb when splitting active and inactive track segments
+    /// (`px(0.0)` renders a continuous track behind the active fill).
+    pub track_gap: Pixels,
+    /// Draws an end-stop indicator dot on the inactive track segment when `track_gap > px(0.0)`.
+    pub track_end_dot: bool,
+    /// Keeps the track full-width and clamps the resting thumb flush inside both ends; near the
+    /// ends only the inner fill continues moving.
+    pub inset_thumb: bool,
     /// Active progress fill.
     pub fill_bg: Fill,
     /// Thumb handle width.
@@ -774,6 +793,10 @@ pub struct SliderStyle {
     pub thumb_radius: Pixels,
     /// Thumb fill.
     pub thumb_bg: Fill,
+    /// Optional GPU/CPU optical backdrop effect painted behind the slider thumb.
+    pub thumb_backdrop: Option<SurfaceBackdrop>,
+    /// Optional spring-animated clear glass lens painted while pressing or dragging the slider.
+    pub thumb_lens_backdrop: Option<SurfaceBackdrop>,
     /// Thumb border width.
     pub thumb_border_width: Pixels,
     /// Thumb border color.
@@ -805,12 +828,15 @@ impl SliderStyle {
             palette.primary
         };
         Self {
-            width: px(280.0).into(),
+            width: percent(100.0),
             height: height.into(),
             opacity: if state.disabled { 0.45 } else { 1.0 },
             track_height: track_h,
             track_radius: px(999.0),
             track_bg: Fill::Solid(palette.border),
+            track_gap: px(0.0),
+            track_end_dot: false,
+            inset_thumb: false,
             fill_bg: Fill::Solid(if state.disabled {
                 palette.foreground_disabled
             } else {
@@ -820,6 +846,8 @@ impl SliderStyle {
             thumb_height: thumb_d,
             thumb_radius: px(999.0),
             thumb_bg: Fill::Solid(palette.surface),
+            thumb_backdrop: None,
+            thumb_lens_backdrop: None,
             thumb_border_width: px(2.0),
             thumb_border_color: if state.disabled {
                 palette.foreground_disabled
@@ -883,6 +911,10 @@ pub struct ProgressStyle {
     pub track_radius: Pixels,
     /// Track fill (used for linear bars).
     pub track_fill: Fill,
+    /// Clear gap inserted between active fill and inactive track on split-track/wavy bars (`0px` disables gap).
+    pub track_gap: Pixels,
+    /// Whether determinate wavy bars draw an end-stop dot at the inactive track tail.
+    pub track_end_dot: bool,
     /// Track solid color (used for ring/wavy strokes).
     pub track_color: Rgba,
     /// Active fill (used for linear bars).
@@ -920,7 +952,7 @@ impl ProgressStyle {
                 ControlSize::Md => (px(if is_wavy { 16.0 } else { 8.0 }), px(6.0), px(12.5)),
                 ControlSize::Lg => (px(if is_wavy { 20.0 } else { 12.0 }), px(8.0), px(14.0)),
             };
-            (px(240.0).into(), h.into(), thick, lbl)
+            (percent(100.0), h.into(), thick, lbl)
         };
 
         let fill_color = match spec.variant {
@@ -940,6 +972,8 @@ impl ProgressStyle {
             thickness,
             track_radius: px(999.0),
             track_fill: Fill::Solid(track_color),
+            track_gap: if is_wavy { px(6.0) } else { px(0.0) },
+            track_end_dot: is_wavy,
             track_color,
             fill_fill: Fill::Solid(fill_color),
             fill_color,
@@ -1008,6 +1042,28 @@ pub struct TabsStyle {
     pub panel_fg: Rgba,
     /// Default font size inside tab panels.
     pub panel_font_size: Pixels,
+    /// List padding horizontal inside the optional glass/pill capsule.
+    pub list_padding_x: Pixels,
+    /// List padding vertical inside the optional glass/pill capsule.
+    pub list_padding_y: Pixels,
+    /// Corner radius of the tab list container.
+    pub list_radius: Pixels,
+    /// Optional background fill of the tab list container.
+    pub list_bg: Fill,
+    /// Optional elevation shadows under the tab list container.
+    pub list_shadows: Rc<[BoxShadow]>,
+    /// Optional backdrop effect under the tab list container.
+    pub list_backdrop: Option<SurfaceBackdrop>,
+    /// Whether to render a spring-animated floating capsule indicator behind the active tab.
+    pub sliding_indicator: bool,
+    /// Fill for the active pill indicator when `sliding_indicator` is enabled.
+    pub indicator_bg: Fill,
+    /// Corner radius for the active pill indicator when `sliding_indicator` is enabled.
+    pub indicator_radius: Pixels,
+    /// Shadows for the active pill indicator when `sliding_indicator` is enabled.
+    pub indicator_shadows: Rc<[BoxShadow]>,
+    /// Optional optical lens backdrop rendered inside the sliding pill indicator.
+    pub indicator_lens_backdrop: Option<SurfaceBackdrop>,
 }
 
 impl TabsStyle {
@@ -1025,6 +1081,17 @@ impl TabsStyle {
             panel_border_color: palette.divider,
             panel_fg: palette.foreground,
             panel_font_size: px(14.0),
+            list_padding_x: px(0.0),
+            list_padding_y: px(0.0),
+            list_radius: px(0.0),
+            list_bg: Fill::Solid(TRANSPARENT),
+            list_shadows: Rc::from([]),
+            list_backdrop: None,
+            sliding_indicator: false,
+            indicator_bg: Fill::Solid(TRANSPARENT),
+            indicator_radius: px(0.0),
+            indicator_shadows: Rc::from([]),
+            indicator_lens_backdrop: None,
         }
     }
 
@@ -1200,6 +1267,8 @@ pub struct SegmentedStyle {
     pub radius: Pixels,
     /// Track fill.
     pub bg: Fill,
+    /// Optional GPU/CPU optical backdrop effect painted behind the segmented track.
+    pub backdrop: Option<SurfaceBackdrop>,
     /// Outer track border thickness.
     pub border_width: Pixels,
     /// Outer track border stroke style.
@@ -1212,6 +1281,11 @@ pub struct SegmentedStyle {
     pub opacity: f32,
     /// Active sliding indicator fill.
     pub indicator_bg: Fill,
+    /// Optional GPU/CPU optical backdrop effect painted inside the sliding indicator.
+    pub indicator_backdrop: Option<SurfaceBackdrop>,
+    /// Optional spring-animated clear glass lens painted above segment labels while pressing,
+    /// dragging, or gliding across options.
+    pub indicator_lens_backdrop: Option<SurfaceBackdrop>,
     /// Active sliding indicator corner radius (`0px` uses pill track clips).
     pub indicator_radius: Pixels,
     /// Active sliding indicator shadows.
@@ -1245,12 +1319,15 @@ impl SegmentedStyle {
             padding_y: px(3.0),
             radius: px(8.0),
             bg: Fill::Solid(palette.surface_sunken),
+            backdrop: None,
             border_width: px(1.0),
             border_style: BorderStyle::Solid,
             border_color: palette.border,
             divider_width: px(0.0),
             opacity: if disabled { 0.50 } else { 1.0 },
             indicator_bg: Fill::Solid(palette.surface),
+            indicator_backdrop: None,
+            indicator_lens_backdrop: None,
             indicator_radius: px(6.0),
             indicator_shadows: Rc::from([]),
             sliding_indicator: true,
@@ -1393,10 +1470,24 @@ pub struct ButtonGroupState {
 }
 
 /// Container-level chrome for [`crate::ButtonGroup`] and [`crate::SplitButton`].
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ButtonGroupChrome {
     /// Gap between adjacent segments (`0px` for flush joined groups, `2px` for M3 expressive).
     pub gap: Pixels,
+    /// Inner container padding around the group row.
+    pub padding: Edges<Pixels>,
+    /// Outer container corner radius.
+    pub radius: Pixels,
+    /// Outer container background fill.
+    pub bg: Fill,
+    /// Outer container shadows.
+    pub shadows: Rc<[BoxShadow]>,
+    /// Optional shared GPU/CPU optical backdrop effect painted behind the unified group body.
+    pub backdrop: Option<SurfaceBackdrop>,
+    /// Optional vertical hairline height rendered between adjacent segments (`0px` disables).
+    pub separator_height: Pixels,
+    /// Color of the vertical hairline separator between segments.
+    pub separator_color: Rgba,
     /// Divider line thickness between split-button primary and dropdown halves.
     pub divider_width: Pixels,
     /// Divider line color.
@@ -1408,6 +1499,13 @@ impl ButtonGroupChrome {
     pub fn from_palette(palette: ThemePalette) -> Self {
         Self {
             gap: px(0.0),
+            padding: Edges::all(px(0.0)),
+            radius: px(0.0),
+            bg: Fill::Solid(TRANSPARENT),
+            shadows: Rc::from([]),
+            backdrop: None,
+            separator_height: px(0.0),
+            separator_color: TRANSPARENT,
             divider_width: px(1.0),
             divider_color: color_with_alpha(palette.on_primary, 0.28),
         }
@@ -1632,6 +1730,8 @@ pub struct AppBarStyle {
     pub radius: Pixels,
     /// Bar fill.
     pub bg: Fill,
+    /// Optional GPU/CPU optical backdrop effect painted behind bar content.
+    pub backdrop: Option<SurfaceBackdrop>,
     /// Inherited foreground color.
     pub fg: Rgba,
     /// Border thickness.
@@ -1666,6 +1766,7 @@ impl AppBarStyle {
             } else {
                 palette.surface
             }),
+            backdrop: None,
             fg: palette.foreground,
             border_width: px(1.0),
             border_color: palette.border,
@@ -1709,16 +1810,30 @@ pub struct NavigationBarStyle {
     pub height: Pixels,
     /// Horizontal padding.
     pub padding_x: Pixels,
+    /// Vertical padding around destination items.
+    pub padding_y: Pixels,
     /// Gap between destination items.
     pub gap: Pixels,
     /// Outer corner radius.
     pub radius: Pixels,
     /// Container fill.
     pub bg: Fill,
+    /// Optional GPU/CPU optical backdrop effect painted behind the navigation bar.
+    pub backdrop: Option<SurfaceBackdrop>,
     /// Border thickness.
     pub border_width: Pixels,
     /// Border color.
     pub border_color: Rgba,
+    /// Whether the active item highlight slides across destinations behind labels.
+    pub sliding_indicator: bool,
+    /// Fill of the sliding active pill when [`Self::sliding_indicator`] is `true`.
+    pub indicator_bg: Fill,
+    /// Corner radius of the sliding active pill.
+    pub indicator_radius: Pixels,
+    /// Shadows painted around the sliding active pill.
+    pub indicator_shadows: Rc<[BoxShadow]>,
+    /// Optional optical lens painted *above* icons/labels while pressing, dragging, or sliding.
+    pub indicator_lens_backdrop: Option<SurfaceBackdrop>,
 }
 
 impl NavigationBarStyle {
@@ -1727,11 +1842,18 @@ impl NavigationBarStyle {
         Self {
             height: px(60.0),
             padding_x: px(8.0),
+            padding_y: px(0.0),
             gap: px(4.0),
             radius: px(12.0),
             bg: Fill::Solid(palette.surface),
+            backdrop: None,
             border_width: px(1.0),
             border_color: palette.border,
+            sliding_indicator: false,
+            indicator_bg: Fill::Solid(Rgba::new(0, 0, 0, 0)),
+            indicator_radius: px(999.0),
+            indicator_shadows: Rc::from([]),
+            indicator_lens_backdrop: None,
         }
     }
 
@@ -1965,6 +2087,8 @@ pub struct FloatingToolbarStyle {
     pub radius: Pixels,
     /// Bar fill.
     pub bg: Fill,
+    /// Optional GPU/CPU optical backdrop effect painted behind the floating toolbar.
+    pub backdrop: Option<SurfaceBackdrop>,
     /// Border thickness.
     pub border_width: Pixels,
     /// Border color.
@@ -1981,6 +2105,7 @@ impl FloatingToolbarStyle {
             gap: px(4.0),
             radius: px(12.0),
             bg: Fill::Solid(palette.surface_raised),
+            backdrop: None,
             border_width: px(1.0),
             border_color: palette.border,
             shadows: Rc::from([]),
@@ -2064,5 +2189,440 @@ impl FloatingToolbarItemStyle {
     /// Minimal unstyled fallback used when no [`super::WidgetTheme`] is provided.
     pub fn unstyled(state: NavigationItemState) -> Self {
         Self::from_palette(ThemePalette::default(), state)
+    }
+}
+
+// ============================================================================
+// ActionButton
+// ============================================================================
+
+/// Lifecycle phase of an [`crate::ActionButton`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum ActionButtonPhase {
+    /// Detached action droplet waiting for user activation.
+    #[default]
+    Idle,
+    /// Trailing droplet merged into the button pill while an operation runs.
+    Pending,
+    /// Completed state showing a checkmark confirmation indicator.
+    Success,
+}
+
+/// Immutable configuration passed to [`super::WidgetTheme::action_button_style`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ActionButtonSpec<'a> {
+    /// Optional visual variant (`"primary"`, `"tinted"`, `"clear"`, or `None` for default).
+    pub variant: Option<&'a str>,
+    /// Size tier (`Sm`, `Md`, `Lg`).
+    pub size: ControlSize,
+}
+
+/// Live interaction & lifecycle state passed to [`super::WidgetTheme::action_button_style`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ActionButtonState {
+    /// Current workflow phase.
+    pub phase: ActionButtonPhase,
+    /// Pointer is hovering the control.
+    pub hovered: bool,
+    /// Pointer or keyboard press is active.
+    pub pressed: bool,
+    /// Focus-visible outline is active.
+    pub focused: bool,
+    /// Control is disabled.
+    pub disabled: bool,
+}
+
+/// Resolved visual style for an [`crate::ActionButton`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct ActionButtonStyle {
+    /// Overall control height and trailing circular droplet diameter.
+    pub height: Pixels,
+    /// Leading label horizontal padding.
+    pub padding_left: Pixels,
+    /// Trailing label padding while the droplet is separated (`Idle`).
+    pub padding_right_idle: Pixels,
+    /// Trailing spacing between label and merged icon slot (`Pending` / `Success`).
+    pub padding_right_merged: Pixels,
+    /// Gap between the main pill and the trailing droplet while `Idle`.
+    pub droplet_gap: Pixels,
+    /// Label font size.
+    pub font_size: Pixels,
+    /// Icon glyph size inside the droplet / confirmation slot.
+    pub icon_size: Pixels,
+    /// Pill corner radius.
+    pub radius: Pixels,
+    /// Main pill background fill when no `pill_backdrop` overrides it.
+    pub bg: Fill,
+    /// Detached droplet background fill when no `droplet_backdrop` overrides it.
+    pub droplet_bg: Fill,
+    /// Merged container fill when no `merged_backdrop` overrides it.
+    pub merged_bg: Fill,
+    /// Label and icon foreground ink.
+    pub fg: Rgba,
+    /// Border thickness for solid/neutral themes.
+    pub border_width: Pixels,
+    /// Border color for solid/neutral themes.
+    pub border_color: Rgba,
+    /// Elevation shadows applied to pills/droplet.
+    pub shadows: Rc<[BoxShadow]>,
+    /// Keyboard focus-visible outline ring.
+    pub focus_ring: FocusRingStyle,
+    /// Optional optical backdrop for the separated leading pill.
+    pub pill_backdrop: Option<SurfaceBackdrop>,
+    /// Optional optical backdrop for the separated trailing droplet.
+    pub droplet_backdrop: Option<SurfaceBackdrop>,
+    /// Optional optical backdrop for the unified merged pill.
+    pub merged_backdrop: Option<SurfaceBackdrop>,
+}
+
+impl ActionButtonStyle {
+    /// Derives default neutral [`ActionButtonStyle`] from `palette`.
+    pub fn from_palette(
+        palette: ThemePalette,
+        _mode: ThemeMode,
+        spec: ActionButtonSpec<'_>,
+        state: ActionButtonState,
+    ) -> Self {
+        let (
+            height,
+            padding_left,
+            padding_right_idle,
+            padding_right_merged,
+            droplet_gap,
+            font_size,
+            icon_size,
+        ) = match spec.size {
+            ControlSize::Sm => (
+                px(32.0),
+                px(14.0),
+                px(14.0),
+                px(8.0),
+                px(6.0),
+                px(12.5),
+                px(13.0),
+            ),
+            ControlSize::Md => (
+                px(40.0),
+                px(18.0),
+                px(18.0),
+                px(10.0),
+                px(8.0),
+                px(13.5),
+                px(15.0),
+            ),
+            ControlSize::Lg => (
+                px(48.0),
+                px(22.0),
+                px(22.0),
+                px(12.0),
+                px(10.0),
+                px(15.0),
+                px(17.0),
+            ),
+        };
+
+        let is_primary = matches!(spec.variant, Some("primary" | "tinted" | "filled"));
+        let (base_bg, fg, border_color) = if state.disabled {
+            (
+                color_mix(palette.surface_sunken, palette.surface, 0.5),
+                palette.foreground_disabled,
+                palette.border,
+            )
+        } else if state.phase == ActionButtonPhase::Success && !is_primary {
+            (palette.success, palette.on_primary, palette.success)
+        } else if is_primary {
+            let fill = if state.pressed {
+                color_mix(palette.primary, Rgba::new(0, 0, 0, 255), 0.16)
+            } else if state.hovered {
+                color_mix(palette.primary, Rgba::new(255, 255, 255, 255), 0.10)
+            } else {
+                palette.primary
+            };
+            (fill, palette.on_primary, fill)
+        } else {
+            let fill = if state.pressed {
+                color_mix(palette.surface_sunken, palette.foreground, 0.08)
+            } else if state.hovered {
+                palette.surface_raised
+            } else {
+                palette.surface
+            };
+            (
+                fill,
+                palette.foreground,
+                if state.hovered {
+                    palette.border_strong
+                } else {
+                    palette.border
+                },
+            )
+        };
+
+        let shadows: Rc<[BoxShadow]> = if state.disabled {
+            Rc::from([])
+        } else {
+            Rc::from([BoxShadow::new(px(0.0), px(2.0), palette.shadow).blur(px(8.0))])
+        };
+
+        Self {
+            height,
+            padding_left,
+            padding_right_idle,
+            padding_right_merged,
+            droplet_gap,
+            font_size,
+            icon_size,
+            radius: px(999.0),
+            bg: Fill::Solid(base_bg),
+            droplet_bg: Fill::Solid(base_bg),
+            merged_bg: Fill::Solid(base_bg),
+            fg,
+            border_width: if is_primary { px(0.0) } else { px(1.0) },
+            border_color,
+            shadows,
+            focus_ring: if state.focused && !state.disabled {
+                FocusRingStyle::solid(palette.focus_ring, px(2.0), px(2.0))
+            } else {
+                FocusRingStyle::NONE
+            },
+            pill_backdrop: None,
+            droplet_backdrop: None,
+            merged_backdrop: None,
+        }
+    }
+
+    /// Minimal unstyled fallback used when no [`super::WidgetTheme`] is provided.
+    pub fn unstyled(spec: ActionButtonSpec<'_>, state: ActionButtonState) -> Self {
+        Self::from_palette(ThemePalette::default(), ThemeMode::Light, spec, state)
+    }
+}
+
+// ============================================================================
+// SlideToConfirm
+// ============================================================================
+
+/// Lifecycle phase of a [`crate::SlideToConfirm`] control.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum SlideToConfirmPhase {
+    /// Draggable thumb resting at the start edge.
+    #[default]
+    Idle,
+    /// Thumb locked at the completion end while an operation runs.
+    Pending,
+    /// Completed state showing a checkmark confirmation thumb.
+    Success,
+}
+
+/// Immutable configuration passed to [`super::WidgetTheme::slide_to_confirm_style`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SlideToConfirmSpec<'a> {
+    /// Optional visual variant.
+    pub variant: Option<&'a str>,
+    /// Size tier (`Sm`, `Md`, `Lg`).
+    pub size: ControlSize,
+}
+
+/// Live interaction & lifecycle state passed to [`super::WidgetTheme::slide_to_confirm_style`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SlideToConfirmState {
+    /// Current workflow phase.
+    pub phase: SlideToConfirmPhase,
+    /// Pointer drag is active.
+    pub dragging: bool,
+    /// Pointer is hovering the control or thumb.
+    pub hovered: bool,
+    /// Keyboard focus-visible outline is active.
+    pub focused: bool,
+    /// Control is disabled.
+    pub disabled: bool,
+}
+
+/// Resolved visual style for a [`crate::SlideToConfirm`] control.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SlideToConfirmStyle {
+    /// Track height in logical pixels.
+    pub height: Pixels,
+    /// Minimum track width.
+    pub min_width: Pixels,
+    /// Inner track inset padding around the thumb.
+    pub pad: Pixels,
+    /// Label font size.
+    pub font_size: Pixels,
+    /// Thumb icon glyph size.
+    pub icon_size: Pixels,
+    /// Pill corner radius.
+    pub radius: Pixels,
+    /// Track background fill when no `track_backdrop` overrides it.
+    pub track_bg: Fill,
+    /// Track border width.
+    pub track_border_width: Pixels,
+    /// Track border color.
+    pub track_border_color: Rgba,
+    /// Optional optical backdrop behind the track.
+    pub track_backdrop: Option<SurfaceBackdrop>,
+    /// Shadows under the outer track.
+    pub track_shadows: Rc<[BoxShadow]>,
+    /// Trailing progress fill color behind the dragged/locked thumb.
+    pub fill_color: Rgba,
+    /// Base track label ink.
+    pub label_color: Rgba,
+    /// Track label ink while dragging/pending/success.
+    pub label_active_color: Rgba,
+    /// External status label ink displayed beside the collapsed ring.
+    pub status_color: Rgba,
+    /// Thumb fill when no optical backdrop overrides it.
+    pub thumb_bg: Fill,
+    /// Resting thumb glyph/spinner color.
+    pub thumb_fg: Rgba,
+    /// Thumb glyph ink while clear lens is traveling over a bare track.
+    pub thumb_traveling_fg: Rgba,
+    /// Confirmed thumb fill when no optical backdrop overrides it.
+    pub thumb_success_bg: Fill,
+    /// Checkmark ink once confirmed.
+    pub thumb_success_fg: Rgba,
+    /// Shadows beneath the draggable thumb.
+    pub thumb_shadows: Rc<[BoxShadow]>,
+    /// Optional resting optical backdrop for the idle thumb.
+    pub thumb_resting_backdrop: Option<SurfaceBackdrop>,
+    /// Optional optical lens backdrop faded in while dragging.
+    pub thumb_lens_backdrop: Option<SurfaceBackdrop>,
+    /// Optional optical backdrop shown once confirmed (`Success`).
+    pub thumb_success_backdrop: Option<SurfaceBackdrop>,
+    /// Keyboard focus-visible outline ring.
+    pub focus_ring: FocusRingStyle,
+}
+
+impl SlideToConfirmStyle {
+    /// Derives default neutral [`SlideToConfirmStyle`] from `palette`.
+    pub fn from_palette(
+        palette: ThemePalette,
+        _mode: ThemeMode,
+        spec: SlideToConfirmSpec<'_>,
+        state: SlideToConfirmState,
+    ) -> Self {
+        let (height, min_width, pad, font_size, icon_size) = match spec.size {
+            ControlSize::Sm => (px(40.0), px(220.0), px(4.0), px(12.5), px(14.0)),
+            ControlSize::Md => (px(48.0), px(268.0), px(4.0), px(13.5), px(16.0)),
+            ControlSize::Lg => (px(56.0), px(312.0), px(5.0), px(14.5), px(18.0)),
+        };
+
+        let is_success = state.phase == SlideToConfirmPhase::Success;
+        let is_neutral = spec.variant == Some("neutral");
+        let thumb_fg = if state.disabled {
+            palette.foreground_disabled
+        } else {
+            palette.foreground
+        };
+        let thumb_success_color = if state.disabled {
+            palette.surface_raised
+        } else if is_neutral {
+            palette.foreground
+        } else {
+            palette.success
+        };
+        let thumb_success_fg = if state.disabled {
+            palette.foreground_disabled
+        } else if is_neutral {
+            palette.surface
+        } else {
+            palette.on_primary
+        };
+
+        Self {
+            height,
+            min_width,
+            pad,
+            font_size,
+            icon_size,
+            radius: px(999.0),
+            track_bg: Fill::Solid(if state.disabled {
+                color_mix(palette.surface_sunken, palette.surface, 0.4)
+            } else {
+                palette.surface_sunken
+            }),
+            track_border_width: px(1.0),
+            track_border_color: if state.focused && !state.disabled {
+                palette.focus_ring
+            } else if state.hovered && !state.disabled {
+                palette.border_strong
+            } else {
+                palette.border
+            },
+            track_backdrop: None,
+            track_shadows: Rc::from([]),
+            fill_color: if is_success {
+                color_with_alpha(palette.success, 0.24)
+            } else {
+                color_with_alpha(palette.primary, 0.22)
+            },
+            label_color: palette.foreground_secondary,
+            label_active_color: palette.foreground,
+            status_color: if state.disabled {
+                palette.foreground_disabled
+            } else {
+                palette.foreground
+            },
+            thumb_bg: Fill::Solid(palette.surface_raised),
+            thumb_fg,
+            thumb_traveling_fg: palette.on_primary,
+            thumb_success_bg: Fill::Solid(thumb_success_color),
+            thumb_success_fg,
+            thumb_shadows: if state.disabled {
+                Rc::from([])
+            } else {
+                Rc::from([BoxShadow::new(px(0.0), px(2.0), palette.shadow).blur(px(8.0))])
+            },
+            thumb_resting_backdrop: None,
+            thumb_lens_backdrop: None,
+            thumb_success_backdrop: None,
+            focus_ring: if state.focused && !state.disabled {
+                FocusRingStyle::solid(palette.focus_ring, px(2.0), px(2.0))
+            } else {
+                FocusRingStyle::NONE
+            },
+        }
+    }
+
+    /// Minimal unstyled fallback used when no [`super::WidgetTheme`] is provided.
+    pub fn unstyled(spec: SlideToConfirmSpec<'_>, state: SlideToConfirmState) -> Self {
+        Self::from_palette(ThemePalette::default(), ThemeMode::Light, spec, state)
+    }
+}
+
+// ============================================================================
+// Counter
+// ============================================================================
+
+/// Immutable configuration passed to [`super::WidgetTheme::counter_style`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CounterSpec<'a> {
+    /// Optional visual variant.
+    pub variant: Option<&'a str>,
+}
+
+/// Resolved visual style for a [`crate::Counter`] numeric drum readout.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CounterStyle {
+    /// Ink color of rolling digits and affixes.
+    pub text_color: Rgba,
+    /// Default logical font size when the widget does not override it.
+    pub font_size: Pixels,
+    /// Font weight (`100..=900`).
+    pub font_weight: u16,
+}
+
+impl CounterStyle {
+    /// Derives default [`CounterStyle`] from `palette`.
+    pub fn from_palette(palette: ThemePalette, _mode: ThemeMode, _spec: CounterSpec<'_>) -> Self {
+        Self {
+            text_color: palette.foreground,
+            font_size: px(28.0),
+            font_weight: 600,
+        }
+    }
+
+    /// Minimal unstyled fallback used when no [`super::WidgetTheme`] is provided.
+    pub fn unstyled(spec: CounterSpec<'_>) -> Self {
+        Self::from_palette(ThemePalette::default(), ThemeMode::Light, spec)
     }
 }

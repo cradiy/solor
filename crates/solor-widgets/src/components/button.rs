@@ -1,14 +1,29 @@
 //! Highly customizable [`Button`] widget built on Solor primitives and [`WidgetTheme`].
-use std::{rc::Rc, time::Duration};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+    time::Duration,
+};
 
 use anyhow::Result;
 use solor::{
-    AnyElement, Context, Div, FocusHandle, IntoElement, ReadContext, Render, SharedString, Signal,
-    StyleRefinement, Styled, Transition, TransitionProperty, div, layout::Size, px,
-    semantics::Role, style::Property, text,
+    AbsoluteLength, AnyElement, Context, Div, FocusHandle, IntoElement, Length, Pixels,
+    ReadContext, Render, SharedString, Signal, StyleRefinement, Styled, Transition,
+    TransitionProperty, div,
+    layout::{Origin, Size},
+    px,
+    semantics::Role,
+    style::{Overflow, PointerEvents, Property, Transform},
+    text,
 };
 
-use super::interaction::LazyFeedback;
+use super::{
+    interaction::LazyFeedback,
+    shared::{
+        ButtonPullState, FrameClock, SPRING_HOVER_X, SPRING_HOVER_Y, SPRING_PRESS, SpringState,
+        cubic_bezier_1d,
+    },
+};
 use crate::{
     Interactive, Pressable,
     appearance::{
@@ -24,6 +39,66 @@ type KeyDownCallback =
     Rc<dyn Fn(&solor::keyboard::KeyEvent, &mut solor::keyboard::KeyDownContext<'_>) -> Result<()>>;
 type StyleCustomizer = Rc<dyn Fn(&mut ButtonStyle, ButtonState, &ReadContext<'_>) -> Result<()>>;
 type ButtonDecorator = Box<dyn FnOnce(Div, Signal<ButtonState>, &mut Context<'_>) -> Div>;
+
+struct ButtonJellyState {
+    grow_x: SpringState,
+    grow_y: SpringState,
+    press: SpringState,
+    pull: ButtonPullState,
+    clock: FrameClock,
+}
+
+impl Default for ButtonJellyState {
+    fn default() -> Self {
+        Self {
+            grow_x: SpringState::settled(0.0),
+            grow_y: SpringState::settled(0.0),
+            press: SpringState::settled(0.0),
+            pull: ButtonPullState::default(),
+            clock: FrameClock::default(),
+        }
+    }
+}
+
+const REVEAL_DURATION_SECS: f32 = 0.32;
+
+fn length_px(len: Length, fallback: Pixels) -> f32 {
+    match len {
+        Length::Absolute(AbsoluteLength::Pixels(p)) => p.get(),
+        _ => fallback.get(),
+    }
+}
+
+fn circle_pad_px(v: &ButtonStyle, has_prefix_icon: bool) -> f32 {
+    let h = length_px(v.height, px(36.0));
+    let icon_sz = if has_prefix_icon {
+        v.icon_size.get()
+    } else {
+        0.0
+    };
+    let border_w = if v.border_style == solor::style::BorderStyle::None {
+        0.0
+    } else {
+        v.border_width.get()
+    };
+    ((h - icon_sz - 2.0 * border_w) * 0.5).max(0.0)
+}
+
+struct ButtonRevealState {
+    linear: f32,
+    last_eased: f32,
+    clock: FrameClock,
+}
+
+struct RevealHandles {
+    target_prop: Property<bool>,
+    reveal_t: Signal<f32>,
+    reveal_active: Signal<bool>,
+    reveal_settled_for: Signal<bool>,
+    reveal_needs_tick: Signal<bool>,
+    measured_w: Rc<Cell<f32>>,
+    state: Rc<RefCell<ButtonRevealState>>,
+}
 
 /// Interactive button widget supporting zero-theme unstyled rendering, direct [`solor::Styled`]
 /// overrides, state-aware [`.style_with`](Self::style_with) / [`.style_with_cx`](Self::style_with_cx)
@@ -51,6 +126,10 @@ pub struct Button {
     suffix_icon: Option<IconSource>,
     leading: Option<AnyElement>,
     trailing: Option<AnyElement>,
+    popup_handoff: Option<Signal<(f32, f32, f32)>>,
+    label_revealed: Option<Property<bool>>,
+    reveal_keep_icon: bool,
+    reveal_on_hover: bool,
 }
 
 impl Button {
@@ -79,6 +158,10 @@ impl Button {
             suffix_icon: None,
             leading: None,
             trailing: None,
+            popup_handoff: None,
+            label_revealed: None,
+            reveal_keep_icon: true,
+            reveal_on_hover: false,
         }
     }
 
@@ -252,6 +335,41 @@ impl Button {
         self
     }
 
+    /// Drives `Draw::Group`-free trigger handoff `(visibility 0..=1, offset_x, offset_y)` for
+    /// anchored morph/grow/stretch popups.
+    pub(crate) fn popup_handoff(mut self, handoff: Signal<(f32, f32, f32)>) -> Self {
+        self.popup_handoff = Some(handoff);
+        self
+    }
+
+    /// Animates the button between a circular icon-only state and a pill with its label revealed.
+    ///
+    /// By default (`reveal_keep_icon(true)`), the leading icon stays anchored while the label and
+    /// pill width smoothly expand or collapse. Pair with [`Self::reveal_keep_icon(false)`] to
+    /// crossfade between the centered icon and the revealed text label.
+    pub fn label_revealed(mut self, revealed: impl Into<Property<bool>>) -> Self {
+        self.label_revealed = Some(revealed.into());
+        self
+    }
+
+    /// Controls whether the leading icon remains visible when [`Self::label_revealed`] or
+    /// [`Self::reveal_label_on_hover`] is active.
+    pub fn reveal_keep_icon(mut self, keep: bool) -> Self {
+        self.reveal_keep_icon = keep;
+        self
+    }
+
+    /// Expands the button from a circular icon-only state to reveal its label while hovered,
+    /// pressed, or keyboard-focused.
+    ///
+    /// Pair with [`Self::reveal_keep_icon`] to choose whether the leading icon remains visible
+    /// alongside the label (`true`, default) or crossfades out (`false`). If
+    /// [`Self::label_revealed`] is also set, the label is shown whenever either source is active.
+    pub fn reveal_label_on_hover(mut self, enabled: bool) -> Self {
+        self.reveal_on_hover = enabled;
+        self
+    }
+
     /// Requests focus for this button when its enclosing view or modal overlay mounts.
     pub fn auto_focus(mut self, enabled: bool) -> Self {
         self.auto_focus = enabled;
@@ -292,18 +410,81 @@ impl Render for Button {
             .map(|s| s.is_empty())
             .unwrap_or(false);
         let has_icon = self.icon.is_some() || self.suffix_icon.is_some();
-
+        let has_prefix_icon = self.icon.is_some();
+        let reveal_keep_icon = self.reveal_keep_icon;
+        let disabled_prop = self.disabled;
         let interaction = cx.signal(ButtonState {
             disabled: initial_disabled,
             selected: initial_selected,
             ..ButtonState::default()
         });
 
+        let reveal_target = match (self.reveal_on_hover, self.label_revealed) {
+            (true, None) => {
+                let disabled_prop = disabled_prop.clone();
+                let sig = cx
+                    .derived(move |r| {
+                        let disabled = r.read_prop(&disabled_prop)?;
+                        let raw = *r.read(interaction)?;
+                        Ok(!disabled && (raw.hovered || raw.pressed || raw.focused))
+                    })
+                    .expect("button hover reveal target");
+                Some(Property::from(sig))
+            }
+            (true, Some(ext)) => {
+                let disabled_prop = disabled_prop.clone();
+                let sig = cx
+                    .derived(move |r| {
+                        if r.read_prop(&ext)? {
+                            return Ok(true);
+                        }
+                        let disabled = r.read_prop(&disabled_prop)?;
+                        let raw = *r.read(interaction)?;
+                        Ok(!disabled && (raw.hovered || raw.pressed || raw.focused))
+                    })
+                    .expect("button combined reveal target");
+                Some(Property::from(sig))
+            }
+            (false, some_ext) => some_ext,
+        };
+
+        let reveal_handles = reveal_target.map(|target_prop| {
+            let initial_revealed = target_prop.read_in(cx).unwrap_or(true);
+            let initial_val = if initial_revealed { 1.0_f32 } else { 0.0_f32 };
+            let reveal_t = cx.signal(initial_val);
+            let reveal_active = cx.signal(false);
+            let reveal_settled_for = cx.signal(initial_revealed);
+            let measured_w = Rc::new(Cell::new(0.0_f32));
+            let state = Rc::new(RefCell::new(ButtonRevealState {
+                linear: initial_val,
+                last_eased: initial_val,
+                clock: FrameClock::default(),
+            }));
+            let reveal_needs_tick = cx
+                .derived({
+                    let target_prop = target_prop.clone();
+                    move |r| {
+                        let target = r.read_prop(&target_prop)?;
+                        Ok(*r.read(reveal_active)? || target != *r.read(reveal_settled_for)?)
+                    }
+                })
+                .expect("button reveal tick signal");
+            RevealHandles {
+                target_prop,
+                reveal_t,
+                reveal_active,
+                reveal_settled_for,
+                reveal_needs_tick,
+                measured_w,
+                state,
+            }
+        });
+        let has_reveal = reveal_handles.is_some();
+
         let variant = self.variant;
         let size = self.size;
         let full_width = self.full_width;
         let default_action = self.default_action;
-        let disabled_prop = self.disabled;
         let selected_prop = self.selected;
         let style_customizer = self.style_customizer;
 
@@ -379,6 +560,7 @@ impl Render for Button {
         let feedback = needs_feedback.then(|| LazyFeedback::new(cx));
 
         let on_press = self.on_press.unwrap_or_else(|| Rc::new(|_| Ok(())));
+        let on_press_up = Rc::clone(&on_press);
         let press_behavior =
             Pressable::new(move |cx| on_press(cx)).on_pressed_change(move |is_pressed, cx| {
                 let mut next = *cx.read(interaction)?;
@@ -386,10 +568,88 @@ impl Render for Button {
                 cx.set(interaction, next)
             });
 
+        let jelly_pose = cx.signal((0.0_f32, 0.0_f32, 1.0_f32, 1.0_f32));
+        let jelly_light = cx.signal((0.5_f32, 0.5_f32, 0.0_f32));
+        let jelly_active = cx.signal(false);
+        let jelly_settled_for = cx.signal((false, false));
+        let jelly_state = Rc::new(RefCell::new(ButtonJellyState::default()));
+
+        let has_backdrop = cx
+            .derived(move |r| Ok(r.read(visual)?.backdrop.is_some()))
+            .expect("button backdrop visibility");
+        let jelly_needs_tick = cx
+            .derived({
+                let disabled_prop = disabled_prop.clone();
+                move |r| {
+                    if timing_duration.is_zero() || r.read_prop(&disabled_prop)? {
+                        return Ok(false);
+                    }
+                    if r.read(visual)?
+                        .backdrop
+                        .as_ref()
+                        .and_then(|b| b.motion)
+                        .is_none()
+                    {
+                        return Ok(false);
+                    }
+                    let raw = *r.read(interaction)?;
+                    let target = (raw.hovered || raw.pressed, raw.pressed);
+                    Ok(*r.read(jelly_active)? || target != *r.read(jelly_settled_for)?)
+                }
+            })
+            .expect("button jelly tick signal");
+
+        let popup_handoff = self.popup_handoff;
+        let fg_transform = cx
+            .derived(move |r| {
+                let (ox, oy) = match popup_handoff {
+                    Some(sig) => {
+                        let (_, x, y) = *r.read(sig)?;
+                        (x, y)
+                    }
+                    None => (0.0, 0.0),
+                };
+                let v = r.read(visual)?;
+                if let Some(bd) = &v.backdrop
+                    && bd.motion.is_some()
+                {
+                    let (tx, ty, sx, sy) = *r.read(jelly_pose)?;
+                    let total_x = tx + ox;
+                    let total_y = ty + oy;
+                    let has_tx = total_x.abs() >= 0.05 || total_y.abs() >= 0.05;
+                    let has_sc = (sx - 1.0).abs() >= 1e-4 || (sy - 1.0).abs() >= 1e-4;
+                    if has_tx || has_sc {
+                        let fx = 1.0 + (sx - 1.0) * 0.45;
+                        let fy = 1.0 + (sy - 1.0) * 0.45;
+                        return Ok(Rc::from([
+                            Transform::Translate(px(total_x).into(), px(total_y).into()),
+                            Transform::Scale(fx, fy),
+                        ]));
+                    }
+                    return Ok(Rc::from([]));
+                }
+                let base = v.foreground_transform();
+                if ox.abs() >= 0.05 || oy.abs() >= 0.05 {
+                    let mut combined = Vec::with_capacity(base.len() + 1);
+                    combined.push(Transform::Translate(px(ox).into(), px(oy).into()));
+                    combined.extend(base.iter().cloned());
+                    return Ok(Rc::from(combined));
+                }
+                Ok(base)
+            })
+            .expect("button foreground transform");
+
         let a11y_label = self.accessible_label.unwrap_or_else(|| label_prop.clone());
 
         let mut node = div()
-            .bind_base_style(visual, true, move |v, s| v.apply_root(s, full_width))
+            .relative()
+            .bind_base_style(visual, true, move |v, s| {
+                let mut s = v.apply_root(s, full_width);
+                if has_reveal {
+                    s = s.min_w(Length::Auto).gap(px(0.0));
+                }
+                s
+            })
             .role(Role::Button)
             .label(a11y_label)
             .touch_min_size(Size {
@@ -397,18 +657,317 @@ impl Render for Button {
                 height: initial_touch,
             })
             .disabled(disabled_prop.clone())
-            .tab_stop(disabled_prop.map(|d| !d));
+            .tab_stop(disabled_prop.clone().map(|d| !d));
+
+        if let Some(ref rh) = reveal_handles {
+            let reveal_t = rh.reveal_t;
+            let pad_l_sig = cx
+                .derived(move |r| {
+                    let v = r.read(visual)?;
+                    let t = *r.read(reveal_t)?;
+                    let circle_pad = circle_pad_px(v, has_prefix_icon);
+                    let target_pl = v.padding.left.get();
+                    Ok(AbsoluteLength::from(px(
+                        circle_pad + (target_pl - circle_pad) * t
+                    )))
+                })
+                .expect("button reveal pad_l");
+            let pad_r_sig = cx
+                .derived(move |r| {
+                    let v = r.read(visual)?;
+                    let t = *r.read(reveal_t)?;
+                    let circle_pad = circle_pad_px(v, has_prefix_icon);
+                    let target_pr = v.padding.right.get();
+                    Ok(AbsoluteLength::from(px(
+                        circle_pad + (target_pr - circle_pad) * t
+                    )))
+                })
+                .expect("button reveal pad_r");
+            node = node
+                .pl(Property::from_signal(pad_l_sig, Clone::clone))
+                .pr(Property::from_signal(pad_r_sig, Clone::clone));
+
+            let target_prop = rh.target_prop.clone();
+            let reveal_active = rh.reveal_active;
+            let reveal_settled_for = rh.reveal_settled_for;
+            let state = Rc::clone(&rh.state);
+            node = node.child(
+                div()
+                    .absolute()
+                    .inset(px(0.0))
+                    .pointer_events(PointerEvents::None)
+                    .on_frame_when(rh.reveal_needs_tick, move |now, cx| {
+                        let target_bool = target_prop.read_in(cx)?;
+                        let target = if target_bool { 1.0_f32 } else { 0.0_f32 };
+                        let reduced = match theme_runtime {
+                            Some(rt) => cx.read(rt.state_signal())?.reduced_motion,
+                            None => initial_reduced_motion,
+                        };
+                        let mut st = state.borrow_mut();
+                        let dt = st.clock.dt(now);
+                        let moving = if reduced {
+                            st.linear = target;
+                            false
+                        } else {
+                            let step = dt / REVEAL_DURATION_SECS;
+                            if (target - st.linear).abs() <= step {
+                                st.linear = target;
+                                false
+                            } else if target > st.linear {
+                                st.linear += step;
+                                true
+                            } else {
+                                st.linear -= step;
+                                true
+                            }
+                        };
+                        let eased = if st.linear <= 0.0 {
+                            0.0
+                        } else if st.linear >= 1.0 {
+                            1.0
+                        } else {
+                            cubic_bezier_1d(0.4, 0.0, 0.6, 1.0, st.linear).clamp(0.0, 1.0)
+                        };
+                        let changed = (eased - st.last_eased).abs() > 1e-4
+                            || (eased == 0.0 && st.last_eased != 0.0)
+                            || (eased == 1.0 && st.last_eased != 1.0);
+                        if changed {
+                            st.last_eased = eased;
+                        }
+                        if !moving {
+                            st.clock.reset();
+                        }
+                        drop(st);
+                        if changed {
+                            cx.set(reveal_t, eased)?;
+                        }
+                        if !moving {
+                            cx.set(reveal_settled_for, target_bool)?;
+                        }
+                        cx.set(reveal_active, moving)
+                    }),
+            );
+        }
+
+        if let Some(handoff_sig) = popup_handoff {
+            let handoff_shadows = cx
+                .derived(move |r| {
+                    let (vis, _, _) = *r.read(handoff_sig)?;
+                    let shadows = Rc::clone(&r.read(visual)?.shadows);
+                    if vis >= 0.999 {
+                        Ok(shadows)
+                    } else if vis <= 0.05 {
+                        Ok(Rc::from([]))
+                    } else {
+                        Ok(shadows
+                            .iter()
+                            .map(|&s| {
+                                let mut next = s;
+                                next.color.alpha = (f32::from(s.color.alpha) * vis).round() as u8;
+                                next
+                            })
+                            .collect())
+                    }
+                })
+                .expect("button popup handoff shadows");
+            node = node.shadow(Property::from_signal(handoff_shadows, Clone::clone));
+        }
 
         let user_style = self.user_style;
         if let Some(ref user_style) = user_style {
             node.style().refine(user_style);
         }
 
+        node = node
+            .child_when(has_backdrop, move || {
+                div()
+                    .absolute()
+                    .inset(px(0.0))
+                    .pointer_events(PointerEvents::None)
+                    .paint(move |paint_cx| {
+                        let (vis, ox, oy) = match popup_handoff {
+                            Some(sig) => *paint_cx.read(sig)?,
+                            None => (1.0, 0.0, 0.0),
+                        };
+                        let v = paint_cx.read(visual)?;
+                        if let Some(backdrop) = &v.backdrop {
+                            if backdrop.motion.is_some() {
+                                let (tx, ty, sx, sy) = *paint_cx.read(jelly_pose)?;
+                                let (lx, ly, glow) = *paint_cx.read(jelly_light)?;
+                                backdrop.paint_in_transformed(
+                                    paint_cx,
+                                    Origin {
+                                        x: px(tx + ox),
+                                        y: px(ty + oy),
+                                    },
+                                    paint_cx.size,
+                                    backdrop.scale * sx,
+                                    backdrop.scale_y.unwrap_or(backdrop.scale) * sy,
+                                    (glow > 0.004).then_some((lx, ly, glow)),
+                                    vis,
+                                )?;
+                            } else if popup_handoff.is_some() {
+                                backdrop.paint_in_transformed(
+                                    paint_cx,
+                                    Origin {
+                                        x: px(ox),
+                                        y: px(oy),
+                                    },
+                                    paint_cx.size,
+                                    backdrop.scale,
+                                    backdrop.scale_y.unwrap_or(backdrop.scale),
+                                    None,
+                                    vis,
+                                )?;
+                            } else {
+                                backdrop.paint(paint_cx)?;
+                            }
+                        }
+                        Ok(())
+                    })
+            })
+            .on_pointer_down({
+                let jelly_state = Rc::clone(&jelly_state);
+                let disabled_prop = disabled_prop.clone();
+                move |event, cx| {
+                    if !event.is_primary_action()
+                        || timing_duration.is_zero()
+                        || disabled_prop.read_in(cx)?
+                    {
+                        return Ok(());
+                    }
+                    if cx
+                        .read(visual)?
+                        .backdrop
+                        .as_ref()
+                        .and_then(|b| b.motion)
+                        .is_some()
+                    {
+                        jelly_state.borrow_mut().pull.begin(
+                            event.pointer_id(),
+                            event.sample.position,
+                            event.bounds(),
+                            event.local_position(),
+                        );
+                        cx.set(jelly_active, true)?;
+                        cx.capture_pointer();
+                    }
+                    Ok(())
+                }
+            })
+            .on_pointer_move({
+                let jelly_state = Rc::clone(&jelly_state);
+                move |event, cx| {
+                    if jelly_state
+                        .borrow_mut()
+                        .pull
+                        .update_move(event.pointer_id(), event.sample.position)
+                    {
+                        cx.set(jelly_active, true)?;
+                    }
+                    Ok(())
+                }
+            })
+            .on_pointer_up({
+                let jelly_state = Rc::clone(&jelly_state);
+                let disabled_prop = disabled_prop.clone();
+                let on_press_up = Rc::clone(&on_press_up);
+                move |event, cx| {
+                    if !event.is_primary_action() {
+                        return Ok(());
+                    }
+                    if jelly_state.borrow_mut().pull.end(event.pointer_id()) {
+                        let local = event.local_position();
+                        let bsize = event.bounds().size;
+                        let inside = local.x.get() >= 0.0
+                            && local.x.get() <= bsize.width.get()
+                            && local.y.get() >= 0.0
+                            && local.y.get() <= bsize.height.get();
+                        cx.set(jelly_active, true)?;
+                        if inside && !disabled_prop.read_in(cx)? {
+                            on_press_up(cx)?;
+                        }
+                    }
+                    Ok(())
+                }
+            })
+            .on_pointer_cancel({
+                let jelly_state = Rc::clone(&jelly_state);
+                move |pointer_id, cx| {
+                    if jelly_state.borrow_mut().pull.end(pointer_id) {
+                        cx.set(jelly_active, true)?;
+                    }
+                    Ok(())
+                }
+            })
+            .on_frame_when(jelly_needs_tick, {
+                let jelly_state = Rc::clone(&jelly_state);
+                let disabled_prop = disabled_prop.clone();
+                move |now, cx| {
+                    let Some(motion) = cx.read(visual)?.backdrop.as_ref().and_then(|b| b.motion)
+                    else {
+                        jelly_state.borrow_mut().clock.reset();
+                        cx.set(jelly_pose, (0.0, 0.0, 1.0, 1.0))?;
+                        cx.set(jelly_light, (0.5, 0.5, 0.0))?;
+                        cx.set(jelly_active, false)?;
+                        return Ok(());
+                    };
+                    let dis = disabled_prop.read_in(cx)?;
+                    let raw = *cx.read(interaction)?;
+                    let hov = !dis && (raw.hovered || raw.pressed);
+                    let prs = !dis && raw.pressed;
+                    let target_hov = if hov { 1.0 } else { 0.0 };
+                    let target_prs = if prs { 1.0 } else { 0.0 };
+
+                    let mut st = jelly_state.borrow_mut();
+                    let dt = st.clock.dt(now);
+                    let ax = st
+                        .grow_x
+                        .step(target_hov, SPRING_HOVER_X.0, SPRING_HOVER_X.1, dt);
+                    let ay = st
+                        .grow_y
+                        .step(target_hov, SPRING_HOVER_Y.0, SPRING_HOVER_Y.1, dt);
+                    let ap = st
+                        .press
+                        .step(target_prs, SPRING_PRESS.0, SPRING_PRESS.1, dt);
+                    let (tx, ty, pull_sx, pull_sy, lx, ly, glow, apull) = st.pull.step(dt, prs);
+                    let moving = ax || ay || ap || apull;
+                    let base_sx = 1.0
+                        + (motion.hover_scale_x - 1.0) * st.grow_x.value
+                        + (motion.press_scale - motion.hover_scale_x).max(0.0) * st.press.value;
+                    let base_sy = 1.0
+                        + (motion.hover_scale_y - 1.0) * st.grow_y.value
+                        + (motion.press_scale - motion.hover_scale_y).max(0.0) * st.press.value;
+                    let sx = (base_sx * pull_sx).clamp(0.82, 1.45);
+                    let sy = (base_sy * pull_sy).clamp(0.82, 1.45);
+                    if !moving {
+                        st.clock.reset();
+                    }
+                    drop(st);
+                    cx.set(jelly_pose, (tx, ty, sx, sy))?;
+                    cx.set(jelly_light, (lx, ly, glow))?;
+                    if !moving {
+                        cx.set(jelly_settled_for, (hov, prs))?;
+                    }
+                    cx.set(jelly_active, moving)
+                }
+            });
+
         if !timing_duration.is_zero() {
             let timing = Transition::new(timing_duration).ease_out();
             let shape_timing = initial_style.shape_transition.unwrap_or(timing);
-            node = node
-                .transition(
+            if popup_handoff.is_some() {
+                node = node.transition(
+                    [
+                        TransitionProperty::BackgroundColor,
+                        TransitionProperty::BorderColor,
+                        TransitionProperty::Opacity,
+                        TransitionProperty::OutlineColor,
+                    ],
+                    timing,
+                );
+            } else {
+                node = node.transition(
                     [
                         TransitionProperty::BackgroundColor,
                         TransitionProperty::BorderColor,
@@ -417,8 +976,9 @@ impl Render for Button {
                         TransitionProperty::OutlineColor,
                     ],
                     timing,
-                )
-                .transition(TransitionProperty::BorderRadius, shape_timing);
+                );
+            }
+            node = node.transition(TransitionProperty::BorderRadius, shape_timing);
         }
 
         if let Some(expanded) = self.expanded {
@@ -500,10 +1060,142 @@ impl Render for Button {
         });
 
         if let (Some(icon), Some(icon_cx)) = (self.icon, icon_cx.as_ref()) {
-            node = node.child(icon.render(icon_cx, cx));
+            let mut icon_el = div()
+                .flex()
+                .items_center()
+                .justify_center()
+                .transform(Property::from_signal(fg_transform, Clone::clone))
+                .child(icon.render(icon_cx, cx));
+            if let Some(ref rh) = reveal_handles
+                && !reveal_keep_icon
+            {
+                let reveal_t = rh.reveal_t;
+                let icon_w_sig = cx
+                    .derived(move |r| {
+                        let v = r.read(visual)?;
+                        let t = *r.read(reveal_t)?;
+                        let w = if t >= 0.999 {
+                            0.0
+                        } else {
+                            v.icon_size.get() * (1.0 - t)
+                        };
+                        Ok(Length::from(px(w.max(0.0))))
+                    })
+                    .expect("button reveal icon width");
+                let icon_op_sig = cx
+                    .derived(move |r| {
+                        let t = *r.read(reveal_t)?;
+                        let base_op = (1.0 - t / 0.45).clamp(0.0, 1.0);
+                        let handoff = match popup_handoff {
+                            Some(sig) => r.read(sig)?.0.clamp(0.0, 1.0),
+                            None => 1.0,
+                        };
+                        Ok(base_op * handoff)
+                    })
+                    .expect("button reveal icon opacity");
+                icon_el = icon_el
+                    .overflow(Overflow::Hidden)
+                    .w(Property::from_signal(icon_w_sig, Clone::clone))
+                    .opacity(Property::from_signal(icon_op_sig, Clone::clone));
+            } else if let Some(handoff_sig) = popup_handoff {
+                icon_el = icon_el.opacity(Property::from_signal(handoff_sig, |&(vis, _, _)| {
+                    vis.clamp(0.0, 1.0)
+                }));
+            }
+            node = node.child(icon_el);
         }
 
-        if has_icon && label_is_dynamic {
+        if let Some(ref rh) = reveal_handles {
+            let mut sizer_text = text(label_prop.clone())
+                .whitespace_nowrap()
+                .bind_base_style(visual, true, |v, s| v.apply_label(s));
+            if let Some(ref user_style) = user_style {
+                sizer_text.style().refine_text(user_style);
+            }
+            let measured_paint = Rc::clone(&rh.measured_w);
+            node = node.child(
+                div()
+                    .absolute()
+                    .top(px(0.0))
+                    .left(px(0.0))
+                    .opacity(0.0)
+                    .pointer_events(PointerEvents::None)
+                    .paint(move |paint_cx| {
+                        measured_paint.set(paint_cx.size.width.get());
+                        Ok(())
+                    })
+                    .child(sizer_text),
+            );
+
+            let mut label_node = text(label_prop)
+                .whitespace_nowrap()
+                .bind_base_style(visual, true, |v, s| v.apply_label(s))
+                .transform(Property::from_signal(fg_transform, Clone::clone));
+            if let Some(handoff_sig) = popup_handoff {
+                label_node = label_node
+                    .opacity(Property::from_signal(handoff_sig, |&(vis, _, _)| {
+                        vis.clamp(0.0, 1.0)
+                    }));
+            }
+            if let Some(ref user_style) = user_style {
+                label_node.style().refine_text(user_style);
+            }
+
+            let reveal_t = rh.reveal_t;
+            let label_w_sig = cx
+                .derived({
+                    let measured = Rc::clone(&rh.measured_w);
+                    move |r| {
+                        let t = *r.read(reveal_t)?;
+                        Ok(if t <= 0.001 {
+                            Length::from(px(0.0))
+                        } else if t >= 0.999 {
+                            Length::Auto
+                        } else {
+                            let mw = measured.get();
+                            if mw > 0.0 {
+                                Length::from(px(mw * t))
+                            } else {
+                                Length::Auto
+                            }
+                        })
+                    }
+                })
+                .expect("button reveal label width");
+            let label_ml_sig = cx
+                .derived(move |r| {
+                    let t = *r.read(reveal_t)?;
+                    let ml = if reveal_keep_icon && has_prefix_icon {
+                        r.read(visual)?.gap.get() * t
+                    } else {
+                        0.0
+                    };
+                    Ok(AbsoluteLength::from(px(ml)))
+                })
+                .expect("button reveal label gap");
+            let label_op_sig = cx
+                .derived(move |r| {
+                    let t = *r.read(reveal_t)?;
+                    Ok(if reveal_keep_icon {
+                        ((t - 0.12) / 0.88).clamp(0.0, 1.0)
+                    } else {
+                        ((t - 0.30) / 0.70).clamp(0.0, 1.0)
+                    })
+                })
+                .expect("button reveal label opacity");
+
+            node = node.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .overflow(Overflow::Hidden)
+                    .w(Property::from_signal(label_w_sig, Clone::clone))
+                    .ml(Property::from_signal(label_ml_sig, Clone::clone))
+                    .opacity(Property::from_signal(label_op_sig, Clone::clone))
+                    .child(label_node),
+            );
+        } else if has_icon && label_is_dynamic {
             let show_label = cx
                 .derived({
                     let label_prop = label_prop.clone();
@@ -514,17 +1206,30 @@ impl Render for Button {
             node = node.child_when(show_label, move || {
                 let mut label_node = text(label_prop.clone())
                     .whitespace_nowrap()
-                    .bind_base_style(visual, true, |v, s| v.apply_label(s));
+                    .bind_base_style(visual, true, |v, s| v.apply_label(s))
+                    .transform(Property::from_signal(fg_transform, Clone::clone));
+                if let Some(handoff_sig) = popup_handoff {
+                    label_node = label_node
+                        .opacity(Property::from_signal(handoff_sig, |&(vis, _, _)| {
+                            vis.clamp(0.0, 1.0)
+                        }));
+                }
                 if let Some(ref user_style) = label_user_style {
                     label_node.style().refine_text(user_style);
                 }
                 label_node
             });
         } else if initial_has_label || label_is_dynamic || !has_icon {
-            let mut label_node =
-                text(label_prop)
-                    .whitespace_nowrap()
-                    .bind_base_style(visual, true, |v, s| v.apply_label(s));
+            let mut label_node = text(label_prop)
+                .whitespace_nowrap()
+                .bind_base_style(visual, true, |v, s| v.apply_label(s))
+                .transform(Property::from_signal(fg_transform, Clone::clone));
+            if let Some(handoff_sig) = popup_handoff {
+                label_node = label_node
+                    .opacity(Property::from_signal(handoff_sig, |&(vis, _, _)| {
+                        vis.clamp(0.0, 1.0)
+                    }));
+            }
             if let Some(ref user_style) = user_style {
                 label_node.style().refine_text(user_style);
             }
@@ -532,7 +1237,19 @@ impl Render for Button {
         }
 
         if let (Some(suffix), Some(icon_cx)) = (self.suffix_icon, icon_cx.as_ref()) {
-            node = node.child(suffix.render(icon_cx, cx));
+            let mut suffix_el = div()
+                .flex()
+                .items_center()
+                .justify_center()
+                .transform(Property::from_signal(fg_transform, Clone::clone))
+                .child(suffix.render(icon_cx, cx));
+            if let Some(handoff_sig) = popup_handoff {
+                suffix_el = suffix_el
+                    .opacity(Property::from_signal(handoff_sig, |&(vis, _, _)| {
+                        vis.clamp(0.0, 1.0)
+                    }));
+            }
+            node = node.child(suffix_el);
         }
 
         if let Some(trailing) = self.trailing {

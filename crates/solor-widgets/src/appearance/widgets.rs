@@ -8,6 +8,7 @@ use solor::{
     style::{Background, BorderStyle, BoxShadow, Corners, Cursor, Transform},
 };
 
+use super::SurfaceBackdrop;
 use crate::{
     components::interaction::FeedbackSpec,
     style::{ControlSize, FieldChrome, LabelPlacement},
@@ -119,6 +120,8 @@ pub struct ButtonStyle {
     pub radius: Corners<Pixels>,
     /// Container fill (solid color or gradient).
     pub bg: Fill,
+    /// Optional GPU/CPU optical backdrop effect (e.g. Liquid Glass) painted behind content.
+    pub backdrop: Option<SurfaceBackdrop>,
     /// Border thickness.
     pub border_width: Pixels,
     /// Border stroke style.
@@ -207,6 +210,7 @@ impl ButtonStyle {
             gap: px(8.0),
             radius: Corners::all(px(6.0)),
             bg: Fill::Solid(bg),
+            backdrop: None,
             border_width: if border_color.alpha > 0 {
                 px(1.0)
             } else {
@@ -270,24 +274,43 @@ impl ButtonStyle {
             .border_fill(self.border_fill.clone())
             .shadow(self.shadows.clone())
             .opacity(self.opacity)
-            .transform(self.transform.clone())
             .outline_style(self.focus_ring.style)
             .outline_width(self.focus_ring.width)
             .outline_offset(self.focus_ring.offset)
             .outline_color(self.focus_ring.color)
             .cursor(self.cursor);
+        // Never wrap a live backdrop effect in a Draw::Group transform; scale foreground children instead.
+        if self.backdrop.is_none() {
+            s = s.transform(self.transform.clone());
+        }
         if !full_width {
             s = s.flex_shrink(0.0);
         }
         s
     }
 
+    /// Transform applied to foreground content when a backdrop effect avoids root `Draw::Group`.
+    pub(crate) fn foreground_transform(&self) -> Rc<[Transform]> {
+        let Some(backdrop) = &self.backdrop else {
+            return Rc::from([]);
+        };
+        if (backdrop.scale - 1.0).abs() >= 1e-4 && backdrop.scale.is_finite() {
+            Rc::from([Transform::Scale(backdrop.scale, backdrop.scale)])
+        } else {
+            self.transform.clone()
+        }
+    }
+
     /// Applies typography declarations for the label text node.
     pub fn apply_label(&self, style: StyleRefinement) -> StyleRefinement {
-        style
+        let mut s = style
             .text_color(self.label_color)
             .text_size(self.label_size)
-            .font_weight(self.label_weight)
+            .font_weight(self.label_weight);
+        if self.backdrop.is_some() {
+            s = s.transform(self.foreground_transform());
+        }
+        s
     }
 }
 
@@ -330,6 +353,8 @@ pub struct CardStyle {
     pub radius: Corners<Pixels>,
     /// Card surface background.
     pub bg: Fill,
+    /// Optional GPU/CPU optical backdrop effect painted behind card content.
+    pub backdrop: Option<SurfaceBackdrop>,
     /// Default body foreground color.
     pub fg: Rgba,
     /// Border thickness.
@@ -379,6 +404,7 @@ impl CardStyle {
             gap: px(10.0),
             radius: Corners::all(px(10.0)),
             bg: Fill::Solid(bg),
+            backdrop: None,
             fg: UNSTYLED_FG,
             border_width,
             border_style: BorderStyle::Solid,
@@ -698,6 +724,8 @@ pub struct CheckboxStyle {
     pub indicator_radius: Pixels,
     /// Indicator fill.
     pub indicator_bg: Fill,
+    /// Optional clear overhanging optical backdrop cap painted above the box and checkmark.
+    pub cap_backdrop: Option<SurfaceBackdrop>,
     /// Indicator border width.
     pub indicator_border_width: Pixels,
     /// Indicator border style.
@@ -772,6 +800,7 @@ impl CheckboxStyle {
             indicator_height: box_size,
             indicator_radius: radius,
             indicator_bg: Fill::Solid(bg),
+            cap_backdrop: None,
             indicator_border_width: px(1.5),
             indicator_border_style: BorderStyle::Solid,
             indicator_border_color: border,
@@ -892,6 +921,8 @@ pub struct SwitchStyle {
     pub track_radius: Pixels,
     /// Track fill.
     pub track_bg: Fill,
+    /// Optional GPU/CPU optical backdrop effect painted behind the track.
+    pub track_backdrop: Option<SurfaceBackdrop>,
     /// Track border width.
     pub track_border_width: Pixels,
     /// Track border style.
@@ -908,6 +939,10 @@ pub struct SwitchStyle {
     pub thumb_height: Option<Pixels>,
     /// Thumb fill.
     pub thumb_bg: Fill,
+    /// Optional GPU/CPU optical backdrop effect painted inside the thumb.
+    pub thumb_backdrop: Option<SurfaceBackdrop>,
+    /// Optional spring-animated clear glass lens painted while pressing, dragging, or toggling.
+    pub thumb_lens_backdrop: Option<SurfaceBackdrop>,
     /// Thumb border width.
     pub thumb_border_width: Pixels,
     /// Thumb border style.
@@ -966,6 +1001,7 @@ impl SwitchStyle {
             track_padding_y: px(2.0),
             track_radius: px(999.0),
             track_bg: Fill::Solid(track_bg),
+            track_backdrop: None,
             track_border_width: px(1.0),
             track_border_style: BorderStyle::Solid,
             track_border_color: if state.invalid {
@@ -982,6 +1018,8 @@ impl SwitchStyle {
             thumb_width: None,
             thumb_height: None,
             thumb_bg: Fill::Solid(UNSTYLED_BG),
+            thumb_backdrop: None,
+            thumb_lens_backdrop: None,
             thumb_border_width: px(0.0),
             thumb_border_style: BorderStyle::None,
             thumb_border_color: TRANSPARENT,
@@ -1149,6 +1187,8 @@ pub struct InputStyle {
     pub radius: Corners<Pixels>,
     /// Frame fill.
     pub bg: Fill,
+    /// Optional GPU/CPU optical backdrop effect painted behind input content.
+    pub backdrop: Option<SurfaceBackdrop>,
     /// Border thickness.
     pub border_width: Pixels,
     /// Border stroke style.
@@ -1289,6 +1329,7 @@ impl InputStyle {
             gap: px(8.0),
             radius: Corners::all(radius),
             bg: Fill::Solid(bg),
+            backdrop: None,
             border_width: if is_subtle && !state.invalid && !active_focus {
                 px(0.0)
             } else {

@@ -805,7 +805,7 @@ fn render_checkbox_indicator(
         .derived(move |r| Ok(r.read(cb_visual)?.fg))
         .expect("table checkbox fg");
     let size_prop = Property::from_signal(cb_visual, |v| {
-        Length::from(px((v.size.get() * 0.72).max(8.0)))
+        Length::from(px((v.size.get() * 0.72).max(0.0)))
     });
     let check_glyph = resolved_icons.resolve(BuiltinIcon::Check).render(
         &IconContext {

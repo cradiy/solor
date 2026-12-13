@@ -1,5 +1,9 @@
 //! Anchored dropdown (`DropdownMenu`) and right-click context (`ContextMenu`) menus with submenus.
-use std::{cell::RefCell, rc::Rc, time::Duration};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+    time::Duration,
+};
 
 use anyhow::Result;
 use solor::{
@@ -9,21 +13,26 @@ use solor::{
     TransitionProperty, component, div,
     keyboard::{Key, Modifier, NamedKey, Shortcut},
     layout::{Origin, Size},
+    percent,
+    platform::SurfaceRect,
     px,
     semantics::{Role, SemanticActionKind},
-    style::{Background, BorderStyle, Display, Property},
+    style::{Background, BorderStyle, Corners, Display, PointerEvents, Property, Transform},
     text,
 };
 
 use super::{
     Button, ThemedScrollbar,
-    shared::{EntranceMotion, ShortcutHint, key_context, placement_entrance_transform},
+    shared::{
+        EntranceMotion, PopupMorphSpring, PopupMorphTarget, PopupOpeningMode, ShortcutHint,
+        key_context, placement_entrance_transform, relative_trigger_box, stagger_item_reveal,
+    },
 };
 use crate::{
     LazyFeedback,
     appearance::{
-        FocusRingStyle, MenuItemState, MenuItemStyle, MenuSpec, MenuStyle, WidgetThemeRuntime,
-        resolve_widget_theme,
+        FocusRingStyle, MenuItemState, MenuItemStyle, MenuOpeningMode, MenuSpec, MenuStyle,
+        WidgetThemeRuntime, resolve_widget_theme,
     },
     icon::{BuiltinIcon, IconContext, IconSource, WidgetIcons, resolve_icons},
     style::ControlSize,
@@ -322,7 +331,7 @@ impl MenuPanelVisual {
     fn row_reveal_bounds(&self, items: &[MenuItem], target_idx: usize) -> (Origin, Size) {
         let st = &self.style;
         let gap = st.gap.get();
-        let item_h = st.item_min_height.get().max(24.0);
+        let item_h = st.item_min_height.get().max(0.0);
         let sep_h = st.separator_height.get() + 2.0 * st.separator_py.get();
         let sec_h = st.section_pt.get() + st.section_pb.get() + st.section_font_size.get() * 1.4;
         let mut y = st.padding.top.get();
@@ -643,7 +652,12 @@ fn render_menu_panel(
     max_height: Pixels,
     panel_label: Property<SharedString>,
     placement: OverlayPlacement,
+    alignment: OverlayAlignment,
+    opening_mode: PopupOpeningMode,
+    trigger_bounds: Rc<Cell<Option<SurfaceRect>>>,
+    trigger_fx: Option<Signal<(f32, f32, f32)>>,
     is_submenu: bool,
+    open_state: Option<(Signal<bool>, Signal<bool>)>,
     key_bindings: Rc<[(Shortcut, MenuAction)]>,
     close_self: ActionCallback,
     close_all: ActionCallback,
@@ -668,6 +682,9 @@ fn render_menu_panel(
 
     let has_indicators = items.iter().any(MenuItem::has_indicator);
     let has_icons = items.iter().any(|item| item.icon.is_some());
+    let has_dual_leading = items
+        .iter()
+        .any(|item| item.has_indicator() && item.icon.is_some());
 
     let reveal_index = {
         let items = Rc::clone(&items);
@@ -722,26 +739,39 @@ fn render_menu_panel(
 
     let check_icon = resolved_icons.resolve(BuiltinIcon::Check);
     let chevron_right = resolved_icons.resolve(BuiltinIcon::ChevronRight);
-    let animations_enabled = cx
-        .read(panel_visual)
-        .expect("menu panel visual")
-        .animations_enabled;
-    let entrance = EntranceMotion::new(cx, animations_enabled, style_cx.transition_duration);
+    let initial_panel = cx.read(panel_visual).expect("menu panel visual");
+    let animations_enabled = initial_panel.animations_enabled;
+    let use_spring = initial_panel.style.spring_motion;
+    let entrance = (!use_spring)
+        .then(|| EntranceMotion::new(cx, animations_enabled, style_cx.transition_duration));
+    let spring = use_spring.then(|| {
+        let (open_s, exiting_s) = open_state.unwrap_or_else(|| (cx.signal(true), cx.signal(false)));
+        PopupMorphSpring::new(
+            cx,
+            open_s,
+            exiting_s,
+            trigger_fx,
+            opening_mode,
+            animations_enabled,
+        )
+    });
+    let panel_bounds: Rc<Cell<Option<SurfaceRect>>> = Rc::new(Cell::new(None));
     let timing = if animations_enabled {
         style_cx.transition_duration
     } else {
         Duration::ZERO
     };
 
-    let panel_shell = div()
+    let mut panel_shell = div()
         .max_h(max_height)
         .relative()
         .flex()
         .flex_col()
         .items_stretch()
-        .bind_base_style(panel_visual, true, |v, s| {
+        .bind_base_style(panel_visual, true, move |v, s| {
             let st = &v.style;
-            s.min_w(st.min_width)
+            let mut styled = s
+                .min_w(st.min_width)
                 .rounded(st.radius)
                 .border(st.border_width)
                 .border_style(if st.border_width.get() > 0.0 {
@@ -751,19 +781,14 @@ fn render_menu_panel(
                 })
                 .border_color(st.border_color)
                 .bg(Background::Fixed(st.bg.clone()))
-                .shadow(Rc::clone(&st.shadows))
                 .outline_style(v.focus_ring.style)
                 .outline_width(v.focus_ring.width)
                 .outline_offset(v.focus_ring.offset)
-                .outline_color(v.focus_ring.color)
-        })
-        .opacity(Property::from_signal(entrance.progress(), |&p| p))
-        .transform(Property::from_signal(entrance.progress(), move |&p| {
-            placement_entrance_transform(placement, p, 6.0)
-        }))
-        .on_frame_when(entrance.active(), {
-            let entrance = entrance.clone();
-            move |now, cx| entrance.step(now, cx)
+                .outline_color(v.focus_ring.color);
+            if !use_spring {
+                styled = styled.shadow(Rc::clone(&st.shadows));
+            }
+            styled
         })
         .focusable()
         .auto_focus()
@@ -772,6 +797,80 @@ fn render_menu_panel(
         .label(panel_label)
         .on_focus_visible(move |visible, cx| cx.set(focus_visible, visible))
         .on_blur(move |cx| cx.set(focus_visible, false));
+    if let Some((open_s, _)) = open_state {
+        panel_shell = panel_shell.pointer_events(Property::from_signal(open_s, |&o| {
+            if o {
+                PointerEvents::Auto
+            } else {
+                PointerEvents::None
+            }
+        }));
+    }
+    if let Some(sp) = spring.clone() {
+        let sample_sig = sp.sample();
+        let panel_bounds_paint = Rc::clone(&panel_bounds);
+        let trigger_bounds_paint = Rc::clone(&trigger_bounds);
+        let panel_bounds_step = Rc::clone(&panel_bounds);
+        let trigger_bounds_step = Rc::clone(&trigger_bounds);
+        panel_shell = panel_shell
+            .paint(move |paint_cx| {
+                let pb = paint_cx.view_bounds();
+                panel_bounds_paint.set(Some(pb));
+                let v = paint_cx.read(panel_visual)?;
+                let sample = *paint_cx.read(sample_sig)?;
+                let (panel_box, trig_box) =
+                    relative_trigger_box(pb, trigger_bounds_paint.get(), placement, alignment);
+                let geom = sample.evaluate(panel_box, trig_box, v.style.radius.get());
+                let radii = Corners::all(px(geom.radius));
+                if geom.shadow_fade > 0.01 {
+                    for shadow in v.style.shadows.iter().filter(|s| !s.inset) {
+                        let mut s = *shadow;
+                        s.color.alpha = (f32::from(s.color.alpha) * geom.shadow_fade).round() as u8;
+                        if s.color.alpha > 0 {
+                            paint_cx.paint_shadow(geom.origin, geom.size, radii, s)?;
+                        }
+                    }
+                }
+                if let Some(backdrop) = &v.style.backdrop {
+                    backdrop.paint_in_morphed(
+                        paint_cx,
+                        geom.origin,
+                        geom.size,
+                        Some(geom.shader_radius),
+                        None,
+                        geom.glass_fade,
+                    )?;
+                }
+                Ok(())
+            })
+            .on_frame_when(sp.needs_tick(cx), move |now, cx| {
+                let r = cx.read(panel_visual)?.style.radius.get();
+                sp.step(
+                    now,
+                    PopupMorphTarget {
+                        panel: panel_bounds_step.get(),
+                        trigger: trigger_bounds_step.get(),
+                        placement,
+                        alignment,
+                        panel_radius: r,
+                    },
+                    cx,
+                )
+            });
+    } else if let Some(ent) = entrance {
+        panel_shell = panel_shell
+            .opacity(Property::from_signal(ent.progress(), |&p| p))
+            .transform(Property::from_signal(ent.progress(), move |&p| {
+                placement_entrance_transform(placement, p, 6.0)
+            }))
+            .on_frame_when(ent.active(), move |now, cx| ent.step(now, cx));
+        panel_shell = crate::appearance::attach_surface_backdrop(
+            panel_shell,
+            panel_visual,
+            |v| v.style.backdrop.as_ref(),
+            cx,
+        );
+    }
 
     let mut panel = div()
         .flex_1()
@@ -789,7 +888,30 @@ fn render_menu_panel(
                 .pr(st.padding.right)
                 .gap(st.gap)
         });
+    if let Some(sp) = spring.as_ref() {
+        let pose_sig = sp.content_pose();
+        let active_sig = sp.active();
+        let content_tr = cx
+            .derived(move |r| {
+                if !*r.read(active_sig)? {
+                    Ok(Rc::from([]))
+                } else {
+                    let (tx, ty, sx, sy, _) = *r.read(pose_sig)?;
+                    Ok(Rc::from([
+                        Transform::Translate(px(tx).into(), px(ty).into()),
+                        Transform::Scale(sx, sy),
+                    ]))
+                }
+            })
+            .expect("menu content transform");
+        panel = panel
+            .transform_origin_x(percent(50.0))
+            .transform_origin_y(percent(50.0))
+            .opacity(Property::from_signal(pose_sig, |&(_, _, _, _, op)| op))
+            .transform(Property::from_signal(content_tr, Clone::clone));
+    }
 
+    let mut interactive_idx = 0_usize;
     for (idx, item) in items.iter().enumerate() {
         match &item.kind {
             MenuItemKind::Separator => {
@@ -830,6 +952,8 @@ fn render_menu_panel(
             | MenuItemKind::Checkbox { .. }
             | MenuItemKind::Radio { .. }
             | MenuItemKind::Submenu { .. } => {
+                let item_slot_idx = interactive_idx;
+                interactive_idx += 1;
                 let hovered = cx.signal(false);
                 let pressed = cx.signal(false);
                 let destructive = item.destructive;
@@ -892,15 +1016,136 @@ fn render_menu_panel(
                     .label(label_prop.clone())
                     .disabled(item_disabled.clone());
 
-                if has_indicators {
-                    let indicator_size =
-                        Property::from_signal(item_visual, |v| Length::from(v.indicator_size));
-                    let indicator_color = cx
-                        .derived(move |r| Ok(r.read(item_visual)?.indicator_fg))
-                        .expect("indicator color");
-                    let mut indicator_slot = div()
+                if let Some(sp) = spring.as_ref()
+                    && opening_mode == PopupOpeningMode::Stretch
+                {
+                    let sample_sig = sp.sample();
+                    let open_sig = sp.open_signal();
+                    let active_sig = sp.active();
+                    let row_opacity = cx
+                        .derived(move |r| {
+                            let base = r.read(item_visual)?.opacity;
+                            let rev = stagger_item_reveal(
+                                r.read(sample_sig)?.a,
+                                *r.read(open_sig)?,
+                                item_slot_idx,
+                            );
+                            Ok(base * rev)
+                        })
+                        .expect("menu item stagger opacity");
+                    let row_tr = cx
+                        .derived(move |r| {
+                            if !*r.read(active_sig)? {
+                                return Ok(Rc::from([]));
+                            }
+                            let rev = stagger_item_reveal(
+                                r.read(sample_sig)?.a,
+                                *r.read(open_sig)?,
+                                item_slot_idx,
+                            );
+                            let dy = (1.0 - rev) * 6.0;
+                            if dy.abs() < 0.05 {
+                                Ok(Rc::from([]))
+                            } else {
+                                Ok(Rc::from([Transform::Translate(
+                                    px(0.0).into(),
+                                    px(dy).into(),
+                                )]))
+                            }
+                        })
+                        .expect("menu item stagger transform");
+                    row = row
+                        .opacity(Property::from_signal(row_opacity, |&o| o))
+                        .transform(Property::from_signal(row_tr, Clone::clone));
+                }
+
+                if has_dual_leading {
+                    if has_indicators {
+                        let indicator_size =
+                            Property::from_signal(item_visual, |v| Length::from(v.indicator_size));
+                        let indicator_color = cx
+                            .derived(move |r| Ok(r.read(item_visual)?.indicator_fg))
+                            .expect("indicator color");
+                        let mut indicator_slot = div()
+                            .bind_base_style(item_visual, true, |v, s| {
+                                s.w(v.indicator_size).h(v.indicator_size)
+                            })
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .flex_shrink(0.0);
+
+                        match &item.kind {
+                            MenuItemKind::Checkbox { checked, .. } => {
+                                let check_el = check_icon.render(
+                                    &IconContext {
+                                        size: indicator_size,
+                                        color: indicator_color,
+                                    },
+                                    cx,
+                                );
+                                row = row.checked(checked.clone().map(Checked::from));
+                                let checked = checked.clone();
+                                indicator_slot =
+                                    indicator_slot.child(
+                                        div()
+                                            .display(checked.map(|v| {
+                                                if v { Display::Flex } else { Display::None }
+                                            }))
+                                            .child(check_el),
+                                    );
+                            }
+                            MenuItemKind::Radio { selected, .. } => {
+                                row = row.checked(selected.clone().map(Checked::from));
+                                let selected = selected.clone();
+                                let dot =
+                                    div()
+                                        .w(px(7.0))
+                                        .h(px(7.0))
+                                        .rounded(px(999.0))
+                                        .bg(Property::from_signal(item_visual, |v| {
+                                            Background::Fixed(Fill::from(v.indicator_fg))
+                                        }))
+                                        .display(selected.map(|v| {
+                                            if v { Display::Flex } else { Display::None }
+                                        }));
+                                indicator_slot = indicator_slot.child(dot);
+                            }
+                            _ => {}
+                        }
+                        row = row.child(indicator_slot);
+                    }
+
+                    if has_icons {
+                        let icon_size =
+                            Property::from_signal(item_visual, |v| Length::from(v.icon_size));
+                        let icon_color = cx
+                            .derived(move |r| Ok(r.read(item_visual)?.icon_fg))
+                            .expect("menu icon color");
+                        let mut icon_slot = div()
+                            .bind_base_style(item_visual, true, |v, s| {
+                                s.w(v.icon_size).h(v.icon_size)
+                            })
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .flex_shrink(0.0);
+                        if let Some(icon) = &item.icon {
+                            icon_slot = icon_slot.child(icon.render(
+                                &IconContext {
+                                    size: icon_size,
+                                    color: icon_color,
+                                },
+                                cx,
+                            ));
+                        }
+                        row = row.child(icon_slot);
+                    }
+                } else if has_indicators || has_icons {
+                    let mut leading_slot = div()
                         .bind_base_style(item_visual, true, |v, s| {
-                            s.w(v.indicator_size).h(v.indicator_size)
+                            let sz = px(v.indicator_size.get().max(v.icon_size.get()));
+                            s.w(sz).h(sz)
                         })
                         .flex()
                         .items_center()
@@ -909,6 +1154,12 @@ fn render_menu_panel(
 
                     match &item.kind {
                         MenuItemKind::Checkbox { checked, .. } => {
+                            let indicator_size = Property::from_signal(item_visual, |v| {
+                                Length::from(v.indicator_size)
+                            });
+                            let indicator_color = cx
+                                .derived(move |r| Ok(r.read(item_visual)?.indicator_fg))
+                                .expect("indicator color");
                             let check_el = check_icon.render(
                                 &IconContext {
                                     size: indicator_size,
@@ -918,8 +1169,8 @@ fn render_menu_panel(
                             );
                             row = row.checked(checked.clone().map(Checked::from));
                             let checked = checked.clone();
-                            indicator_slot =
-                                indicator_slot.child(
+                            leading_slot =
+                                leading_slot.child(
                                     div()
                                         .display(
                                             checked.map(|v| {
@@ -942,35 +1193,27 @@ fn render_menu_panel(
                                 .display(
                                     selected.map(|v| if v { Display::Flex } else { Display::None }),
                                 );
-                            indicator_slot = indicator_slot.child(dot);
+                            leading_slot = leading_slot.child(dot);
                         }
-                        _ => {}
+                        _ => {
+                            if let Some(icon) = &item.icon {
+                                let icon_size = Property::from_signal(item_visual, |v| {
+                                    Length::from(v.icon_size)
+                                });
+                                let icon_color = cx
+                                    .derived(move |r| Ok(r.read(item_visual)?.icon_fg))
+                                    .expect("menu icon color");
+                                leading_slot = leading_slot.child(icon.render(
+                                    &IconContext {
+                                        size: icon_size,
+                                        color: icon_color,
+                                    },
+                                    cx,
+                                ));
+                            }
+                        }
                     }
-                    row = row.child(indicator_slot);
-                }
-
-                if has_icons {
-                    let icon_size =
-                        Property::from_signal(item_visual, |v| Length::from(v.icon_size));
-                    let icon_color = cx
-                        .derived(move |r| Ok(r.read(item_visual)?.icon_fg))
-                        .expect("menu icon color");
-                    let mut icon_slot = div()
-                        .bind_base_style(item_visual, true, |v, s| s.w(v.icon_size).h(v.icon_size))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .flex_shrink(0.0);
-                    if let Some(icon) = &item.icon {
-                        icon_slot = icon_slot.child(icon.render(
-                            &IconContext {
-                                size: icon_size,
-                                color: icon_color,
-                            },
-                            cx,
-                        ));
-                    }
-                    row = row.child(icon_slot);
+                    row = row.child(leading_slot);
                 }
 
                 row = row.child(
@@ -1021,6 +1264,7 @@ fn render_menu_panel(
                     let sub_items_rc: Rc<[MenuItem]> = Rc::from(sub_items.clone());
                     let close_sub: ActionCallback = Rc::new(move |cx| cx.set(open_submenu, None));
 
+                    let sub_row_bounds: Rc<Cell<Option<SurfaceRect>>> = Rc::new(Cell::new(None));
                     let sub_overlay = Overlay::new(Property::from_signal(is_sub_open, |&v| v), {
                         let sub_items_rc = Rc::clone(&sub_items_rc);
                         let style_cx = Rc::clone(&style_cx);
@@ -1029,6 +1273,7 @@ fn render_menu_panel(
                         let key_bindings = Rc::clone(&key_bindings);
                         let close_sub = Rc::clone(&close_sub);
                         let close_all = Rc::clone(&close_all);
+                        let sub_row_bounds = Rc::clone(&sub_row_bounds);
                         move || {
                             let sub_items_rc = Rc::clone(&sub_items_rc);
                             let style_cx = Rc::clone(&style_cx);
@@ -1037,6 +1282,7 @@ fn render_menu_panel(
                             let key_bindings = Rc::clone(&key_bindings);
                             let close_sub = Rc::clone(&close_sub);
                             let close_all = Rc::clone(&close_all);
+                            let sub_row_bounds = Rc::clone(&sub_row_bounds);
                             component(move |cx| {
                                 render_menu_panel(
                                     Rc::clone(&sub_items_rc),
@@ -1045,7 +1291,12 @@ fn render_menu_panel(
                                     max_height,
                                     sub_label.clone(),
                                     OverlayPlacement::Right,
+                                    OverlayAlignment::Start,
+                                    PopupOpeningMode::Stretch,
+                                    Rc::clone(&sub_row_bounds),
+                                    None,
                                     true,
+                                    None,
                                     Rc::clone(&key_bindings),
                                     Rc::clone(&close_sub),
                                     Rc::clone(&close_all),
@@ -1070,6 +1321,10 @@ fn render_menu_panel(
 
                     row = row
                         .track_anchor(sub_anchor)
+                        .paint(move |paint_cx| {
+                            sub_row_bounds.set(Some(paint_cx.view_bounds()));
+                            Ok(())
+                        })
                         .expanded(Property::from_signal(is_sub_open, |&v| v))
                         .child(
                             div()
@@ -1508,14 +1763,47 @@ impl Render for DropdownMenu {
         };
         let panel_label = self.config.accessible_label.unwrap_or(default_label);
         let placement = self.placement;
+        let alignment = self.alignment;
 
-        let popup_overlay = Overlay::new(Property::from_signal(effective_open, |&v| v), {
+        let opening_mode = {
+            let spec = MenuSpec {
+                variant: style_cx.variant.as_deref(),
+                size: style_cx.size,
+            };
+            let mut resolved = match style_cx.theme {
+                Some(rt) => cx
+                    .read(rt.state_signal())
+                    .map(|s| s.theme.menu_style(spec))
+                    .unwrap_or_else(|_| MenuStyle::unstyled(spec)),
+                None => MenuStyle::unstyled(spec),
+            };
+            if let Some(f) = &style_cx.style_override {
+                f(&mut resolved);
+            }
+            match resolved.opening_mode {
+                MenuOpeningMode::Grow => PopupOpeningMode::Grow,
+                MenuOpeningMode::Stretch => PopupOpeningMode::Stretch,
+            }
+        };
+        let exiting = cx.signal(false);
+        let trigger_bounds: Rc<Cell<Option<SurfaceRect>>> = Rc::new(Cell::new(None));
+        let trigger_fx = cx.signal((1.0_f32, 0.0_f32, 0.0_f32));
+        let mounted = cx
+            .derived(move |r| {
+                let is_open = *r.read(effective_open)?;
+                let is_exiting = *r.read(exiting)?;
+                Ok(is_open || is_exiting)
+            })
+            .expect("dropdown menu mounted");
+
+        let popup_overlay = Overlay::new(Property::from_signal(mounted, |&v| v), {
             let items = Rc::clone(&items);
             let style_cx = Rc::clone(&style_cx);
             let resolved_icons = resolved_icons.clone();
             let panel_label = panel_label.clone();
             let key_bindings = Rc::clone(&key_bindings);
             let close_all = Rc::clone(&set_open);
+            let trigger_bounds = Rc::clone(&trigger_bounds);
             move || {
                 let items = Rc::clone(&items);
                 let style_cx = Rc::clone(&style_cx);
@@ -1523,6 +1811,7 @@ impl Render for DropdownMenu {
                 let panel_label = panel_label.clone();
                 let key_bindings = Rc::clone(&key_bindings);
                 let close_all = Rc::clone(&close_all);
+                let trigger_bounds = Rc::clone(&trigger_bounds);
                 component(move |cx| {
                     let close_root: ActionCallback = {
                         let close_all = Rc::clone(&close_all);
@@ -1535,7 +1824,12 @@ impl Render for DropdownMenu {
                         max_height,
                         panel_label.clone(),
                         placement,
+                        alignment,
+                        opening_mode,
+                        Rc::clone(&trigger_bounds),
+                        Some(trigger_fx),
                         false,
+                        Some((effective_open, exiting)),
                         Rc::clone(&key_bindings),
                         Rc::clone(&close_root),
                         close_root,
@@ -1568,13 +1862,12 @@ impl Render for DropdownMenu {
                 variant,
                 icon,
             } => {
-                let chevron = resolved_icons.resolve(BuiltinIcon::ChevronDown);
                 let mut button = Button::new(label)
-                    .suffix_icon(chevron)
                     .disabled(disabled_prop.clone())
                     .selected(Property::from_signal(effective_open, |&open| open))
                     .expanded(Property::from_signal(effective_open, |&open| open))
                     .transition_duration(self.config.transition_duration)
+                    .popup_handoff(trigger_fx)
                     .on_key_down({
                         let disabled_prop = disabled_prop.clone();
                         let set_open = Rc::clone(&set_open);
@@ -1603,6 +1896,10 @@ impl Render for DropdownMenu {
                             set_open(!cur, cx)
                         }
                     });
+                if opening_mode != PopupOpeningMode::Grow {
+                    let chevron = resolved_icons.resolve(BuiltinIcon::ChevronDown);
+                    button = button.suffix_icon(chevron);
+                }
                 if let Some(handle) = self.focus_handle {
                     button = button.focus_handle(handle);
                 }
@@ -1624,7 +1921,12 @@ impl Render for DropdownMenu {
                     set_open: Rc::clone(&set_open),
                 };
                 let func = make.borrow_mut().take().expect("dropdown custom trigger");
-                func(handle)
+                div()
+                    .opacity(Property::from_signal(trigger_fx, |&(vis, _, _)| {
+                        vis.clamp(0.0, 1.0)
+                    }))
+                    .child(func(handle))
+                    .into_element()
             }
         };
 
@@ -1633,6 +1935,10 @@ impl Render for DropdownMenu {
             .items_center()
             .flex_shrink(0.0)
             .track_anchor(anchor)
+            .paint(move |paint_cx| {
+                trigger_bounds.set(Some(paint_cx.view_bounds()));
+                Ok(())
+            })
             .child(trigger_el)
             .overlay(popup_overlay)
     }
@@ -1789,6 +2095,24 @@ impl Render for ContextMenu {
         let keyboard_open = cx
             .derived(move |r| Ok(*r.read(effective_open)? && *r.read(opened_by_keyboard)?))
             .expect("context menu keyboard open");
+        let pointer_exiting = cx.signal(false);
+        let keyboard_exiting = cx.signal(false);
+        let pointer_mounted = cx
+            .derived(move |r| {
+                let o = *r.read(pointer_open)?;
+                let e = *r.read(pointer_exiting)?;
+                Ok(o || e)
+            })
+            .expect("context menu pointer mounted");
+        let keyboard_mounted = cx
+            .derived(move |r| {
+                let o = *r.read(keyboard_open)?;
+                let e = *r.read(keyboard_exiting)?;
+                Ok(o || e)
+            })
+            .expect("context menu keyboard mounted");
+        let point_bounds: Rc<Cell<Option<SurfaceRect>>> = Rc::new(Cell::new(None));
+        let trigger_bounds: Rc<Cell<Option<SurfaceRect>>> = Rc::new(Cell::new(None));
 
         let disabled_prop = self.config.disabled;
         let items: Rc<[MenuItem]> = Rc::from(self.config.items);
@@ -1799,20 +2123,24 @@ impl Render for ContextMenu {
             .accessible_label
             .unwrap_or_else(|| SharedString::from("Context Menu").into());
 
-        let make_overlay = |open_prop: Property<bool>| {
+        let make_overlay = |mounted_prop: Property<bool>,
+                            open_sig: Signal<bool>,
+                            exit_sig: Signal<bool>,
+                            bounds_cell: Rc<Cell<Option<SurfaceRect>>>| {
             let items = Rc::clone(&items);
             let style_cx = Rc::clone(&style_cx);
             let resolved_icons = resolved_icons.clone();
             let panel_label = panel_label.clone();
             let key_bindings = Rc::clone(&key_bindings);
             let close_all = Rc::clone(&set_open);
-            Overlay::new(open_prop, move || {
+            Overlay::new(mounted_prop, move || {
                 let items = Rc::clone(&items);
                 let style_cx = Rc::clone(&style_cx);
                 let resolved_icons = resolved_icons.clone();
                 let panel_label = panel_label.clone();
                 let key_bindings = Rc::clone(&key_bindings);
                 let close_all = Rc::clone(&close_all);
+                let bounds_cell = Rc::clone(&bounds_cell);
                 component(move |cx| {
                     let close_root: ActionCallback = {
                         let close_all = Rc::clone(&close_all);
@@ -1825,7 +2153,12 @@ impl Render for ContextMenu {
                         max_height,
                         panel_label.clone(),
                         OverlayPlacement::Below,
+                        OverlayAlignment::Start,
+                        PopupOpeningMode::Grow,
+                        Rc::clone(&bounds_cell),
+                        None,
                         false,
+                        Some((open_sig, exit_sig)),
                         Rc::clone(&key_bindings),
                         Rc::clone(&close_root),
                         close_root,
@@ -1842,7 +2175,13 @@ impl Render for ContextMenu {
             })
         };
 
-        let point_overlay = make_overlay(Property::from_signal(pointer_open, |&v| v)).at_point(
+        let point_overlay = make_overlay(
+            Property::from_signal(pointer_mounted, |&v| v),
+            pointer_open,
+            pointer_exiting,
+            Rc::clone(&point_bounds),
+        )
+        .at_point(
             point,
             AnchorOptions::new()
                 .placement(OverlayPlacement::Below)
@@ -1852,7 +2191,13 @@ impl Render for ContextMenu {
                 .flip(true)
                 .clamp(true),
         );
-        let anchored_overlay = make_overlay(Property::from_signal(keyboard_open, |&v| v)).anchored(
+        let anchored_overlay = make_overlay(
+            Property::from_signal(keyboard_mounted, |&v| v),
+            keyboard_open,
+            keyboard_exiting,
+            Rc::clone(&trigger_bounds),
+        )
+        .anchored(
             anchor,
             AnchorOptions::new()
                 .placement(OverlayPlacement::Below)
@@ -1871,6 +2216,10 @@ impl Render for ContextMenu {
 
         div()
             .track_anchor(anchor)
+            .paint(move |paint_cx| {
+                trigger_bounds.set(Some(paint_cx.view_bounds()));
+                Ok(())
+            })
             .on_context_menu({
                 let disabled_prop = disabled_prop.clone();
                 let set_open = Rc::clone(&set_open);
@@ -1879,7 +2228,18 @@ impl Render for ContextMenu {
                         return Ok(());
                     }
                     cx.set(opened_by_keyboard, false)?;
-                    cx.set(point, event.sample.position)?;
+                    let pos = event.sample.position;
+                    point_bounds.set(Some(SurfaceRect {
+                        origin: Origin {
+                            x: px(pos.x.get() - 12.0),
+                            y: px(pos.y.get() - 12.0),
+                        },
+                        size: Size {
+                            width: px(24.0),
+                            height: px(24.0),
+                        },
+                    }));
+                    cx.set(point, pos)?;
                     set_open(true, cx)
                 }
             })

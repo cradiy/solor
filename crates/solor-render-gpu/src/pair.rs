@@ -248,6 +248,7 @@ impl Renderer {
                 size,
                 params,
                 shader,
+                ..
             } => (clip, origin, size, shader, *params, None, None),
             _ => unreachable!(),
         };

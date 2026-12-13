@@ -4,6 +4,9 @@ mod contour_glow;
 
 pub use contour_glow::ContourGlow;
 
+mod liquid_glass;
+pub use liquid_glass::{GlassLight, GlassLightSource, GlassMaterial, GlassSpring, LiquidGlass};
+
 mod timed_text;
 pub use timed_text::{TimedText, TimedTextStyle, TimedTextUnit};
 

@@ -1,8 +1,34 @@
 //! WGSL validation tests for built-in snapshot transition shaders.
 use super::validate_composition_source;
 use solor_effects::{
-    BlindsWipe, CircularReveal, CrossFade, DirectionalWipe, PortalZoom, WaveReveal,
+    BlindsWipe, CircularReveal, CrossFade, DirectionalWipe, LiquidGlass, PortalZoom, WaveReveal,
 };
+
+#[test]
+fn liquid_glass_shaders_validate_against_backdrop_wgsl() {
+    let presets = [
+        ("regular", LiquidGlass::regular()),
+        ("clear", LiquidGlass::clear()),
+        (
+            "sharp_clear",
+            LiquidGlass::clear().frost(0.0).refraction(solor::px(12.0)),
+        ),
+        (
+            "tinted",
+            LiquidGlass::tinted(solor::Rgba::new(0, 122, 255, 255)).dark(true),
+        ),
+    ];
+    for (name, glass) in presets {
+        let shader = glass.into_shader();
+        let mut count = 0usize;
+        for (source, _, _) in shader.passes([0.0; 4]) {
+            count += 1;
+            validate_composition_source(source, true)
+                .unwrap_or_else(|err| panic!("{name} WGSL validation failed:\n{err}"));
+        }
+        assert!(count > 0, "{name} should contain at least one WGSL pass");
+    }
+}
 
 #[test]
 fn builtin_transition_shaders_validate_against_pair_wgsl() {

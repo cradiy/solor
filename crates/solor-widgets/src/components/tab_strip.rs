@@ -272,9 +272,9 @@ fn compute_tab_layout(
     let ext_pinned = external_hover.is_some_and(|h| h.pinned);
     let ext_regular = external_hover.is_some() && !ext_pinned;
 
-    let min_w = inputs.min_tab_width.get().max(24.0);
+    let min_w = inputs.min_tab_width.get().max(1.0);
     let max_w = inputs.max_tab_width.get().max(min_w);
-    let pinned_w = inputs.pinned_tab_width.get().max(24.0);
+    let pinned_w = inputs.pinned_tab_width.get().max(1.0);
     let gap = inputs.tab_gap.get().max(0.0);
     let pad_l = inputs.track_pad_left.get().max(0.0);
     let pad_r = inputs.track_pad_right.get().max(0.0);
@@ -290,7 +290,7 @@ fn compute_tab_layout(
             external_hover
                 .and_then(|h| h.tab_width.map(Pixels::get))
                 .unwrap_or(pinned_w)
-                .max(24.0)
+                .max(1.0)
         } else {
             0.0
         };
@@ -330,7 +330,7 @@ fn compute_tab_layout(
         .map(|ext| {
             ext.tab_width
                 .map_or(if ext.pinned { pinned_w } else { regular_w }, Pixels::get)
-                .max(24.0)
+                .max(1.0)
         })
         .unwrap_or(0.0);
 
@@ -1056,19 +1056,19 @@ impl TabStrip {
 
     /// Sets minimum compressed width for regular tabs before horizontal scrolling activates (default: `110px`).
     pub fn min_tab_width(mut self, width: Pixels) -> Self {
-        self.min_tab_width = width.max(px(40.0));
+        self.min_tab_width = width.max(px(1.0));
         self
     }
 
     /// Sets maximum resting width for regular tabs when space permits (default: `220px`).
     pub fn max_tab_width(mut self, width: Pixels) -> Self {
-        self.max_tab_width = width.max(px(40.0));
+        self.max_tab_width = width.max(px(1.0));
         self
     }
 
     /// Sets fixed width for pinned tabs (default: `42px`).
     pub fn pinned_tab_width(mut self, width: Pixels) -> Self {
-        self.pinned_tab_width = width.max(px(28.0));
+        self.pinned_tab_width = width.max(px(1.0));
         self
     }
 
@@ -1177,10 +1177,6 @@ impl Render for TabStrip {
         let explicit_theme = self.theme;
         let runtime = resolve_widget_theme(cx, explicit_theme);
         let icons = resolve_icons(cx, &self.icons);
-        let use_wings = self
-            .chrome_wings
-            .unwrap_or(!matches!(self.variant.as_deref(), Some("pill" | "compact")));
-
         let resolver = Rc::new(TabStripStyleResolver {
             runtime,
             variant: self.variant,
@@ -1194,6 +1190,10 @@ impl Render for TabStrip {
                 move |r| resolver.resolve(r)
             })
             .expect("tab_strip visual");
+
+        let use_wings = self
+            .chrome_wings
+            .unwrap_or_else(|| cx.read(visual).map(|v| v.chrome_wings).unwrap_or(true));
 
         let tabs = self.tabs;
         let internal_active = cx.signal(

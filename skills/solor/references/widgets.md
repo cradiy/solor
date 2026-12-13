@@ -2,7 +2,7 @@
 
 ## Separate unstyled widgets from peer theme crates
 
-Use `solor-widgets` for ready-made UI controls, typed `WidgetTheme` contracts, and `WidgetThemeRuntime`. `solor-widgets` ships no built-in theme tables: without a `provide_widget_theme` ancestor, widgets render with a minimal zero-allocation `UnstyledTheme` fallback. Plug in a peer theme crate — `solor-neutral` (`NeutralTheme`) or `solor-material3` (`Material3Theme`) — or implement `WidgetTheme` directly for a custom design system.
+Use `solor-widgets` for ready-made UI controls, typed `WidgetTheme` contracts, and `WidgetThemeRuntime`. `solor-widgets` ships no built-in theme tables: without a `provide_widget_theme` ancestor, widgets render with a minimal zero-allocation `UnstyledTheme` fallback. Plug in a peer theme crate — `solor-neutral` (`NeutralTheme`), `solor-material3` (`Material3Theme`), or `solor-liquid-glass` (`LiquidGlassTheme`) — or implement `WidgetTheme` directly for a custom design system.
 
 All themes share one widget API. Switching themes or modes via `WidgetThemeRuntime` updates mounted widgets in place without rebuilding the component tree.
 
@@ -48,7 +48,7 @@ fn settings_root() -> impl solor::Render {
 }
 ```
 
-Use `theme.set(cx, next_theme)?` or `theme.set_rc(cx, Rc::new(next_theme))?` to switch between `NeutralTheme`, `Material3Theme`, `UnstyledTheme`, or a custom `WidgetTheme`, or to re-seed Material 3 from `WindowHandle::accent_color()`. Mirror `WindowHandle::prefers_reduced_motion()` into `theme.set_reduced_motion(cx, reduced)?` and inspect `theme.state_signal()` (`state.theme.palette()` and `state.theme.mode()`) when styling custom layout containers. [Design systems gallery](https://github.com/cradiy/solor/blob/main/crates/solor-gallery/src/design.rs) · [Appearance & theme runtime](https://github.com/cradiy/solor/blob/main/crates/solor-widgets/src/appearance/mod.rs)
+Use `theme.set(cx, next_theme)?` or `theme.set_rc(cx, Rc::new(next_theme))?` to switch between `NeutralTheme`, `Material3Theme`, `LiquidGlassTheme`, `UnstyledTheme`, or a custom `WidgetTheme`, to re-tint `LiquidGlassTheme::with_accent(...)`, or to re-seed Material 3 from `WindowHandle::accent_color()`. Mirror `WindowHandle::prefers_reduced_motion()` into `theme.set_reduced_motion(cx, reduced)?` and inspect `theme.state_signal()` (`state.theme.palette()` and `state.theme.mode()`) when styling custom layout containers. [Design systems gallery](https://github.com/cradiy/solor/blob/main/crates/solor-gallery/src/design.rs) · [Appearance & theme runtime](https://github.com/cradiy/solor/blob/main/crates/solor-widgets/src/appearance/mod.rs)
 
 ## Progressive per-instance customization
 
@@ -67,12 +67,12 @@ Interactive controls accept a `Signal<T>` and update it directly on user input. 
 
 | Family | Key `solor-widgets` controls and options |
 | --- | --- |
-| Actions and inputs | `Button`, `ButtonGroup`, `SplitButton`, `TextInput`, `TextArea`, `NumberInput`, `SearchBar`, `TagsInput`, `Combobox`, `Select`, `ColorPicker`, `ColorPickerTrigger` |
+| Actions and inputs | `Button` (supports animated label reveal via `.label_revealed(...)`, `.reveal_keep_icon(...)`, `.reveal_label_on_hover(...)`), `ActionButton` (`ActionButtonPhase`), `SlideToConfirm` (`SlideToConfirmPhase`, `.fill(bool)`, `.track_height(...)`, `.icon(...)`, `.reset_after(...)`), `ButtonGroup`, `SplitButton`, `TextInput`, `TextArea`, `NumberInput`, `SearchBar`, `TagsInput`, `Combobox`, `Select`, `ColorPicker`, `ColorPickerTrigger` |
 | Selection and ranges | `Checkbox`, `Switch`, `RadioGroup`, `Slider` (supports `.wavy(bool)` and `.wavy_animated(...)`), `Segmented`, `Tabs` |
-| Dates and schedules | `Calendar`, `DatePicker`, `YearCalendar` driven by retained `CalendarState` (single-date or `CalendarSelectionMode::Range`, `jiff` civil dates, `"default"` / `"plain"` / `"compact"` calendar variants) |
+| Dates and schedules | `Calendar`, `DatePicker`, `YearCalendar` driven by retained `CalendarState` (single-date or `CalendarSelectionMode::Range`, `jiff` civil dates, `"default"` / `"plain"` / `"compact"` calendar variants), plus `DateReel` (`DateReelMode::DateTime \| Date \| Time`, `DateReelValue`, `DateReelLabels` for customizable/localized labels) |
 | Data and structure | `Table`, `TreeView`, `ReorderableList`, `Accordion`, `Disclosure`, `SplitPane`, `ZoomView`, `Avatar` |
 | Text and reading | `TextView` (read-only selectable text, styled runs, clickable ranges, `TextSelectionHandle`), `SelectionArea` (cross-node selection scope) |
-| Surfaces and feedback | `Card`, `ListItem`, `Progress` (`ProgressShape::Line`, `Ring`, `Wavy`, `WavyRing`, `.animated(...)`), `Badge`, `Tag`, `Alert`, `Skeleton`, `EmptyState`, `Divider`, `ScrollArea` |
+| Surfaces and feedback | `Card`, `ListItem`, `Counter` (animated drum numeric display with `.prefix(...)`, `.suffix(...)`, `.grouping(...)`, `.grouping_separator(...)`, `.decimal_separator(...)`), `Progress` (`ProgressShape::Line`, `Ring`, `Wavy`, `WavyRing`, `.animated(...)`), `Badge`, `Tag`, `Alert`, `Skeleton`, `EmptyState`, `Divider`, `ScrollArea` |
 | Navigation and bars | `AppBar`, `NavigationBar`, `NavigationRail`, `FloatingToolbar`, `Breadcrumb`, `Pagination`, `TabStrip`, `TitleBar` |
 | Overlays | `Dialog`, `AlertDialog`, `BottomSheet`, `Drawer`, `DropdownMenu`, `ContextMenu`, `Popover`, `CommandPalette`, `ToastHost`, `Tooltip` |
 
@@ -84,6 +84,15 @@ Interactive controls accept a `Signal<T>` and update it directly on user input. 
 - **Exclusive widgets**: `LoadingIndicator` (morphing polygon indicator, `.animated(...)`) and `FabMenu` / `FabMenuItem` (expandable floating action menu). Both read the ambient `WidgetThemeRuntime` palette and adapt cleanly when switching between `Material3Theme` and `NeutralTheme`.
 
 [Material 3 entry point](https://github.com/cradiy/solor/blob/main/crates/solor-material3/src/lib.rs) · [Material 3 tests](https://github.com/cradiy/solor/blob/main/crates/solor-material3/tests/material3.rs)
+
+## Liquid Glass (`solor-liquid-glass`)
+
+- **Theme construction and palettes**: Construct via `LiquidGlassTheme::light()`, `LiquidGlassTheme::dark()`, `LiquidGlassTheme::new(ThemeMode)`, `.with_accent(rgba)`, or `LiquidGlassTheme::with_palette(mode, palette)`, using `light_palette(accent)` and `dark_palette(accent)` when deriving custom palettes.
+- **Cross-platform optical rendering**: Built on `solor-effects::LiquidGlass` and `solor-widgets::SurfaceBackdrop` (`BackdropMotion::jelly()`), running with GPU multi-pass WGSL and CPU software parity across macOS, Linux, Android, and Web without OS-private glass APIs.
+- **Surface hierarchy**: Keeps reading surfaces, tables, and default cards calm and high-contrast while applying optical refraction, frost, cursor-following specular rim highlights, and spring motion to floating chrome (`AppBar`, `NavigationBar`, `FloatingToolbar`), overlays (`Dialog`, `Popover`, `DropdownMenu`, `ContextMenu`, `Select`, `Toast`, `Tooltip`), sliding pill indicators (`Tabs`, `Segmented`, `Switch`, `Slider`), and tactile controls (`Button`, `ActionButton`, `SlideToConfirm`, `Badge`, `ButtonGroup`, `Checkbox`, `RadioGroup`, `TextInput`, `Disclosure`, `Accordion`, `DateReel`).
+- **Showcase example**: Run `cargo run -p solor-liquid-glass --example showcase` to inspect the full widget showcase.
+
+[Liquid Glass theme](https://github.com/cradiy/solor/blob/main/crates/solor-liquid-glass/src/lib.rs) · [Liquid Glass showcase](https://github.com/cradiy/solor/blob/main/crates/solor-liquid-glass/examples/showcase.rs) · [LiquidGlass effect](https://github.com/cradiy/solor/blob/main/crates/solor-effects/src/liquid_glass.rs)
 
 ## Mobile safe areas, sheets and drawers
 

@@ -7,18 +7,21 @@ use std::{
 
 use anyhow::Result;
 use solor::{
-    Context, Div, FocusHandle, IntoElement, ReadContext, Render, Rgba, SharedString, Signal,
+    Context, Div, Fill, FocusHandle, IntoElement, ReadContext, Render, Rgba, SharedString, Signal,
     StyleRefinement, Styled, Transition, TransitionProperty, div,
     keyboard::{Key, KeyState},
-    layout::Size,
+    layout::{Origin, Size},
     pointer::PointerId,
     px,
     semantics::{Checked, Role, SemanticAction, SemanticActionKind},
-    style::Property,
+    style::{Background, Corners, Property},
     text,
 };
 
-use super::shared::{IntoValueBinding, ValueBinding, ValueTransition};
+use super::shared::{
+    FrameClock, IntoValueBinding, SPRING_DRAG, SPRING_PRESS, SpringState, ValueBinding,
+    ValueTransition, scale_fill_alpha, smoothstep,
+};
 use crate::{
     appearance::{
         DEFAULT_TRANSITION_DURATION, SwitchSpec, SwitchState, SwitchStyle, WidgetThemeRuntime,
@@ -315,6 +318,8 @@ impl Render for Switch {
         });
         let anim_pos = cx.signal(initial_pos);
         let drag_pos = cx.signal(None::<f32>);
+        let press_val = cx.signal(0.0_f32);
+        let spring_active = cx.signal(false);
 
         let variant = self.variant;
         let size = self.size;
@@ -397,7 +402,35 @@ impl Render for Switch {
         let anim_needs_tick = cx
             .derived(move |r| {
                 let res = r.read(resolved)?;
-                if !res.animations_enabled || r.read(drag_pos)?.is_some() {
+                if !res.animations_enabled {
+                    return Ok(false);
+                }
+                if res.style.thumb_lens_backdrop.is_some() {
+                    let dragging = r.read(drag_pos)?.is_some();
+                    let target_pos = match *r.read(drag_pos)? {
+                        Some(pos) => pos.clamp(0.0, 1.0),
+                        None => {
+                            if *r.read(is_checked)? {
+                                1.0
+                            } else {
+                                0.0
+                            }
+                        }
+                    };
+                    let cur_pos = *r.read(anim_pos)?;
+                    let cur_press = *r.read(press_val)?;
+                    let raw = *r.read(interaction)?;
+                    let travelling = !dragging && (cur_pos - target_pos).abs() > 0.08;
+                    let press_target = if raw.pressed || dragging || travelling {
+                        1.0_f32
+                    } else {
+                        0.0_f32
+                    };
+                    return Ok(*r.read(spring_active)?
+                        || (cur_pos - target_pos).abs() > 1e-3
+                        || (cur_press - press_target).abs() > 1e-3);
+                }
+                if r.read(drag_pos)?.is_some() {
                     return Ok(false);
                 }
                 let target = if *r.read(is_checked)? { 1.0 } else { 0.0 };
@@ -425,8 +458,80 @@ impl Render for Switch {
             transition_duration
         };
 
-        let mut thumb =
-            div().bind_base_style(resolved, true, |r, s| r.style.apply_thumb(s, r.position));
+        let mut thumb = div()
+            .bind_base_style(resolved, true, |r, s| {
+                let styled = r.style.apply_thumb(s, r.position);
+                if r.style.thumb_lens_backdrop.is_some() {
+                    styled
+                        .bg(Background::Fixed(Fill::Solid(Rgba::new(0, 0, 0, 0))))
+                        .shadow(Rc::from([]))
+                } else {
+                    styled
+                }
+            })
+            .paint(move |paint_cx| {
+                let r = paint_cx.read(resolved)?;
+                let Some(lens) = &r.style.thumb_lens_backdrop else {
+                    return Ok(());
+                };
+                let raw = *paint_cx.read(interaction)?;
+                let dragging = paint_cx.read(drag_pos)?.is_some();
+                let p = if r.animations_enabled {
+                    *paint_cx.read(press_val)?
+                } else if raw.pressed || dragging {
+                    1.0
+                } else {
+                    0.0
+                };
+                let p_clamped = p.clamp(-0.12, 1.18);
+                let p_unit = p_clamped.clamp(0.0, 1.0);
+                let shadow_fade = (1.0 - p_unit / 0.35).clamp(0.0, 1.0);
+                let radii = Corners::all(px(999.0));
+                if shadow_fade > 0.01 {
+                    for shadow in r.style.thumb_shadows.iter().filter(|s| !s.inset) {
+                        let mut faded = *shadow;
+                        faded.color.alpha =
+                            (f32::from(faded.color.alpha) * shadow_fade).round() as u8;
+                        if faded.color.alpha > 0 {
+                            paint_cx.paint_shadow(
+                                Origin::default(),
+                                paint_cx.size,
+                                radii,
+                                faded,
+                            )?;
+                        }
+                    }
+                }
+                let lens_fade = smoothstep(0.0, 0.50, p_unit);
+                if lens_fade > 0.005 {
+                    let s = (1.0 + (lens.scale - 1.0) * p_clamped).clamp(0.85, 1.9);
+                    lens.paint_in_transformed(
+                        paint_cx,
+                        Origin::default(),
+                        paint_cx.size,
+                        s,
+                        s,
+                        None,
+                        lens_fade,
+                    )?;
+                }
+                let white_alpha = 1.0 - smoothstep(0.04, 0.72, p_unit);
+                if white_alpha > 0.005 {
+                    paint_cx.fill_rounded_rect(
+                        Origin::default(),
+                        paint_cx.size,
+                        radii,
+                        scale_fill_alpha(r.style.thumb_bg.clone(), white_alpha),
+                    )?;
+                }
+                Ok(())
+            });
+        thumb = crate::appearance::attach_surface_backdrop(
+            thumb,
+            resolved,
+            |r| r.style.thumb_backdrop.as_ref(),
+            cx,
+        );
         if !timing_duration.is_zero() {
             let thumb_timing = initial_resolved
                 .style
@@ -468,6 +573,12 @@ impl Render for Switch {
         }
 
         let mut track = div().bind_base_style(resolved, true, |r, s| r.style.apply_track(s));
+        track = crate::appearance::attach_surface_backdrop(
+            track,
+            resolved,
+            |r| r.style.track_backdrop.as_ref(),
+            cx,
+        );
         if !timing_duration.is_zero() {
             let timing = Transition::new(timing_duration).ease_out();
             track = track.transition(
@@ -484,6 +595,11 @@ impl Render for Switch {
         let drag_state: Rc<RefCell<Option<SwitchDrag>>> = Rc::new(RefCell::new(None));
         let space_pressed = Rc::new(Cell::new(false));
         let slide_state = Rc::new(RefCell::new(ValueTransition::new(initial_pos)));
+        let spring_state = Rc::new(RefCell::new((
+            SpringState::settled(initial_pos),
+            SpringState::settled(0.0),
+            FrameClock::default(),
+        )));
 
         let a11y_label = self
             .accessible_label
@@ -737,16 +853,62 @@ impl Render for Switch {
                 }
             })
             .on_frame_when(anim_needs_tick, move |now, cx| {
-                let target = if *cx.read(is_checked)? {
-                    1.0_f32
+                let res = cx.read(resolved)?.clone();
+                if res.style.thumb_lens_backdrop.is_some() {
+                    let drag = *cx.read(drag_pos)?;
+                    let dragging = drag.is_some();
+                    let target_pos = match drag {
+                        Some(pos) => pos.clamp(0.0, 1.0),
+                        None => {
+                            if *cx.read(is_checked)? {
+                                1.0_f32
+                            } else {
+                                0.0_f32
+                            }
+                        }
+                    };
+                    let raw = *cx.read(interaction)?;
+                    let was_active = *cx.read(spring_active)?;
+                    let current_pos = *cx.read(anim_pos)?;
+                    let mut st = spring_state.borrow_mut();
+                    if !was_active {
+                        st.0.snap(current_pos);
+                    }
+                    let dt = st.2.dt(now);
+                    let moving_pos = if dragging {
+                        st.0.step(target_pos, SPRING_DRAG.0, SPRING_DRAG.1, dt)
+                    } else {
+                        st.0.step(target_pos, 15.0, 0.70, dt)
+                    };
+                    let travelling = !dragging && (st.0.value - target_pos).abs() > 0.08;
+                    let target_press = if raw.pressed || dragging || travelling {
+                        1.0_f32
+                    } else {
+                        0.0_f32
+                    };
+                    let moving_press = st.1.step(target_press, SPRING_PRESS.0, SPRING_PRESS.1, dt);
+                    let moving = moving_pos || moving_press;
+                    let next_pos = st.0.value.clamp(0.0, 1.0);
+                    let next_press = st.1.value;
+                    if !moving {
+                        st.2.reset();
+                    }
+                    drop(st);
+                    cx.set(anim_pos, next_pos)?;
+                    cx.set(press_val, next_press)?;
+                    cx.set(spring_active, moving)
                 } else {
-                    0.0_f32
-                };
-                let current = *cx.read(anim_pos)?;
-                let next = slide_state
-                    .borrow_mut()
-                    .step(now, current, target, timing_duration);
-                cx.set(anim_pos, next)
+                    let target = if *cx.read(is_checked)? {
+                        1.0_f32
+                    } else {
+                        0.0_f32
+                    };
+                    let current = *cx.read(anim_pos)?;
+                    let next = slide_state
+                        .borrow_mut()
+                        .step(now, current, target, timing_duration);
+                    cx.set(anim_pos, next)
+                }
             });
 
         let user_style = self.user_style;

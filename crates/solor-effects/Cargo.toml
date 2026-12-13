@@ -13,3 +13,6 @@ workspace = true
 solor.workspace = true
 anyhow.workspace = true
 kurbo = "0.13"
+
+[dev-dependencies]
+solor-render-cpu.workspace = true

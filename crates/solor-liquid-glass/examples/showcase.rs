@@ -1,0 +1,1198 @@
+//! Dedicated cross-platform showcase for every Liquid Glass widget in `solor-liquid-glass`.
+use anyhow::Result;
+use solor::{
+    Context, IntoElement, Length, Rgba, SharedString, Signal, Styled, Ui, color_stop, component,
+    div,
+    layout::Origin,
+    linear_gradient, px, rgb, rgba,
+    style::{BoxShadow, Property},
+    text,
+    text::TextInputState,
+};
+use solor_liquid_glass::LiquidGlassTheme;
+use solor_platform::{WindowOptions, run_window};
+use solor_widgets::{
+    Accordion, AccordionItem, ActionButton, ActionButtonPhase, AppBar, Badge, BadgeContent,
+    BuiltinIcon, Button, ButtonGroup, ButtonGroupItem, Card, Checkbox, Counter, DateReel,
+    DateReelMode, DateReelValue, Dialog, Disclosure, DropdownMenu, FloatingToolbar, MenuItem,
+    NavigationBar, NavigationBarItem, Popover, Progress, RadioGroup, RadioOption, SearchBar,
+    Segment, Segmented, Select, SelectOption, SlideToConfirm, SlideToConfirmPhase, Slider,
+    SliderRange, Switch, Tab, Tabs, Tag, TextInput, ThemeMode, Toast, ToastHandle, ToastHost,
+    ToastKind, ToolbarItem, Tooltip, WidgetThemeRuntime, icon::IconSource, provide_widget_theme,
+};
+use std::{cell::Cell, rc::Rc, time::Duration};
+
+const ACCENTS: [(&str, u32); 5] = [
+    ("Blue", 0x007aff),
+    ("Indigo", 0x5856d6),
+    ("Pink", 0xff2d55),
+    ("Orange", 0xff9500),
+    ("Mint", 0x00c7be),
+];
+
+#[derive(Clone, Copy)]
+struct ShowcaseState {
+    runtime: WidgetThemeRuntime,
+    mode: Signal<SharedString>,
+    accent: Signal<Rgba>,
+    dark: Signal<bool>,
+    fg: Signal<Rgba>,
+    muted: Signal<Rgba>,
+    press_count: Signal<u32>,
+    press_readout: Signal<SharedString>,
+    segmented: Signal<SharedString>,
+    toolbar: Signal<usize>,
+    nav: Signal<usize>,
+    auto_frost: Signal<bool>,
+    vibrant_rim: Signal<bool>,
+    popover_rim: Signal<bool>,
+    dialog_frost: Signal<bool>,
+    exposure: Signal<f64>,
+    depth: Signal<f64>,
+    menu_checked: Signal<bool>,
+    overlay_status: Signal<SharedString>,
+    dialog_open: Signal<bool>,
+    toast_seq: Signal<usize>,
+    select_material: Signal<SharedString>,
+    tabs_sel: Signal<SharedString>,
+    search: Signal<TextInputState>,
+    note_input: Signal<TextInputState>,
+    check_blur: Signal<bool>,
+    check_rim: Signal<bool>,
+    light_preset: Signal<SharedString>,
+    group_mode: Signal<SharedString>,
+    tag_glass: Signal<bool>,
+    tag_frost: Signal<bool>,
+    tag_rim: Signal<bool>,
+    action_state: Signal<ActionButtonPhase>,
+    slide_state: Signal<SlideToConfirmPhase>,
+    stop_slide_state: Signal<SlideToConfirmPhase>,
+    counter_val: Signal<i64>,
+    reel_val: Signal<DateReelValue>,
+}
+
+impl ShowcaseState {
+    fn new(cx: &mut Context<'_>) -> Result<Self> {
+        let runtime = WidgetThemeRuntime::new(cx, LiquidGlassTheme::light());
+        let state_sig = runtime.state_signal();
+        let mode = cx.signal(SharedString::from("light"));
+        let accent = cx.signal(rgb(ACCENTS[0].1));
+        let dark = cx.signal(false);
+        let fg = cx
+            .derived(move |r| Ok(r.read(state_sig)?.theme.palette().foreground))
+            .expect("fg");
+        let muted = cx
+            .derived(move |r| Ok(r.read(state_sig)?.theme.palette().foreground_secondary))
+            .expect("muted");
+
+        Ok(Self {
+            runtime,
+            mode,
+            accent,
+            dark,
+            fg,
+            muted,
+            press_count: cx.signal(0),
+            press_readout: cx.signal(SharedString::from("Press any glass pill above")),
+            segmented: cx.signal(SharedString::from("optics")),
+            toolbar: cx.signal(0),
+            nav: cx.signal(0),
+            auto_frost: cx.signal(true),
+            vibrant_rim: cx.signal(true),
+            popover_rim: cx.signal(true),
+            dialog_frost: cx.signal(true),
+            exposure: cx.signal(62.0),
+            depth: cx.signal(45.0),
+            menu_checked: cx.signal(true),
+            overlay_status: cx.signal(SharedString::from("Ready · click an overlay trigger")),
+            dialog_open: cx.signal(false),
+            toast_seq: cx.signal(0),
+            select_material: cx.signal(SharedString::from("regular")),
+            tabs_sel: cx.signal(SharedString::from("elevated")),
+            search: cx.signal(TextInputState::new("")),
+            note_input: cx.signal(TextInputState::new("Adaptive rim light")),
+            check_blur: cx.signal(true),
+            check_rim: cx.signal(false),
+            light_preset: cx.signal(SharedString::from("studio")),
+            group_mode: cx.signal(SharedString::from("auto")),
+            tag_glass: cx.signal(true),
+            tag_frost: cx.signal(true),
+            tag_rim: cx.signal(false),
+            action_state: cx.signal(ActionButtonPhase::Idle),
+            slide_state: cx.signal(SlideToConfirmPhase::Idle),
+            stop_slide_state: cx.signal(SlideToConfirmPhase::Idle),
+            counter_val: cx.signal(1240),
+            reel_val: cx.signal(DateReelValue::new(2026, 6, 15, 14, 30)),
+        })
+    }
+
+    fn sync_theme(self, cx: &mut Context<'_>) -> Result<()> {
+        let is_dark = cx.read(self.mode)?.as_str() == "dark";
+        let accent = *cx.read(self.accent)?;
+        cx.set(self.dark, is_dark)?;
+        let polarity = if is_dark {
+            ThemeMode::Dark
+        } else {
+            ThemeMode::Light
+        };
+        self.runtime
+            .set(cx, LiquidGlassTheme::new(polarity).with_accent(accent))
+    }
+
+    fn record_press(self, label: &'static str, cx: &mut Context<'_>) -> Result<()> {
+        let next = *cx.read(self.press_count)? + 1;
+        cx.set(self.press_count, next)?;
+        cx.set(
+            self.press_readout,
+            SharedString::from(format!("{label} activated ({next})")),
+        )
+    }
+}
+
+fn atmospheric_backdrop(state: ShowcaseState) -> impl IntoElement {
+    let dark = state.dark;
+    let accent = state.accent;
+    div()
+        .absolute()
+        .inset(px(0.0))
+        .paint(move |cx| {
+            let is_dark = *cx.read(dark)?;
+            let ac = *cx.read(accent)?;
+            let w = cx.size.width.get();
+            let h = cx.size.height.get();
+
+            let base_grad = if is_dark {
+                linear_gradient(
+                    135.0,
+                    [
+                        color_stop(rgb(0x060b16), 0.0),
+                        color_stop(rgb(0x111a34), 0.5),
+                        color_stop(rgb(0x0a2536), 1.0),
+                    ],
+                )?
+            } else {
+                linear_gradient(
+                    135.0,
+                    [
+                        color_stop(rgb(0xffe6cc), 0.0),
+                        color_stop(rgb(0xfbc2eb), 0.45),
+                        color_stop(rgb(0xa6c1ee), 1.0),
+                    ],
+                )?
+            };
+            cx.fill(cx.size, base_grad);
+
+            let (orb_a, orb_b, orb_c, orb_d, line_col) = if is_dark {
+                (
+                    Rgba::new(ac.red, ac.green, ac.blue, 165),
+                    rgba(0x7c3aed9c),
+                    rgba(0x06b6d48e),
+                    rgba(0xf43f5e84),
+                    rgba(0xffffff26),
+                )
+            } else {
+                (
+                    Rgba::new(ac.red, ac.green, ac.blue, 140),
+                    rgba(0xff6b6b8c),
+                    rgba(0x38bdf89c),
+                    rgba(0xfacc158c),
+                    rgba(0x0f172a14),
+                )
+            };
+
+            cx.fill_circle(
+                Origin {
+                    x: px(w * 0.14),
+                    y: px(h * 0.28),
+                },
+                px(h * 0.28),
+                orb_b,
+            )?;
+            cx.fill_circle(
+                Origin {
+                    x: px(w * 0.52),
+                    y: px(h * 0.48),
+                },
+                px(h * 0.30),
+                orb_a,
+            )?;
+            cx.fill_circle(
+                Origin {
+                    x: px(w * 0.86),
+                    y: px(h * 0.26),
+                },
+                px(h * 0.25),
+                orb_c,
+            )?;
+            cx.fill_circle(
+                Origin {
+                    x: px(w * 0.78),
+                    y: px(h * 0.80),
+                },
+                px(h * 0.26),
+                orb_d,
+            )?;
+
+            for i in 0..24 {
+                let y = h * 0.04 + i as f32 * 32.0;
+                let pts: std::rc::Rc<[Origin]> = [
+                    Origin {
+                        x: px(-24.0),
+                        y: px(y),
+                    },
+                    Origin {
+                        x: px(w + 24.0),
+                        y: px(y - 84.0),
+                    },
+                ]
+                .into();
+                cx.stroke_polyline(pts, px(2.0), line_col)?;
+            }
+            Ok(())
+        })
+        .child(
+            div().absolute().left(px(36.0)).top(px(164.0)).child(
+                text("LIQUID GLASS · OPTICAL MATERIAL SYSTEM")
+                    .text_size(px(34.0))
+                    .font_weight(800)
+                    .text_color(rgba(0x8899aa2c)),
+            ),
+        )
+        .child(
+            div().absolute().left(px(64.0)).bottom(px(124.0)).child(
+                text("REFRACTION · FROST · GEL INTERACTION")
+                    .text_size(px(30.0))
+                    .font_weight(800)
+                    .text_color(rgba(0x8899aa26)),
+            ),
+        )
+}
+
+fn header_bar(state: ShowcaseState) -> impl IntoElement {
+    let swatch_row = div()
+        .flex_row()
+        .items_center()
+        .gap(px(8.0))
+        .children(ACCENTS.map(|(_name, hex)| {
+            let color = rgb(hex);
+            div()
+                .size(px(20.0))
+                .rounded(px(999.0))
+                .bg(color)
+                .border(px(2.0))
+                .border_color(rgba(0xffffffaa))
+                .cursor_pointer()
+                .on_click(move |cx| {
+                    cx.set(state.accent, color)?;
+                    state.sync_theme(cx)
+                })
+        }));
+
+    let mode_switch = Segmented::new(
+        [Segment::new("light", "Light"), Segment::new("dark", "Dark")],
+        state.mode,
+    )
+    .w(px(148.0))
+    .on_change(move |_, cx| state.sync_theme(cx));
+
+    AppBar::new("Solor · Liquid Glass")
+        .safe_area(false)
+        .action(swatch_row)
+        .action(mode_switch)
+}
+
+fn buttons_card(state: ShowcaseState) -> impl IntoElement {
+    Card::new()
+        .variant("glass")
+        .flex_1()
+        .flex_shrink(0.0)
+        .title("Action Pills & Buttons")
+        .subtitle("Tinted, Regular, Clear, Destructive & Ghost chrome")
+        .child(
+            div()
+                .flex_row()
+                .flex_wrap()
+                .gap(px(10.0))
+                .items_center()
+                .child(
+                    Button::new("Primary")
+                        .variant("primary")
+                        .on_press(move |cx| state.record_press("Primary", cx)),
+                )
+                .child(Button::new("Regular").on_press(move |cx| state.record_press("Regular", cx)))
+                .child(
+                    Button::new("Clear")
+                        .variant("clear")
+                        .on_press(move |cx| state.record_press("Clear", cx)),
+                )
+                .child(
+                    Button::new("Destructive")
+                        .variant("destructive")
+                        .on_press(move |cx| state.record_press("Destructive", cx)),
+                )
+                .child(
+                    Button::new("Ghost")
+                        .variant("ghost")
+                        .on_press(move |cx| state.record_press("Ghost", cx)),
+                )
+                .child(Button::new("Disabled").disabled(true)),
+        )
+        .child(
+            text(state.press_readout)
+                .text_size(px(12.0))
+                .text_color(state.muted),
+        )
+}
+
+fn sliding_controls_card(state: ShowcaseState) -> impl IntoElement {
+    Card::new()
+        .variant("glass")
+        .flex_1()
+        .flex_shrink(0.0)
+        .title("Sliding & Tactile Controls")
+        .subtitle("Click or drag tabs for magnifying lens; hold Switch/Slider")
+        .child(
+            Segmented::new(
+                [
+                    Segment::new("overview", "Overview"),
+                    Segment::new("optics", "Optics"),
+                    Segment::new("motion", "Motion"),
+                    Segment::new("glass", "Glass"),
+                ],
+                state.segmented,
+            )
+            .full_width(true),
+        )
+        .child(
+            div()
+                .flex_row()
+                .flex_wrap()
+                .py(px(6.0))
+                .gap(px(20.0))
+                .items_center()
+                .child(Switch::new(state.auto_frost).label("Auto Frost"))
+                .child(Switch::new(state.vibrant_rim).label("Specular Rim")),
+        )
+        .child(
+            div()
+                .flex_col()
+                .gap(px(4.0))
+                .child(
+                    div()
+                        .w_full()
+                        .flex_row()
+                        .justify_between()
+                        .items_center()
+                        .child(text("Exposure").text_size(px(12.5)).text_color(state.fg))
+                        .child(
+                            Counter::from_f64(state.exposure, 0)
+                                .suffix("%")
+                                .font_size(px(12.5)),
+                        ),
+                )
+                .child(
+                    Slider::new(state.exposure)
+                        .w_full()
+                        .range(SliderRange::new(0.0, 100.0, None).unwrap()),
+                ),
+        )
+        .child(
+            div()
+                .flex_col()
+                .gap(px(4.0))
+                .child(
+                    div()
+                        .w_full()
+                        .flex_row()
+                        .justify_between()
+                        .items_center()
+                        .child(
+                            text("Refraction Depth")
+                                .text_size(px(12.5))
+                                .text_color(state.fg),
+                        )
+                        .child(
+                            Counter::from_f64(state.depth, 0)
+                                .suffix("%")
+                                .font_size(px(12.5)),
+                        ),
+                )
+                .child(
+                    Slider::new(state.depth)
+                        .w_full()
+                        .range(SliderRange::new(0.0, 100.0, None).unwrap()),
+                ),
+        )
+}
+
+fn overlays_and_toolbar_card(state: ShowcaseState, toast_handle: ToastHandle) -> impl IntoElement {
+    let toolbar = FloatingToolbar::new(
+        state.toolbar,
+        [
+            ToolbarItem::new(0_usize, "Inspect").icon(BuiltinIcon::Search),
+            ToolbarItem::new(1_usize, "Visible").icon(BuiltinIcon::Eye),
+            ToolbarItem::new(2_usize, "Confirm").icon(BuiltinIcon::Check),
+        ],
+    );
+
+    let popover = Popover::new("Glass Popover", move |trigger| {
+        div()
+            .flex_col()
+            .gap(px(10.0))
+            .child(
+                text("Floating popovers inherit frosted Liquid Glass automatically.")
+                    .text_size(px(13.0))
+                    .text_color(state.muted),
+            )
+            .child(Switch::new(state.popover_rim).label("Keep specular rim"))
+            .child(div().flex_row().justify_end().child(
+                Button::new("Done").variant("primary").on_press(move |cx| {
+                    cx.set(
+                        state.overlay_status,
+                        SharedString::from("Popover dismissed"),
+                    )?;
+                    trigger.close(cx)
+                }),
+            ))
+    })
+    .title("Optical Inspector")
+    .description("Light & Dark adaptive surface");
+
+    let menu = DropdownMenu::new(
+        "Glass Menu",
+        vec![
+            MenuItem::section("Material"),
+            MenuItem::action("Apply Regular Frost", move |cx| {
+                cx.set(
+                    state.overlay_status,
+                    SharedString::from("Menu · Regular Frost selected"),
+                )
+            })
+            .icon(BuiltinIcon::Check),
+            MenuItem::action("Reset Parameters", move |cx| {
+                cx.set(state.exposure, 62.0)?;
+                cx.set(state.depth, 45.0)?;
+                cx.set(
+                    state.overlay_status,
+                    SharedString::from("Menu · Sliders reset"),
+                )
+            }),
+            MenuItem::separator(),
+            MenuItem::checkbox(
+                "Dynamic Highlight",
+                state.menu_checked,
+                move |checked, cx| {
+                    cx.set(state.menu_checked, checked)?;
+                    cx.set(
+                        state.overlay_status,
+                        SharedString::from(format!("Menu · Highlight = {checked}")),
+                    )
+                },
+            ),
+        ],
+    )
+    .variant("menu");
+
+    let dropdown = DropdownMenu::new(
+        "Dropdown Menu",
+        vec![
+            MenuItem::section("Blend Mode"),
+            MenuItem::action("Regular Frosted", move |cx| {
+                cx.set(
+                    state.overlay_status,
+                    SharedString::from("Dropdown · Regular Frosted"),
+                )
+            })
+            .icon(BuiltinIcon::Check),
+            MenuItem::action("Clear Optical", move |cx| {
+                cx.set(
+                    state.overlay_status,
+                    SharedString::from("Dropdown · Clear Optical"),
+                )
+            }),
+            MenuItem::separator(),
+            MenuItem::action("Restore Defaults", move |cx| {
+                cx.set(
+                    state.overlay_status,
+                    SharedString::from("Dropdown · Restored defaults"),
+                )
+            }),
+        ],
+    );
+
+    let dialog_btn = Button::new("Open Dialog")
+        .variant("clear")
+        .on_press(move |cx| cx.set(state.dialog_open, true));
+
+    let select = Select::new(
+        state.select_material,
+        vec![
+            SelectOption::new("regular", "Regular Glass"),
+            SelectOption::new("clear", "Clear Optical"),
+            SelectOption::new("tinted", "Accent Tinted"),
+        ],
+    )
+    .w(Length::from(px(176.0)))
+    .on_change(move |val, cx| {
+        cx.set(
+            state.overlay_status,
+            SharedString::from(format!("Select · {val} glass")),
+        )
+    });
+
+    let tooltip_btn = Tooltip::new(
+        "Translucent frosted glass hint",
+        Button::new("Hover Tooltip").variant("ghost"),
+    );
+
+    let toast_btn = Button::new("Show Toast").on_press(move |cx| {
+        let next = *cx.read(state.toast_seq)?;
+        cx.set(state.toast_seq, next + 1)?;
+        let (kind, title, desc) = match next % 4 {
+            0 => (
+                ToastKind::Success,
+                "Glass Preset Applied",
+                "Frosted backdrop & specular rim synced.",
+            ),
+            1 => (
+                ToastKind::Info,
+                "Optical Layer Active",
+                "Refraction pass running on canvas.",
+            ),
+            2 => (
+                ToastKind::Warning,
+                "High Frost Density",
+                "Contrast compensation automatically enabled.",
+            ),
+            _ => (
+                ToastKind::Error,
+                "Clip Overflow Clamped",
+                "Popup anchored safely within viewport.",
+            ),
+        };
+        toast_handle.show(Toast::new(title).description(desc).kind(kind), cx)?;
+        cx.set(
+            state.overlay_status,
+            SharedString::from(format!("Toast · {title}")),
+        )
+    });
+
+    Card::new()
+        .variant("glass")
+        .flex_1()
+        .flex_shrink(0.0)
+        .title("Toolbars & Glass Overlays")
+        .subtitle("Toolbar, Popover, Menu, Dropdown, Select, Tooltip, Toast & Dialog")
+        .child(div().flex_row().items_center().child(toolbar))
+        .child(
+            div()
+                .flex_row()
+                .flex_wrap()
+                .gap(px(10.0))
+                .items_center()
+                .child(popover)
+                .child(menu)
+                .child(dropdown)
+                .child(dialog_btn),
+        )
+        .child(
+            div()
+                .flex_row()
+                .flex_wrap()
+                .gap(px(10.0))
+                .items_center()
+                .child(select)
+                .child(tooltip_btn)
+                .child(toast_btn),
+        )
+        .child(
+            text(state.overlay_status)
+                .text_size(px(12.0))
+                .text_color(state.muted),
+        )
+}
+
+fn hierarchy_card(state: ShowcaseState) -> impl IntoElement {
+    let tabs = Tabs::new(
+        [
+            Tab::new("elevated", "Elevated Glass").panel(
+                Card::new()
+                    .variant("elevated")
+                    .title("Elevated Glass Card")
+                    .subtitle("Floating containers use Regular frost + rim glint.")
+                    .child(
+                        text("Best suited for sidebars, toolbars, media bars, and popovers.")
+                            .text_size(px(12.5))
+                            .text_color(state.muted),
+                    ),
+            ),
+            Tab::new("calm", "Calm Content").panel(
+                Card::new()
+                    .variant("outlined")
+                    .title("Calm Reading Card")
+                    .subtitle("Primary content stays opaque & high-contrast.")
+                    .child(
+                        text(
+                            "Tables, forms, and long-form text avoid background refraction noise.",
+                        )
+                        .text_size(px(12.5))
+                        .text_color(state.muted),
+                    ),
+            ),
+            Tab::new("optics", "Optics Notes").panel(
+                div()
+                    .flex_col()
+                    .gap(px(6.0))
+                    .child(
+                        text("Sliding Lens Optics")
+                            .text_size(px(14.0))
+                            .font_weight(600)
+                            .text_color(state.fg),
+                    )
+                    .child(
+                        text("Press and drag across tab pills to stretch the optical lens.")
+                            .text_size(px(12.5))
+                            .text_color(state.muted),
+                    ),
+            ),
+        ],
+        state.tabs_sel,
+    );
+
+    Card::new()
+        .variant("glass")
+        .flex_1()
+        .flex_shrink(0.0)
+        .title("Tabs & Surface Hierarchy")
+        .subtitle("Floating glass capsule tabs with sliding optical lens")
+        .child(tabs)
+}
+
+fn inputs_and_selection_card(state: ShowcaseState) -> impl IntoElement {
+    Card::new()
+        .variant("glass")
+        .flex_1()
+        .flex_shrink(0.0)
+        .title("Inputs, Selection & Button Groups")
+        .subtitle("Glass inputs, capped checkboxes/radios & shared button group")
+        .child(
+            SearchBar::new(state.search)
+                .w_full()
+                .placeholder("Search Liquid Glass components..."),
+        )
+        .child(
+            TextInput::new(state.note_input)
+                .w_full()
+                .placeholder("Custom surface note"),
+        )
+        .child(
+            div()
+                .flex_row()
+                .flex_wrap()
+                .gap(px(16.0))
+                .items_center()
+                .child(Checkbox::new(state.check_blur).label("Backdrop Blur"))
+                .child(Checkbox::new(state.check_rim).label("Chromatic Rim")),
+        )
+        .child(
+            RadioGroup::new(
+                [
+                    RadioOption::new("studio", "Studio Light"),
+                    RadioOption::new("ambient", "Ambient"),
+                    RadioOption::new("crisp", "Crisp Edge"),
+                ],
+                state.light_preset,
+            )
+            .accessible_label("Lighting preset"),
+        )
+        .child(
+            div()
+                .flex_row()
+                .flex_wrap()
+                .gap(px(12.0))
+                .items_center()
+                .child(ButtonGroup::new(
+                    state.group_mode,
+                    [
+                        ButtonGroupItem::new(SharedString::from("auto"), "Auto"),
+                        ButtonGroupItem::new(SharedString::from("day"), "Daylight"),
+                        ButtonGroupItem::new(SharedString::from("night"), "Midnight"),
+                    ],
+                ))
+                .child(div().flex_1().min_w(px(120.0)).child(Progress::new(0.68))),
+        )
+}
+
+fn badges_tags_disclosure_card(state: ShowcaseState) -> impl IntoElement {
+    Card::new()
+        .variant("glass")
+        .flex_1()
+        .flex_shrink(0.0)
+        .title("Badges, Tags & Disclosure")
+        .subtitle("Tinted glass badges, disclosure & parted glass accordion")
+        .child(
+            div()
+                .flex_row()
+                .flex_wrap()
+                .gap(px(8.0))
+                .items_center()
+                .child(Badge::new(BadgeContent::Count(12)))
+                .child(Badge::new(BadgeContent::Count(4)).variant("secondary"))
+                .child(Badge::new(BadgeContent::Dot))
+                .child(Tag::new("Glass").selected(state.tag_glass))
+                .child(Tag::new("Frost").selected(state.tag_frost))
+                .child(Tag::new("Rim").selected(state.tag_rim)),
+        )
+        .child(
+            Disclosure::new(
+                "Optical Pipeline Details",
+                text("Background capture -> Kawase blur -> Edge rim & Fresnel dispersion.")
+                    .text_size(px(12.5))
+                    .text_color(state.muted),
+            )
+            .variant("bordered")
+            .default_open(true),
+        )
+        .child(
+            Accordion::new([
+                AccordionItem::new(
+                    "refraction",
+                    "Refraction Layer",
+                    text("Interactive controls track pointer rim highlights smoothly.")
+                        .text_size(px(12.5))
+                        .text_color(state.muted),
+                ),
+                AccordionItem::new(
+                    "cpu",
+                    "CPU Fast Path",
+                    text("Unchanged surfaces hit bounded region cache during overlays.")
+                        .text_size(px(12.5))
+                        .text_color(state.muted),
+                ),
+            ])
+            .variant("bordered")
+            .default_expanded(["cpu"]),
+        )
+}
+
+fn action_slide_counter_card(state: ShowcaseState, cx: &mut Context<'_>) -> impl IntoElement {
+    let any_pending = cx
+        .derived(move |r| {
+            Ok(*r.read(state.action_state)? == ActionButtonPhase::Pending
+                || *r.read(state.slide_state)? == SlideToConfirmPhase::Pending)
+        })
+        .expect("action/slide pending");
+    let action_started: Rc<Cell<Option<Duration>>> = Rc::new(Cell::new(None));
+    let slide_started: Rc<Cell<Option<Duration>>> = Rc::new(Cell::new(None));
+
+    Card::new()
+        .variant("glass")
+        .flex_1()
+        .flex_shrink(0.0)
+        .title("Action, Slide & Counter")
+        .subtitle("Droplet merge button, lens slide-to-confirm & rolling digit drum")
+        .child(
+            div()
+                .flex_col()
+                .gap(px(14.0))
+                .on_frame_when(any_pending, {
+                    let action_started = Rc::clone(&action_started);
+                    let slide_started = Rc::clone(&slide_started);
+                    move |now, cx| {
+                        if *cx.read(state.action_state)? == ActionButtonPhase::Pending {
+                            let start = match action_started.get() {
+                                Some(t) => t,
+                                None => {
+                                    action_started.set(Some(now));
+                                    now
+                                }
+                            };
+                            if now.saturating_sub(start) >= Duration::from_millis(850) {
+                                action_started.set(None);
+                                cx.set(state.action_state, ActionButtonPhase::Success)?;
+                            }
+                        } else {
+                            action_started.set(None);
+                        }
+
+                        if *cx.read(state.slide_state)? == SlideToConfirmPhase::Pending {
+                            let start = match slide_started.get() {
+                                Some(t) => t,
+                                None => {
+                                    slide_started.set(Some(now));
+                                    now
+                                }
+                            };
+                            if now.saturating_sub(start) >= Duration::from_millis(850) {
+                                slide_started.set(None);
+                                cx.set(state.slide_state, SlideToConfirmPhase::Success)?;
+                            }
+                        } else {
+                            slide_started.set(None);
+                        }
+                        Ok(())
+                    }
+                })
+                .child(
+                    div()
+                        .flex_row()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(px(12.0))
+                        .child(
+                            ActionButton::new("Deploy Release", state.action_state)
+                                .pending_label("Deploying...")
+                                .success_label("Deployed")
+                                .variant("primary")
+                                .reset_after(Duration::from_millis(1600))
+                                .on_action(move |cx| {
+                                    cx.set(state.action_state, ActionButtonPhase::Pending)
+                                }),
+                        )
+                        .child(Button::new("Reset").variant("ghost").on_press({
+                            let action_started = Rc::clone(&action_started);
+                            let slide_started = Rc::clone(&slide_started);
+                            move |cx| {
+                                action_started.set(None);
+                                slide_started.set(None);
+                                cx.set(state.action_state, ActionButtonPhase::Idle)?;
+                                cx.set(state.slide_state, SlideToConfirmPhase::Idle)
+                            }
+                        })),
+                )
+                .child(
+                    SlideToConfirm::new("Slide to unlock", state.slide_state)
+                        .pending_label("Authorizing...")
+                        .success_label("Unlocked")
+                        .reset_after(Duration::from_millis(1600))
+                        .on_confirm(move |cx| {
+                            cx.set(state.slide_state, SlideToConfirmPhase::Pending)
+                        }),
+                )
+                .child({
+                    let stop_icon = IconSource::custom(|icon_cx, _cx| {
+                        let color = icon_cx.color;
+                        div()
+                            .w(icon_cx.size.clone())
+                            .h(icon_cx.size.clone())
+                            .paint(move |paint_cx| {
+                                let fg = *paint_cx.read(color)?;
+                                paint_cx.fill_rounded_rect(
+                                    Origin::default(),
+                                    paint_cx.size,
+                                    px(6.0),
+                                    fg,
+                                )
+                            })
+                            .into_element()
+                    });
+                    SlideToConfirm::new("Slide to stop", state.stop_slide_state)
+                        .fill(false)
+                        .variant("neutral")
+                        .track_height(px(72.0))
+                        .icon(stop_icon)
+                        .success_label("Stopped")
+                        .reset_after(Duration::from_millis(2600))
+                        .w(px(280.0))
+                        .on_confirm(move |cx| {
+                            cx.set(state.stop_slide_state, SlideToConfirmPhase::Success)
+                        })
+                })
+                .child(
+                    div()
+                        .flex_row()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(px(10.0))
+                        .child(
+                            Button::new("Back")
+                                .icon(BuiltinIcon::ChevronLeft)
+                                .reveal_label_on_hover(true)
+                                .on_press(move |cx| {
+                                    cx.set(state.press_readout, SharedString::from("Pressed Back"))
+                                }),
+                        )
+                        .child(Button::new("Archive").icon(BuiltinIcon::Check))
+                        .child(
+                            Button::new("Snooze")
+                                .icon(BuiltinIcon::Calendar)
+                                .variant("primary")
+                                .reveal_label_on_hover(true)
+                                .on_press(move |cx| {
+                                    cx.set(
+                                        state.press_readout,
+                                        SharedString::from("Pressed Snooze"),
+                                    )
+                                }),
+                        )
+                        .child(
+                            Button::new("Details")
+                                .icon(BuiltinIcon::Info)
+                                .reveal_label_on_hover(true)
+                                .reveal_keep_icon(false)
+                                .on_press(move |cx| {
+                                    cx.set(
+                                        state.press_readout,
+                                        SharedString::from("Pressed Details"),
+                                    )
+                                }),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex_row()
+                        .flex_wrap()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(10.0))
+                        .pt(px(4.0))
+                        .child(
+                            Counter::new(Property::from_signal(state.counter_val, |&v| v))
+                                .prefix("$")
+                                .grouping(true)
+                                .font_size(px(28.0)),
+                        )
+                        .child(
+                            div()
+                                .flex_row()
+                                .gap(px(6.0))
+                                .child(Button::new("-100").on_press(move |cx| {
+                                    let cur = *cx.read(state.counter_val)?;
+                                    cx.set(state.counter_val, cur - 100)
+                                }))
+                                .child(Button::new("+1").on_press(move |cx| {
+                                    let cur = *cx.read(state.counter_val)?;
+                                    cx.set(state.counter_val, cur + 1)
+                                }))
+                                .child(Button::new("+250").variant("primary").on_press(
+                                    move |cx| {
+                                        let cur = *cx.read(state.counter_val)?;
+                                        cx.set(state.counter_val, cur + 250)
+                                    },
+                                )),
+                        ),
+                ),
+        )
+}
+
+fn date_reel_card(state: ShowcaseState, cx: &mut Context<'_>) -> impl IntoElement {
+    let iso_text = cx
+        .derived(move |r| {
+            Ok(SharedString::from(
+                r.read(state.reel_val)?.format_iso(DateReelMode::DateTime),
+            ))
+        })
+        .expect("date reel iso readout");
+
+    Card::new()
+        .variant("glass")
+        .flex_1()
+        .flex_shrink(0.0)
+        .title("Date & Time Reel")
+        .subtitle("3D cylindrical drum picker with momentum, wheel & arrow keys")
+        .child(
+            div()
+                .flex_col()
+                .gap(px(12.0))
+                .items_start()
+                .child(
+                    DateReel::new(state.reel_val)
+                        .mode(DateReelMode::DateTime)
+                        .min_year(2020)
+                        .max_year(2032),
+                )
+                .child(
+                    div()
+                        .w_full()
+                        .flex_row()
+                        .flex_wrap()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.0))
+                        .child(text(iso_text).text_size(px(12.5)).text_color(state.muted))
+                        .child(
+                            div()
+                                .flex_row()
+                                .gap(px(6.0))
+                                .child(Button::new("Nowish").on_press(move |cx| {
+                                    cx.set(state.reel_val, DateReelValue::new(2026, 6, 15, 14, 30))
+                                }))
+                                .child(Button::new("Leap Day").on_press(move |cx| {
+                                    cx.set(state.reel_val, DateReelValue::new(2024, 2, 29, 9, 15))
+                                }))
+                                .child(Button::new("Midnight").on_press(move |cx| {
+                                    cx.set(state.reel_val, DateReelValue::new(2026, 12, 31, 0, 0))
+                                })),
+                        ),
+                ),
+        )
+}
+
+fn bottom_nav(state: ShowcaseState) -> impl IntoElement {
+    let dock_shadows: Rc<[BoxShadow]> = Rc::from([
+        BoxShadow::new(px(0.0), px(10.0), rgba(0x00000028)).blur(px(26.0)),
+        BoxShadow::new(px(0.0), px(2.0), rgba(0x0000001a)).blur(px(8.0)),
+    ]);
+    div()
+        .w_full()
+        .flex_shrink(0.0)
+        .flex_row()
+        .justify_center()
+        .pt(px(2.0))
+        .child(
+            NavigationBar::new(
+                state.nav,
+                [
+                    NavigationBarItem::new(0_usize, "Showcase").icon(BuiltinIcon::Search),
+                    NavigationBarItem::new(1_usize, "Controls").icon(BuiltinIcon::Eye),
+                    NavigationBarItem::new(2_usize, "Overlays").icon(BuiltinIcon::Calendar),
+                    NavigationBarItem::new(3_usize, "Hierarchy").icon(BuiltinIcon::Info),
+                ],
+            )
+            .safe_area(false)
+            .w(px(420.0))
+            .shadow(dock_shadows)
+            .on_change(move |idx, cx| {
+                let name = match *idx {
+                    0 => "Showcase",
+                    1 => "Controls",
+                    2 => "Overlays",
+                    _ => "Hierarchy",
+                };
+                cx.set(
+                    state.overlay_status,
+                    SharedString::from(format!("Dock · {name} selected")),
+                )
+            }),
+        )
+}
+
+#[solor_platform::main]
+fn main() -> Result<()> {
+    let app = component(|cx| {
+        let state = ShowcaseState::new(cx).expect("showcase state");
+        let toast_handle = ToastHandle::new(cx);
+
+        let dialog =
+            Dialog::new(state.dialog_open)
+                .title("Liquid Glass Dialog")
+                .description("Backdrop-blurred modal sheet styled by LiquidGlassTheme.")
+                .body(move || {
+                    div()
+                    .flex_col()
+                    .gap(px(8.0))
+                    .child(
+                        text("Modals preserve crisp foreground typography on top of Regular glass.")
+                            .text_size(px(13.5))
+                            .text_color(state.fg),
+                    )
+                    .child(Switch::new(state.dialog_frost).label("Adaptive frost mix"))
+                })
+                .footer(move || {
+                    div()
+                        .w_full()
+                        .flex_row()
+                        .justify_end()
+                        .gap(px(8.0))
+                        .child(Button::new("Cancel").variant("ghost").on_press(move |cx| {
+                            cx.set(state.overlay_status, SharedString::from("Dialog cancelled"))?;
+                            cx.set(state.dialog_open, false)
+                        }))
+                        .child(Button::new("Apply").variant("primary").on_press(move |cx| {
+                            cx.set(
+                                state.overlay_status,
+                                SharedString::from("Dialog · Settings applied"),
+                            )?;
+                            cx.set(state.dialog_open, false)
+                        }))
+                });
+
+        provide_widget_theme(
+            state.runtime,
+            div()
+                .w_full()
+                .h_full()
+                .relative()
+                .overflow_hidden()
+                .child(atmospheric_backdrop(state))
+                .child(
+                    div()
+                        .w_full()
+                        .h_full()
+                        .flex_col()
+                        .justify_between()
+                        .p(px(20.0))
+                        .gap(px(16.0))
+                        .child(div().w_full().flex_shrink(0.0).child(header_bar(state)))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_h(px(0.0))
+                                .w_full()
+                                .overflow_y_scroll()
+                                .child(
+                                    div()
+                                        .w_full()
+                                        .flex_col()
+                                        .gap(px(16.0))
+                                        .py(px(4.0))
+                                        .child(
+                                            div()
+                                                .w_full()
+                                                .flex_shrink(0.0)
+                                                .flex_row()
+                                                .gap(px(16.0))
+                                                .items_stretch()
+                                                .child(buttons_card(state))
+                                                .child(sliding_controls_card(state)),
+                                        )
+                                        .child(
+                                            div()
+                                                .w_full()
+                                                .flex_shrink(0.0)
+                                                .flex_row()
+                                                .gap(px(16.0))
+                                                .items_stretch()
+                                                .child(overlays_and_toolbar_card(
+                                                    state,
+                                                    toast_handle.clone(),
+                                                ))
+                                                .child(hierarchy_card(state)),
+                                        )
+                                        .child(
+                                            div()
+                                                .w_full()
+                                                .flex_shrink(0.0)
+                                                .flex_row()
+                                                .gap(px(16.0))
+                                                .items_stretch()
+                                                .child(inputs_and_selection_card(state))
+                                                .child(badges_tags_disclosure_card(state)),
+                                        )
+                                        .child(
+                                            div()
+                                                .w_full()
+                                                .flex_shrink(0.0)
+                                                .flex_row()
+                                                .gap(px(16.0))
+                                                .items_stretch()
+                                                .child(action_slide_counter_card(state, cx))
+                                                .child(date_reel_card(state, cx)),
+                                        ),
+                                ),
+                        )
+                        .child(bottom_nav(state)),
+                )
+                .child(dialog)
+                .child(ToastHost::new(toast_handle)),
+        )
+    });
+
+    run_window(
+        WindowOptions::new("Solor · Liquid Glass Theme Showcase")
+            .size(px(1100.0), px(820.0))
+            .min_size(px(860.0), px(640.0)),
+        Ui::new(),
+        app,
+    )
+}

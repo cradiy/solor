@@ -463,3 +463,133 @@ fn accordion_retains_mounted_content_state_across_collapse() -> Result<()> {
 
     Ok(())
 }
+
+#[test]
+fn accordion_and_disclosure_explicit_divider_and_trigger_bottom_radius() -> Result<()> {
+    fn collect_fills(draws: &[Draw], out: &mut Vec<[f32; 4]>) {
+        for draw in draws {
+            match draw {
+                Draw::Fill { corner_radii, .. } => {
+                    out.push([
+                        corner_radii.top_left.get(),
+                        corner_radii.top_right.get(),
+                        corner_radii.bottom_right.get(),
+                        corner_radii.bottom_left.get(),
+                    ]);
+                }
+                Draw::Group { draws, .. } => collect_fills(draws, out),
+                _ => {}
+            }
+        }
+    }
+
+    fn collect_bottom_borders(draws: &[Draw], out: &mut Vec<f32>) {
+        for draw in draws {
+            match draw {
+                Draw::Border { paint, .. } if paint.widths.bottom.get() > 0.0 => {
+                    out.push(paint.widths.bottom.get());
+                }
+                Draw::Group { draws, .. } => collect_bottom_borders(draws, out),
+                _ => {}
+            }
+        }
+    }
+
+    // 1. Open Disclosure with flatten_trigger_bottom_when_open = false keeps rounded bottom corners
+    // even when border_width > 0 and bg is opaque.
+    let mut ui = Ui::new();
+    let view = ui.mount(component(|_| {
+        div().w(px(360.0)).h(px(260.0)).child(
+            Disclosure::new("Custom", div().child("Body"))
+                .default_open(true)
+                .style_with(|s, _| {
+                    s.root_radius = px(12.0);
+                    s.root_border_width = px(1.0);
+                    s.trigger_radius = px(12.0);
+                    s.trigger_bg = solor::Fill::Solid(solor::rgb(0x224466));
+                    s.flatten_trigger_bottom_when_open = false;
+                }),
+        )
+    }))?;
+    accept(&mut ui, view, 360.0, 260.0)?;
+    let mut disc_draws = Vec::new();
+    let root = ui.root(view)?;
+    let mut stack = vec![root];
+    while let Some(node) = stack.pop() {
+        ui.paint(view, node, &mut disc_draws)?;
+        let children: Vec<NodeId> = ui.children(view, node)?.collect();
+        stack.extend(children.into_iter().rev());
+    }
+    let mut disc_radii = Vec::new();
+    collect_fills(&disc_draws, &mut disc_radii);
+    assert!(
+        disc_radii
+            .iter()
+            .any(|r| r.iter().all(|&v| (v - 12.0).abs() < 0.01)),
+        "open Disclosure with flatten_trigger_bottom_when_open=false must preserve bottom corners: {disc_radii:?}"
+    );
+
+    // 2. Custom Accordion respects hide_last_divider explicitly regardless of variant name,
+    // and "card" variant preserves its full 4-sided border including bottom.
+    let mut acc_ui = Ui::new();
+    let acc_view = acc_ui.mount(component(|cx| {
+        let rt = WidgetThemeRuntime::new(cx, NeutralTheme::light());
+        provide_widget_theme(
+            rt,
+            div()
+                .w(px(360.0))
+                .h(px(400.0))
+                .flex()
+                .flex_col()
+                .gap(px(16.0))
+                .child(
+                    Accordion::new([
+                        AccordionItem::new("a", "A", div().child("One")),
+                        AccordionItem::new("b", "B", div().child("Two")),
+                    ])
+                    .style_with(|s| {
+                        s.hide_last_divider = true;
+                    }),
+                )
+                .child(
+                    Accordion::new([AccordionItem::new("c", "C", div().child("Card"))])
+                        .variant("card"),
+                ),
+        )
+    }))?;
+    accept(&mut acc_ui, acc_view, 360.0, 400.0)?;
+    let groups = find_nodes_by_role(&acc_ui, acc_view, Role::Group)?;
+    assert_eq!(groups.len(), 2);
+
+    let mut plain_draws = Vec::new();
+    let mut stack = vec![groups[0]];
+    while let Some(node) = stack.pop() {
+        acc_ui.paint(acc_view, node, &mut plain_draws)?;
+        let children: Vec<NodeId> = acc_ui.children(acc_view, node)?.collect();
+        stack.extend(children.into_iter().rev());
+    }
+    let mut plain_bottoms = Vec::new();
+    collect_bottom_borders(&plain_draws, &mut plain_bottoms);
+    assert_eq!(
+        plain_bottoms.len(),
+        1,
+        "hide_last_divider=true should leave only 1 divider between 2 items: {plain_bottoms:?}"
+    );
+
+    let mut card_draws = Vec::new();
+    let mut stack = vec![groups[1]];
+    while let Some(node) = stack.pop() {
+        acc_ui.paint(acc_view, node, &mut card_draws)?;
+        let children: Vec<NodeId> = acc_ui.children(acc_view, node)?.collect();
+        stack.extend(children.into_iter().rev());
+    }
+    let mut card_bottoms = Vec::new();
+    collect_bottom_borders(&card_draws, &mut card_bottoms);
+    assert_eq!(
+        card_bottoms.len(),
+        1,
+        "\"card\" accordion item must preserve its full border including bottom edge: {card_bottoms:?}"
+    );
+
+    Ok(())
+}

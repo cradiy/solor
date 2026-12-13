@@ -696,3 +696,92 @@ fn drawer_touch_pan_swipes_to_dismiss_snaps_back_and_respects_opt_out() -> Resul
 
     Ok(())
 }
+
+#[test]
+fn drawer_floating_borders_and_min_extent_follow_explicit_style() -> Result<()> {
+    fn collect_borders(draws: &[Draw], out: &mut Vec<[f32; 4]>) {
+        for draw in draws {
+            match draw {
+                Draw::Border { paint, .. } => {
+                    out.push([
+                        paint.widths.top.get(),
+                        paint.widths.right.get(),
+                        paint.widths.bottom.get(),
+                        paint.widths.left.get(),
+                    ]);
+                }
+                Draw::Group { draws, .. } => collect_borders(draws, out),
+                _ => {}
+            }
+        }
+    }
+
+    // 1. A docked drawer (floating = false) with rounded inner corners (surface_radius > 0)
+    // must still draw ONLY the inner-facing border (left edge for Right drawer) rather than
+    // inferring floating borders from radius, and min_extent below 120px must be honored.
+    let mut ui = Ui::new();
+    let open = ui.context().signal(true);
+    let view = ui.mount(component(move |_| {
+        div().w(px(400.0)).h(px(400.0)).child(
+            Drawer::new(open)
+                .side(DrawerSide::Right)
+                .min_extent(px(80.0))
+                .extent(px(90.0))
+                .title("Docked Rounded")
+                .style_with(|s| {
+                    s.floating = false;
+                    s.surface_radius = px(16.0);
+                    s.surface_border_width = px(1.0);
+                })
+                .transition_duration(Duration::ZERO),
+        )
+    }))?;
+    accept(&mut ui, view, 400.0, 400.0)?;
+    let rect = find_drawer_bounds(&ui, view, "Docked Rounded")?;
+    assert!(
+        (rect.size.width.get() - 90.0).abs() < 0.5,
+        "explicit extent=90px with min_extent=80px must not be clamped to 120px, got {}",
+        rect.size.width.get()
+    );
+
+    let draws = ui.record_frame(view)?.into_parts().0;
+    let mut borders = Vec::new();
+    collect_borders(&draws, &mut borders);
+    assert!(
+        borders
+            .iter()
+            .any(|b| b[0] == 0.0 && b[1] == 0.0 && b[2] == 0.0 && (b[3] - 1.0).abs() < 0.01),
+        "expected left-only border for docked Right drawer even with surface_radius=16px: {borders:?}"
+    );
+
+    // 2. Setting floating = true explicitly paints all 4 borders even if surface_radius == 0.
+    let mut fl_ui = Ui::new();
+    let fl_open = fl_ui.context().signal(true);
+    let fl_view = fl_ui.mount(component(move |_| {
+        div().w(px(400.0)).h(px(400.0)).child(
+            Drawer::new(fl_open)
+                .side(DrawerSide::Right)
+                .extent(px(160.0))
+                .title("Square Floating")
+                .style_with(|s| {
+                    s.floating = true;
+                    s.backdrop_padding = px(10.0);
+                    s.surface_radius = px(0.0);
+                    s.surface_border_width = px(1.0);
+                })
+                .transition_duration(Duration::ZERO),
+        )
+    }))?;
+    accept(&mut fl_ui, fl_view, 400.0, 400.0)?;
+    let fl_draws = fl_ui.record_frame(fl_view)?.into_parts().0;
+    let mut fl_borders = Vec::new();
+    collect_borders(&fl_draws, &mut fl_borders);
+    assert!(
+        fl_borders
+            .iter()
+            .any(|b| b.iter().all(|&w| (w - 1.0).abs() < 0.01)),
+        "expected 4-sided border when floating=true even with radius=0px: {fl_borders:?}"
+    );
+
+    Ok(())
+}

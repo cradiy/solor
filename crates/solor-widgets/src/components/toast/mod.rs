@@ -14,12 +14,13 @@ use solor::{
     Overlay, OverlayPosition, ParentElement, Pixels, ReadContext, Rgba, SharedString, Signal,
     StyleRefinement, Styled, component, div,
     keyboard::{Key, NamedKey},
+    layout::Origin,
     percent,
     platform::WindowInsets,
     px,
     semantics::Role,
     sleep,
-    style::{Background, BorderStyle, Cursor, PointerEvents, Property, Transform},
+    style::{Background, BorderStyle, Corners, Cursor, PointerEvents, Property, Transform},
     text,
 };
 use state::{DEFAULT_ESTIMATED_CARD_HEIGHT, Entry, Motion, ShiftMotion};
@@ -1350,6 +1351,11 @@ fn build_toast_card(
             size: Property::from_signal(card_style, |s| Length::from(s.icon_size)),
             color: icon_fg_sig,
         };
+        let has_backdrop_init = cx
+            .read(card_style)
+            .map(|s| s.backdrop.is_some())
+            .unwrap_or(false);
+
         let mut icon_nodes = div()
             .bind_base_style(card_style, true, |st, s| s.w(st.icon_size).h(st.icon_size))
             .flex_shrink(0.0)
@@ -1370,7 +1376,7 @@ fn build_toast_card(
             });
         }
 
-        let text_col = div()
+        let mut text_col = div()
             .flex_1()
             .min_w(px(0.0))
             .flex()
@@ -1497,13 +1503,14 @@ fn build_toast_card(
         let hover_inner = Rc::clone(&handle.inner);
         let measure_inner = Rc::clone(&handle.inner);
 
-        let mut card = div()
+        let card = div()
             .flex()
             .flex_row()
             .items_start()
             .max_w(percent(100.0))
-            .bind_base_style(card_style, true, |st, s| {
-                s.w(st.width)
+            .bind_base_style(card_style, true, move |st, s| {
+                let s = s
+                    .w(st.width)
                     .min_h(st.min_height)
                     .gap(st.gap)
                     .pt(st.padding.top)
@@ -1518,8 +1525,12 @@ fn build_toast_card(
                     } else {
                         BorderStyle::None
                     })
-                    .border_color(st.border_color)
-                    .shadow(Rc::clone(&st.shadows))
+                    .border_color(st.border_color);
+                if !has_backdrop_init {
+                    s.shadow(Rc::clone(&st.shadows))
+                } else {
+                    s
+                }
             })
             .pointer_events(PointerEvents::Auto)
             .role(Role::Status)
@@ -1534,11 +1545,53 @@ fn build_toast_card(
                 {
                     entry.measured_height = h;
                 }
+                if has_backdrop_init {
+                    let st = paint_cx.read(card_style)?;
+                    let fade = paint_cx.read(motion_sig)?.opacity.clamp(0.0, 1.0);
+                    let pad = st.padding;
+                    let box_origin = Origin {
+                        x: px(-pad.left.get()),
+                        y: px(-pad.top.get()),
+                    };
+                    let box_size = solor::layout::Size {
+                        width: px(paint_cx.size.width.get() + pad.left.get() + pad.right.get()),
+                        height: px(paint_cx.size.height.get() + pad.top.get() + pad.bottom.get()),
+                    };
+                    let radii = Corners::all(st.radius);
+                    if fade > 0.01 {
+                        for shadow in st.shadows.iter().filter(|s| !s.inset) {
+                            let mut s = *shadow;
+                            s.color.alpha = (f32::from(s.color.alpha) * fade).round() as u8;
+                            if s.color.alpha > 0 {
+                                paint_cx.paint_shadow(box_origin, box_size, radii, s)?;
+                            }
+                        }
+                    }
+                    if let Some(backdrop) = &st.backdrop {
+                        backdrop.paint_in_transformed(
+                            paint_cx, box_origin, box_size, 1.0, 1.0, None, fade,
+                        )?;
+                    }
+                }
                 Ok(())
-            })
+            });
+
+        if has_backdrop_init {
+            icon_nodes = icon_nodes.opacity(Property::from_signal(motion_sig, |m| m.opacity));
+            text_col = text_col.opacity(Property::from_signal(motion_sig, |m| m.opacity));
+        }
+
+        let mut card = card
             .child(icon_nodes)
             .child(text_col)
-            .child_when(is_not_exiting, make_close)
+            .child_when(is_not_exiting, move || {
+                let close = make_close();
+                if has_backdrop_init {
+                    close.opacity(Property::from_signal(motion_sig, |m| m.opacity))
+                } else {
+                    close
+                }
+            })
             .child_when(is_exiting, move || {
                 div()
                     .bind_base_style(card_style, true, |st, s| {
@@ -1552,13 +1605,11 @@ fn build_toast_card(
         }
         card.style().refine(&user_style);
 
-        div()
-            .flex()
-            .flex_shrink(0.0)
-            .transform(translate_prop)
-            .opacity(Property::from_signal(motion_sig, |m| m.opacity))
-            .child(card)
-            .into_element()
+        let mut wrapper = div().flex().flex_shrink(0.0).transform(translate_prop);
+        if !has_backdrop_init {
+            wrapper = wrapper.opacity(Property::from_signal(motion_sig, |m| m.opacity));
+        }
+        wrapper.child(card).into_element()
     })
     .into_element()
 }

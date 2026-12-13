@@ -27,6 +27,191 @@ struct SnapshotSurfaceCache {
     used: bool,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct BackdropCacheKey {
+    domain: Clip,
+    origin_bits: [u32; 2],
+    size_bits: [u32; 2],
+    scale_bits: u64,
+    params_bits: [u32; 4],
+    source_hash: (u64, u64),
+}
+
+struct BackdropCacheEntry {
+    key: BackdropCacheKey,
+    filter: solor::CpuSubtreeFilter,
+    output: Vec<[u8; 4]>,
+    last_used: u64,
+    hit_count: u32,
+}
+
+struct BackdropEffectCache {
+    entries: Vec<BackdropCacheEntry>,
+    total_pixels: usize,
+    max_pixels: usize,
+    frame_id: u64,
+}
+
+impl BackdropEffectCache {
+    const MAX_ENTRIES: usize = 64;
+
+    fn new(pixel_budget: Option<u64>) -> Self {
+        let max_pixels = pixel_budget.map_or(8_388_608, |b| (b / 2).min(8_388_608) as usize);
+        Self {
+            entries: Vec::new(),
+            total_pixels: 0,
+            max_pixels,
+            frame_id: 0,
+        }
+    }
+
+    fn clear(&mut self) {
+        self.entries.clear();
+        self.total_pixels = 0;
+    }
+
+    fn begin_frame(&mut self) {
+        self.frame_id = self.frame_id.wrapping_add(1);
+    }
+
+    fn end_frame(&mut self) {}
+
+    fn get(
+        &mut self,
+        key: &BackdropCacheKey,
+        filter: &solor::CpuSubtreeFilter,
+    ) -> Option<&[[u8; 4]]> {
+        let frame_id = self.frame_id;
+        let entry = self
+            .entries
+            .iter_mut()
+            .find(|e| &e.key == key && &e.filter == filter)?;
+        entry.last_used = frame_id;
+        entry.hit_count = entry.hit_count.saturating_add(1);
+        Some(&entry.output)
+    }
+
+    fn insert(
+        &mut self,
+        key: BackdropCacheKey,
+        filter: solor::CpuSubtreeFilter,
+        pixels: &[[u8; 4]],
+    ) {
+        let len = pixels.len();
+        if len == 0 || len > self.max_pixels {
+            return;
+        }
+        let replace_idx = self
+            .entries
+            .iter()
+            .position(|e| e.key.domain == key.domain && e.filter == filter)
+            .or_else(|| {
+                // Reuse a 1-frame-old zero-hit overlapping entry so animating overlays/scrolling
+                // cards replace their own transient slot rather than evicting static glass widgets.
+                let mut best: Option<(usize, i64)> = None;
+                for (i, e) in self.entries.iter().enumerate() {
+                    if e.filter == filter
+                        && e.hit_count == 0
+                        && e.last_used.wrapping_add(1) == self.frame_id
+                    {
+                        let inter = e.key.domain.intersect(key.domain);
+                        if !inter.empty() {
+                            let area = (inter.right - inter.left) * (inter.bottom - inter.top);
+                            if best.is_none_or(|(_, best_area)| area > best_area) {
+                                best = Some((i, area));
+                            }
+                        }
+                    }
+                }
+                best.map(|(i, _)| i)
+            });
+        if let Some(idx) = replace_idx {
+            let existing_len = self.entries[idx].output.len();
+            let next_total = self.total_pixels.saturating_sub(existing_len) + len;
+            if next_total <= self.max_pixels {
+                let existing = &mut self.entries[idx];
+                existing.key = key;
+                existing.last_used = self.frame_id;
+                existing.hit_count = 0;
+                existing.output.clear();
+                existing.output.extend_from_slice(pixels);
+                self.total_pixels = next_total;
+                return;
+            }
+        }
+        let mut recycled: Option<Vec<[u8; 4]>> = None;
+        while self.entries.len() >= Self::MAX_ENTRIES || self.total_pixels + len > self.max_pixels {
+            let Some((oldest_idx, _)) = self
+                .entries
+                .iter()
+                .enumerate()
+                .min_by_key(|(_, e)| e.last_used)
+            else {
+                break;
+            };
+            let removed = self.entries.swap_remove(oldest_idx);
+            self.total_pixels = self.total_pixels.saturating_sub(removed.output.len());
+            if recycled.is_none() {
+                recycled = Some(removed.output);
+            }
+        }
+        if self.total_pixels + len > self.max_pixels {
+            return;
+        }
+        let mut output = recycled.unwrap_or_default();
+        output.clear();
+        output.extend_from_slice(pixels);
+        self.total_pixels += output.len();
+        self.entries.push(BackdropCacheEntry {
+            key,
+            filter,
+            output,
+            last_used: self.frame_id,
+            hit_count: 0,
+        });
+    }
+}
+
+#[inline]
+fn hash_region_128(src_pixels: &[[u8; 4]], stride: usize, domain: Clip) -> (u64, u64) {
+    #[inline]
+    fn mix(mut x: u64) -> u64 {
+        x ^= x >> 30;
+        x = x.wrapping_mul(0xbf58476d1ce4e5b9);
+        x ^= x >> 27;
+        x = x.wrapping_mul(0x94d049bb133111eb);
+        x ^ (x >> 31)
+    }
+
+    let width = (domain.right - domain.left) as usize;
+    let height = (domain.bottom - domain.top) as usize;
+    let total = (width * height) as u64;
+    let mut h0 = 0x243f6a8885a308d3_u64 ^ mix(total);
+    let mut h1 = 0x13198a2e03707344_u64 ^ mix(total.wrapping_mul(0x9e3779b97f4a7c15));
+    for y in domain.top..domain.bottom {
+        let row_start = y as usize * stride + domain.left as usize;
+        let row = &src_pixels[row_start..row_start + width];
+        let (pairs, rem) = row.as_chunks::<2>();
+        for pair in pairs {
+            let a = u64::from(u32::from_le_bytes(pair[0]));
+            let b = u64::from(u32::from_le_bytes(pair[1]));
+            let packed = a | (b << 32);
+            h0 = h0
+                .wrapping_add(packed)
+                .rotate_left(29)
+                .wrapping_mul(0x9e3779b97f4a7c15);
+            h1 ^= packed;
+            h1 = h1.rotate_left(23).wrapping_mul(0xc2b2ae3d27d4eb4f);
+        }
+        if let Some(last) = rem.first() {
+            let tail = u64::from(u32::from_le_bytes(*last));
+            h0 = h0.wrapping_add(tail).wrapping_mul(0x9e3779b97f4a7c15);
+            h1 ^= tail.rotate_left(17);
+        }
+    }
+    (mix(h0 ^ h1), mix(h1.wrapping_add(h0.rotate_left(32))))
+}
+
 fn surface_is_opaque(surface: &Surface) -> bool {
     surface.rgba.as_chunks::<4>().0.iter().all(|p| p[3] == 255)
 }
@@ -37,6 +222,8 @@ pub(super) struct ViewCaches {
     glyphs: GlyphMasks,
     svgs: crate::svg::SvgCache,
     snapshot: Option<SnapshotSurfaceCache>,
+    backdrop_cache: BackdropEffectCache,
+    backdrop_scratch: Vec<[u8; 4]>,
 }
 
 impl Default for ViewCaches {
@@ -53,13 +240,20 @@ impl ViewCaches {
             glyphs: GlyphMasks::new(64, 32 * 1024),
             svgs: Default::default(),
             snapshot: None,
+            backdrop_cache: BackdropEffectCache::new(pixel_budget),
+            backdrop_scratch: Vec::new(),
         }
+    }
+
+    pub(super) fn clear_backdrop_cache(&mut self) {
+        self.backdrop_cache.clear();
     }
 
     pub(super) fn begin_frame(&mut self) {
         if let Some(cached) = &mut self.snapshot {
             cached.used = false;
         }
+        self.backdrop_cache.begin_frame();
     }
 
     pub(super) fn preseed_snapshot_first(
@@ -95,6 +289,11 @@ impl ViewCaches {
         if self.snapshot.as_ref().is_some_and(|cached| !cached.used) {
             self.snapshot = None;
         }
+        self.backdrop_cache.end_frame();
+        if self.backdrop_scratch.capacity() > 4_194_304 {
+            self.backdrop_scratch.clear();
+            self.backdrop_scratch.shrink_to(0);
+        }
     }
 }
 
@@ -105,6 +304,8 @@ struct Replay<'a> {
     masks: Option<&'a mut GlyphMasks>,
     text: Option<TextRaster<'a>>,
     snapshot: &'a mut Option<SnapshotSurfaceCache>,
+    backdrop_cache: &'a mut BackdropEffectCache,
+    backdrop_scratch: &'a mut Vec<[u8; 4]>,
 }
 
 impl ViewCaches {
@@ -116,6 +317,8 @@ impl ViewCaches {
             masks: Some(&mut self.glyphs),
             text: None,
             snapshot: &mut self.snapshot,
+            backdrop_cache: &mut self.backdrop_cache,
+            backdrop_scratch: &mut self.backdrop_scratch,
         }
     }
 }
@@ -149,7 +352,7 @@ mod shader_damage;
 mod shadow;
 mod underline;
 
-pub(super) use repair::RepairIndex;
+pub(super) use repair::{RepairIndex, RepairSeed};
 
 trait SampleGradient:
     FnMut(f32, f32) -> std::result::Result<solor::Rgba, solor::GradientError>
@@ -310,6 +513,25 @@ impl Surface {
         caches: &mut ViewCaches,
     ) {
         self.replay_commands(draws, scale, clip, &mut caches.replay())
+    }
+
+    pub(super) fn copy_region(&mut self, src: &Surface, clip: Clip) {
+        let clip = clip
+            .intersect(Clip::canvas(self.size))
+            .intersect(Clip::canvas(src.size));
+        if clip.empty() {
+            return;
+        }
+        let dst_stride = self.size.width as usize * 4;
+        let src_stride = src.size.width as usize * 4;
+        let left_bytes = clip.left as usize * 4;
+        let row_bytes = (clip.right - clip.left) as usize * 4;
+        for y in clip.top as usize..clip.bottom as usize {
+            let dst_off = y * dst_stride + left_bytes;
+            let src_off = y * src_stride + left_bytes;
+            self.rgba[dst_off..dst_off + row_bytes]
+                .copy_from_slice(&src.rgba[src_off..src_off + row_bytes]);
+        }
     }
 
     fn replay_commands(
@@ -599,6 +821,87 @@ impl Surface {
                         for (d, s) in dest[start..start + width].iter_mut().zip(row) {
                             crate::pixels::blend_premultiplied(d, *s);
                         }
+                    }
+                }
+                Draw::BackdropEffect {
+                    origin,
+                    size,
+                    params,
+                    cpu: Some(filter),
+                    ..
+                } => {
+                    let domain = scale
+                        .bounds(*origin, *size)
+                        .intersect(Clip::canvas(self.size));
+                    if domain.empty() {
+                        return Ok(());
+                    }
+                    let width = (domain.right - domain.left) as usize;
+                    let height = (domain.bottom - domain.top) as usize;
+                    let stride = self.size.width as usize;
+                    let source_hash = {
+                        let src_pixels = self.rgba.as_chunks::<4>().0;
+                        hash_region_128(src_pixels, stride, domain)
+                    };
+                    let key = BackdropCacheKey {
+                        domain,
+                        origin_bits: [origin.x.get().to_bits(), origin.y.get().to_bits()],
+                        size_bits: [size.width.get().to_bits(), size.height.get().to_bits()],
+                        scale_bits: scale.0.to_bits(),
+                        params_bits: [
+                            params[0].to_bits(),
+                            params[1].to_bits(),
+                            params[2].to_bits(),
+                            params[3].to_bits(),
+                        ],
+                        source_hash,
+                    };
+                    if let Some(cached) = replay.backdrop_cache.get(&key, filter) {
+                        let dst_pixels = self.rgba.as_chunks_mut::<4>().0;
+                        for y in bounds.top..bounds.bottom {
+                            let src_start = ((y - domain.top) as usize) * width
+                                + (bounds.left - domain.left) as usize;
+                            let dst_start = y as usize * stride + bounds.left as usize;
+                            let count = (bounds.right - bounds.left) as usize;
+                            dst_pixels[dst_start..dst_start + count]
+                                .copy_from_slice(&cached[src_start..src_start + count]);
+                        }
+                        return Ok(());
+                    }
+                    let src_pixels = self.rgba.as_chunks::<4>().0;
+                    replay.backdrop_scratch.clear();
+                    replay.backdrop_scratch.reserve(width * height);
+                    for y in domain.top..domain.bottom {
+                        let row_start = y as usize * stride + domain.left as usize;
+                        replay
+                            .backdrop_scratch
+                            .extend_from_slice(&src_pixels[row_start..row_start + width]);
+                    }
+                    let region = solor::FilterRegion {
+                        extent: DeviceSize {
+                            width: width as u32,
+                            height: height as u32,
+                        },
+                        scale,
+                        size: *size,
+                        offset: [
+                            domain.left as f64 - f64::from(origin.x) * scale.0,
+                            domain.top as f64 - f64::from(origin.y) * scale.0,
+                        ],
+                    };
+                    filter.rasterize(replay.backdrop_scratch, region, *params);
+                    replay
+                        .backdrop_cache
+                        .insert(key, filter.clone(), replay.backdrop_scratch);
+                    let dst_pixels = self.rgba.as_chunks_mut::<4>().0;
+                    for y in bounds.top..bounds.bottom {
+                        let src_start = ((y - domain.top) as usize) * width
+                            + (bounds.left - domain.left) as usize;
+                        let dst_start = y as usize * stride + bounds.left as usize;
+                        let count = (bounds.right - bounds.left) as usize;
+                        dst_pixels[dst_start..dst_start + count].copy_from_slice(
+                            &replay.backdrop_scratch[src_start..src_start + count],
+                        );
                     }
                 }
                 Draw::LayerPair { .. } | Draw::BackdropEffect { .. } => {
@@ -1303,7 +1606,7 @@ fn opaque_cover(draw: &Draw, scale: RasterScale, area: Clip) -> Result<Option<so
 }
 
 // Fill coverage includes fractional edge pixels. Text is clipped to rounded layout edges.
-fn device_bounds(draw: &Draw, scale: RasterScale) -> Result<Clip> {
+pub(super) fn device_bounds(draw: &Draw, scale: RasterScale) -> Result<Clip> {
     let bounds = primitive_bounds(draw, scale)?;
     Ok(clip_to_content(bounds, draw.content_clip(), scale))
 }
@@ -1335,7 +1638,7 @@ fn is_pure_translation(t: Transform2D) -> bool {
         && t.ty.is_finite()
 }
 
-fn draw_bounds(draws: &[Draw], scale: RasterScale) -> Clip {
+pub(super) fn draw_bounds(draws: &[Draw], scale: RasterScale) -> Clip {
     let mut total: Option<Clip> = None;
     for draw in draws {
         if let Ok(bounds) = device_bounds(draw, scale)
@@ -1535,6 +1838,16 @@ fn blend_layer(dst: &mut [u8; 4], src: [u8; 4], mode: solor::BlendMode) {
     }
 }
 
+pub(super) fn common_prefix_len(old: &[Draw], new: &[Draw], start: usize) -> usize {
+    let start = start.min(old.len()).min(new.len());
+    start
+        + old[start..]
+            .iter()
+            .zip(&new[start..])
+            .take_while(|(a, b)| same_draw(a, b))
+            .count()
+}
+
 fn same_draw(a: &Draw, b: &Draw) -> bool {
     match (a, b) {
         (
@@ -1635,6 +1948,35 @@ fn include_fill_change(
     Ok(true)
 }
 
+fn include_draw_bounds(
+    draw: &Draw,
+    scale: RasterScale,
+    canvas: Clip,
+    area: &mut Damage,
+) -> Result<()> {
+    let bounds = device_bounds(draw, scale)?.intersect(canvas);
+    if let Draw::Border {
+        origin,
+        size,
+        paint,
+        ..
+    } = draw
+    {
+        for (fill, edge) in paint
+            .visible_fills()
+            .into_iter()
+            .zip(border::edge_clips(*origin, *size, paint, scale, bounds))
+        {
+            if fill.is_some() {
+                area.include(edge);
+            }
+        }
+    } else {
+        area.include(bounds);
+    }
+    Ok(())
+}
+
 fn include_changes(
     old: &[Draw],
     new: &[Draw],
@@ -1643,90 +1985,181 @@ fn include_changes(
     area: &mut Damage,
     on_change: &mut dyn FnMut(usize, &Draw) -> Result<()>,
 ) -> Result<bool> {
-    // An insertion or removal can shift identical trailing commands to new indices.
-    // They still replay in paint order wherever the changed draws cause damage.
-    let suffix = if old.len() != new.len() {
-        old.iter()
-            .rev()
-            .zip(new.iter().rev())
-            .take_while(|(before, after)| same_draw(before, after))
-            .count()
-    } else {
-        0
-    };
-    let old = &old[..old.len() - suffix];
-    let new = &new[..new.len() - suffix];
-    let mut changed = old.len() != new.len();
-    for i in 0..old.len().max(new.len()) {
-        let (before, after) = (old.get(i), new.get(i));
-        if let Some((a, b)) = before.zip(after) {
-            if let (
-                Draw::Group {
-                    clip,
-                    transform,
-                    alpha,
-                    gradient_map,
-                    blend_mode,
-                    draws,
-                },
-                Draw::Group {
-                    clip: other_clip,
-                    transform: other_transform,
-                    alpha: other,
-                    blend_mode: other_mode,
-                    gradient_map: other_map,
-                    draws: children,
-                },
-            ) = (a, b)
-                && clip == other_clip
-                && transform.is_none()
-                && other_transform.is_none()
-                && alpha == other
-                && blend_mode == other_mode
-                && gradient_map == other_map
-            {
-                if include_changes(draws, children, scale, canvas, area, &mut |_, _| Ok(()))? {
-                    changed = true;
-                    on_change(i, b)?;
-                }
-                continue;
-            }
-            if same_draw(a, b) {
-                continue;
-            }
-            changed = true;
-            on_change(i, b)?;
-            #[cfg(feature = "shader")]
-            if shader_damage::include(a, b, scale, canvas, area)? {
-                continue;
-            }
-            if border::include_fill_changes(a, b, scale, canvas, area)?
-                || include_fill_change(a, b, scale, canvas, area)?
-            {
-                continue;
-            }
+    // Trim matching prefix and suffix, then use bounded lookahead to resynchronize after mid-slice
+    // insertions/removals without shifting and dirtying unrelated trailing siblings.
+    let prefix = old
+        .iter()
+        .zip(new.iter())
+        .take_while(|(before, after)| same_draw(before, after))
+        .count();
+    let rem_old = &old[prefix..];
+    let rem_new = &new[prefix..];
+    let suffix = rem_old
+        .iter()
+        .rev()
+        .zip(rem_new.iter().rev())
+        .take_while(|(before, after)| same_draw(before, after))
+        .count();
+    let old = &rem_old[..rem_old.len() - suffix];
+    let new = &rem_new[..rem_new.len() - suffix];
+    let mut changed = false;
+    let mut oi = 0usize;
+    let mut ni = 0usize;
+    const LOOKAHEAD: usize = 16;
+
+    while oi < old.len() && ni < new.len() {
+        let a = &old[oi];
+        let b = &new[ni];
+        if same_draw(a, b) {
+            oi += 1;
+            ni += 1;
+            continue;
         }
-        for draw in before.into_iter().chain(after) {
-            let bounds = device_bounds(draw, scale)?.intersect(canvas);
-            if let Draw::Border {
-                origin,
-                size,
-                paint,
-                ..
-            } = draw
-            {
-                for (fill, edge) in paint
-                    .visible_fills()
-                    .into_iter()
-                    .zip(border::edge_clips(*origin, *size, paint, scale, bounds))
-                {
-                    if fill.is_some() {
-                        area.include(edge);
+        let rem_o = old.len() - oi;
+        let rem_n = new.len() - ni;
+        let find_del = || -> Option<usize> {
+            let max_k = (rem_o - 1).min(LOOKAHEAD);
+            let mut single = None;
+            for k in 1..=max_k {
+                if same_draw(&old[oi + k], b) {
+                    if oi + k + 1 < old.len() && ni + 1 < new.len() {
+                        if same_draw(&old[oi + k + 1], &new[ni + 1]) {
+                            return Some(k);
+                        }
+                    } else if rem_o != rem_n && k <= 4 {
+                        single.get_or_insert(k);
                     }
                 }
-            } else {
-                area.include(bounds);
             }
+            if rem_o != rem_n {
+                // Fall back to a short single match if the matching draw sits near a subtree boundary.
+                for k in 1..=max_k.min(4) {
+                    if same_draw(&old[oi + k], b) {
+                        return Some(k);
+                    }
+                }
+            }
+            single
+        };
+        let find_ins = || -> Option<usize> {
+            let max_k = (rem_n - 1).min(LOOKAHEAD);
+            let mut single = None;
+            for k in 1..=max_k {
+                if same_draw(a, &new[ni + k]) {
+                    if oi + 1 < old.len() && ni + k + 1 < new.len() {
+                        if same_draw(&old[oi + 1], &new[ni + k + 1]) {
+                            return Some(k);
+                        }
+                    } else if rem_o != rem_n && k <= 4 {
+                        single.get_or_insert(k);
+                    }
+                }
+            }
+            if rem_o != rem_n {
+                for k in 1..=max_k.min(4) {
+                    if same_draw(a, &new[ni + k]) {
+                        return Some(k);
+                    }
+                }
+            }
+            single
+        };
+        match (find_del(), find_ins()) {
+            (Some(kd), Some(ki)) => {
+                if kd < ki || (kd == ki && rem_o > rem_n) {
+                    changed = true;
+                    for draw in &old[oi..oi + kd] {
+                        include_draw_bounds(draw, scale, canvas, area)?;
+                    }
+                    oi += kd;
+                    continue;
+                } else {
+                    changed = true;
+                    for j in 0..ki {
+                        on_change(prefix + ni + j, &new[ni + j])?;
+                        include_draw_bounds(&new[ni + j], scale, canvas, area)?;
+                    }
+                    ni += ki;
+                    continue;
+                }
+            }
+            (Some(kd), None) => {
+                changed = true;
+                for draw in &old[oi..oi + kd] {
+                    include_draw_bounds(draw, scale, canvas, area)?;
+                }
+                oi += kd;
+                continue;
+            }
+            (None, Some(ki)) => {
+                changed = true;
+                for j in 0..ki {
+                    on_change(prefix + ni + j, &new[ni + j])?;
+                    include_draw_bounds(&new[ni + j], scale, canvas, area)?;
+                }
+                ni += ki;
+                continue;
+            }
+            (None, None) => {}
+        }
+        if let (
+            Draw::Group {
+                clip,
+                transform,
+                alpha,
+                gradient_map,
+                blend_mode,
+                draws,
+            },
+            Draw::Group {
+                clip: other_clip,
+                transform: other_transform,
+                alpha: other,
+                blend_mode: other_mode,
+                gradient_map: other_map,
+                draws: children,
+            },
+        ) = (a, b)
+            && clip == other_clip
+            && transform.is_none()
+            && other_transform.is_none()
+            && alpha == other
+            && blend_mode == other_mode
+            && gradient_map == other_map
+        {
+            if include_changes(draws, children, scale, canvas, area, &mut |_, _| Ok(()))? {
+                changed = true;
+                on_change(prefix + ni, b)?;
+            }
+            oi += 1;
+            ni += 1;
+            continue;
+        }
+        changed = true;
+        on_change(prefix + ni, b)?;
+        #[cfg(feature = "shader")]
+        let covered = shader_damage::include(a, b, scale, canvas, area)?
+            || border::include_fill_changes(a, b, scale, canvas, area)?
+            || include_fill_change(a, b, scale, canvas, area)?;
+        #[cfg(not(feature = "shader"))]
+        let covered = border::include_fill_changes(a, b, scale, canvas, area)?
+            || include_fill_change(a, b, scale, canvas, area)?;
+        if !covered {
+            include_draw_bounds(a, scale, canvas, area)?;
+            include_draw_bounds(b, scale, canvas, area)?;
+        }
+        oi += 1;
+        ni += 1;
+    }
+
+    if oi < old.len() || ni < new.len() {
+        changed = true;
+        for draw in &old[oi..] {
+            include_draw_bounds(draw, scale, canvas, area)?;
+        }
+        for (j, draw) in new[ni..].iter().enumerate() {
+            on_change(prefix + ni + j, draw)?;
+            include_draw_bounds(draw, scale, canvas, area)?;
         }
     }
     Ok(changed)

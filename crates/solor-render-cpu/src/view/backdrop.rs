@@ -5,6 +5,7 @@ use std::ops::Range;
 pub(super) fn needs_full_source(draw: &Draw) -> bool {
     match draw {
         Draw::BackdropBlur { .. }
+        | Draw::BackdropEffect { cpu: Some(_), .. }
         | Draw::LayerPair {
             cpu: Some(solor::CpuLayerEffect::Filter(_) | solor::CpuLayerEffect::Pair(_)),
             ..

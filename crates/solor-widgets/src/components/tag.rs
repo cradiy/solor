@@ -375,7 +375,7 @@ impl Render for Tag {
                 .expect("tag close color");
             let close_icon_size = cx
                 .derived(move |r| {
-                    let s = (r.read(visual)?.close_size.get() * 0.65).max(8.0);
+                    let s = (r.read(visual)?.close_size.get() * 0.65).max(0.0);
                     Ok(Length::from(px(s)))
                 })
                 .expect("tag close icon size");

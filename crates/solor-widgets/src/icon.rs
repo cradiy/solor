@@ -13,7 +13,11 @@ use std::{
 use anyhow::Result;
 use solor::{
     AnyElement, Context, IntoElement, Length, PaintContext, Rgba, SharedString, Signal, Styled,
-    SvgAsset, SvgSource, component, div, layout::Origin, provide_context, px, style::Property, svg,
+    SvgAsset, SvgSource, component, div,
+    layout::Origin,
+    provide_context, px,
+    style::{PointerEvents, Property},
+    svg,
 };
 
 /// Built-in crisp geometric vector icons used as default fallbacks across widgets.
@@ -136,6 +140,30 @@ impl IconSource {
 
     /// Renders this icon into an [`AnyElement`] bound to `icon_cx`.
     pub fn render(&self, icon_cx: &IconContext, cx: &mut Context<'_>) -> AnyElement {
+        self.render_with_pointer_events(icon_cx, cx, None)
+    }
+
+    /// Renders this icon with [`PointerEvents::None`] for decorative mirror overlays.
+    pub(crate) fn render_non_interactive(
+        &self,
+        icon_cx: &IconContext,
+        cx: &mut Context<'_>,
+    ) -> AnyElement {
+        self.render_with_pointer_events(icon_cx, cx, Some(PointerEvents::None))
+    }
+
+    fn render_with_pointer_events(
+        &self,
+        icon_cx: &IconContext,
+        cx: &mut Context<'_>,
+        pointer_events: Option<PointerEvents>,
+    ) -> AnyElement {
+        let wrap = |mut el: solor::Div| -> solor::Div {
+            if let Some(pe) = pointer_events {
+                el = el.pointer_events(pe);
+            }
+            el
+        };
         match self {
             Self::Builtin(glyph) => {
                 let glyph = *glyph;
@@ -144,29 +172,47 @@ impl IconSource {
                     .read(color_sig)
                     .copied()
                     .unwrap_or(Rgba::new(0, 0, 0, 255));
-                div()
+                wrap(
+                    div()
+                        .w(icon_cx.size.clone())
+                        .h(icon_cx.size.clone())
+                        .flex_shrink(0.0)
+                        .paint(move |paint_cx| {
+                            let color = paint_cx.read(color_sig).copied().unwrap_or(fallback);
+                            paint_builtin_icon(paint_cx, glyph, color)
+                        }),
+                )
+                .into_element()
+            }
+            Self::Svg(source) => {
+                let mut el = svg(source.clone())
+                    .flex_shrink(0.0)
                     .w(icon_cx.size.clone())
                     .h(icon_cx.size.clone())
-                    .flex_shrink(0.0)
-                    .paint(move |paint_cx| {
-                        let color = paint_cx.read(color_sig).copied().unwrap_or(fallback);
-                        paint_builtin_icon(paint_cx, glyph, color)
-                    })
-                    .into_element()
+                    .text_color(Property::from_signal(icon_cx.color, |c| *c));
+                if let Some(pe) = pointer_events {
+                    el = el.pointer_events(pe);
+                }
+                el.into_element()
             }
-            Self::Svg(source) => svg(source.clone())
-                .flex_shrink(0.0)
-                .w(icon_cx.size.clone())
-                .h(icon_cx.size.clone())
-                .text_color(Property::from_signal(icon_cx.color, |c| *c))
-                .into_element(),
-            Self::ColorSvg(source) => svg(source.clone())
-                .preserve_colors()
-                .flex_shrink(0.0)
-                .w(icon_cx.size.clone())
-                .h(icon_cx.size.clone())
-                .into_element(),
-            Self::Custom(builder) => builder(icon_cx, cx),
+            Self::ColorSvg(source) => {
+                let mut el = svg(source.clone())
+                    .preserve_colors()
+                    .flex_shrink(0.0)
+                    .w(icon_cx.size.clone())
+                    .h(icon_cx.size.clone());
+                if let Some(pe) = pointer_events {
+                    el = el.pointer_events(pe);
+                }
+                el.into_element()
+            }
+            Self::Custom(builder) => {
+                let inner = builder(icon_cx, cx);
+                match pointer_events {
+                    Some(pe) => div().pointer_events(pe).child(inner).into_element(),
+                    None => inner,
+                }
+            }
         }
     }
 }
