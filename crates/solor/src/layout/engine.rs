@@ -4,11 +4,12 @@
 pub mod validation;
 
 use std::any::Any;
-#[cfg(feature = "layout-audit")]
-use std::collections::HashMap;
-use std::collections::HashSet;
+use std::collections::hash_map::Entry as MapEntry;
+use std::collections::{HashMap, HashSet};
 use std::num::NonZeroUsize;
 use std::rc::Rc;
+
+use smallvec::{SmallVec, smallvec};
 
 use super::node_store::{AccessError, Context, NodeStore};
 use super::tree::NodeId;
@@ -1313,11 +1314,37 @@ enum RootRequest {
     Assigned(Size),
 }
 
-#[derive(Clone, Copy)]
 enum PendingLayout {
     Clean,
-    Content(NodeId),
+    Content(SmallVec<[NodeId; 2]>),
     Tree,
+}
+
+// The first intersection with an earlier path bounds both local layouts.
+fn content_paths(store: &NodeStore<Entry>, leaves: &[NodeId]) -> Result<HashMap<NodeId, bool>> {
+    let mut shared = HashMap::new();
+    for &leaf in leaves {
+        let mut node = leaf;
+        while let Some(parent) = store.parent(node).map_err(AccessError::from)? {
+            match shared.entry(parent) {
+                MapEntry::Occupied(mut entry) => {
+                    entry.insert(true);
+                    break;
+                }
+                MapEntry::Vacant(entry) => {
+                    entry.insert(false);
+                }
+            }
+            node = parent;
+        }
+    }
+    Ok(shared)
+}
+
+enum Reflow {
+    Local,
+    MeasureParent,
+    LayoutParent,
 }
 
 fn layout_content(
@@ -1326,11 +1353,11 @@ fn layout_content(
     scratch: &mut Scratch,
     old: Geometry,
     flex_parent: bool,
-) -> Result<bool> {
+) -> Result<Reflow> {
     entry.invalidate();
     for cached in entry.measure_cache.into_iter().flatten() {
         if measure(entry, access, cached.input, false)? != cached.metrics {
-            return Ok(false);
+            return Ok(Reflow::MeasureParent);
         }
     }
     let size = old.metrics.size;
@@ -1343,10 +1370,10 @@ fn layout_content(
         }
     };
     if exposed(output) != exposed(old.parent_output(entry.item_style.overflow_clip)) {
-        return Ok(false);
+        return Ok(Reflow::LayoutParent);
     }
     scratch.draft[position].geometry.origin = old.origin;
-    Ok(true)
+    Ok(Reflow::Local)
 }
 
 fn layout_root(
@@ -1644,9 +1671,12 @@ impl Scene {
     }
 
     fn propagate_content_change(&mut self) -> Result<()> {
-        if let PendingLayout::Content(node) = self.pending {
+        if let PendingLayout::Content(nodes) = &mut self.pending {
+            let nodes = std::mem::take(nodes);
             self.pending = PendingLayout::Tree;
-            self.mark_path(node)?;
+            for node in nodes {
+                self.mark_path(node)?;
+            }
         }
         Ok(())
     }
@@ -1666,7 +1696,7 @@ impl Scene {
         node: NodeId,
         change: impl FnOnce(&mut N),
     ) -> Result<()> {
-        if self.is_pending()
+        if matches!(self.pending, PendingLayout::Tree)
             || self.geometry(node).is_none()
             || self.children(node)?.next().is_some()
         {
@@ -1675,7 +1705,15 @@ impl Scene {
         self.body::<N>(node)?;
         #[cfg(feature = "layout-audit")]
         self.record_input_change(node)?;
-        self.pending = PendingLayout::Content(node);
+        // A leaf may receive several flushes before the next layout.
+        let entry = self.store.get_mut(node)?;
+        if !entry.layout_dirty {
+            entry.layout_dirty = true;
+            match &mut self.pending {
+                PendingLayout::Content(nodes) => nodes.push(node),
+                _ => self.pending = PendingLayout::Content(smallvec![node]),
+            }
+        }
         change(self.body_mut::<N>(node)?);
         Ok(())
     }
@@ -1869,38 +1907,48 @@ impl Scene {
         self.run_request(RootRequest::Assigned(size), force)
     }
 
-    fn try_content_layout(&mut self, mut node: NodeId) -> Result<Option<usize>> {
-        while let Some(parent) = self.parent(node)? {
-            let entry = self.store.get(node)?;
-            let Some(old) = entry.geometry else { break };
-            // A full cache may have evicted a constraint used by an ancestor.
-            if entry.layout_dirty
-                || entry.measure_dirty
-                || entry.measure_cache.iter().all(Option::is_some)
-            {
-                break;
-            }
-            let flex_parent = self.store.get(parent)?.item_style.flex_container;
-            let attempt = Attempt(&mut self.scratch);
-            let result = self.store.execute(node, |entry, access| {
-                Ok(layout_content(entry, access, attempt.0, old, flex_parent))
-            })?;
-            match result {
-                Ok(true) => return Ok(Some(publish_layout(&mut self.store, attempt.0))),
-                Ok(false) => node = parent,
-                // A previous constraint can be obsolete. Retry with the parent's current queries.
-                Err(_) => return Ok(None),
-            }
-            // Climb through flex measurements, but try placement only once. Retrying
-            // placement at every ancestor would revisit the same subtree repeatedly.
-            if !flex_parent || !attempt.0.draft.is_empty() {
-                break;
+    fn try_content_layout(&mut self) -> Result<Option<usize>> {
+        let PendingLayout::Content(nodes) = &mut self.pending else {
+            return Ok(None);
+        };
+        let attempt = Attempt(&mut self.scratch);
+        let mut paths = None;
+        for index in 0..nodes.len() {
+            loop {
+                let node = nodes[index];
+                let Some(parent) = self.store.parent(node).map_err(AccessError::from)? else {
+                    return Ok(None);
+                };
+                let entry = self.store.get(node)?;
+                let Some(old) = entry.geometry else {
+                    return Ok(None);
+                };
+                // A full cache may have evicted a constraint used by an ancestor.
+                if entry.measure_dirty || entry.measure_cache.iter().all(Option::is_some) {
+                    return Ok(None);
+                }
+                let flex_parent = self.store.get(parent)?.item_style.flex_container;
+                let result = self.store.execute(node, |entry, access| {
+                    Ok(layout_content(entry, access, attempt.0, old, flex_parent))
+                })?;
+                let can_climb = match result {
+                    Ok(Reflow::Local) => break,
+                    // A previous constraint can be obsolete. Retry with the parent's current queries.
+                    Err(_) => return Ok(None),
+                    Ok(Reflow::LayoutParent) => false,
+                    Ok(Reflow::MeasureParent) => flex_parent,
+                };
+                if can_climb && paths.is_none() && nodes.len() > 1 {
+                    paths = Some(content_paths(&self.store, nodes)?);
+                }
+                // Keep new measurements below this point for the enclosing layout.
+                nodes[index] = parent;
+                if !can_climb || paths.as_ref().is_some_and(|shared| shared[&parent]) {
+                    return Ok(None);
+                }
             }
         }
-        // Keep the new measurements below this point for the enclosing layout.
-        self.pending = PendingLayout::Tree;
-        self.mark_path(node)?;
-        Ok(None)
+        Ok(Some(publish_layout(&mut self.store, attempt.0)))
     }
 
     fn run_request(&mut self, request: RootRequest, force: bool) -> Result<usize> {
@@ -1914,8 +1962,7 @@ impl Scene {
             .ok_or(LayoutError::RevisionExhausted)?;
         let published = if !force
             && self.request == Some(request)
-            && let PendingLayout::Content(node) = self.pending
-            && let Some(changed) = self.try_content_layout(node)?
+            && let Some(changed) = self.try_content_layout()?
         {
             changed
         } else {

@@ -550,3 +550,53 @@ fn text_reflow_preserves_parent_layout_until_the_field_moves_its_siblings() -> R
     }
     Ok(())
 }
+
+#[test]
+fn batched_labels_reflow_together_when_their_shared_row_grows() -> Result<()> {
+    let mut ui = test_ui();
+    let left = ui.context().signal(SharedString::from("a"));
+    let right = ui.context().signal(SharedString::from("x"));
+    let view = ui.mount(component(move |_| {
+        div()
+            .child(div().h(px(8.)))
+            .child(
+                div()
+                    .w_full()
+                    .flex_row()
+                    .child(text(left).w(px(90.)))
+                    .child(text(right).w(px(90.))),
+            )
+            .child(div().h(px(12.)))
+    }))?;
+    let size = Size {
+        width: px(200.),
+        height: px(180.),
+    };
+    ui.flush()?;
+    ui.layout(view, size)?;
+    let root = ui.root(view)?;
+    let last = ui.children(view, root)?.last().unwrap();
+    for (a, b, moves) in [
+        ("ab", "xyz", false),
+        ("a\nb", "x\ny\nz", true),
+        ("c", "d", true),
+    ] {
+        let before = ui.instances[&view].scene.node_counts(root)?;
+        let y = ui.geometry(view, last).unwrap().origin.y;
+        ui.context().set(left, "intermediate".into())?;
+        ui.context().set(right, b.into())?;
+        ui.flush()?;
+        ui.context().set(left, a.into())?;
+        ui.flush()?;
+        ui.layout(view, size)?;
+        assert_eq!(ui.geometry(view, last).unwrap().origin.y != y, moves);
+        let scene = &mut ui.instances.get_mut(&view).unwrap().scene;
+        if !moves {
+            assert_eq!(scene.node_counts(root)?, before);
+        }
+        let retained = scene.snapshot();
+        scene.run_assigned(size, true)?;
+        assert_eq!(retained, scene.snapshot());
+    }
+    Ok(())
+}
