@@ -482,6 +482,11 @@ struct PaintState {
 }
 
 impl PaintState {
+    fn recheck_clips(&mut self, fixed: &mut frame::FixedDraws) {
+        *fixed = Default::default();
+        self.layout_epoch = self.layout_epoch.wrapping_add(1);
+    }
+
     fn clear_commands(&mut self) {
         self.commands.clear();
         #[cfg(any(feature = "gif", feature = "webp"))]

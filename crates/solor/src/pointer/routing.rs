@@ -1120,7 +1120,28 @@ impl Delivery<'_> {
                 .as_ref()
                 .expect("accepted scroll hit");
             let parent = frame.scroll_parent(owner);
-            if let Some(viewport) = frame.scroll_viewport(owner) {
+            let viewport = frame.scroll_viewport(owner);
+            if viewport.is_none_or(|v| v.listener) {
+                let pointer = self.event(owner, sample, None)?;
+                let built_in =
+                    self.instance.bodies[&owner].scroll_axes != super::ScrollAxes::default();
+                let (handlers, context) = self.handlers(owner).expect("live scroll ancestor");
+                let scroll = handlers.scroll.as_ref().expect("accepted scroll listener");
+                let mut cx = ScrollContext {
+                    context,
+                    received: delta,
+                    remaining: if built_in {
+                        delta
+                    } else {
+                        ScrollDelta::default()
+                    },
+                };
+                scroll(&ScrollEvent { pointer, delta }, &mut cx)?;
+                delta = cx.remaining;
+            }
+            if let Some(viewport) = viewport
+                && delta != ScrollDelta::default()
+            {
                 delta = self.instance.scroll_children(
                     owner,
                     viewport,
@@ -1128,17 +1149,6 @@ impl Delivery<'_> {
                     vertical_input,
                     self.state,
                 )?;
-            } else {
-                let pointer = self.event(owner, sample, None)?;
-                let (handlers, context) = self.handlers(owner).expect("live scroll ancestor");
-                let scroll = handlers.scroll.as_ref().expect("accepted scroll listener");
-                let mut cx = ScrollContext {
-                    context,
-                    received: delta,
-                    remaining: ScrollDelta::default(),
-                };
-                scroll(&ScrollEvent { pointer, delta }, &mut cx)?;
-                delta = cx.remaining;
             }
             if delta == ScrollDelta::default() {
                 break;

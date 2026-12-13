@@ -1149,6 +1149,54 @@ fn captured_pointer_keeps_owner_cursor_while_dragging_over_other_elements() -> R
 }
 
 #[test]
+fn scroll_listener_shares_the_viewport_and_only_excess_reaches_the_parent() -> Result<()> {
+    use solor::pointer::{PointerInput::Scroll, ScrollDelta};
+    let mut ui = Ui::new();
+    let received = ui.context().signal(px(0.));
+    let excess = ui.context().signal(px(0.));
+    let handle = solor::ScrollHandle::new();
+    let tracked = handle.clone();
+    let view = ui.mount(component(move |_| {
+        div()
+            .on_scroll(move |e, cx| cx.set(excess, e.delta.y))
+            .child(
+                div()
+                    .size(px(40.))
+                    .overflow_y_scroll()
+                    .track_scroll(&tracked)
+                    .on_scroll(move |e, cx| {
+                        cx.set(received, e.delta.y)?;
+                        if e.delta.y < px(0.) {
+                            cx.propagate_remaining(ScrollDelta {
+                                y: e.delta.y * 0.5,
+                                ..e.delta
+                            })?;
+                        }
+                        Ok(())
+                    })
+                    .child(div().h(px(100.)).flex_shrink(0.)),
+            )
+    }))?;
+    for (input, offset, remainder) in [(25., 25., 0.), (-10., 20., 0.), (48., 60., 8.)] {
+        accept(&mut ui, view, 60.)?;
+        ui.dispatch_pointer(
+            view,
+            Scroll(
+                sample(1, 5., 5.),
+                ScrollDelta {
+                    x: px(0.),
+                    y: px(input),
+                },
+            ),
+        )?;
+        assert_eq!(*ui.context().read(received)?, px(input));
+        assert_eq!(handle.metrics().unwrap().offset.y, px(offset));
+        assert_eq!(*ui.context().read(excess)?, px(remainder));
+    }
+    Ok(())
+}
+
+#[test]
 fn dominant_wheel_axis_uses_each_event_and_chains_at_the_viewport_edge() -> Result<()> {
     use solor::pointer::{PointerInput::Scroll, ScrollDelta};
     let mut ui = Ui::new();

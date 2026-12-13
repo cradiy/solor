@@ -637,6 +637,28 @@ impl Ui {
         if clip_changed {
             instance.invalidate_geometry();
         }
+        instance.transitions.transforms.advance(now, |id, ops| {
+            let node = instance
+                .bodies
+                .get_mut(&id)
+                .expect("mounted transition owner");
+            let spec = node.transform.as_mut().expect("active transform");
+            if spec.ops != ops {
+                if ops.is_empty() {
+                    node.transform = None;
+                    instance
+                        .repaints
+                        .borrow_mut()
+                        .recheck_clips(&mut instance.fixed_draws);
+                } else {
+                    spec.ops = ops;
+                }
+                instance.pointer.invalidate_geometry();
+                instance.semantic_state.mark_structure_dirty();
+                instance.repaints.borrow_mut().dirty.insert(id);
+            }
+            Ok(())
+        })?;
         instance.transitions.opacity.advance(now, |id, opacity| {
             let opacity = opacity.clamp(0.0, 1.0);
             let node = instance

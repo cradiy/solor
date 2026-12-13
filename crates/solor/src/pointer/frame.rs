@@ -177,6 +177,7 @@ impl TextHit {
 pub(super) struct ScrollViewport {
     pub limit: Size,
     pub wheel: super::scroll::WheelPolicy,
+    pub listener: bool,
     vertical_bounds: [crate::Pixels; 2],
 }
 
@@ -1426,7 +1427,11 @@ impl HitGeometry {
                 origin,
                 size: geometry.metrics.size,
             };
-            let local_transform = body.resolve_transform(area, instance.units)?;
+            // Keep the inherited clip on the group even as an animation crosses identity.
+            let local_transform = body.resolve_transform(area, instance.units)?.or_else(|| {
+                (body.transform.is_some() && frame.clips[inherited_clip].content.is_some())
+                    .then_some(Transform2D::IDENTITY)
+            });
             // A fixed label is a leaf. Omit it only when neither its border hit box
             // nor its padded text command can intersect the inherited clip.
             if local_transform.is_none()
@@ -1574,12 +1579,13 @@ impl HitGeometry {
                         child_origin.x = origin.x - offset.x.min(limit.width);
                         child_origin.y = origin.y - offset.y.min(limit.height);
                     }
-                    if !scroll_listener && hit_enabled {
+                    if hit_enabled {
                         frame.scroll_viewports.insert(
                             id,
                             ScrollViewport {
                                 limit,
                                 wheel: body.scroll_axes.wheel,
+                                listener: scroll_listener,
                                 vertical_bounds: [
                                     origin.y,
                                     origin.y + body.scroll_axes.viewport(area.size).height,

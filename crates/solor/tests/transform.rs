@@ -297,3 +297,64 @@ fn transform_hit_testing_local_position_nested_transforms_and_clip_separation() 
 
     Ok(())
 }
+
+#[test]
+fn transition_moves_the_painted_and_interactive_box_and_retargets_to_identity() -> Result<()> {
+    use solor::{Transition, TransitionProperty};
+    use std::time::Duration;
+
+    let mut ui = Ui::new();
+    let ops = ui.context().signal::<Rc<[Transform]>>(Rc::from([]));
+    let clicked = ui.context().signal(false);
+    let view = ui.mount(component(move |_| {
+        div().child(
+            div()
+                .size(px(40.))
+                .bg(rgb(0xabcdef))
+                .transform(ops)
+                .transition(
+                    TransitionProperty::Transform,
+                    Transition::new(Duration::from_millis(200)),
+                )
+                .on_click(move |cx| cx.set(clicked, true)),
+        )
+    }))?;
+    accept(&mut ui, view, 300., 100.)?;
+    let frame = |ui: &mut Ui, ms| -> Result<_> {
+        ui.dispatch_frame(view, Duration::from_millis(ms))?;
+        let frame = ui.record_frame(view)?;
+        let transform = match frame.draws() {
+            [
+                Draw::Group {
+                    transform: Some(matrix),
+                    ..
+                },
+            ] => *matrix,
+            [_] => Transform2D::IDENTITY,
+            draws => panic!("unexpected draws {draws:?}"),
+        };
+        let active = frame.requests_animation_frame();
+        ui.accept_pointer_frame(frame.into_pointer_frame())?;
+        Ok((transform, active))
+    };
+    ui.context().set(
+        ops,
+        Rc::from([
+            Transform::Translate(percent(200.), Length::Auto),
+            Transform::Scale(2., 1.),
+        ]),
+    )?;
+    assert_eq!(frame(&mut ui, 0)?, (Transform2D::IDENTITY, true));
+    let (mid, _) = frame(&mut ui, 100)?;
+    assert_eq!((mid.a, mid.tx), (1.5, 30.));
+    let hit = mouse_sample(80., 20.);
+    ui.dispatch_pointer(view, PointerInput::Down(hit, PointerButton::Primary))?;
+    ui.dispatch_pointer(view, PointerInput::Up(hit, PointerButton::Primary))?;
+    assert!(*ui.context().read(clicked)?);
+
+    ui.context().set(ops, Rc::from([]))?;
+    let (rev, _) = frame(&mut ui, 200)?;
+    assert_eq!((rev.a, rev.tx), (1.25, 15.));
+    assert_eq!(frame(&mut ui, 300)?, (Transform2D::IDENTITY, false));
+    Ok(())
+}

@@ -1837,7 +1837,7 @@ impl FramePaint {
 
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct TransformSpec {
-    pub ops: Rc<[crate::style::Transform]>,
+    pub ops: crate::transform::Operations,
     pub origin_x: crate::Length,
     pub origin_y: crate::Length,
 }

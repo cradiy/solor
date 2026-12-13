@@ -41,6 +41,9 @@ pub enum TransitionProperty {
     BorderWidth,
     /// The four radii of the border box.
     BorderRadius,
+    /// Transforms in declaration order. Missing trailing operations animate from or to
+    /// identity. Different operation kinds at the same position apply immediately.
+    Transform,
     /// Opacity of the composited subtree.
     Opacity,
     /// Solid background color or position along a background color palette.
@@ -375,6 +378,7 @@ struct Track<T, D> {
 #[derive(Default)]
 pub(crate) struct Transitions {
     pub(crate) opacity: Tracks<f32>,
+    pub(crate) transforms: Tracks<crate::transform::Operations>,
     pub(crate) dimensions: Tracks<ComputedLength, (NodeId, Dimension)>,
     pub(crate) flex_factors: Tracks<f32, (NodeId, FlexFactor)>,
     pub(crate) gaps: Tracks<Pixels>,
@@ -393,6 +397,7 @@ pub(crate) struct Transitions {
 impl Transitions {
     pub(crate) fn is_active(&self) -> bool {
         !self.opacity.active.is_empty()
+            || !self.transforms.active.is_empty()
             || !self.dimensions.active.is_empty()
             || !self.flex_factors.active.is_empty()
             || !self.gaps.active.is_empty()
@@ -408,6 +413,7 @@ impl Transitions {
 
     pub(crate) fn remove(&mut self, id: NodeId) {
         self.opacity.remove(id);
+        self.transforms.remove(id);
         self.gaps.remove(id);
         for kind in crate::styled_body::BoxEdges::ALL {
             self.box_edges.remove_with_data((id, kind));
