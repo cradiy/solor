@@ -33,7 +33,7 @@ use application::{Desktop, WindowLife};
 
 use role::Role;
 
-use std::{io, time::Instant};
+use std::io;
 
 use wayland_client::{
     Connection, Dispatch, Proxy, QueueHandle,
@@ -50,7 +50,7 @@ use wayland_protocols::xdg::shell::client::{xdg_surface, xdg_toplevel, xdg_wm_ba
 
 use buffer::{Buffer, PixelOrder};
 use solor::{
-    ResizeEdge,
+    Instant, ResizeEdge,
     layout::Size,
     platform::{
         Platform, PlatformWindow, WindowBackground, WindowControl, WindowEvent, WindowHandler,

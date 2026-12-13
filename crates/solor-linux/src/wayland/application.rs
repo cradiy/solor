@@ -15,6 +15,7 @@ use crate::{
 use anyhow::Context as _;
 use rustix::event::PollFlags;
 use solor::{
+    Instant,
     platform::{
         AppMenu, AppMenuPresentation, ColorScheme, PlatformWindow, SurfaceRect, SystemDragEnd,
         SystemDragEvent, SystemDragId, SystemDragOptions, SystemDragResponse, SystemDragSession,
@@ -28,7 +29,6 @@ use std::{
     collections::HashMap,
     io,
     rc::{Rc, Weak},
-    time::Instant,
 };
 use wayland_client::{
     Connection, EventQueue, Proxy, QueueHandle,

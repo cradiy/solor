@@ -1,13 +1,10 @@
 //! Release benchmark for the 12-month [`YearCalendar`] widget across initial mount,
 //! full-year switching, single-date clicks, single/range hover preview, and theme mode flips.
-use std::{
-    hint::black_box,
-    time::{Duration, Instant},
-};
+use std::{hint::black_box, time::Duration};
 
 use anyhow::Result;
 use solor::{
-    Styled, Ui, ViewId, component, div,
+    Instant, Styled, Ui, ViewId, component, div,
     layout::{Origin, Size},
     platform::SurfaceRect,
     pointer::{

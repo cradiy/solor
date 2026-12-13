@@ -1,3 +1,4 @@
+use solor_base::Instant;
 use std::{
     collections::BTreeMap,
     future::poll_fn,
@@ -6,7 +7,7 @@ use std::{
     sync::{Condvar, Mutex},
     task::{Poll, Waker},
     thread,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 type TimerKey = (Instant, u64);

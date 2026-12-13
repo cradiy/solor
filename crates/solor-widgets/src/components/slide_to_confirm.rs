@@ -3,13 +3,13 @@ use std::{
     cell::{Cell, RefCell},
     f32::consts::TAU,
     rc::Rc,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use anyhow::Result;
 use solor::{
-    AbsoluteLength, Context, Fill, FocusHandle, IntoElement, Pixels, Render, SharedString, Signal,
-    Stroke, StyleRefinement, Styled, div,
+    AbsoluteLength, Context, Fill, FocusHandle, Instant, IntoElement, Pixels, Render, SharedString,
+    Signal, Stroke, StyleRefinement, Styled, div,
     keyboard::Key,
     layout::{Origin, Size},
     pointer::PointerId,

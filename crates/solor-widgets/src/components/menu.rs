@@ -511,18 +511,10 @@ fn step_enabled(
     }
 }
 
+#[derive(Default)]
 struct TypeaheadState {
     query: String,
-    last_key: Instant,
-}
-
-impl Default for TypeaheadState {
-    fn default() -> Self {
-        Self {
-            query: String::new(),
-            last_key: Instant::now() - TYPEAHEAD_TIMEOUT,
-        }
-    }
+    last_key: Option<Instant>,
 }
 
 impl TypeaheadState {
@@ -537,10 +529,11 @@ impl TypeaheadState {
             return Ok(None);
         }
         let now = Instant::now();
-        if now.saturating_duration_since(self.last_key) > TYPEAHEAD_TIMEOUT {
+        if let Some(previous) = self.last_key.replace(now)
+            && now.saturating_duration_since(previous) > TYPEAHEAD_TIMEOUT
+        {
             self.query.clear();
         }
-        self.last_key = now;
         for lower in ch.to_lowercase() {
             self.query.push(lower);
         }

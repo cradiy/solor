@@ -2,12 +2,12 @@
 use anyhow::Result;
 use solor::px;
 use std::hint::black_box;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use solor::layout::{
     self, LayoutContext, LayoutNode, LayoutOutput, MeasureContext, Metrics, Query, Size,
 };
-use solor::{Draw, Element, PaintContext, Signal, Styled, Ui, component, div, element};
+use solor::{Draw, Element, Instant, PaintContext, Signal, Styled, Ui, component, div, element};
 
 const SIZE: Size = Size {
     width: px(100.0),

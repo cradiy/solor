@@ -11,6 +11,7 @@ default-run = "solor"
 workspace = true
 
 [dependencies]
+solor-base.workspace = true
 anyhow.workspace = true
 cargo_metadata = "0.23"
 clap = { version = "4", features = ["derive"] }

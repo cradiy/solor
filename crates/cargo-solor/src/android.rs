@@ -14,12 +14,13 @@ pub(crate) use toolchain::SdkVersion;
 use crate::AndroidAppOptions;
 use anyhow::{Context, Result, bail, ensure};
 use clap::Subcommand;
+use solor_base::Instant;
 use std::{
     io::{self, IsTerminal, Write},
     path::Path,
     process::{Child, Command, Stdio},
     thread,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use tools::{Avd, Backend, Tools, emulator_serial, output, probe_deadline};

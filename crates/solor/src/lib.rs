@@ -51,13 +51,12 @@ pub mod __private {
 }
 
 mod tasks;
+pub use solor_base::Instant;
 pub use solor_io::sleep;
 pub use tasks::{AsyncContext, TaskHandle};
 use tasks::{TaskScope, Tasks};
 #[cfg(feature = "url")]
 pub use url::Url;
-/// A monotonic clock reading for desktop and Web. Use [`std::time::Duration`] for intervals.
-pub use web_time::Instant;
 mod assets;
 pub use assets::{AssetSource, Assets, ImageResource};
 mod capacity;
@@ -476,7 +475,7 @@ struct MountedOverlay {
 #[derive(Default)]
 struct PaintState {
     #[cfg(any(feature = "gif", feature = "webp"))]
-    image_deadlines: HashMap<NodeId, web_time::Instant>,
+    image_deadlines: HashMap<NodeId, Instant>,
     dirty: HashSet<NodeId>,
     commands: HashMap<NodeId, frame::CachedPaint>,
     layout_epoch: u64,

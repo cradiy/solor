@@ -1,12 +1,13 @@
 use anyhow::Result;
 use solor::{
+    Instant,
     platform::{EventResponse, WindowEvent, WindowHandler},
     pointer::PointerId,
     raster::Rgba8,
     style::Cursor,
     text::{CaretBounds, SurroundingText, TextInputMode, TextInputPurpose},
 };
-use std::{rc::Rc, task::Waker, time::Instant};
+use std::{rc::Rc, task::Waker};
 pub(super) enum WindowView {
     Shm(Box<dyn WindowHandler<Rgba8>>, Option<u64>),
     #[cfg(feature = "gpu")]

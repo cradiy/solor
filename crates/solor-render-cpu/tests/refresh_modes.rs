@@ -1,13 +1,9 @@
 //! Retained and host-paced elements sharing one mounted CPU window.
-use std::{
-    cell::Cell,
-    rc::Rc,
-    time::{Duration, Instant},
-};
+use std::{cell::Cell, rc::Rc, time::Duration};
 
 use anyhow::Result;
 use solor::{
-    Element, Node, PaintContext, RefreshMode, Styled, Ui, component, div, element,
+    Element, Instant, Node, PaintContext, RefreshMode, Styled, Ui, component, div, element,
     layout::{
         self, LayoutContext, LayoutNode, LayoutOutput, MeasureContext, Metrics, Origin, Query, Size,
     },
