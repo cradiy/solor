@@ -326,9 +326,11 @@ fn reflowed_link_and_fixed_footer_follow_the_presented_frame() -> Result<()> {
     let clicks = ui.context().signal(0);
     let view = ui.mount(component(move |_| {
         div()
+            .p(px(3.25))
             .child(
                 div()
                     .w_full()
+                    .overflow_hidden()
                     .flex_row()
                     .justify_between()
                     .child(text("Next"))
@@ -363,9 +365,11 @@ fn reflowed_link_and_fixed_footer_follow_the_presented_frame() -> Result<()> {
         ui.dispatch_pointer(view, PointerInput::Up(p, PointerButton::Primary))?;
         Ok(())
     };
+    ui.dispatch_pointer(view, PointerInput::Move(p))?;
     click(&mut ui)?;
     assert_eq!(*ui.context().read(clicks)?, 0);
     ui.accept_pointer_frame(wider.pointer_frame().clone())?;
+    assert_eq!(ui.pointer_cursor(view, p.id), Cursor::Pointer);
     click(&mut ui)?;
     assert_eq!(*ui.context().read(clicks)?, 1);
 

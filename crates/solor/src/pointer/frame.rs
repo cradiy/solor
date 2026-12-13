@@ -2,6 +2,7 @@
 use std::{collections::HashMap, ops::Range, rc::Rc, sync::Arc};
 
 use anyhow::{Context as _, ensure};
+use smallvec::SmallVec;
 
 use super::{
     PointerButton, PointerEvent, PointerKind, PointerSample, scroll_rows::PlacedRowTargets,
@@ -10,7 +11,7 @@ use crate::clip::{NodeClips, OverflowClip};
 use crate::{
     ContentClip, Instance, NodeId, Result, Transform2D, Ui, ViewId,
     element::{FramePaint, MountedNode},
-    layout::{Origin, Size},
+    layout::{Geometry, Origin, Size},
     platform::{SurfaceRect, TextInputScrollBounds},
     px,
     styled_body::{ContentInsets, StyledBody},
@@ -65,11 +66,25 @@ struct TouchSlopEntry {
     expanded: SurfaceRect,
 }
 
+enum EntryArea {
+    HitOnly(SurfaceRect),
+    Painted(SurfaceRect),
+    Label(usize),
+}
+
+impl EntryArea {
+    fn resolve(&self, leaf_boxes: &[SurfaceRect]) -> SurfaceRect {
+        match self {
+            Self::HitOnly(area) | Self::Painted(area) => *area,
+            Self::Label(slot) => leaf_boxes[*slot],
+        }
+    }
+}
+
 struct Entry {
+    area: EntryArea,
     node: NodeId,
-    area: SurfaceRect,
     recipients: Recipients<Option<crate::tree::NodeKey>>,
-    paints: bool,
     clips: usize,
     transform: usize,
 }
@@ -98,14 +113,13 @@ pub(crate) enum GroupEvent {
 pub struct PointerFrame {
     pub(super) view: ViewId,
     geometry: Arc<HitGeometry>,
+    leaf_boxes: Rc<[SurfaceRect]>,
     text_hits: Option<Rc<HashMap<NodeId, TextHit>>>,
     selectable_hits: Option<Rc<HashMap<NodeId, SelectableHit>>>,
 }
 
 struct SelectableEntry {
     label: NodeId,
-    origin: Origin,
-    size: Size,
     entry: usize,
     selectable: bool,
     has_handle: bool,
@@ -122,8 +136,6 @@ struct SelectableHit {
 struct Field {
     label: NodeId,
     source: crate::Signal<crate::text::TextInputState>,
-    origin: Origin,
-    size: Size,
     entry: usize,
 }
 
@@ -168,7 +180,20 @@ pub(super) struct ScrollViewport {
     vertical_bounds: [crate::Pixels; 2],
 }
 
-pub(super) struct HitGeometry {
+pub(super) struct CachedGeometry {
+    geometry: Arc<HitGeometry>,
+    leaf_boxes: Rc<[SurfaceRect]>,
+}
+
+struct LeafPlacement {
+    key: crate::tree::NodeKey,
+    slot: usize,
+    parent_origin: Origin,
+    clips: usize,
+}
+
+struct HitGeometry {
+    leaves: SmallVec<[LeafPlacement; 4]>,
     fields: HashMap<NodeId, Field>,
     selectables: HashMap<NodeId, SelectableEntry>,
     selection_scopes: HashMap<NodeId, Vec<NodeId>>,
@@ -667,11 +692,11 @@ impl PointerFrame {
         self.geometry
             .entries
             .iter()
-            .filter(|entry| entry.paints)
+            .filter(|entry| !matches!(entry.area, EntryArea::HitOnly(_)))
             .map(|entry| {
                 (
                     entry.node,
-                    entry.area.origin,
+                    entry.area.resolve(&self.leaf_boxes).origin,
                     &self.geometry.clips[entry.clips],
                 )
             })
@@ -714,16 +739,18 @@ impl PointerFrame {
         let Some(local_point) = self.map_view_point(entry.transform, view_point) else {
             return false;
         };
-        entry.area.contains(local_point) && self.entry_clips_contain(entry, view_point, local_point)
+        entry.area.resolve(&self.leaf_boxes).contains(local_point)
+            && self.entry_clips_contain(entry, view_point, local_point)
     }
 
     fn entry_view_bounds(&self, entry: &Entry) -> SurfaceRect {
+        let area = entry.area.resolve(&self.leaf_boxes);
         if entry.transform == 0 {
-            entry.area
+            area
         } else {
             let (origin, size) = self.geometry.transforms[entry.transform]
                 .world
-                .map_rect(entry.area.origin, entry.area.size);
+                .map_rect(area.origin, area.size);
             SurfaceRect { origin, size }
         }
     }
@@ -775,15 +802,16 @@ impl PointerFrame {
             if !self.entry_clips_contain(entry, p, p_local) {
                 continue;
             }
+            let area = entry.area.resolve(&self.leaf_boxes);
             let dx = f64::from(
-                (entry.area.origin.x - p_local.x)
+                (area.origin.x - p_local.x)
                     .max(px(0.0))
-                    .max(p_local.x - (entry.area.origin.x + entry.area.size.width)),
+                    .max(p_local.x - (area.origin.x + area.size.width)),
             );
             let dy = f64::from(
-                (entry.area.origin.y - p_local.y)
+                (area.origin.y - p_local.y)
                     .max(px(0.0))
-                    .max(p_local.y - (entry.area.origin.y + entry.area.size.height)),
+                    .max(p_local.y - (area.origin.y + area.size.height)),
             );
             let dist_sq = dx * dx + dy * dy;
             if best.is_none_or(|(_, best_dist)| dist_sq < best_dist) {
@@ -802,7 +830,9 @@ impl PointerFrame {
     }
 
     pub(super) fn same_hover_geometry(&self, other: &Self) -> bool {
-        if !Arc::ptr_eq(&self.geometry, &other.geometry) {
+        if !Arc::ptr_eq(&self.geometry, &other.geometry)
+            || !Rc::ptr_eq(&self.leaf_boxes, &other.leaf_boxes)
+        {
             return false;
         }
         // A link can move under a stationary mouse inside the same border box.
@@ -860,10 +890,9 @@ impl PointerFrame {
     }
 
     pub(super) fn is_current(&self, router: &super::PointerRouter) -> bool {
-        router
-            .geometry
-            .get()
-            .is_some_and(|g| Arc::ptr_eq(g, &self.geometry))
+        router.geometry.get().is_some_and(|g| {
+            Arc::ptr_eq(&g.geometry, &self.geometry) && Rc::ptr_eq(&g.leaf_boxes, &self.leaf_boxes)
+        })
     }
 
     pub(super) fn scroll_parent(&self, owner: NodeId) -> Option<NodeId> {
@@ -873,6 +902,7 @@ impl PointerFrame {
     pub(super) fn text_input_scroll(&self, owner: NodeId) -> Option<TextInputScroll> {
         let field = self.geometry.fields.get(&owner)?;
         let entry = &self.geometry.entries[field.entry];
+        let area = entry.area.resolve(&self.leaf_boxes);
         let clip = self.geometry.clips[entry.clips].content.as_deref();
         let y = clip.and_then(|clip| clip.y.as_ref());
         let x = clip.and_then(|clip| clip.x.as_ref());
@@ -935,14 +965,14 @@ impl PointerFrame {
                 continue;
             };
             let [start, end] = viewport.vertical_bounds;
-            if above.is_none() && top == start && field.origin.y < top {
+            if above.is_none() && top == start && area.origin.y < top {
                 above = Some(TextInputScrollTarget {
                     node,
                     viewport,
-                    distance: top - field.origin.y,
+                    distance: top - area.origin.y,
                 });
             }
-            let field_bottom = field.origin.y + field.size.height;
+            let field_bottom = area.origin.y + area.size.height;
             if below.is_none() && bottom == end && field_bottom > bottom {
                 below = Some(TextInputScrollTarget {
                     node,
@@ -1065,7 +1095,7 @@ impl PointerFrame {
     pub(crate) fn bounds(&self, node: NodeId) -> Option<SurfaceRect> {
         let geometry = &self.geometry;
         if let Some(target) = geometry.interactive.get(&node) {
-            return Some(self.entry_view_bounds(&geometry.entries[target.entry]));
+            return Some(self.entry_view_bounds(&self.geometry.entries[target.entry]));
         }
         if let Some((bounds, _)) = geometry.row_targets.iter().find_map(|rows| rows.get(node)) {
             return Some(bounds);
@@ -1080,7 +1110,9 @@ impl PointerFrame {
     fn target_geometry(&self, node: NodeId) -> Option<(SurfaceRect, Option<ContentInsets>)> {
         if let Some(target) = self.geometry.interactive.get(&node) {
             return Some((
-                self.geometry.entries[target.entry].area,
+                self.geometry.entries[target.entry]
+                    .area
+                    .resolve(&self.leaf_boxes),
                 Some(target.padding),
             ));
         }
@@ -1105,7 +1137,7 @@ impl PointerFrame {
                 sample,
                 button,
                 bounds: self.entry_view_bounds(entry),
-                local_bounds: entry.area,
+                local_bounds: entry.area.resolve(&self.leaf_boxes),
                 inv_transform,
                 padding: target.padding,
             });
@@ -1132,16 +1164,20 @@ impl Ui {
         let instance = self.instance(view)?;
         ensure!(!instance.scene.is_pending(), "layout pending");
         let cache = &instance.pointer.geometry;
-        let geometry = match cache.get() {
-            Some(geometry) => geometry,
+        let CachedGeometry {
+            geometry,
+            leaf_boxes,
+        } = match cache.get() {
+            Some(cached) => cached,
             None => {
                 let built = HitGeometry::from_layout(instance)?;
-                cache.get_or_init(|| Arc::new(built))
+                cache.get_or_init(|| built)
             }
         };
         let mut frame = PointerFrame {
             view,
             geometry: geometry.clone(),
+            leaf_boxes: leaf_boxes.clone(),
             text_hits: None,
             selectable_hits: None,
         };
@@ -1151,7 +1187,8 @@ impl Ui {
             for (&owner, field) in &geometry.fields {
                 let hit = (|| -> Result<TextHit> {
                     let body = instance.scene.body::<StyledBody<Text>>(field.label)?;
-                    let size = body.content_size(field.size);
+                    let area = geometry.entries[field.entry].area.resolve(leaf_boxes);
+                    let size = body.content_size(area.size);
                     let paragraph = body
                         .content
                         .resolve(crate::layout::Query::Exact(size.width))?;
@@ -1160,7 +1197,7 @@ impl Ui {
                     let horizontal = body
                         .content
                         .scroll_for_caret(&paragraph, size.width, position);
-                    let mut origin = field
+                    let mut origin = area
                         .origin
                         .checked_add(body.origin())
                         .context("invalid text origin")?;
@@ -1190,7 +1227,7 @@ impl Ui {
                 geometry
                     .entries
                     .first()
-                    .map_or(Size::default(), |e| e.area.size),
+                    .map_or(Size::default(), |entry| entry.area.resolve(leaf_boxes).size),
             );
             let mut hits = HashMap::with_capacity(geometry.selectables.len());
             for (&owner, sel_entry) in &geometry.selectables {
@@ -1199,11 +1236,12 @@ impl Ui {
                     let Some(sel) = body.content.selection.as_ref() else {
                         return Ok(());
                     };
-                    let content_size = body.content_size(sel_entry.size);
+                    let area = geometry.entries[sel_entry.entry].area.resolve(leaf_boxes);
+                    let content_size = body.content_size(area.size);
                     let paragraph = body
                         .content
                         .resolve(crate::layout::Query::Exact(content_size.width))?;
-                    let origin = sel_entry
+                    let origin = area
                         .origin
                         .checked_add(body.origin())
                         .context("invalid selectable text origin")?;
@@ -1277,11 +1315,54 @@ impl Ui {
     }
 }
 
+impl super::PointerRouter {
+    pub(crate) fn update_leaf_box(&mut self, id: NodeId, new: Geometry) {
+        if let Some(cache) = self.geometry.get_mut()
+            && !cache.update_leaf(id, new)
+        {
+            self.invalidate_geometry();
+        }
+    }
+}
+
+impl CachedGeometry {
+    fn update_leaf(&mut self, id: NodeId, new: Geometry) -> bool {
+        let leaves = &self.geometry.leaves;
+        let Ok(index) = leaves.binary_search_by_key(&id.local_key(), |leaf| leaf.key) else {
+            return false;
+        };
+        let leaf = &leaves[index];
+        let Some(origin) = leaf.parent_origin.checked_add(new.origin) else {
+            return false;
+        };
+        let size = new.metrics.size;
+        let old = self.leaf_boxes[leaf.slot];
+        if let Some(clip) = &self.geometry.clips[leaf.clips].inherited
+            && clip.intersects(old.origin, old.size) != clip.intersects(origin, size)
+        {
+            return false;
+        }
+        // Submitted frames keep the positions at which they were painted.
+        Rc::make_mut(&mut self.leaf_boxes)[leaf.slot] = SurfaceRect { origin, size };
+        true
+    }
+}
+
 impl HitGeometry {
-    fn from_layout(instance: &Instance) -> Result<Self> {
+    fn finish(mut self, leaf_boxes: &[SurfaceRect]) -> CachedGeometry {
+        self.leaves.sort_unstable_by_key(|leaf| leaf.key);
+        CachedGeometry {
+            geometry: Arc::new(self),
+            leaf_boxes: Rc::from(leaf_boxes),
+        }
+    }
+
+    fn from_layout(instance: &Instance) -> Result<CachedGeometry> {
         let mut row_indices = instance.pointer.scroll_rows.borrow_mut();
         let indexed = row_indices.indexed();
+        let mut leaf_boxes = SmallVec::<[SurfaceRect; 4]>::new();
         let mut frame = Self {
+            leaves: SmallVec::new(),
             fields: HashMap::new(),
             selectables: HashMap::new(),
             selection_scopes: HashMap::new(),
@@ -1307,7 +1388,7 @@ impl HitGeometry {
         };
         let root = &instance.bodies[&instance.scene.root()];
         if !root.visible {
-            return Ok(frame);
+            return Ok(frame.finish(&leaf_boxes));
         }
         let mut pending = vec![root];
         let mut branches = vec![(
@@ -1338,16 +1419,9 @@ impl HitGeometry {
                 .scene
                 .geometry(id)
                 .context("missing pointer geometry")?;
-            let origin = Origin {
-                x: offset
-                    .x
-                    .checked_add(geometry.origin.x)
-                    .context("pointer x outside layout range")?,
-                y: offset
-                    .y
-                    .checked_add(geometry.origin.y)
-                    .context("pointer y outside layout range")?,
-            };
+            let origin = offset
+                .checked_add(geometry.origin)
+                .context("pointer origin outside layout range")?;
             let area = SurfaceRect {
                 origin,
                 size: geometry.metrics.size,
@@ -1430,10 +1504,27 @@ impl HitGeometry {
             } else if body.can_focus() {
                 frame.focus_only.push(frame.entries.len());
             }
-            if !body.disabled
+            let mut label_slot = None;
+            // Input, selectable and reactive labels all retain a recorded paint slot.
+            if body.frame_paint == FramePaint::Recorded
+                && !body.disabled
                 && !body.inert
                 && let Ok(text_body) = instance.scene.body::<StyledBody<Text>>(id)
             {
+                if body.transform.is_none()
+                    && body.overflow_clip == OverflowClip::default()
+                    && pointer_handlers.is_none()
+                {
+                    let slot = leaf_boxes.len();
+                    frame.leaves.push(LeafPlacement {
+                        key,
+                        slot,
+                        parent_origin: offset,
+                        clips: inherited_clip,
+                    });
+                    leaf_boxes.push(area);
+                    label_slot = Some(slot);
+                }
                 if let Some(owner) = recipients.focus.map(node_id)
                     && let Some(input) = instance.bodies[&owner]
                         .handlers
@@ -1448,8 +1539,6 @@ impl HitGeometry {
                     frame.fields.entry(owner).or_insert(Field {
                         label: id,
                         source: input.state,
-                        origin,
-                        size: area.size,
                         entry: frame.entries.len(),
                     });
                 } else if let Some(sel) = text_body.content.selection.as_ref() {
@@ -1465,8 +1554,6 @@ impl HitGeometry {
                         id,
                         SelectableEntry {
                             label: id,
-                            origin,
-                            size: area.size,
                             entry: frame.entries.len(),
                             selectable: sel.selectable,
                             has_handle: sel.handle.is_some(),
@@ -1546,12 +1633,12 @@ impl HitGeometry {
                 .inherited
                 .as_ref()
                 .is_none_or(|clip| clip.intersects(origin, area.size));
-            let paints = match body.frame_paint {
-                FramePaint::Empty => false,
-                FramePaint::FixedBackground => intersects_clip,
-                _ => true,
+            let entry_area = match body.frame_paint {
+                FramePaint::Empty => EntryArea::HitOnly(area),
+                FramePaint::FixedBackground if !intersects_clip => EntryArea::HitOnly(area),
+                _ => label_slot.map_or(EntryArea::Painted(area), EntryArea::Label),
             };
-            paint_index += usize::from(paints);
+            paint_index += usize::from(!matches!(entry_area, EntryArea::HitOnly(_)));
             if body.layer_pair_role == crate::element::LayerPairRole::Owner {
                 frame
                     .group_events
@@ -1599,12 +1686,11 @@ impl HitGeometry {
                 }
             }
             frame.entries.push(Entry {
+                area: entry_area,
                 recipients,
                 clips,
                 transform: node_transform_idx,
                 node: id,
-                area,
-                paints,
             });
             let start = pending.len();
             let mut sorted = true;
@@ -1656,7 +1742,7 @@ impl HitGeometry {
         frame
             .focus_only
             .sort_unstable_by_key(|&i| frame.entries[i].node.sort_key());
-        Ok(frame)
+        Ok(frame.finish(&leaf_boxes))
     }
 
     fn resolve_clips(

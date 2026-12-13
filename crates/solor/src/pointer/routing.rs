@@ -2,7 +2,6 @@
 use std::{
     cell::{OnceCell, RefCell},
     collections::HashMap,
-    sync::Arc,
 };
 
 use crate::state::Runtime;
@@ -12,7 +11,7 @@ use super::{
     Handlers, PointerButton, PointerDownContext, PointerEvent, PointerFrame, PointerId,
     PointerInput, PointerSample, ScrollContext, ScrollDelta, ScrollEvent, TouchPanEvent,
     TouchPanPhase, TouchPanResponse,
-    frame::{HitGeometry, Recipients},
+    frame::{CachedGeometry, Recipients},
     hover::HoverChange,
 };
 use crate::{
@@ -157,7 +156,7 @@ pub(crate) struct PointerRouter {
     pub(crate) scroll_offsets: HashMap<NodeId, crate::layout::Origin>,
     pub(super) scroll_pending: bool,
     pub(super) scroll_rows: RefCell<super::scroll_rows::ScrollRows>,
-    pub(super) geometry: OnceCell<Arc<HitGeometry>>,
+    pub(super) geometry: OnceCell<CachedGeometry>,
     presses: HashMap<PointerId, Vec<Press>>,
     text_drags: HashMap<PointerId, TextSelectionDrag>,
     range_clicks: HashMap<PointerId, RangeClickPress>,
