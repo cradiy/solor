@@ -60,6 +60,7 @@ pub use url::Url;
 pub use web_time::Instant;
 mod assets;
 pub use assets::{AssetSource, Assets, ImageResource};
+mod capacity;
 mod clip;
 pub mod clipboard;
 pub use clip::{ContentClip, RoundedClip, RoundedClips};
@@ -508,7 +509,7 @@ impl PaintState {
     }
 
     fn shrink_if_sparse(&mut self) {
-        state::maybe_shrink_set(&mut self.dirty);
+        capacity::maybe_shrink_set(&mut self.dirty);
         state::maybe_shrink_map(&mut self.commands);
         #[cfg(any(feature = "gif", feature = "webp"))]
         state::maybe_shrink_map(&mut self.image_deadlines);
@@ -1355,15 +1356,16 @@ impl Instance {
             _ => false,
         };
         if leaf.content() != content.as_ref() || !text::TextRuns::same_fonts(previous, &runs) {
-            self.scene.edit_layout::<StyledBody<Text>>(node, |body| {
-                let leaf = &mut body.content;
-                if leaf.content() != content.as_ref() {
-                    leaf.replace_content(content.into());
-                } else {
-                    leaf.release_cache();
-                }
-                leaf.runs = runs;
-            })?;
+            self.scene
+                .edit_leaf_content::<StyledBody<Text>>(node, |body| {
+                    let leaf = &mut body.content;
+                    if leaf.content() != content.as_ref() {
+                        leaf.replace_content(content.into());
+                    } else {
+                        leaf.release_cache();
+                    }
+                    leaf.runs = runs;
+                })?;
             self.mark_semantic_node_dirty(node);
         } else if !same_runs {
             self.scene.body_mut::<StyledBody<Text>>(node)?.content.runs = runs;
@@ -1380,9 +1382,10 @@ impl Instance {
         value: impl AsRef<str> + Into<SharedString>,
     ) -> Result<()> {
         if self.scene.body::<StyledBody<Text>>(node)?.content.content() != value.as_ref() {
-            self.scene.edit_layout::<StyledBody<Text>>(node, |body| {
-                body.content.replace_content(value.into())
-            })?;
+            self.scene
+                .edit_leaf_content::<StyledBody<Text>>(node, |body| {
+                    body.content.replace_content(value.into())
+                })?;
             if self.bodies[&node].visible {
                 self.repaints.borrow_mut().invalidate(node);
             }

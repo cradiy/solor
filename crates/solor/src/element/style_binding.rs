@@ -381,7 +381,7 @@ impl StyleRecipe {
     }
 }
 
-pub(super) fn item_style(
+pub(super) fn item_style<E: Element>(
     style: &Style,
     gutter: Size,
     units: UnitResolver,
@@ -421,6 +421,7 @@ pub(super) fn item_style(
         .and_then(|layout| layout.align_self)
         .unwrap_or(Align::Auto);
     Ok(crate::layout::FlexItemStyle {
+        flex_container: std::any::TypeId::of::<E>() == std::any::TypeId::of::<FlexLayout>(),
         display_none: style.display_none(),
         overflow_clip: OverflowClip::from_layout(style.layout.as_deref(), gutter),
         grow,
@@ -449,7 +450,7 @@ impl crate::Instance {
         let next_transform = transform_spec(&style)?;
         let scroll_axes =
             crate::pointer::ScrollAxes::from_layout(style.layout.as_deref(), self.units)?;
-        let mut item = item_style(&style, scroll_axes.gutter, self.units)?;
+        let mut item = item_style::<E>(&style, scroll_axes.gutter, self.units)?;
         let node = self.bodies.get_mut(&id).expect("mounted style target");
         let rules = style.transitions.as_deref().filter(|_| node.visible);
         let timing =
@@ -458,7 +459,7 @@ impl crate::Instance {
         let mut outline = outline::MountedOutline::resolve(&style, self.units)?;
         let mut background = MountedBackground::resolve(&style, self.units)?;
         // Custom content can use any declared property to determine its metrics.
-        let builtin = std::any::TypeId::of::<E>() == std::any::TypeId::of::<FlexLayout>()
+        let builtin = item.flex_container
             || std::any::TypeId::of::<E>() == std::any::TypeId::of::<Text>()
             || std::any::TypeId::of::<E>() == std::any::TypeId::of::<super::image::ImageBody>();
         let gap_timing = timing(crate::TransitionProperty::Gap);

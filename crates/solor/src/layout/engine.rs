@@ -298,6 +298,12 @@ pub struct LayoutOutput {
 }
 
 impl LayoutOutput {
+    pub(super) fn for_flex_item(mut self, assigned: Size) -> Self {
+        self.content.width = assigned.width.max(self.content.width);
+        self.content.height = assigned.height.max(self.content.height);
+        self
+    }
+
     /// Checks that the baseline fits within the reported content.
     pub fn validate(self) -> Result<Self> {
         self.content.validate()?;
@@ -414,6 +420,7 @@ impl MeasureInput {
     }
 }
 
+#[derive(Clone, Copy)]
 struct Measurement {
     input: MeasureInput,
     metrics: Metrics,
@@ -461,6 +468,7 @@ impl FlexFactor {
 
 #[derive(Clone, Copy)]
 pub(crate) struct FlexItemStyle {
+    pub(crate) flex_container: bool,
     pub(crate) display_none: bool,
     pub(crate) overflow_clip: OverflowClip,
     pub(crate) grow: f32,
@@ -472,6 +480,7 @@ pub(crate) struct FlexItemStyle {
 impl Default for FlexItemStyle {
     fn default() -> Self {
         Self {
+            flex_container: false,
             display_none: false,
             overflow_clip: OverflowClip::default(),
             grow: 0.0,
@@ -569,6 +578,11 @@ impl Entry {
             geometry: None,
             counts: Counts::default(),
         }
+    }
+
+    fn invalidate(&mut self) {
+        self.measure_dirty = true;
+        self.layout_dirty = true;
     }
 
     #[cfg(feature = "layout-audit")]
@@ -1299,6 +1313,42 @@ enum RootRequest {
     Assigned(Size),
 }
 
+#[derive(Clone, Copy)]
+enum PendingLayout {
+    Clean,
+    Content(NodeId),
+    Tree,
+}
+
+fn layout_content(
+    entry: &mut Entry,
+    access: &mut Context<'_, Entry>,
+    scratch: &mut Scratch,
+    old: Geometry,
+    flex_parent: bool,
+) -> Result<bool> {
+    entry.invalidate();
+    for cached in entry.measure_cache.into_iter().flatten() {
+        if measure(entry, access, cached.input, false)? != cached.metrics {
+            return Ok(false);
+        }
+    }
+    let size = old.metrics.size;
+    let (position, output) = layout(entry, access, size, scratch, false)?;
+    let exposed = |output: LayoutOutput| {
+        if flex_parent {
+            output.for_flex_item(size)
+        } else {
+            output
+        }
+    };
+    if exposed(output) != exposed(old.parent_output(entry.item_style.overflow_clip)) {
+        return Ok(false);
+    }
+    scratch.draft[position].geometry.origin = old.origin;
+    Ok(true)
+}
+
 fn layout_root(
     store: &mut NodeStore<Entry>,
     scratch: &mut Scratch,
@@ -1362,7 +1412,7 @@ pub struct Scene {
     nodes: Vec<NodeId>,
     flow_updates: HashSet<NodeId>,
     shared_geometry: Option<Rc<[Geometry]>>,
-    pending: bool,
+    pending: PendingLayout,
     request: Option<RootRequest>,
     #[cfg(feature = "layout-audit")]
     changes: Option<validation::ChangeLog>,
@@ -1394,7 +1444,7 @@ impl Scene {
             nodes,
             flow_updates: HashSet::new(),
             shared_geometry: None,
-            pending: true,
+            pending: PendingLayout::Tree,
             request: None,
             #[cfg(feature = "layout-audit")]
             changes: None,
@@ -1567,8 +1617,7 @@ impl Scene {
                             return false;
                         };
                         if interrupted {
-                            entry.measure_dirty = true;
-                            entry.layout_dirty = true;
+                            entry.invalidate();
                         }
                         true
                     });
@@ -1583,20 +1632,51 @@ impl Scene {
                 .remove_subtree(node)
                 .map_err(AccessError::from)?;
         }
-        crate::state::maybe_shrink_vec(&mut self.nodes);
-        crate::state::maybe_shrink_set(&mut self.flow_updates);
+        crate::capacity::maybe_shrink_vec(&mut self.nodes);
+        crate::capacity::maybe_shrink_set(&mut self.flow_updates);
         Ok(())
     }
 
     fn invalidate(&mut self, node: NodeId) -> Result<()> {
+        self.propagate_content_change()?;
+        self.pending = PendingLayout::Tree;
+        self.mark_path(node)
+    }
+
+    fn propagate_content_change(&mut self) -> Result<()> {
+        if let PendingLayout::Content(node) = self.pending {
+            self.pending = PendingLayout::Tree;
+            self.mark_path(node)?;
+        }
+        Ok(())
+    }
+
+    fn mark_path(&mut self, node: NodeId) -> Result<()> {
         let mut current = Some(node);
         while let Some(id) = current {
-            let entry = self.store.get_mut(id)?;
-            entry.measure_dirty = true;
-            entry.layout_dirty = true;
+            self.store.get_mut(id)?.invalidate();
             current = self.store.parent(id).map_err(AccessError::from)?;
         }
-        self.pending = true;
+        Ok(())
+    }
+
+    // Only content changes preserve the margins and flex inputs read by the parent.
+    pub(crate) fn edit_leaf_content<N: LayoutNode>(
+        &mut self,
+        node: NodeId,
+        change: impl FnOnce(&mut N),
+    ) -> Result<()> {
+        if self.is_pending()
+            || self.geometry(node).is_none()
+            || self.children(node)?.next().is_some()
+        {
+            return self.edit_layout(node, change);
+        }
+        self.body::<N>(node)?;
+        #[cfg(feature = "layout-audit")]
+        self.record_input_change(node)?;
+        self.pending = PendingLayout::Content(node);
+        change(self.body_mut::<N>(node)?);
         Ok(())
     }
 
@@ -1614,18 +1694,22 @@ impl Scene {
 
     fn invalidate_input(&mut self, node: NodeId) -> Result<()> {
         #[cfg(feature = "layout-audit")]
-        {
-            let entry = self.store.get_mut(node)?;
-            let revision = entry
-                .input_revision
-                .checked_add(1)
-                .ok_or(LayoutError::RevisionExhausted)?;
-            if let Some(changes) = &mut self.changes {
-                changes.record(node)?;
-            }
-            entry.input_revision = revision;
-        }
+        self.record_input_change(node)?;
         self.invalidate(node)
+    }
+
+    #[cfg(feature = "layout-audit")]
+    fn record_input_change(&mut self, node: NodeId) -> Result<()> {
+        let entry = self.store.get_mut(node)?;
+        let revision = entry
+            .input_revision
+            .checked_add(1)
+            .ok_or(LayoutError::RevisionExhausted)?;
+        if let Some(changes) = &mut self.changes {
+            changes.record(node)?;
+        }
+        entry.input_revision = revision;
+        Ok(())
     }
 
     pub(crate) fn dimension(
@@ -1785,8 +1869,42 @@ impl Scene {
         self.run_request(RootRequest::Assigned(size), force)
     }
 
+    fn try_content_layout(&mut self, mut node: NodeId) -> Result<Option<usize>> {
+        while let Some(parent) = self.parent(node)? {
+            let entry = self.store.get(node)?;
+            let Some(old) = entry.geometry else { break };
+            // A full cache may have evicted a constraint used by an ancestor.
+            if entry.layout_dirty
+                || entry.measure_dirty
+                || entry.measure_cache.iter().all(Option::is_some)
+            {
+                break;
+            }
+            let flex_parent = self.store.get(parent)?.item_style.flex_container;
+            let attempt = Attempt(&mut self.scratch);
+            let result = self.store.execute(node, |entry, access| {
+                Ok(layout_content(entry, access, attempt.0, old, flex_parent))
+            })?;
+            match result {
+                Ok(true) => return Ok(Some(publish_layout(&mut self.store, attempt.0))),
+                Ok(false) => node = parent,
+                // A previous constraint can be obsolete. Retry with the parent's current queries.
+                Err(_) => return Ok(None),
+            }
+            // Climb through flex measurements, but try placement only once. Retrying
+            // placement at every ancestor would revisit the same subtree repeatedly.
+            if !flex_parent || !attempt.0.draft.is_empty() {
+                break;
+            }
+        }
+        // Keep the new measurements below this point for the enclosing layout.
+        self.pending = PendingLayout::Tree;
+        self.mark_path(node)?;
+        Ok(None)
+    }
+
     fn run_request(&mut self, request: RootRequest, force: bool) -> Result<usize> {
-        if !self.pending && self.request == Some(request) && !force {
+        if !self.is_pending() && self.request == Some(request) && !force {
             return Ok(0);
         }
         #[cfg(feature = "layout-audit")]
@@ -1794,7 +1912,26 @@ impl Scene {
             .publication
             .checked_add(1)
             .ok_or(LayoutError::RevisionExhausted)?;
-        self.pending = true;
+        let published = if !force
+            && self.request == Some(request)
+            && let PendingLayout::Content(node) = self.pending
+            && let Some(changed) = self.try_content_layout(node)?
+        {
+            changed
+        } else {
+            self.layout_tree(request, force)?
+        };
+        self.finish_layout(request, published);
+        #[cfg(feature = "layout-audit")]
+        {
+            self.publication = publication;
+        }
+        Ok(published)
+    }
+
+    fn layout_tree(&mut self, request: RootRequest, force: bool) -> Result<usize> {
+        self.propagate_content_change()?;
+        self.pending = PendingLayout::Tree;
         let mut hidden = self.prepare_flow()?;
         let root = self.root();
         let attempt = Attempt(&mut self.scratch);
@@ -1821,11 +1958,6 @@ impl Scene {
             }
         }
         self.flow_updates.clear();
-        self.finish_layout(request, published);
-        #[cfg(feature = "layout-audit")]
-        {
-            self.publication = publication;
-        }
         Ok(published)
     }
 
@@ -1834,7 +1966,7 @@ impl Scene {
             self.shared_geometry = None;
         }
         self.request = Some(request);
-        self.pending = false;
+        self.pending = PendingLayout::Clean;
     }
 
     /// Share the geometry of participating nodes in insertion order, in parent-local coordinates.
@@ -1842,7 +1974,7 @@ impl Scene {
     /// The first request copies the geometry. Further requests share that allocation
     /// until geometry or membership changes. Held snapshots survive edits and scene drop.
     pub fn shared_snapshot(&mut self) -> Option<Rc<[Geometry]>> {
-        if self.pending {
+        if self.is_pending() {
             return None;
         }
         let geometry = self.shared_geometry.get_or_insert_with(|| {
@@ -1908,11 +2040,12 @@ impl Scene {
 
     /// Reports whether layout publication is pending.
     pub fn is_pending(&self) -> bool {
-        self.pending
+        !matches!(self.pending, PendingLayout::Clean)
     }
 
     /// Query preferred metrics without publishing geometry.
     pub fn probe(&mut self, node: NodeId, query: Query) -> Result<Metrics> {
+        self.propagate_content_change()?;
         self.prepare_flow()?;
         self.store.execute(node, |entry, access| {
             Ok(measure(entry, access, MeasureInput::direct(query), false))

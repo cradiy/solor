@@ -2603,7 +2603,7 @@ impl AnyElement {
             };
             let mounted = style_binding::prepare(&mut node, inherited, cx, units)?;
             let style = &mounted.style;
-            let item = style_binding::item_style(style, mounted.scroll_axes.gutter, units)?;
+            let item = style_binding::item_style::<E>(style, mounted.scroll_axes.gutter, units)?;
             node.body.prepare_content(style)?;
             let body = StyledBody::new(node.body, style, units, mounted.scroll_axes.gutter)?;
             let mut item_sizing = body.bounds.item_sizing(style, units, false)?;
