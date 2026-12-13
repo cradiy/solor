@@ -1571,3 +1571,80 @@ fn an_invalid_draw_does_not_abort_pixel_repair_or_hide_its_siblings() -> Result<
     assert_eq!(row[20], [0, 0, 255, 255]);
     Ok(())
 }
+
+#[test]
+fn text_edits_reuse_stationary_paint_and_refresh_moved_or_clipped_content() -> Result<()> {
+    use solor::text::{TextInputEvent, TextInputState};
+    use std::rc::Rc;
+
+    let font = include_bytes!("../../../fixtures/fonts/NotoSansCJKsc-fixture.otf");
+    let mut ui = Ui::with_font(font.to_vec())?;
+    let input = ui.context().signal(TextInputState::new("Aa"));
+    let left = ui.context().signal(px(0.));
+    let width = ui.context().signal(px(40.));
+    let scene = |calls: Rc<Cell<usize>>| {
+        component(move |_| {
+            div()
+                .flex_col()
+                .items_start()
+                .child(
+                    div()
+                        .w_full()
+                        .h(px(32.))
+                        .auto_focus()
+                        .text_input(input)
+                        .child(text(input).w_full()),
+                )
+                .child(
+                    div()
+                        .relative()
+                        .left(left)
+                        .w(width)
+                        .h(px(16.))
+                        .items_start()
+                        .rounded(px(5.))
+                        .overflow_hidden()
+                        .child(
+                            div()
+                                .w(px(80.))
+                                .h(px(16.))
+                                .flex_shrink(0.)
+                                .paint(move |cx| {
+                                    calls.set(calls.get() + 1);
+                                    cx.fill(cx.size, rgb(0x349876));
+                                    Ok(())
+                                }),
+                        ),
+                )
+        })
+    };
+    let calls = Rc::new(Cell::new(0));
+    let view = ui.mount(scene(calls.clone()))?;
+    let size = DeviceSize {
+        width: 200,
+        height: 100,
+    };
+    let render = |ui: &mut Ui, view| -> Result<Surface> {
+        ui.flush()?;
+        ui.layout(view, size.at_unit_scale())?;
+        Ok(Surface::draw_view(
+            &ui.record_frame(view)?,
+            size,
+            RasterScale::ONE,
+        )?)
+    };
+    render(&mut ui, view)?;
+    assert_eq!(calls.get(), 1);
+    assert!(ui.dispatch_text_input(view, TextInputEvent::Commit("b".into()))?);
+    for (x, width_px, expected_calls) in [(0., 40., 1), (8., 40., 2), (8., 28., 3)] {
+        ui.context().set(left, px(x))?;
+        ui.context().set(width, px(width_px))?;
+        let retained = render(&mut ui, view)?;
+        assert_eq!(calls.get(), expected_calls);
+        let fresh = ui.mount(scene(Rc::default()))?;
+        let reference = render(&mut ui, fresh)?;
+        assert!(retained.rgba == reference.rgba);
+        ui.unmount(fresh)?;
+    }
+    Ok(())
+}

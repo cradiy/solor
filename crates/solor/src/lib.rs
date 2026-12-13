@@ -477,7 +477,8 @@ struct PaintState {
     #[cfg(any(feature = "gif", feature = "webp"))]
     image_deadlines: HashMap<NodeId, web_time::Instant>,
     dirty: HashSet<NodeId>,
-    commands: HashMap<NodeId, Vec<Draw>>,
+    commands: HashMap<NodeId, frame::CachedPaint>,
+    layout_epoch: u64,
 }
 
 impl PaintState {
@@ -656,11 +657,23 @@ impl Instance {
                     self.bodies[id].scroll_axes.clamp_offset(offset, geometry)
                 })
             });
-            self.invalidate_geometry();
-            self.semantic_state.mark_structure_dirty();
-        } else if layout_pending {
-            // Custom layout can change internal paint data at the same published size.
-            self.repaints.borrow_mut().clear_commands();
+            self.pointer.invalidate_geometry();
+            self.fixed_draws = Default::default();
+        }
+        if layout_pending || changed != 0 {
+            let mut paint = self.repaints.borrow_mut();
+            paint.layout_epoch = paint.layout_epoch.wrapping_add(1);
+            #[cfg(any(feature = "gif", feature = "webp"))]
+            {
+                let PaintState {
+                    commands,
+                    image_deadlines,
+                    ..
+                } = &mut *paint;
+                for (id, _) in image_deadlines.drain() {
+                    commands.remove(&id);
+                }
+            }
             self.semantic_state.mark_structure_dirty();
         }
         Ok((changed, layout_pending || changed != 0))

@@ -416,33 +416,85 @@ pub fn shift_draws(draws: &mut [Draw], offset: Origin) -> Result<()> {
     Ok(())
 }
 
+pub(super) struct CachedPaint {
+    draws: Box<[Draw]>,
+    offset: Origin,
+    clips: NodeClips,
+    measures: usize,
+    layouts: usize,
+    verified_epoch: Cell<u64>,
+}
+
 impl Instance {
-    fn replay_commands(&self, id: crate::NodeId, draws: &mut Vec<Draw>) -> bool {
-        if let Some(saved) = self.repaints.borrow().commands.get(&id) {
-            draws.extend_from_slice(saved);
-            true
-        } else {
-            false
+    fn replay_commands(
+        &self,
+        id: crate::NodeId,
+        offset: Origin,
+        clips: &NodeClips,
+        draws: &mut Vec<Draw>,
+    ) -> bool {
+        let paint = self.repaints.borrow();
+        let Some(saved) = paint.commands.get(&id) else {
+            return false;
+        };
+        if saved.verified_epoch.get() != paint.layout_epoch {
+            // Custom elements may update paint data while measuring or placing, even at the same size.
+            let Ok(counts) = self.scene.node_counts(id) else {
+                return false;
+            };
+            if counts.measures != saved.measures
+                || counts.layouts != saved.layouts
+                || offset != saved.offset
+                || *clips != saved.clips
+            {
+                return false;
+            }
+            saved.verified_epoch.set(paint.layout_epoch);
         }
+        draws.extend_from_slice(&saved.draws);
+        true
+    }
+
+    fn cache_paint(
+        &self,
+        id: crate::NodeId,
+        offset: Origin,
+        clips: &NodeClips,
+        draws: &[Draw],
+    ) -> Result<()> {
+        let counts = self.scene.node_counts(id)?;
+        let mut paint = self.repaints.borrow_mut();
+        let verified_epoch = Cell::new(paint.layout_epoch);
+        paint.commands.insert(
+            id,
+            CachedPaint {
+                draws: draws.into(),
+                offset,
+                clips: clips.clone(),
+                measures: counts.measures,
+                layouts: counts.layouts,
+                verified_epoch,
+            },
+        );
+        Ok(())
+    }
+    #[inline]
+    fn paint_at(
+        &self,
+        id: crate::NodeId,
+        offset: Origin,
+        clips: &NodeClips,
+        state: &mut Runtime<()>,
+        draws: &mut Vec<Draw>,
+    ) -> Result<bool> {
+        if self.replay_commands(id, offset, clips, draws) {
+            return Ok(false);
+        }
+        self.bodies[&id].record_at(offset, clips, self, state, draws)
     }
 }
 
 impl MountedNode {
-    #[inline]
-    fn paint_at(
-        &self,
-        offset: Origin,
-        clips: &NodeClips,
-        instance: &Instance,
-        state: &mut Runtime<()>,
-        draws: &mut Vec<Draw>,
-    ) -> Result<bool> {
-        if instance.replay_commands(self.id, draws) {
-            return Ok(false);
-        }
-        self.record_at(offset, clips, instance, state, draws)
-    }
-
     fn record_at(
         &self,
         offset: Origin,
@@ -468,19 +520,17 @@ impl MountedNode {
             (Ok(next_frame), Ok(())) => next_frame,
             (Err(error), _) | (_, Err(error)) => {
                 draws.truncate(start);
-                let mut saved = instance.repaints.borrow_mut();
-                saved.forget_commands(self.id);
-                saved.commands.insert(self.id, Vec::new());
+                instance.repaints.borrow_mut().forget_commands(self.id);
+                instance.cache_paint(self.id, offset, clips, &[])?;
                 log::warn!("painting element {:?}: {error:#}", self.id);
                 return Ok(false);
             }
         };
         if !self.frame_paint.is_fixed_draw() {
-            let mut saved = instance.repaints.borrow_mut();
             if next_frame {
-                saved.commands.remove(&self.id);
+                instance.repaints.borrow_mut().commands.remove(&self.id);
             } else {
-                saved.commands.insert(self.id, draws[start..].to_vec());
+                instance.cache_paint(self.id, offset, clips, &draws[start..])?;
             }
         }
         Ok(next_frame)
@@ -741,9 +791,8 @@ impl Ui {
                     backgrounds.next_if(|(position, _)| *position == index)
                 {
                     draws.push(draw.clone());
-                } else if !instance.replay_commands(id, &mut draws) {
-                    next_frame |= instance.bodies[&id]
-                        .record_at(offset, clips, instance, &mut state, &mut draws)?;
+                } else {
+                    next_frame |= instance.paint_at(id, offset, clips, &mut state, &mut draws)?;
                 }
                 if let Some(caret) = &mut caret {
                     caret.record(id, &mut draws, start);
@@ -757,7 +806,7 @@ impl Ui {
                 groups.advance(index, instance, &mut draws);
                 let start = draws.len();
                 let body = &instance.bodies[&id];
-                next_frame |= body.paint_at(offset, clips, instance, &mut state, &mut draws)?;
+                next_frame |= instance.paint_at(id, offset, clips, &mut state, &mut draws)?;
                 if body.frame_paint == FramePaint::FixedLabel
                     && let Some(label) = FixedLabel::from_commands(index, &draws[start..])
                 {
@@ -791,8 +840,7 @@ impl Ui {
             for (index, (id, offset, clips)) in pointer.paint_order().enumerate() {
                 groups.advance(index, instance, &mut draws);
                 let start = draws.len();
-                next_frame |= instance.bodies[&id]
-                    .paint_at(offset, clips, instance, &mut state, &mut draws)?;
+                next_frame |= instance.paint_at(id, offset, clips, &mut state, &mut draws)?;
                 if let Some(caret) = &mut caret {
                     caret.record(id, &mut draws, start);
                 }
@@ -869,7 +917,7 @@ impl Ui {
             .skip(open_paint_idx + 1)
         {
             groups.advance(index, instance, &mut draws);
-            instance.bodies[&id].paint_at(offset, clips, instance, &mut state, &mut draws)?;
+            instance.paint_at(id, offset, clips, &mut state, &mut draws)?;
         }
         groups.advance(usize::MAX, instance, &mut draws);
         Ok(draws)
