@@ -1314,25 +1314,36 @@ enum RootRequest {
     Assigned(Size),
 }
 
+type ContentRoots = SmallVec<[NodeId; 2]>;
+
 enum PendingLayout {
     Clean,
-    Content(SmallVec<[NodeId; 2]>),
+    Content(ContentRoots),
     Tree,
 }
 
-// The first intersection with an earlier path bounds both local layouts.
-fn content_paths(store: &NodeStore<Entry>, leaves: &[NodeId]) -> Result<HashMap<NodeId, bool>> {
+enum ContentPath {
+    Single,
+    Shared,
+    Merge(usize),
+}
+
+// Stop each branch at its first intersection until the other edits are measured.
+fn content_paths(
+    store: &NodeStore<Entry>,
+    leaves: &[NodeId],
+) -> Result<HashMap<NodeId, ContentPath>> {
     let mut shared = HashMap::new();
     for &leaf in leaves {
         let mut node = leaf;
         while let Some(parent) = store.parent(node).map_err(AccessError::from)? {
             match shared.entry(parent) {
                 MapEntry::Occupied(mut entry) => {
-                    entry.insert(true);
+                    entry.insert(ContentPath::Shared);
                     break;
                 }
                 MapEntry::Vacant(entry) => {
-                    entry.insert(false);
+                    entry.insert(ContentPath::Single);
                 }
             }
             node = parent;
@@ -1341,10 +1352,56 @@ fn content_paths(store: &NodeStore<Entry>, leaves: &[NodeId]) -> Result<HashMap<
     Ok(shared)
 }
 
-enum Reflow {
-    Local,
-    MeasureParent,
-    LayoutParent,
+// Keep independent roots at the front. A shared container absorbs all candidates
+// below it, including previously measured branches whose placement may now change.
+fn merge_content_paths(
+    store: &mut NodeStore<Entry>,
+    nodes: &mut ContentRoots,
+    paths: &HashMap<NodeId, ContentPath>,
+) -> Result<usize> {
+    let end = nodes.len();
+    let mut ready = 0;
+    for index in 0..end {
+        let node = nodes[index];
+        let mut merge = None;
+        let mut current = Some(node);
+        while let Some(id) = current {
+            if let Some(ContentPath::Merge(owner)) = paths.get(&id) {
+                merge = Some((id, *owner));
+            }
+            current = store.parent(id).map_err(AccessError::from)?;
+        }
+        let Some((container, owner)) = merge else {
+            nodes[ready] = node;
+            ready += 1;
+            continue;
+        };
+        let mut current = Some(node);
+        while let Some(id) = current.filter(|&id| id != container) {
+            store.get_mut(id)?.invalidate();
+            current = store.parent(id).map_err(AccessError::from)?;
+        }
+        if owner == index {
+            nodes.push(container);
+        }
+    }
+    nodes.drain(ready..end);
+    Ok(ready)
+}
+
+fn remeasure_content(entry: &mut Entry, access: &mut Context<'_, Entry>) -> Result<bool> {
+    // A full cache may have evicted a constraint used by the parent.
+    let complete = !entry.measure_dirty && entry.measure_cache.iter().any(Option::is_none);
+    entry.invalidate();
+    if !complete {
+        return Ok(false);
+    }
+    for cached in entry.measure_cache.into_iter().flatten() {
+        if measure(entry, access, cached.input, false)? != cached.metrics {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 fn layout_content(
@@ -1353,13 +1410,7 @@ fn layout_content(
     scratch: &mut Scratch,
     old: Geometry,
     flex_parent: bool,
-) -> Result<Reflow> {
-    entry.invalidate();
-    for cached in entry.measure_cache.into_iter().flatten() {
-        if measure(entry, access, cached.input, false)? != cached.metrics {
-            return Ok(Reflow::MeasureParent);
-        }
-    }
+) -> Result<bool> {
     let size = old.metrics.size;
     let (position, output) = layout(entry, access, size, scratch, false)?;
     let exposed = |output: LayoutOutput| {
@@ -1370,10 +1421,10 @@ fn layout_content(
         }
     };
     if exposed(output) != exposed(old.parent_output(entry.item_style.overflow_clip)) {
-        return Ok(Reflow::LayoutParent);
+        return Ok(false);
     }
     scratch.draft[position].geometry.origin = old.origin;
-    Ok(Reflow::Local)
+    Ok(true)
 }
 
 fn layout_root(
@@ -1399,22 +1450,35 @@ fn layout_root(
     Ok(position)
 }
 
-fn publish_layout(store: &mut NodeStore<Entry>, scratch: &mut Scratch) -> usize {
-    fn publish(store: &mut NodeStore<Entry>, change: &mut Draft) -> usize {
+type LeafChange<'a> = &'a mut dyn FnMut(NodeId, Geometry, Geometry);
+
+fn publish_layout(
+    store: &mut NodeStore<Entry>,
+    scratch: &mut Scratch,
+    mut on_leaf_change: Option<LeafChange<'_>>,
+) -> usize {
+    let publish = |change: &mut Draft| {
         let entry = store
             .get_mut(change.node)
             .expect("layout cannot remove nodes");
-        let changed = usize::from(entry.geometry != Some(change.geometry));
-        if changed != 0 {
-            entry.geometry = Some(change.geometry);
-        }
+        let old = entry.geometry;
         entry.layout_dirty = false;
         #[cfg(feature = "layout-audit")]
         if let Some(reads) = change.reads.take() {
             entry.set_layout_reads(reads);
         }
-        changed
-    }
+        if old == Some(change.geometry) {
+            return 0;
+        }
+        entry.geometry = Some(change.geometry);
+        if let Some(notify) = &mut on_leaf_change
+            && let Some(old) = old
+            && store.child_count(change.node) == Ok(0)
+        {
+            notify(change.node, old, change.geometry);
+        }
+        1
+    };
     #[cfg(feature = "layout-audit")]
     if let Some(reuse) = scratch.reuse.as_ref().filter(|reuse| reuse.active) {
         return scratch
@@ -1422,14 +1486,11 @@ fn publish_layout(store: &mut NodeStore<Entry>, scratch: &mut Scratch) -> usize 
             .iter_mut()
             .zip(&reuse.live)
             .filter(|(_, live)| **live)
-            .map(|(draft, _)| publish(store, draft))
+            .map(|(draft, _)| draft)
+            .map(publish)
             .sum();
     }
-    scratch
-        .draft
-        .iter_mut()
-        .map(|draft| publish(store, draft))
-        .sum()
+    scratch.draft.iter_mut().map(publish).sum()
 }
 
 /// Owns the ordered layout tree, measurement caches and last published geometry.
@@ -1899,59 +1960,97 @@ impl Scene {
     /// Measure and arrange the root, then publish all geometry together. Returns the
     /// number of changed entries. Force bypasses cached measurements and placements.
     pub fn run(&mut self, query: Query, assigned: Option<Size>, force: bool) -> Result<usize> {
-        self.run_request(RootRequest::Measure(query, assigned), force)
+        self.run_request(RootRequest::Measure(query, assigned), force, None)
     }
 
     /// Place the root at the host allocation without requesting its preferred size.
     pub fn run_assigned(&mut self, size: Size, force: bool) -> Result<usize> {
-        self.run_request(RootRequest::Assigned(size), force)
+        self.run_request(RootRequest::Assigned(size), force, None)
     }
 
-    fn try_content_layout(&mut self) -> Result<Option<usize>> {
+    // Only local reflow reports leaf changes. The count includes every published change.
+    pub(crate) fn run_view(&mut self, size: Size, on_leaf_change: LeafChange<'_>) -> Result<usize> {
+        self.run_request(RootRequest::Assigned(size), false, Some(on_leaf_change))
+    }
+
+    fn try_content_layout(
+        &mut self,
+        on_leaf_change: Option<LeafChange<'_>>,
+    ) -> Result<Option<usize>> {
         let PendingLayout::Content(nodes) = &mut self.pending else {
             return Ok(None);
         };
-        let attempt = Attempt(&mut self.scratch);
-        let mut paths = None;
-        for index in 0..nodes.len() {
-            loop {
-                let node = nodes[index];
-                let Some(parent) = self.store.parent(node).map_err(AccessError::from)? else {
-                    return Ok(None);
-                };
-                let entry = self.store.get(node)?;
-                let Some(old) = entry.geometry else {
-                    return Ok(None);
-                };
-                // A full cache may have evicted a constraint used by an ancestor.
-                if entry.measure_dirty || entry.measure_cache.iter().all(Option::is_some) {
-                    return Ok(None);
-                }
-                let flex_parent = self.store.get(parent)?.item_style.flex_container;
-                let result = self.store.execute(node, |entry, access| {
-                    Ok(layout_content(entry, access, attempt.0, old, flex_parent))
-                })?;
-                let can_climb = match result {
-                    Ok(Reflow::Local) => break,
-                    // A previous constraint can be obsolete. Retry with the parent's current queries.
-                    Err(_) => return Ok(None),
-                    Ok(Reflow::LayoutParent) => false,
-                    Ok(Reflow::MeasureParent) => flex_parent,
-                };
-                if can_climb && paths.is_none() && nodes.len() > 1 {
-                    paths = Some(content_paths(&self.store, nodes)?);
-                }
-                // Keep new measurements below this point for the enclosing layout.
-                nodes[index] = parent;
-                if !can_climb || paths.as_ref().is_some_and(|shared| shared[&parent]) {
-                    return Ok(None);
+        let mut start = 0;
+        loop {
+            let mut paths = None;
+            let mut merge = false;
+            for index in start..nodes.len() {
+                loop {
+                    let node = nodes[index];
+                    let Some(parent) = self.store.parent(node).map_err(AccessError::from)? else {
+                        return Ok(None);
+                    };
+                    match self
+                        .store
+                        .execute(node, |entry, access| Ok(remeasure_content(entry, access)))?
+                    {
+                        Ok(true) => break,
+                        // A previous constraint can be obsolete. Retry with the parent's current queries.
+                        Err(_) => return Ok(None),
+                        Ok(false) => {}
+                    }
+                    if paths.is_none() && nodes.len() > 1 {
+                        paths = Some(content_paths(&self.store, nodes)?);
+                    }
+                    nodes[index] = parent;
+                    if !self.store.get(parent)?.item_style.flex_container {
+                        return Ok(None);
+                    }
+                    if let Some(path) = paths.as_mut().and_then(|map| map.get_mut(&parent))
+                        && !matches!(path, ContentPath::Single)
+                    {
+                        *path = ContentPath::Merge(index);
+                        merge = true;
+                        break;
+                    }
                 }
             }
+            if !merge {
+                break;
+            }
+            start = merge_content_paths(&mut self.store, nodes, paths.as_ref().unwrap())?;
         }
-        Ok(Some(publish_layout(&mut self.store, attempt.0)))
+
+        // Only disjoint roots reach placement. Publish all their geometry together.
+        let attempt = Attempt(&mut self.scratch);
+        for &node in nodes.iter() {
+            let Some(parent) = self.store.parent(node).map_err(AccessError::from)? else {
+                return Ok(None);
+            };
+            let Some(old) = self.store.get(node)?.geometry else {
+                return Ok(None);
+            };
+            let flex_parent = self.store.get(parent)?.item_style.flex_container;
+            let result = self.store.execute(node, |entry, access| {
+                Ok(layout_content(entry, access, attempt.0, old, flex_parent))
+            })?;
+            if !matches!(result, Ok(true)) {
+                return Ok(None);
+            }
+        }
+        Ok(Some(publish_layout(
+            &mut self.store,
+            attempt.0,
+            on_leaf_change,
+        )))
     }
 
-    fn run_request(&mut self, request: RootRequest, force: bool) -> Result<usize> {
+    fn run_request(
+        &mut self,
+        request: RootRequest,
+        force: bool,
+        on_leaf_change: Option<LeafChange<'_>>,
+    ) -> Result<usize> {
         if !self.is_pending() && self.request == Some(request) && !force {
             return Ok(0);
         }
@@ -1962,7 +2061,7 @@ impl Scene {
             .ok_or(LayoutError::RevisionExhausted)?;
         let published = if !force
             && self.request == Some(request)
-            && let Some(changed) = self.try_content_layout()?
+            && let Some(changed) = self.try_content_layout(on_leaf_change)?
         {
             changed
         } else {
@@ -1996,7 +2095,7 @@ impl Scene {
         } else {
             layout_root(&mut self.store, attempt.0, request, force)?;
         }
-        let mut published = publish_layout(&mut self.store, attempt.0);
+        let mut published = publish_layout(&mut self.store, attempt.0, None);
         drop(attempt);
         while let Some(id) = hidden.pop() {
             if self.store.get_mut(id)?.geometry.take().is_some() {

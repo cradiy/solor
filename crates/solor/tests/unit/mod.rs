@@ -552,7 +552,7 @@ fn text_reflow_preserves_parent_layout_until_the_field_moves_its_siblings() -> R
 }
 
 #[test]
-fn batched_labels_reflow_together_when_their_shared_row_grows() -> Result<()> {
+fn batched_labels_reflow_inside_their_row_until_its_height_changes() -> Result<()> {
     let mut ui = test_ui();
     let left = ui.context().signal(SharedString::from("a"));
     let right = ui.context().signal(SharedString::from("x"));
@@ -563,8 +563,8 @@ fn batched_labels_reflow_together_when_their_shared_row_grows() -> Result<()> {
                 div()
                     .w_full()
                     .flex_row()
-                    .child(text(left).w(px(90.)))
-                    .child(text(right).w(px(90.))),
+                    .child(text(left))
+                    .child(div().child(div().child(text(right)))),
             )
             .child(div().h(px(12.)))
     }))?;
@@ -575,21 +575,28 @@ fn batched_labels_reflow_together_when_their_shared_row_grows() -> Result<()> {
     ui.flush()?;
     ui.layout(view, size)?;
     let root = ui.root(view)?;
+    let row = ui.children(view, root)?.nth(1).unwrap();
+    let second = ui.children(view, row)?.last().unwrap();
     let last = ui.children(view, root)?.last().unwrap();
     for (a, b, moves) in [
         ("ab", "xyz", false),
+        ("abcd", "xy", false),
         ("a\nb", "x\ny\nz", true),
         ("c", "d", true),
     ] {
         let before = ui.instances[&view].scene.node_counts(root)?;
+        let x = ui.geometry(view, second).unwrap().origin.x;
         let y = ui.geometry(view, last).unwrap().origin.y;
         ui.context().set(left, "intermediate".into())?;
-        ui.context().set(right, b.into())?;
         ui.flush()?;
+        ui.context().set(right, b.into())?;
         ui.context().set(left, a.into())?;
         ui.flush()?;
         ui.layout(view, size)?;
         assert_eq!(ui.geometry(view, last).unwrap().origin.y != y, moves);
+        if !moves {
+            assert!(ui.geometry(view, second).unwrap().origin.x > x);
+        }
         let scene = &mut ui.instances.get_mut(&view).unwrap().scene;
         if !moves {
             assert_eq!(scene.node_counts(root)?, before);

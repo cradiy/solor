@@ -320,8 +320,71 @@ fn range_geometry_accounts_for_wrapping_clips_transforms_and_disabled_selection(
 }
 
 #[test]
+fn reflowed_link_and_fixed_footer_follow_the_presented_frame() -> Result<()> {
+    let mut ui = Ui::with_font(FONT.to_vec())?;
+    let label = ui.context().signal(SharedString::from("Go home"));
+    let clicks = ui.context().signal(0);
+    let view = ui.mount(component(move |_| {
+        div()
+            .child(
+                div()
+                    .w_full()
+                    .flex_row()
+                    .justify_between()
+                    .child(text("Next"))
+                    .child(text(label).on_range_click([0..2, 3..7], move |_, cx| {
+                        cx.update(clicks, |count| *count += 1)
+                    })),
+            )
+            .child(div().h(px(12.)).bg(rgb(0x4488ff)))
+    }))?;
+    let size = Size {
+        width: px(240.),
+        height: px(120.),
+    };
+    step_frame(&mut ui, view, size)?;
+    let before = step_frame(&mut ui, view, size)?;
+    ui.context().set(label, "Go back to files".into())?;
+    ui.flush()?;
+    ui.layout(view, size)?;
+    let wider = ui.record_frame(view)?;
+    assert_eq!(before.common_draw_edges(&wider), (1, 1));
+    let [
+        _,
+        solor::Draw::Text { origin, .. },
+        solor::Draw::Fill { origin: footer, .. },
+    ] = wider.draws()
+    else {
+        panic!("expected a heading, link and footer");
+    };
+    let p = mouse(origin.x.get() + 2., origin.y.get() + 8., false);
+    let click = |ui: &mut Ui| -> Result<()> {
+        ui.dispatch_pointer(view, PointerInput::Down(p, PointerButton::Primary))?;
+        ui.dispatch_pointer(view, PointerInput::Up(p, PointerButton::Primary))?;
+        Ok(())
+    };
+    click(&mut ui)?;
+    assert_eq!(*ui.context().read(clicks)?, 0);
+    ui.accept_pointer_frame(wider.pointer_frame().clone())?;
+    click(&mut ui)?;
+    assert_eq!(*ui.context().read(clicks)?, 1);
+
+    ui.context().set(label, "Go\nback to files".into())?;
+    let taller = step_frame(&mut ui, view, size)?;
+    let Some(solor::Draw::Fill { origin, .. }) = taller.draws().last() else {
+        panic!("expected a footer");
+    };
+    assert!(origin.y > footer.y);
+    assert_eq!(wider.common_draw_edges(&taller).1, 0);
+    Ok(())
+}
+
+#[test]
 fn range_click_shows_pointer_cursor_and_skips_when_dragging() -> Result<()> {
     let mut ui = Ui::with_font(FONT.to_vec())?;
+    let label = ui
+        .context()
+        .signal(SharedString::from("Read docs or guide"));
     let handle = TextSelectionHandle::new();
     let handle_for_view = handle.clone();
     let clicked = Rc::new(RefCell::new(Vec::<usize>::new()));
@@ -330,7 +393,8 @@ fn range_click_shows_pointer_cursor_and_skips_when_dragging() -> Result<()> {
     let view = ui.mount(component(move |_| {
         let clicked_cb = Rc::clone(&clicked_cb);
         div().w_full().h_full().p(px(20.)).child(
-            text("Read docs or guide")
+            text(label)
+                .w_full()
                 .text_size(px(16.))
                 .line_height(px(24.))
                 .selectable(true)
@@ -356,6 +420,12 @@ fn range_click_shows_pointer_cursor_and_skips_when_dragging() -> Result<()> {
 
     // Hovering "docs" shows Pointer; hovering "Read" shows Text (I-beam).
     ui.dispatch_pointer(view, PointerInput::Move(mouse(docs_x, docs_y, false)))?;
+    assert_eq!(ui.pointer_cursor(view, PointerId(1)), Cursor::Pointer);
+    ui.context().set(label, "iiii docs or guide".into())?;
+    step_frame(&mut ui, view, size)?;
+    assert_eq!(ui.pointer_cursor(view, PointerId(1)), Cursor::Text);
+    ui.context().set(label, "Read docs or guide".into())?;
+    step_frame(&mut ui, view, size)?;
     assert_eq!(ui.pointer_cursor(view, PointerId(1)), Cursor::Pointer);
     ui.dispatch_pointer(view, PointerInput::Move(mouse(read_x, docs_y, false)))?;
     assert_eq!(ui.pointer_cursor(view, PointerId(1)), Cursor::Text);

@@ -56,7 +56,7 @@ fn changed_allocation_discards_old_parent_and_reuses_only_matching_descendants()
         )
         .unwrap();
         assert_eq!(attempt.0.reuse.as_ref().unwrap().hits, 1);
-        assert_eq!(publish_layout(&mut scene.store, attempt.0), 3);
+        assert_eq!(publish_layout(&mut scene.store, attempt.0, None), 3);
     }
     assert_eq!(scene.node_counts(text).unwrap().layouts, before_text + 2);
     assert_eq!(

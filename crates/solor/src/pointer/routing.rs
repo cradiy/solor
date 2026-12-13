@@ -2507,7 +2507,7 @@ impl Ui {
             let changed = router
                 .frame
                 .as_ref()
-                .is_none_or(|old| !old.same_geometry(&frame));
+                .is_none_or(|old| !old.same_hover_geometry(&frame));
             if frame.is_current(router) {
                 router.scroll_pending = false;
             }

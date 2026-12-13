@@ -801,8 +801,24 @@ impl PointerFrame {
         }
     }
 
-    pub(super) fn same_geometry(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.geometry, &other.geometry)
+    pub(super) fn same_hover_geometry(&self, other: &Self) -> bool {
+        if !Arc::ptr_eq(&self.geometry, &other.geometry) {
+            return false;
+        }
+        // A link can move under a stationary mouse inside the same border box.
+        let (Some(old), Some(new)) = (&self.selectable_hits, &other.selectable_hits) else {
+            return true;
+        };
+        self.geometry.selectables.iter().all(|(id, entry)| {
+            !entry.has_range_click
+                || match (old.get(id), new.get(id)) {
+                    (Some(a), Some(b)) => {
+                        a.origin == b.origin && Rc::ptr_eq(&a.paragraph, &b.paragraph)
+                    }
+                    (None, None) => true,
+                    _ => false,
+                }
+        })
     }
 
     pub(super) fn mouse_target(&self, at: Origin, live: impl Fn(NodeId) -> bool) -> Recipients {
