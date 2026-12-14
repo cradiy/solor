@@ -2077,6 +2077,7 @@ fn wrapping_changes_the_presented_scroll_range_and_clamps_displaced_content() ->
     )?;
     let label = ui.context().signal(SharedString::from("Audio"));
     let parent = ui.context().signal(px(0.));
+    let clicks = ui.context().signal(0);
     let handle = ScrollHandle::new();
     let tracked = handle.clone();
     let view = ui.mount(component(move |_| {
@@ -2095,7 +2096,26 @@ fn wrapping_changes_the_presented_scroll_range_and_clamps_displaced_content() ->
                             .whitespace_normal()
                             .flex_shrink(0.),
                     )
-                    .child(div().absolute().top(px(24.)).size(px(8.)).bg(rgb(0x225588))),
+                    .child(
+                        div()
+                            .absolute()
+                            .top(px(24.))
+                            .size(px(8.))
+                            .overflow_hidden()
+                            .child(
+                                div()
+                                    .size(px(12.))
+                                    .bg(rgb(0x225588))
+                                    .on_click(move |cx| cx.update(clicks, |n| *n += 1)),
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .left(px(144.))
+                    .size(px(8.))
+                    .bg(rgb(0x778899)),
             )
     }))?;
     let size = Size {
@@ -2128,21 +2148,58 @@ fn wrapping_changes_the_presented_scroll_range_and_clamps_displaced_content() ->
     wheel(&mut ui)?;
     assert_eq!(*ui.context().read(parent)?, px(30.));
     assert_eq!(handle.metrics().unwrap().offset.y, px(20.));
-    let marker = |ui: &mut Ui| -> Result<_> {
-        let frame = ui.record_frame(view)?;
-        let Some(solor::Draw::Fill { origin, .. }) = frame.draws().last() else {
-            panic!("expected marker")
+    let marker = |frame: &solor::ViewFrame| {
+        let [
+            _,
+            solor::Draw::Fill {
+                origin,
+                clip: Some(clip),
+                ..
+            },
+            _,
+        ] = frame.draws()
+        else {
+            panic!("expected clipped marker")
         };
-        let top = origin.y;
-        ui.accept_pointer_frame(frame.into_pointer_frame())?;
-        Ok(top)
+        assert_eq!(clip.y, Some(origin.y..origin.y + px(8.)));
+        origin.y
     };
-    assert_eq!(marker(&mut ui)?, px(4.));
+    let scrolled = ui.record_frame(view)?;
+    assert_eq!(marker(&scrolled), px(4.));
+    ui.accept_pointer_frame(scrolled.into_pointer_frame())?;
+    let viewport = ui.children(view, ui.root(view)?)?.next().unwrap();
+    ui.set_scroll_offset(
+        view,
+        viewport,
+        Origin {
+            x: px(0.),
+            y: px(12.25),
+        },
+    )?;
+    let shifted = ui.record_frame(view)?;
+    assert_eq!(marker(&shifted), px(11.75));
+    ui.accept_pointer_frame(shifted.pointer_frame().clone())?;
     ui.context().set(label, "Audio".into())?;
     ui.flush()?;
     ui.layout(view, size)?;
     assert_eq!(handle.metrics().unwrap().offset.y, px(0.));
-    assert_eq!(marker(&mut ui)?, px(24.));
+    let clamped = ui.record_frame(view)?;
+    assert_eq!(marker(&clamped), px(24.));
+    assert_eq!(shifted.common_draw_edges(&clamped), (0, 1));
+    let click = |ui: &mut Ui, y| -> Result<()> {
+        let p = sample(1, 4., y);
+        ui.dispatch_pointer(view, Down(p, Primary))?;
+        ui.dispatch_pointer(view, Up(p, Primary))?;
+        Ok(())
+    };
+    click(&mut ui, 14.)?;
+    assert_eq!(*ui.context().read(clicks)?, 1);
+    ui.accept_pointer_frame(clamped.into_pointer_frame())?;
+    click(&mut ui, 14.)?;
+    click(&mut ui, 34.)?;
+    assert_eq!(*ui.context().read(clicks)?, 1);
+    click(&mut ui, 26.)?;
+    assert_eq!(*ui.context().read(clicks)?, 2);
     wheel(&mut ui)?;
     assert_eq!(*ui.context().read(parent)?, px(55.));
     Ok(())

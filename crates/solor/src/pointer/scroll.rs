@@ -843,8 +843,16 @@ impl Instance {
             offsets.insert(owner, next);
         }
         self.pointer.scroll_pending = true;
-        self.pointer.geometry.take();
-        self.fixed_draws = Default::default();
+        if !self
+            .pointer
+            .geometry
+            .get_mut()
+            .is_some_and(|cache| cache.move_scroll(owner, next))
+            || !self.pointer.try_refresh_clips(&self.bodies)
+        {
+            self.pointer.geometry.take();
+            self.fixed_draws = Default::default();
+        }
         self.semantic_state.mark_structure_dirty();
         // Retained draw commands include absolute origins and inherited clips.
         {
