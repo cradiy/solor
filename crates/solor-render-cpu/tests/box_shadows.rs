@@ -172,6 +172,47 @@ fn a_soft_shadow_along_the_top_edge_is_independent_of_distant_bottom_corners() -
 }
 
 #[test]
+fn tall_shadow_stays_continuous_when_scrolled_past_the_top_edge() -> Result<()> {
+    let mut window = CpuWindow::mount(
+        Ui::new(),
+        component(|cx| {
+            let top = cx.signal(px(24.));
+            div()
+                .w_full()
+                .h_full()
+                .paint(move |cx| {
+                    cx.paint_shadow(
+                        Origin {
+                            x: px(32.),
+                            y: *cx.read(top)?,
+                        },
+                        Size {
+                            width: px(64.),
+                            height: px(520.),
+                        },
+                        px(12.),
+                        BoxShadow::new(px(0.), px(0.), rgb(0)).blur(px(16.)),
+                    )
+                })
+                .on_frame(move |_, cx| cx.set(top, px(-128.)))
+        }),
+    )?;
+    let size = Size {
+        width: px(128.),
+        height: px(576.),
+    };
+    let frame = window.frame(size, RasterScale::ONE)?;
+    let stride = 128 * 4;
+    let expected = frame.rgba[152 * stride..].to_vec();
+    assert!(expected[31 * 4] < 255);
+    window.frame_submitted()?;
+    window.event(WindowEvent::FrameReady(Duration::from_millis(16)))?;
+    let frame = window.frame(size, RasterScale::ONE)?;
+    assert!(frame.rgba[..expected.len()] == expected);
+    Ok(())
+}
+
+#[test]
 fn scrolling_shadows_match_fresh_frames_across_clips_and_tints() -> Result<()> {
     let scene = |initial: usize| {
         component(move |cx| {

@@ -29,14 +29,12 @@ pub(super) fn apply(pixels: &mut [[u8; 4]], region: FilterRegion, params: [f32; 
             GlassRasterParams::new(cfg, region, width, height, scale, blur_meta, src_opaque);
 
         #[cfg(not(target_arch = "wasm32"))]
-        let workers = if width * height >= 49_152 && height >= 32 {
-            std::thread::available_parallelism()
+        let workers = match pixels.len().div_ceil(8_192).min(height / 16) {
+            0 | 1 => 1,
+            limit => std::thread::available_parallelism()
                 .map_or(1, usize::from)
-                .clamp(1, 8)
-                .min(height / 16)
-                .max(1)
-        } else {
-            1
+                .min(8)
+                .min(limit),
         };
         #[cfg(target_arch = "wasm32")]
         let workers = 1;

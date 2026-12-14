@@ -9,6 +9,7 @@ struct Run {
     start: u16,
     end: u16,
     alpha: u8,
+    extra_rows: u8,
 }
 
 #[derive(PartialEq)]
@@ -58,7 +59,7 @@ struct Entry {
 fn paint_mask(runs: &[Run], surface: &mut Surface, bounds: Clip, clip: Clip, mut color: Rgba) {
     color.alpha = 255;
     let top = clip.top - bounds.top;
-    let first = runs.partition_point(|run| i64::from(run.y) < top);
+    let first = runs.partition_point(|run| i64::from(run.y) + i64::from(run.extra_rows) < top);
     for run in &runs[first..] {
         let y = bounds.top + i64::from(run.y);
         if y >= clip.bottom {
@@ -67,7 +68,10 @@ fn paint_mask(runs: &[Run], surface: &mut Surface, bounds: Clip, clip: Clip, mut
         let start = (bounds.left + i64::from(run.start)).max(clip.left);
         let end = (bounds.left + i64::from(run.end)).min(clip.right);
         if start < end {
-            paint_span(surface, y, start, end, color, run.alpha);
+            let bottom = (y + 1 + i64::from(run.extra_rows)).min(clip.bottom);
+            for row in y.max(clip.top)..bottom {
+                paint_span(surface, row, start, end, color, run.alpha);
+            }
         }
     }
 }
@@ -101,9 +105,11 @@ impl ShadowCache {
             return;
         }
         let direct = |surface: &mut Surface| {
-            rasterize(geometry, clip, |y, start, end, alpha| {
+            rasterize(geometry, clip, |rows, start, end, alpha| {
                 if opacity(alpha, color) != 0 {
-                    paint_span(surface, y, start, end, color, alpha)
+                    for row in rows {
+                        paint_span(surface, row, start, end, color, alpha);
+                    }
                 }
             });
         };
@@ -118,34 +124,43 @@ impl ShadowCache {
             return direct(surface);
         }
         let key = MaskKey::new(geometry, bounds);
-        let Some(entry) = self.entries.iter_mut().find(|entry| entry.key == key) else {
-            direct(surface);
-            if self.entries.len() < 64 && self.remaining > 0 {
-                self.entries.push(Entry {
-                    key,
-                    runs: None,
-                    min_runs: 1,
-                    used: true,
-                });
+        let entry = if let Some(i) = self.entries.iter().position(|entry| entry.key == key) {
+            &mut self.entries[i]
+        } else {
+            if self.entries.len() >= 64 || self.remaining == 0 {
+                return direct(surface);
             }
-            return;
+            let idx = self.entries.len();
+            self.entries.push(Entry {
+                key,
+                runs: None,
+                min_runs: 1,
+                used: true,
+            });
+            // Capture broad outer shadows on the first draw to avoid repeating
+            // their convolution when scrolling starts.
+            if !interpolates(geometry) {
+                return direct(surface);
+            }
+            &mut self.entries[idx]
         };
         entry.used = true;
         if let Some(runs) = &entry.runs {
             return paint_mask(runs, surface, bounds, clip, color);
         }
-        // Only capture on reuse, and avoid expanding small damage repairs.
+        // Avoid expanding small damage repairs to capture a full shadow.
         let visible = (clip.right - clip.left) * (clip.bottom - clip.top);
         if visible * 2 < width * height || self.remaining < entry.min_runs {
             return direct(surface);
         }
         let mut runs: Vec<Run> = Vec::new();
-        rasterize(geometry, bounds, |y, start, end, coverage| {
+        rasterize(geometry, bounds, |rows, start, end, coverage| {
             let alpha = opacity(coverage, color);
             if alpha == 0 {
                 return;
             }
-            let y = (y - bounds.top) as u16;
+            let extra_rows = (rows.end - rows.start - 1) as u8;
+            let y = (rows.start - bounds.top) as u16;
             let start = (start - bounds.left) as u16;
             let end = (end - bounds.left) as u16;
             if let Some(last) = runs.last_mut()
@@ -166,6 +181,7 @@ impl ShadowCache {
                     start,
                     end,
                     alpha,
+                    extra_rows,
                 });
             }
         });

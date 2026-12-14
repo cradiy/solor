@@ -1,6 +1,7 @@
 //! Scanline convolution of rounded boxes with a compact three-box blur kernel.
 use crate::pixels::Clip;
 use solor::raster::{BoxShadowGeometry, RoundedBox};
+use std::ops::Range;
 
 type Span = (f64, f64);
 const EMPTY: Span = (0., 0.);
@@ -13,7 +14,7 @@ pub(super) fn interpolates(geometry: &BoxShadowGeometry) -> bool {
     geometry.blur >= 14.0 && !geometry.inset
 }
 
-pub(super) fn rasterize<F: FnMut(i64, i64, i64, u8)>(
+pub(super) fn rasterize<F: FnMut(Range<i64>, i64, i64, u8)>(
     geometry: &BoxShadowGeometry,
     clip: Clip,
     mut emit: F,
@@ -41,7 +42,25 @@ pub(super) fn rasterize<F: FnMut(i64, i64, i64, u8)>(
     let wide_blur = geometry.blur >= 2.;
     let interpolate_skirt = interpolates(geometry);
 
-    for y in clip.top..clip.bottom {
+    // Rows share a profile only while the base has straight sides and the
+    // full blur footprint stays between the caster's rounded corners.
+    let [tl, tr, br, bl] = geometry.caster.corners;
+    let mid_top = (geometry.base.bounds[1] + top_r)
+        .max(geometry.caster.bounds[1] + tl[1].max(tr[1]) + margin)
+        .ceil() as i64;
+    let mid_bottom = (geometry.base.bounds[3] - bot_r)
+        .min(geometry.caster.bounds[3] - bl[1].max(br[1]) - margin)
+        .floor() as i64;
+    let mut next_y = clip.top;
+    while next_y < clip.bottom {
+        let y = next_y;
+        next_y = if wide_blur && y >= mid_top && y < mid_bottom {
+            mid_bottom
+                .min(clip.bottom)
+                .min(y.saturating_add(i64::from(u8::MAX) + 1))
+        } else {
+            y + 1
+        };
         let row = y as f64;
         let needs_subrows = !wide_blur
             || (row + 1.0 > geometry.base.bounds[1] && row < geometry.base.bounds[1] + top_r)
@@ -156,7 +175,7 @@ pub(super) fn rasterize<F: FnMut(i64, i64, i64, u8)>(
             for x in rx0..rx1 {
                 let alpha = alpha_at(x);
                 if alpha > 0 {
-                    emit(y, x, x + 1, alpha);
+                    emit(y..next_y, x, x + 1, alpha);
                 }
             }
         };
@@ -180,7 +199,7 @@ pub(super) fn rasterize<F: FnMut(i64, i64, i64, u8)>(
                         let k = (x - gx) as i32;
                         let alpha = ((i32::from(a0) * (4 - k) + i32::from(a1) * k + 2) >> 2) as u8;
                         if alpha > 0 {
-                            emit(y, x, x + 1, alpha);
+                            emit(y..next_y, x, x + 1, alpha);
                         }
                     }
                 }
@@ -195,7 +214,7 @@ pub(super) fn rasterize<F: FnMut(i64, i64, i64, u8)>(
             let from = uniform_left.clamp(start, end);
             let to = uniform_right.clamp(from, end);
             if from < to {
-                emit(y, from, to, alpha_at(from));
+                emit(y..next_y, from, to, alpha_at(from));
             }
             for (seg0, seg1) in [(start, from), (to, end)] {
                 if seg0 >= seg1 {

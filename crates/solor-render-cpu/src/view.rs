@@ -47,6 +47,7 @@ struct BackdropCacheEntry {
 
 struct BackdropEffectCache {
     entries: Vec<BackdropCacheEntry>,
+    scratch: Vec<[u8; 4]>,
     total_pixels: usize,
     max_pixels: usize,
     frame_id: u64,
@@ -59,6 +60,7 @@ impl BackdropEffectCache {
         let max_pixels = pixel_budget.map_or(8_388_608, |b| (b / 2).min(8_388_608) as usize);
         Self {
             entries: Vec::new(),
+            scratch: Vec::new(),
             total_pixels: 0,
             max_pixels,
             frame_id: 0,
@@ -74,47 +76,68 @@ impl BackdropEffectCache {
         self.frame_id = self.frame_id.wrapping_add(1);
     }
 
-    fn end_frame(&mut self) {}
-
-    fn get(
-        &mut self,
-        key: &BackdropCacheKey,
-        filter: &solor::CpuSubtreeFilter,
-    ) -> Option<&[[u8; 4]]> {
-        let frame_id = self.frame_id;
-        let entry = self
-            .entries
-            .iter_mut()
-            .find(|e| &e.key == key && &e.filter == filter)?;
-        entry.last_used = frame_id;
-        entry.hit_count = entry.hit_count.saturating_add(1);
-        Some(&entry.output)
+    fn end_frame(&mut self) {
+        if self.scratch.capacity() > 4_194_304 {
+            self.scratch = Vec::new();
+        }
     }
 
-    fn insert(
+    fn get_or_render(
         &mut self,
-        key: BackdropCacheKey,
-        filter: solor::CpuSubtreeFilter,
-        pixels: &[[u8; 4]],
-    ) {
-        let len = pixels.len();
-        if len == 0 || len > self.max_pixels {
-            return;
+        len: usize,
+        filter: &solor::CpuSubtreeFilter,
+        key: impl FnOnce() -> BackdropCacheKey,
+        render: impl FnOnce(&mut Vec<[u8; 4]>),
+    ) -> &[[u8; 4]] {
+        if len > self.max_pixels {
+            render(&mut self.scratch);
+            return &self.scratch;
         }
+        let key = key();
+        if let Some(idx) = self
+            .entries
+            .iter()
+            .position(|e| e.key == key && &e.filter == filter)
+        {
+            let entry = &mut self.entries[idx];
+            entry.last_used = self.frame_id;
+            entry.hit_count = entry.hit_count.saturating_add(1);
+            return &entry.output;
+        }
+        let mut output = self.recycle(key.domain, filter, len);
+        render(&mut output);
+        self.total_pixels += output.capacity();
+        let index = self.entries.len();
+        self.entries.push(BackdropCacheEntry {
+            key,
+            filter: filter.clone(),
+            output,
+            last_used: self.frame_id,
+            hit_count: 0,
+        });
+        &self.entries[index].output
+    }
+
+    fn recycle(
+        &mut self,
+        domain: Clip,
+        filter: &solor::CpuSubtreeFilter,
+        len: usize,
+    ) -> Vec<[u8; 4]> {
         let replace_idx = self
             .entries
             .iter()
-            .position(|e| e.key.domain == key.domain && e.filter == filter)
+            .position(|e| e.key.domain == domain && &e.filter == filter)
             .or_else(|| {
                 // Reuse a 1-frame-old zero-hit overlapping entry so animating overlays/scrolling
                 // cards replace their own transient slot rather than evicting static glass widgets.
                 let mut best: Option<(usize, i64)> = None;
                 for (i, e) in self.entries.iter().enumerate() {
-                    if e.filter == filter
+                    if &e.filter == filter
                         && e.hit_count == 0
                         && e.last_used.wrapping_add(1) == self.frame_id
                     {
-                        let inter = e.key.domain.intersect(key.domain);
+                        let inter = e.key.domain.intersect(domain);
                         if !inter.empty() {
                             let area = (inter.right - inter.left) * (inter.bottom - inter.top);
                             if best.is_none_or(|(_, best_area)| area > best_area) {
@@ -125,21 +148,11 @@ impl BackdropEffectCache {
                 }
                 best.map(|(i, _)| i)
             });
-        if let Some(idx) = replace_idx {
-            let existing_len = self.entries[idx].output.len();
-            let next_total = self.total_pixels.saturating_sub(existing_len) + len;
-            if next_total <= self.max_pixels {
-                let existing = &mut self.entries[idx];
-                existing.key = key;
-                existing.last_used = self.frame_id;
-                existing.hit_count = 0;
-                existing.output.clear();
-                existing.output.extend_from_slice(pixels);
-                self.total_pixels = next_total;
-                return;
-            }
-        }
-        let mut recycled: Option<Vec<[u8; 4]>> = None;
+        let mut recycled = replace_idx.map(|idx| {
+            let removed = self.entries.swap_remove(idx);
+            self.total_pixels -= removed.output.capacity();
+            removed.output
+        });
         while self.entries.len() >= Self::MAX_ENTRIES || self.total_pixels + len > self.max_pixels {
             let Some((oldest_idx, _)) = self
                 .entries
@@ -150,25 +163,14 @@ impl BackdropEffectCache {
                 break;
             };
             let removed = self.entries.swap_remove(oldest_idx);
-            self.total_pixels = self.total_pixels.saturating_sub(removed.output.len());
+            self.total_pixels -= removed.output.capacity();
             if recycled.is_none() {
                 recycled = Some(removed.output);
             }
         }
-        if self.total_pixels + len > self.max_pixels {
-            return;
-        }
-        let mut output = recycled.unwrap_or_default();
-        output.clear();
-        output.extend_from_slice(pixels);
-        self.total_pixels += output.len();
-        self.entries.push(BackdropCacheEntry {
-            key,
-            filter,
-            output,
-            last_used: self.frame_id,
-            hit_count: 0,
-        });
+        recycled
+            .filter(|output| self.total_pixels + output.capacity() <= self.max_pixels)
+            .unwrap_or_default()
     }
 }
 
@@ -224,7 +226,6 @@ pub(super) struct ViewCaches {
     snapshot: Option<SnapshotSurfaceCache>,
     shadows: shadow_cache::ShadowCache,
     backdrop_cache: BackdropEffectCache,
-    backdrop_scratch: Vec<[u8; 4]>,
 }
 
 impl Default for ViewCaches {
@@ -243,7 +244,6 @@ impl ViewCaches {
             snapshot: None,
             shadows: shadow_cache::ShadowCache::default(),
             backdrop_cache: BackdropEffectCache::new(pixel_budget),
-            backdrop_scratch: Vec::new(),
         }
     }
 
@@ -293,10 +293,6 @@ impl ViewCaches {
             self.snapshot = None;
         }
         self.backdrop_cache.end_frame();
-        if self.backdrop_scratch.capacity() > 4_194_304 {
-            self.backdrop_scratch.clear();
-            self.backdrop_scratch.shrink_to(0);
-        }
     }
 }
 
@@ -309,7 +305,6 @@ struct Replay<'a> {
     snapshot: &'a mut Option<SnapshotSurfaceCache>,
     shadows: &'a mut shadow_cache::ShadowCache,
     backdrop_cache: &'a mut BackdropEffectCache,
-    backdrop_scratch: &'a mut Vec<[u8; 4]>,
 }
 
 impl ViewCaches {
@@ -323,7 +318,6 @@ impl ViewCaches {
             snapshot: &mut self.snapshot,
             shadows: &mut self.shadows,
             backdrop_cache: &mut self.backdrop_cache,
-            backdrop_scratch: &mut self.backdrop_scratch,
         }
     }
 }
@@ -845,69 +839,48 @@ impl Surface {
                     let width = (domain.right - domain.left) as usize;
                     let height = (domain.bottom - domain.top) as usize;
                     let stride = self.size.width as usize;
-                    let source_hash = {
-                        let src_pixels = self.rgba.as_chunks::<4>().0;
-                        hash_region_128(src_pixels, stride, domain)
-                    };
-                    let key = BackdropCacheKey {
-                        domain,
-                        origin_bits: [origin.x.get().to_bits(), origin.y.get().to_bits()],
-                        size_bits: [size.width.get().to_bits(), size.height.get().to_bits()],
-                        scale_bits: scale.0.to_bits(),
-                        params_bits: [
-                            params[0].to_bits(),
-                            params[1].to_bits(),
-                            params[2].to_bits(),
-                            params[3].to_bits(),
-                        ],
-                        source_hash,
-                    };
-                    if let Some(cached) = replay.backdrop_cache.get(&key, filter) {
-                        let dst_pixels = self.rgba.as_chunks_mut::<4>().0;
-                        for y in bounds.top..bounds.bottom {
-                            let src_start = ((y - domain.top) as usize) * width
-                                + (bounds.left - domain.left) as usize;
-                            let dst_start = y as usize * stride + bounds.left as usize;
-                            let count = (bounds.right - bounds.left) as usize;
-                            dst_pixels[dst_start..dst_start + count]
-                                .copy_from_slice(&cached[src_start..src_start + count]);
-                        }
-                        return Ok(());
-                    }
                     let src_pixels = self.rgba.as_chunks::<4>().0;
-                    replay.backdrop_scratch.clear();
-                    replay.backdrop_scratch.reserve(width * height);
-                    for y in domain.top..domain.bottom {
-                        let row_start = y as usize * stride + domain.left as usize;
-                        replay
-                            .backdrop_scratch
-                            .extend_from_slice(&src_pixels[row_start..row_start + width]);
-                    }
-                    let region = solor::FilterRegion {
-                        extent: DeviceSize {
-                            width: width as u32,
-                            height: height as u32,
+                    let output = replay.backdrop_cache.get_or_render(
+                        width * height,
+                        filter,
+                        || BackdropCacheKey {
+                            domain,
+                            origin_bits: [origin.x.get().to_bits(), origin.y.get().to_bits()],
+                            size_bits: [size.width.get().to_bits(), size.height.get().to_bits()],
+                            scale_bits: scale.0.to_bits(),
+                            params_bits: params.map(f32::to_bits),
+                            source_hash: hash_region_128(src_pixels, stride, domain),
                         },
-                        scale,
-                        size: *size,
-                        offset: [
-                            domain.left as f64 - f64::from(origin.x) * scale.0,
-                            domain.top as f64 - f64::from(origin.y) * scale.0,
-                        ],
-                    };
-                    filter.rasterize(replay.backdrop_scratch, region, *params);
-                    replay
-                        .backdrop_cache
-                        .insert(key, filter.clone(), replay.backdrop_scratch);
+                        |output| {
+                            output.clear();
+                            output.reserve_exact(width * height);
+                            for y in domain.top..domain.bottom {
+                                let row_start = y as usize * stride + domain.left as usize;
+                                output.extend_from_slice(&src_pixels[row_start..row_start + width]);
+                            }
+                            let region = solor::FilterRegion {
+                                extent: DeviceSize {
+                                    width: width as u32,
+                                    height: height as u32,
+                                },
+                                scale,
+                                size: *size,
+                                offset: [
+                                    domain.left as f64 - f64::from(origin.x) * scale.0,
+                                    domain.top as f64 - f64::from(origin.y) * scale.0,
+                                ],
+                            };
+                            filter.rasterize(output, region, *params);
+                        },
+                    );
                     let dst_pixels = self.rgba.as_chunks_mut::<4>().0;
                     for y in bounds.top..bounds.bottom {
                         let src_start = ((y - domain.top) as usize) * width
                             + (bounds.left - domain.left) as usize;
                         let dst_start = y as usize * stride + bounds.left as usize;
                         let count = (bounds.right - bounds.left) as usize;
-                        dst_pixels[dst_start..dst_start + count].copy_from_slice(
-                            &replay.backdrop_scratch[src_start..src_start + count],
-                        );
+                        dst_pixels[dst_start..dst_start + count]
+                            .copy_from_slice(&output[src_start..src_start + count]);
                     }
                 }
                 Draw::LayerPair { .. } | Draw::BackdropEffect { .. } => {
