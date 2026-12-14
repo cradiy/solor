@@ -1438,6 +1438,22 @@ impl Surface {
         let Some(mut brush) = brush(fill, origin, size, scale, clip)? else {
             return Ok(());
         };
+        // Fully covered opaque spans can be retried serially if a worker is unavailable.
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Brush::Gradient(_, GradientSpan::Opaque(linear)) = &brush
+            && clip.left as f64 >= left
+            && clip.right as f64 <= left + width
+            && clip.top as f64 - top >= top_radius
+            && height - ((clip.bottom - 1) as f64 - top) - 1.0 >= bottom_radius
+            && parallel_gradient(
+                linear,
+                self.rgba.as_chunks_mut::<4>().0,
+                self.size.width as usize,
+                clip,
+            )
+        {
+            return Ok(());
+        }
         let stride = self.size.width as usize * 4;
         for y in clip.top..clip.bottom {
             let dy = y as f64 - top;
@@ -1538,6 +1554,62 @@ impl Surface {
         }
         Ok(())
     }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn parallel_gradient(
+    linear: &OpaqueLinearGradient<'_>,
+    pixels: &mut [[u8; 4]],
+    stride: usize,
+    clip: Clip,
+) -> bool {
+    const MAX_WORKERS: usize = 8;
+    const MIN_PIXELS_PER_WORKER: usize = 256 * 1024;
+    let cols = clip.left as usize..clip.right as usize;
+    let height = (clip.bottom - clip.top) as usize;
+    let limit = (cols.len() * height / MIN_PIXELS_PER_WORKER)
+        .min(MAX_WORKERS)
+        .min(height);
+    if limit < 2 {
+        return false;
+    }
+    let workers = std::thread::available_parallelism()
+        .map_or(1, usize::from)
+        .min(limit);
+    if workers == 1 {
+        return false;
+    }
+
+    let top = clip.top as usize;
+    let rows = &mut pixels[top * stride..clip.bottom as usize * stride];
+    let band_rows = height.div_ceil(workers);
+    let paint = |i: usize, band: &mut [[u8; 4]]| {
+        let first = top + i * band_rows;
+        (first..)
+            .zip(band.chunks_exact_mut(stride))
+            .all(|(y, row)| {
+                linear
+                    .write_span(clip.left as u32, y as u32, &mut row[cols.clone()])
+                    .is_ok()
+            })
+    };
+    let mut completed = [false; MAX_WORKERS];
+    std::thread::scope(|scope| {
+        let (first, rest) = rows.split_at_mut(band_rows * stride);
+        let [caller, workers @ ..] = &mut completed;
+        for (i, (band, done)) in rest.chunks_mut(band_rows * stride).zip(workers).enumerate() {
+            if std::thread::Builder::new()
+                .spawn_scoped(scope, move || *done = paint(i + 1, band))
+                .is_err()
+            {
+                return;
+            }
+        }
+        *caller = paint(0, first);
+    });
+    completed[..height.div_ceil(band_rows)]
+        .iter()
+        .all(|&done| done)
 }
 
 fn opaque_cover(draw: &Draw, scale: RasterScale, area: Clip) -> Result<Option<solor::Rgba>> {

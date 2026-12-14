@@ -186,6 +186,57 @@ fn clipped_gradient_samples_use_the_entire_box() -> Result<()> {
 }
 
 #[test]
+fn large_diagonal_gradient_respects_clip_and_device_row_offsets() -> Result<()> {
+    use solor::{layout::Size, linear_gradient, raster::OpaqueLinearGradient};
+
+    let scale = RasterScale(1.5);
+    let canvas = DeviceSize {
+        width: 720,
+        height: 502,
+    }
+    .at_unit_scale();
+    let origin = Origin {
+        x: px(4.),
+        y: px(6.),
+    };
+    let size = Size {
+        width: px(800.),
+        height: px(600.),
+    };
+    let ramp = linear_gradient(
+        135.,
+        [
+            color_stop(rgb(0x802156), 0.),
+            color_stop(rgb(0x23fbee), 0.4),
+            color_stop(rgb(0xffbc23), 1.),
+        ],
+    )?;
+    let mut ui = Ui::new();
+    let view = ui.mount(component(|_| {
+        div().bg(rgb(0x123456)).child(
+            div()
+                .absolute()
+                .left(origin.x)
+                .top(origin.y)
+                .w(size.width)
+                .h(size.height)
+                .bg(ramp.clone()),
+        )
+    }))?;
+    ui.layout(view, canvas)?;
+    let image = Surface::draw_view(&ui.record_frame(view)?, scale.buffer_size(canvas)?, scale)?;
+    let sampler = OpaqueLinearGradient::new(&ramp, origin, size, scale).unwrap();
+    let mut row = vec![[0x12, 0x34, 0x56, 255]; image.size.width as usize];
+    for (y, actual) in image.rgba.chunks_exact(row.len() * 4).enumerate() {
+        if y >= 9 {
+            sampler.write_span(6, y as u32, &mut row[6..])?;
+        }
+        assert!(actual == row.as_flattened(), "unexpected pixels in row {y}");
+    }
+    Ok(())
+}
+
+#[test]
 fn translucent_gradient_spans_composite_over_the_previous_fill() -> Result<()> {
     use solor::ColorSpace;
 
