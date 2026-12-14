@@ -8,6 +8,7 @@ pub use signal_vec::SignalVec;
 use std::any::Any;
 use std::collections::HashMap;
 use std::fmt;
+use std::hash::{BuildHasher, Hash};
 use std::marker::PhantomData;
 
 use slotmap::{SlotMap, new_key_type};
@@ -15,7 +16,7 @@ use slotmap::{SlotMap, new_key_type};
 use crate::capacity::{maybe_shrink_vec, maybe_shrink_vec_for, shrink_target};
 use crate::tree::{NodeId, Tree, TreeError};
 
-pub(crate) fn maybe_shrink_map<K: Eq + std::hash::Hash, V>(map: &mut HashMap<K, V>) {
+pub(crate) fn maybe_shrink_map<K: Eq + Hash, V>(map: &mut HashMap<K, V, impl BuildHasher>) {
     if let Some(target) = shrink_target(map.capacity(), map.len()) {
         map.shrink_to(target);
     }

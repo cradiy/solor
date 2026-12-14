@@ -6,6 +6,7 @@ use std::rc::Rc;
 use crate::layout::Scene;
 use crate::state::{BindingId, Runtime, SignalId};
 use anyhow::Result;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 macro_rules! impl_event_context {
     ($name:ident) => {
@@ -475,9 +476,9 @@ struct MountedOverlay {
 #[derive(Default)]
 struct PaintState {
     #[cfg(any(feature = "gif", feature = "webp"))]
-    image_deadlines: HashMap<NodeId, Instant>,
-    dirty: HashSet<NodeId>,
-    commands: HashMap<NodeId, frame::CachedPaint>,
+    image_deadlines: FxHashMap<NodeId, Instant>,
+    dirty: FxHashSet<NodeId>,
+    commands: FxHashMap<NodeId, frame::CachedPaint>,
     layout_epoch: u64,
 }
 
@@ -611,7 +612,7 @@ struct Instance {
     scope: NodeId,
     content_root: NodeId,
     paint_reads: RefCell<Vec<SignalId>>,
-    observers: RefCell<HashMap<NodeId, Vec<(SignalId, BindingId)>>>,
+    observers: RefCell<FxHashMap<NodeId, Vec<(SignalId, BindingId)>>>,
     pointer: pointer::PointerRouter,
     mouse_position: Signal<Option<layout::Origin>>,
     units: UnitResolver,

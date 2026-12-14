@@ -3419,6 +3419,7 @@ dependencies = [
  "pastey",
  "read-fonts 0.37.0",
  "resvg",
+ "rustc-hash 2.1.3",
  "serde",
  "serde_json",
  "slotmap",

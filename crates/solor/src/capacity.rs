@@ -1,4 +1,5 @@
 use std::collections::HashSet;
+use std::hash::{BuildHasher, Hash};
 
 pub(crate) fn shrink_target(capacity: usize, active: usize) -> Option<usize> {
     const MIN_CAPACITY: usize = 64;
@@ -6,7 +7,7 @@ pub(crate) fn shrink_target(capacity: usize, active: usize) -> Option<usize> {
         .then(|| active.saturating_mul(2).max(MIN_CAPACITY))
 }
 
-pub(crate) fn maybe_shrink_set<T: Eq + std::hash::Hash>(set: &mut HashSet<T>) {
+pub(crate) fn maybe_shrink_set<T: Eq + Hash>(set: &mut HashSet<T, impl BuildHasher>) {
     if let Some(target) = shrink_target(set.capacity(), set.len()) {
         set.shrink_to(target);
     }
