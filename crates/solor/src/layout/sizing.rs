@@ -116,7 +116,7 @@ impl Dimension {
     }
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, PartialEq)]
 pub(crate) struct PreferredSize {
     pub(crate) width: Option<ComputedLength>,
     pub(crate) height: Option<ComputedLength>,

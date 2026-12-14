@@ -182,8 +182,9 @@ impl Render for InspectorHost {
         }
 
         let key_ctrl = ctrl.clone();
-        let binding =
-            InspectorBinding::new(ctrl.open, ctrl.snapshot).on_key_down(move |event, cx| {
+        let binding = InspectorBinding::new(ctrl.open, ctrl.snapshot)
+            .with_overrides(ctrl.overrides)
+            .on_key_down(move |event, cx| {
                 if is_toggle_inspector_shortcut(event) {
                     key_ctrl.toggle(cx)?;
                     return Ok(true);
@@ -541,6 +542,8 @@ fn inspector_toolbar(
         .expect("has search query");
 
     let pick_ctrl = ctrl.clone();
+    let layout_flash_ctrl = ctrl.clone();
+    let paint_flash_ctrl = ctrl.clone();
     let expand_ctrl = ctrl.clone();
     let collapse_ctrl = ctrl.clone();
     let dock_ctrl = ctrl.clone();
@@ -584,7 +587,25 @@ fn inspector_toolbar(
                         .line_height(px(15.0))
                         .whitespace_nowrap()
                         .bind_style(palette, false, |p, s| s.text_color(p.text)),
-                ),
+                )
+                .child(toolbar_button(
+                    "Layout",
+                    Some(ctrl.flash_layout),
+                    palette,
+                    move |cx| {
+                        let next = !*cx.read(layout_flash_ctrl.flash_layout)?;
+                        layout_flash_ctrl.set_flash_layout(cx, next)
+                    },
+                ))
+                .child(toolbar_button(
+                    "Paint",
+                    Some(ctrl.flash_paint),
+                    palette,
+                    move |cx| {
+                        let next = !*cx.read(paint_flash_ctrl.flash_paint)?;
+                        paint_flash_ctrl.set_flash_paint(cx, next)
+                    },
+                )),
         )
         .child(
             div()

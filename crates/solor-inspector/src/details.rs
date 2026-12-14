@@ -1,12 +1,20 @@
-//! Right/bottom Details sidebar: Chrome-style nested 4-layer Box Model diagram
-//! and grouped Computed Styles / Semantics inspector.
+//! Right/bottom Details sidebar: **Styles** live editor, **Computed** nested 4-layer
+//! Box Model diagram & grouped properties, source location, and live Frame Metrics bar.
+use anyhow::Result;
 use solor::{
-    Context, InspectorBoxModel, InspectorNode, IntoElement, Rgba, SharedString, Signal, Styled,
-    component, div, px, style::Property, text,
+    Context, Edges, InspectorBoxModel, InspectorNode, IntoElement, Length, Rgba, SharedString,
+    Signal, Styled, component, div,
+    layout::FlexDirection,
+    px, rgb,
+    style::{Align, Cursor, Distribution, Property},
+    text,
 };
 use solor_widgets::{ScrollArea, ScrollbarMode};
 
-use crate::{palette::InspectorPalette, state::InspectorController};
+use crate::{
+    palette::InspectorPalette,
+    state::{DetailsTab, InspectorController},
+};
 
 fn fmt_px(val: f32) -> String {
     if (val - val.round()).abs() < 0.05 {
@@ -67,7 +75,9 @@ impl PropEntry {
 struct DetailsModel {
     header: SharedString,
     sub_header: SharedString,
+    source_location: Option<SharedString>,
     box_model: InspectorBoxModel,
+    is_flex: bool,
     sections: Vec<(&'static str, Vec<PropEntry>)>,
 }
 
@@ -107,6 +117,9 @@ fn build_details_model(node: &InspectorNode) -> DetailsModel {
             ),
         ),
     ];
+    if let Some(loc) = &node.source_location {
+        layout_props.push(PropEntry::text("source", loc.clone()));
+    }
     if let Some(ratio) = st.aspect_ratio {
         layout_props.push(PropEntry::text("aspect-ratio", format!("{ratio:.3}")));
     }
@@ -295,7 +308,9 @@ fn build_details_model(node: &InspectorNode) -> DetailsModel {
     DetailsModel {
         header: SharedString::from(header),
         sub_header: SharedString::from(sub_header),
+        source_location: node.source_location.clone(),
         box_model: node.box_model,
+        is_flex: st.flex.is_some(),
         sections,
     }
 }
@@ -327,6 +342,39 @@ pub(crate) fn details_pane(
         .derived(move |r| Ok(r.read(model)?.is_none()))
         .expect("inspector no selection");
 
+    let is_computed_tab = cx
+        .derived({
+            let tab = ctrl.details_tab;
+            move |r| Ok(*r.read(tab)? == DetailsTab::Computed)
+        })
+        .expect("details computed tab");
+    let is_styles_tab = cx
+        .derived({
+            let tab = ctrl.details_tab;
+            move |r| Ok(*r.read(tab)? == DetailsTab::Styles)
+        })
+        .expect("details styles tab");
+
+    let override_count = cx
+        .derived({
+            let ovs = ctrl.overrides;
+            move |r| Ok(r.read(ovs)?.len())
+        })
+        .expect("override count");
+    let has_any_overrides = cx
+        .derived(move |r| Ok(*r.read(override_count)? > 0))
+        .expect("has any overrides");
+    let styles_tab_label = cx
+        .derived(move |r| {
+            let n = *r.read(override_count)?;
+            Ok(if n > 0 {
+                SharedString::from(format!("Styles ({n})"))
+            } else {
+                SharedString::from_static("Styles")
+            })
+        })
+        .expect("styles tab label");
+
     let footer_text = cx
         .derived({
             let ctrl = ctrl.clone();
@@ -334,14 +382,37 @@ pub(crate) fn details_pane(
                 let Some(snap) = r.read(ctrl.snapshot)?.as_ref() else {
                     return Ok(SharedString::from_static("Waiting for snapshot…"));
                 };
+                let fs = snap.frame_stats;
+                let anim = if fs.requests_animation_frame {
+                    "Anim"
+                } else {
+                    "Idle"
+                };
                 Ok(SharedString::from(format!(
-                    "Nodes: {}  ·  Signals: {}  ·  Bindings: {}",
-                    snap.total_node_count, snap.signal_count, snap.binding_count
+                    "L:{} ({}µs) · P:{} / {}d ({}µs) · {} · N:{} S:{}",
+                    fs.layout_changed_count,
+                    fs.layout_duration_us,
+                    fs.painted_node_count,
+                    fs.draw_count,
+                    fs.paint_duration_us,
+                    anim,
+                    snap.total_node_count,
+                    snap.signal_count,
                 )))
             }
         })
         .expect("inspector footer text");
 
+    let tab_bar = details_tab_bar(
+        ctrl.clone(),
+        palette,
+        is_computed_tab,
+        is_styles_tab,
+        styles_tab_label,
+        has_any_overrides,
+    );
+
+    let sel_ctrl = ctrl.clone();
     let body = ScrollArea::new(
         div()
             .inspector_ignored()
@@ -353,13 +424,15 @@ pub(crate) fn details_pane(
                     .inspector_ignored()
                     .p(px(12.0))
                     .child(
-                        text("Select an element from the tree or press Ctrl+Shift+C to inspect its box model and computed styles.")
+                        text("Select an element from the tree or press Ctrl+Shift+C to inspect and live-edit its styles.")
                             .text_size(px(11.5))
                             .line_height(px(17.0))
                             .bind_style(palette, false, |p, s| s.text_color(p.muted)),
                     )
             })
-            .child_when(has_selection, move || selected_details_view(model, palette)),
+            .child_when(has_selection, move || {
+                selected_details_view(sel_ctrl.clone(), model, palette, is_computed_tab, is_styles_tab)
+            }),
     )
     .mode(ScrollbarMode::Overlay)
     .w_full()
@@ -380,7 +453,7 @@ pub(crate) fn details_pane(
         .bind_style(palette, false, |p, s| s.bg(p.chrome).border_color(p.border))
         .child(
             text(Property::from_signal(footer_text, Clone::clone))
-                .text_size(px(10.5))
+                .text_size(px(10.0))
                 .line_height(px(14.0))
                 .whitespace_nowrap()
                 .bind_style(palette, false, |p, s| s.text_color(p.muted)),
@@ -392,15 +465,115 @@ pub(crate) fn details_pane(
         .h_full()
         .flex()
         .flex_col()
+        .child(tab_bar)
         .child(body)
         .child(footer)
 }
 
+type DetailsClickAction = Box<dyn Fn(&mut Context<'_>) -> Result<()>>;
+
+fn details_tab_bar(
+    ctrl: InspectorController,
+    palette: Signal<InspectorPalette>,
+    is_computed: Signal<bool>,
+    is_styles: Signal<bool>,
+    styles_label: Signal<SharedString>,
+    has_any_overrides: Signal<bool>,
+) -> impl IntoElement + 'static {
+    let tab_btn =
+        move |label: Property<SharedString>, active: Signal<bool>, on_click: DetailsClickAction| {
+            component(move |cx: &mut Context<'_>| {
+                let fg = cx
+                    .derived(move |r| {
+                        let p = *r.read(palette)?;
+                        Ok(if *r.read(active)? { p.accent } else { p.muted })
+                    })
+                    .expect("details tab fg");
+                let border_col = cx
+                    .derived(move |r| {
+                        let p = *r.read(palette)?;
+                        Ok(if *r.read(active)? {
+                            p.accent
+                        } else {
+                            Rgba::new(0, 0, 0, 0)
+                        })
+                    })
+                    .expect("details tab border");
+                div()
+                    .inspector_ignored()
+                    .h(px(26.0))
+                    .px(px(10.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .border_b(px(2.0))
+                    .border_color(border_col)
+                    .cursor(Cursor::Pointer)
+                    .on_pointer_down(move |ev, cx| {
+                        if ev.is_primary_action() {
+                            on_click(cx)?;
+                        }
+                        Ok(())
+                    })
+                    .child(
+                        text(label)
+                            .text_size(px(11.0))
+                            .font_weight(600)
+                            .line_height(px(14.0))
+                            .whitespace_nowrap()
+                            .text_color(fg),
+                    )
+            })
+        };
+
+    let tab_sig_a = ctrl.details_tab;
+    let tab_sig_b = ctrl.details_tab;
+    let reset_all_ctrl = ctrl.clone();
+
+    div()
+        .inspector_ignored()
+        .w_full()
+        .h(px(26.0))
+        .flex_shrink(0.0)
+        .px(px(4.0))
+        .flex()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .border_b(px(1.0))
+        .bind_style(palette, false, |p, s| s.bg(p.chrome).border_color(p.border))
+        .child(
+            div()
+                .inspector_ignored()
+                .flex()
+                .flex_row()
+                .items_center()
+                .child(tab_btn(
+                    SharedString::from_static("Computed").into(),
+                    is_computed,
+                    Box::new(move |cx| cx.set(tab_sig_a, DetailsTab::Computed)),
+                ))
+                .child(tab_btn(
+                    Property::from_signal(styles_label, Clone::clone),
+                    is_styles,
+                    Box::new(move |cx| cx.set(tab_sig_b, DetailsTab::Styles)),
+                )),
+        )
+        .child_when(has_any_overrides, move || {
+            let reset_ctrl = reset_all_ctrl.clone();
+            pill_btn("Reset All", palette, false, move |cx| {
+                reset_ctrl.reset_all_overrides(cx)
+            })
+        })
+}
+
 fn selected_details_view(
+    ctrl: InspectorController,
     model: Signal<Option<DetailsModel>>,
     palette: Signal<InspectorPalette>,
-) -> impl IntoElement {
-    // Re-render inner details cleanly when the selected node's details change.
+    is_computed_tab: Signal<bool>,
+    is_styles_tab: Signal<bool>,
+) -> impl IntoElement + 'static {
     component(move |cx: &mut Context<'_>| {
         let header_sig = cx
             .derived(move |r| {
@@ -418,6 +591,17 @@ fn selected_details_view(
                     .unwrap_or_default())
             })
             .expect("details subheader");
+        let source_sig = cx
+            .derived(move |r| {
+                Ok(r.read(model)?
+                    .as_ref()
+                    .and_then(|m| m.source_location.clone())
+                    .unwrap_or_default())
+            })
+            .expect("details source");
+        let has_source = cx
+            .derived(move |r| Ok(!r.read(source_sig)?.is_empty()))
+            .expect("details has source");
         let box_sig = cx
             .derived(move |r| {
                 Ok(r.read(model)?
@@ -427,7 +611,6 @@ fn selected_details_view(
             })
             .expect("details box model");
 
-        // Reactive section list keyed by serialized rows via a small revision toggle.
         let prop_rows = cx
             .derived(move |r| {
                 let mut rows: Vec<DetailsListItem> = Vec::new();
@@ -447,7 +630,7 @@ fn selected_details_view(
             .inspector_ignored()
             .w_full()
             .px(px(10.0))
-            .py(px(8.0))
+            .py(px(7.0))
             .flex()
             .flex_col()
             .gap(px(2.0))
@@ -465,17 +648,15 @@ fn selected_details_view(
                     .text_size(px(10.5))
                     .line_height(px(14.0))
                     .bind_style(palette, false, |p, s| s.text_color(p.muted)),
-            );
+            )
+            .child_when(has_source, move || {
+                text(Property::from_signal(source_sig, Clone::clone))
+                    .text_size(px(10.0))
+                    .line_height(px(13.0))
+                    .bind_style(palette, false, |p, s| s.text_color(p.name_color))
+            });
 
-        let diagram = box_model_diagram(box_sig, palette, cx);
-
-        let props_list = solor::uniform_list(prop_rows, px(21.0), move |item: DetailsListItem| {
-            details_list_row(item, palette)
-        })
-        .w_full()
-        .h(Property::from_signal(prop_rows, |rows| {
-            solor::Length::from(px((rows.len() as f32 * 21.0).max(21.0)))
-        }));
+        let live_ctrl = ctrl.clone();
 
         div()
             .inspector_ignored()
@@ -483,9 +664,560 @@ fn selected_details_view(
             .flex()
             .flex_col()
             .child(header)
-            .child(diagram)
-            .child(props_list)
+            .child_when(is_styles_tab, move || {
+                live_styles_editor(live_ctrl.clone(), model, palette)
+            })
+            .child_when(is_computed_tab, move || {
+                component(move |cx: &mut Context<'_>| {
+                    let diagram = box_model_diagram(box_sig, palette, cx);
+                    let props_list =
+                        solor::uniform_list(prop_rows, px(21.0), move |item: DetailsListItem| {
+                            details_list_row(item, palette)
+                        })
+                        .w_full()
+                        .h(Property::from_signal(prop_rows, |rows| {
+                            Length::from(px((rows.len() as f32 * 21.0).max(21.0)))
+                        }));
+                    div()
+                        .inspector_ignored()
+                        .w_full()
+                        .flex()
+                        .flex_col()
+                        .child(diagram)
+                        .child(props_list)
+                })
+            })
     })
+}
+
+fn edit_selected_node(
+    ctrl: &InspectorController,
+    cx: &mut Context<'_>,
+    f: impl FnOnce(&InspectorNode, &mut solor::InspectorStyleOverride),
+) -> Result<()> {
+    let Some(sel) = *cx.read(ctrl.selected)? else {
+        return Ok(());
+    };
+    let snap = cx.read(ctrl.snapshot)?.clone();
+    let Some(node) = snap.as_deref().and_then(|s| s.get(sel)) else {
+        return Ok(());
+    };
+    ctrl.edit_override(cx, sel, |ov| f(node, ov))
+}
+
+fn live_styles_editor(
+    ctrl: InspectorController,
+    model: Signal<Option<DetailsModel>>,
+    palette: Signal<InspectorPalette>,
+) -> impl IntoElement + 'static {
+    component(move |cx: &mut Context<'_>| {
+        let is_flex = cx
+            .derived(move |r| Ok(r.read(model)?.as_ref().is_some_and(|m| m.is_flex)))
+            .expect("live styles is_flex");
+
+        let selected_has_override = cx
+            .derived({
+                let ctrl = ctrl.clone();
+                move |r| {
+                    let Some(sel) = *r.read(ctrl.selected)? else {
+                        return Ok(false);
+                    };
+                    Ok(r.read(ctrl.overrides)?.iter().any(|(id, _)| *id == sel))
+                }
+            })
+            .expect("selected has override");
+
+        let status_label = cx
+            .derived({
+                let ctrl = ctrl.clone();
+                move |r| {
+                    let Some(sel) = *r.read(ctrl.selected)? else {
+                        return Ok(SharedString::from_static(""));
+                    };
+                    let Some(snap) = r.read(ctrl.snapshot)?.as_ref() else {
+                        return Ok(SharedString::from_static(""));
+                    };
+                    let Some(node) = snap.get(sel) else {
+                        return Ok(SharedString::from_static(""));
+                    };
+                    Ok(SharedString::from(format!(
+                        "vis:{}  op:{:.2}  w:{} h:{}  p:{} m:{}  z:{}",
+                        if node.visible { "on" } else { "off" },
+                        node.style.opacity,
+                        fmt_px(node.bounds.width),
+                        fmt_px(node.bounds.height),
+                        fmt_px(node.box_model.padding.top.get()),
+                        fmt_px(node.box_model.margin.top.get()),
+                        node.style.z_index,
+                    )))
+                }
+            })
+            .expect("live styles status");
+
+        let reset_ctrl = ctrl.clone();
+        let vis_show = ctrl.clone();
+        let vis_hide = ctrl.clone();
+        let op_dec = ctrl.clone();
+        let op_inc = ctrl.clone();
+        let op_half = ctrl.clone();
+        let op_full = ctrl.clone();
+        let w_dec = ctrl.clone();
+        let w_inc = ctrl.clone();
+        let w_auto = ctrl.clone();
+        let h_dec = ctrl.clone();
+        let h_inc = ctrl.clone();
+        let h_auto = ctrl.clone();
+        let pad_dec = ctrl.clone();
+        let pad_inc = ctrl.clone();
+        let pad_zero = ctrl.clone();
+        let mar_dec = ctrl.clone();
+        let mar_inc = ctrl.clone();
+        let mar_zero = ctrl.clone();
+        let z_dec = ctrl.clone();
+        let z_inc = ctrl.clone();
+        let z_zero = ctrl.clone();
+
+        let swatches: [(&str, Option<Rgba>); 6] = [
+            ("Clear", None),
+            ("Red", Some(rgb(0xef4444))),
+            ("Blue", Some(rgb(0x3b82f6))),
+            ("Green", Some(rgb(0x22c55e))),
+            ("Amber", Some(rgb(0xf59e0b))),
+            ("Slate", Some(rgb(0x334155))),
+        ];
+        let mut bg_controls = div()
+            .inspector_ignored()
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .items_center()
+            .gap(px(4.0));
+        for (name, color) in swatches {
+            let edit = ctrl.clone();
+            bg_controls = bg_controls.child(match color {
+                Some(c) => div()
+                    .inspector_ignored()
+                    .w(px(16.0))
+                    .h(px(16.0))
+                    .rounded(px(3.0))
+                    .border(px(1.0))
+                    .bg(c)
+                    .cursor(Cursor::Pointer)
+                    .bind_style(palette, false, |p, s| s.border_color(p.border))
+                    .on_pointer_down(move |ev, cx| {
+                        if ev.is_primary_action() {
+                            edit_selected_node(&edit, cx, |_, ov| ov.background = Some(Some(c)))?;
+                        }
+                        Ok(())
+                    }),
+                None => div()
+                    .inspector_ignored()
+                    .h(px(18.0))
+                    .px(px(6.0))
+                    .rounded(px(3.0))
+                    .border(px(1.0))
+                    .flex()
+                    .items_center()
+                    .cursor(Cursor::Pointer)
+                    .bind_style(palette, false, |p, s| {
+                        s.bg(p.surface_elevated).border_color(p.border)
+                    })
+                    .on_pointer_down(move |ev, cx| {
+                        if ev.is_primary_action() {
+                            edit_selected_node(&edit, cx, |_, ov| ov.background = Some(None))?;
+                        }
+                        Ok(())
+                    })
+                    .child(
+                        text(name)
+                            .text_size(px(10.0))
+                            .line_height(px(12.0))
+                            .bind_style(palette, false, |p, s| s.text_color(p.text)),
+                    ),
+            });
+        }
+
+        let flex_edit = ctrl.clone();
+        div()
+            .inspector_ignored()
+            .w_full()
+            .p(px(8.0))
+            .flex()
+            .flex_col()
+            .gap(px(7.0))
+            .child(
+                div()
+                    .inspector_ignored()
+                    .w_full()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(6.0))
+                    .child(
+                        text(Property::from_signal(status_label, Clone::clone))
+                            .text_size(px(10.0))
+                            .line_height(px(13.0))
+                            .bind_style(palette, false, |p, s| s.text_color(p.muted)),
+                    )
+                    .child_when(selected_has_override, move || {
+                        let reset_ctrl = reset_ctrl.clone();
+                        pill_btn("Reset Node", palette, true, move |cx| {
+                            if let Some(sel) = *cx.read(reset_ctrl.selected)? {
+                                reset_ctrl.reset_node_override(cx, sel)?;
+                            }
+                            Ok(())
+                        })
+                    }),
+            )
+            .child(control_row(
+                "Visibility",
+                palette,
+                div()
+                    .inspector_ignored()
+                    .flex()
+                    .flex_row()
+                    .gap(px(4.0))
+                    .child(pill_btn("Visible", palette, false, move |cx| {
+                        edit_selected_node(&vis_show, cx, |_, ov| ov.visible = Some(true))
+                    }))
+                    .child(pill_btn("Hidden", palette, false, move |cx| {
+                        edit_selected_node(&vis_hide, cx, |_, ov| ov.visible = Some(false))
+                    })),
+            ))
+            .child(control_row(
+                "Opacity",
+                palette,
+                div()
+                    .inspector_ignored()
+                    .flex()
+                    .flex_row()
+                    .gap(px(4.0))
+                    .child(pill_btn("-0.1", palette, false, move |cx| {
+                        edit_selected_node(&op_dec, cx, |n, ov| {
+                            let cur = ov.opacity.unwrap_or(n.style.opacity);
+                            ov.opacity = Some((cur - 0.1).clamp(0.0, 1.0));
+                        })
+                    }))
+                    .child(pill_btn("+0.1", palette, false, move |cx| {
+                        edit_selected_node(&op_inc, cx, |n, ov| {
+                            let cur = ov.opacity.unwrap_or(n.style.opacity);
+                            ov.opacity = Some((cur + 0.1).clamp(0.0, 1.0));
+                        })
+                    }))
+                    .child(pill_btn("0.5", palette, false, move |cx| {
+                        edit_selected_node(&op_half, cx, |_, ov| ov.opacity = Some(0.5))
+                    }))
+                    .child(pill_btn("1.0", palette, false, move |cx| {
+                        edit_selected_node(&op_full, cx, |_, ov| ov.opacity = Some(1.0))
+                    })),
+            ))
+            .child(control_row(
+                "Width",
+                palette,
+                div()
+                    .inspector_ignored()
+                    .flex()
+                    .flex_row()
+                    .gap(px(4.0))
+                    .child(pill_btn("-16", palette, false, move |cx| {
+                        edit_selected_node(&w_dec, cx, |n, ov| {
+                            let cur = (n.bounds.width - 16.0).max(0.0);
+                            ov.width = Some(px(cur).into());
+                        })
+                    }))
+                    .child(pill_btn("+16", palette, false, move |cx| {
+                        edit_selected_node(&w_inc, cx, |n, ov| {
+                            let cur = n.bounds.width + 16.0;
+                            ov.width = Some(px(cur).into());
+                        })
+                    }))
+                    .child(pill_btn("Auto", palette, false, move |cx| {
+                        edit_selected_node(&w_auto, cx, |_, ov| ov.width = Some(Length::Auto))
+                    })),
+            ))
+            .child(control_row(
+                "Height",
+                palette,
+                div()
+                    .inspector_ignored()
+                    .flex()
+                    .flex_row()
+                    .gap(px(4.0))
+                    .child(pill_btn("-16", palette, false, move |cx| {
+                        edit_selected_node(&h_dec, cx, |n, ov| {
+                            let cur = (n.bounds.height - 16.0).max(0.0);
+                            ov.height = Some(px(cur).into());
+                        })
+                    }))
+                    .child(pill_btn("+16", palette, false, move |cx| {
+                        edit_selected_node(&h_inc, cx, |n, ov| {
+                            let cur = n.bounds.height + 16.0;
+                            ov.height = Some(px(cur).into());
+                        })
+                    }))
+                    .child(pill_btn("Auto", palette, false, move |cx| {
+                        edit_selected_node(&h_auto, cx, |_, ov| ov.height = Some(Length::Auto))
+                    })),
+            ))
+            .child(control_row(
+                "Padding",
+                palette,
+                div()
+                    .inspector_ignored()
+                    .flex()
+                    .flex_row()
+                    .gap(px(4.0))
+                    .child(pill_btn("-4", palette, false, move |cx| {
+                        edit_selected_node(&pad_dec, cx, |n, ov| {
+                            let cur = (n.box_model.padding.top.get() - 4.0).max(0.0);
+                            ov.padding = Some(Edges::all(px(cur)));
+                        })
+                    }))
+                    .child(pill_btn("+4", palette, false, move |cx| {
+                        edit_selected_node(&pad_inc, cx, |n, ov| {
+                            let cur = n.box_model.padding.top.get() + 4.0;
+                            ov.padding = Some(Edges::all(px(cur)));
+                        })
+                    }))
+                    .child(pill_btn("0", palette, false, move |cx| {
+                        edit_selected_node(&pad_zero, cx, |_, ov| {
+                            ov.padding = Some(Edges::all(px(0.0)))
+                        })
+                    })),
+            ))
+            .child(control_row(
+                "Margin",
+                palette,
+                div()
+                    .inspector_ignored()
+                    .flex()
+                    .flex_row()
+                    .gap(px(4.0))
+                    .child(pill_btn("-4", palette, false, move |cx| {
+                        edit_selected_node(&mar_dec, cx, |n, ov| {
+                            let cur = (n.box_model.margin.top.get() - 4.0).max(0.0);
+                            ov.margin = Some(Edges::all(px(cur)));
+                        })
+                    }))
+                    .child(pill_btn("+4", palette, false, move |cx| {
+                        edit_selected_node(&mar_inc, cx, |n, ov| {
+                            let cur = n.box_model.margin.top.get() + 4.0;
+                            ov.margin = Some(Edges::all(px(cur)));
+                        })
+                    }))
+                    .child(pill_btn("0", palette, false, move |cx| {
+                        edit_selected_node(&mar_zero, cx, |_, ov| {
+                            ov.margin = Some(Edges::all(px(0.0)))
+                        })
+                    })),
+            ))
+            .child(control_row("Background", palette, bg_controls))
+            .child(control_row(
+                "Z-Index",
+                palette,
+                div()
+                    .inspector_ignored()
+                    .flex()
+                    .flex_row()
+                    .gap(px(4.0))
+                    .child(pill_btn("-1", palette, false, move |cx| {
+                        edit_selected_node(&z_dec, cx, |n, ov| {
+                            ov.z_index = Some(ov.z_index.unwrap_or(n.style.z_index) - 1);
+                        })
+                    }))
+                    .child(pill_btn("+1", palette, false, move |cx| {
+                        edit_selected_node(&z_inc, cx, |n, ov| {
+                            ov.z_index = Some(ov.z_index.unwrap_or(n.style.z_index) + 1);
+                        })
+                    }))
+                    .child(pill_btn("0", palette, false, move |cx| {
+                        edit_selected_node(&z_zero, cx, |_, ov| ov.z_index = Some(0))
+                    })),
+            ))
+            .child_when(is_flex, move || {
+                let d_row = flex_edit.clone();
+                let d_col = flex_edit.clone();
+                let g_dec = flex_edit.clone();
+                let g_inc = flex_edit.clone();
+                let g_zero = flex_edit.clone();
+                let a_start = flex_edit.clone();
+                let a_center = flex_edit.clone();
+                let a_stretch = flex_edit.clone();
+                let j_start = flex_edit.clone();
+                let j_center = flex_edit.clone();
+                let j_between = flex_edit.clone();
+
+                div()
+                    .inspector_ignored()
+                    .w_full()
+                    .pt(px(4.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(7.0))
+                    .border_t(px(1.0))
+                    .bind_style(palette, false, |p, s| s.border_color(p.border))
+                    .child(control_row(
+                        "Flex Dir",
+                        palette,
+                        div()
+                            .inspector_ignored()
+                            .flex()
+                            .flex_row()
+                            .gap(px(4.0))
+                            .child(pill_btn("Row", palette, false, move |cx| {
+                                edit_selected_node(&d_row, cx, |_, ov| {
+                                    ov.flex_direction = Some(FlexDirection::Row)
+                                })
+                            }))
+                            .child(pill_btn("Column", palette, false, move |cx| {
+                                edit_selected_node(&d_col, cx, |_, ov| {
+                                    ov.flex_direction = Some(FlexDirection::Column)
+                                })
+                            })),
+                    ))
+                    .child(control_row(
+                        "Flex Gap",
+                        palette,
+                        div()
+                            .inspector_ignored()
+                            .flex()
+                            .flex_row()
+                            .gap(px(4.0))
+                            .child(pill_btn("-4", palette, false, move |cx| {
+                                edit_selected_node(&g_dec, cx, |n, ov| {
+                                    let cur = n.style.flex.map_or(0.0, |f| f.gap.get()) - 4.0;
+                                    ov.gap = Some(px(cur.max(0.0)));
+                                })
+                            }))
+                            .child(pill_btn("+4", palette, false, move |cx| {
+                                edit_selected_node(&g_inc, cx, |n, ov| {
+                                    let cur = n.style.flex.map_or(0.0, |f| f.gap.get()) + 4.0;
+                                    ov.gap = Some(px(cur));
+                                })
+                            }))
+                            .child(pill_btn("0", palette, false, move |cx| {
+                                edit_selected_node(&g_zero, cx, |_, ov| ov.gap = Some(px(0.0)))
+                            })),
+                    ))
+                    .child(control_row(
+                        "Align",
+                        palette,
+                        div()
+                            .inspector_ignored()
+                            .flex()
+                            .flex_row()
+                            .gap(px(4.0))
+                            .child(pill_btn("Start", palette, false, move |cx| {
+                                edit_selected_node(&a_start, cx, |_, ov| {
+                                    ov.align_items = Some(Align::Start)
+                                })
+                            }))
+                            .child(pill_btn("Center", palette, false, move |cx| {
+                                edit_selected_node(&a_center, cx, |_, ov| {
+                                    ov.align_items = Some(Align::Center)
+                                })
+                            }))
+                            .child(pill_btn("Stretch", palette, false, move |cx| {
+                                edit_selected_node(&a_stretch, cx, |_, ov| {
+                                    ov.align_items = Some(Align::Stretch)
+                                })
+                            })),
+                    ))
+                    .child(control_row(
+                        "Justify",
+                        palette,
+                        div()
+                            .inspector_ignored()
+                            .flex()
+                            .flex_row()
+                            .gap(px(4.0))
+                            .child(pill_btn("Start", palette, false, move |cx| {
+                                edit_selected_node(&j_start, cx, |_, ov| {
+                                    ov.justify_content = Some(Distribution::Start)
+                                })
+                            }))
+                            .child(pill_btn("Center", palette, false, move |cx| {
+                                edit_selected_node(&j_center, cx, |_, ov| {
+                                    ov.justify_content = Some(Distribution::Center)
+                                })
+                            }))
+                            .child(pill_btn("Between", palette, false, move |cx| {
+                                edit_selected_node(&j_between, cx, |_, ov| {
+                                    ov.justify_content = Some(Distribution::SpaceBetween)
+                                })
+                            })),
+                    ))
+            })
+    })
+}
+
+fn control_row(
+    label: &'static str,
+    palette: Signal<InspectorPalette>,
+    controls: impl IntoElement,
+) -> impl IntoElement {
+    div()
+        .inspector_ignored()
+        .w_full()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(6.0))
+        .child(
+            div()
+                .inspector_ignored()
+                .w(px(72.0))
+                .flex_shrink(0.0)
+                .child(
+                    text(label)
+                        .text_size(px(10.5))
+                        .line_height(px(14.0))
+                        .whitespace_nowrap()
+                        .bind_style(palette, false, |p, s| s.text_color(p.muted)),
+                ),
+        )
+        .child(controls)
+}
+
+fn pill_btn(
+    label: &'static str,
+    palette: Signal<InspectorPalette>,
+    accent: bool,
+    on_click: impl Fn(&mut Context<'_>) -> Result<()> + 'static,
+) -> impl IntoElement + 'static {
+    div()
+        .inspector_ignored()
+        .h(px(20.0))
+        .px(px(6.0))
+        .rounded(px(3.0))
+        .border(px(1.0))
+        .flex()
+        .items_center()
+        .justify_center()
+        .cursor(Cursor::Pointer)
+        .bind_style(palette, false, move |p, s| {
+            if accent {
+                s.bg(p.accent).border_color(p.accent)
+            } else {
+                s.bg(p.surface_elevated).border_color(p.border)
+            }
+        })
+        .on_pointer_down(move |ev, cx| {
+            if ev.is_primary_action() {
+                on_click(cx)?;
+            }
+            Ok(())
+        })
+        .child(
+            text(label)
+                .text_size(px(10.0))
+                .line_height(px(12.0))
+                .whitespace_nowrap()
+                .bind_style(palette, false, move |p, s| {
+                    s.text_color(if accent { p.on_accent } else { p.text })
+                }),
+        )
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -576,7 +1308,7 @@ fn box_model_diagram(
     box_sig: Signal<InspectorBoxModel>,
     palette: Signal<InspectorPalette>,
     cx: &mut Context<'_>,
-) -> impl IntoElement {
+) -> impl IntoElement + 'static {
     let m_top = cx
         .derived(move |r| {
             Ok(SharedString::from(fmt_edge(

@@ -4,11 +4,21 @@ use std::rc::Rc;
 
 use anyhow::Result;
 use solor::{
-    Context, InspectorSnapshot, ListScrollHandle, NodeId, ReadContext, ScrollAlignment, Signal,
-    text::TextInputState,
+    Context, InspectorOverrides, InspectorSnapshot, InspectorStyleOverride, ListScrollHandle,
+    NodeId, ReadContext, ScrollAlignment, Signal, text::TextInputState,
 };
 
 use crate::palette::InspectorPalette;
+
+/// Active sub-tab in the inspector's Details sidebar.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum DetailsTab {
+    /// Interactive Live Styles editor.
+    Styles,
+    /// Read-only nested Box Model and Computed properties.
+    #[default]
+    Computed,
+}
 
 /// Dock position for the in-view inspector panel.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -46,6 +56,10 @@ pub struct InspectorController {
     pub(crate) initialized_expansion: Signal<bool>,
     pub(crate) search_input: Signal<TextInputState>,
     pub(crate) match_cursor: Signal<usize>,
+    pub(crate) overrides: Signal<InspectorOverrides>,
+    pub(crate) flash_layout: Signal<bool>,
+    pub(crate) flash_paint: Signal<bool>,
+    pub(crate) details_tab: Signal<DetailsTab>,
     pub(crate) custom_palette: Option<InspectorPalette>,
     pub(crate) tree_scroll: ListScrollHandle,
 }
@@ -79,9 +93,80 @@ impl InspectorController {
             initialized_expansion: cx.signal(false),
             search_input: cx.signal(TextInputState::new("")),
             match_cursor: cx.signal(0_usize),
+            overrides: cx.signal(Vec::new()),
+            flash_layout: cx.signal(false),
+            flash_paint: cx.signal(false),
+            details_tab: cx.signal(DetailsTab::Computed),
             custom_palette,
             tree_scroll: ListScrollHandle::new(),
         }
+    }
+
+    /// Returns the signal holding active live style overrides.
+    pub fn overrides_signal(&self) -> Signal<InspectorOverrides> {
+        self.overrides
+    }
+
+    /// Returns the signal controlling whether Layout Flash rectangles are painted.
+    pub fn flash_layout_signal(&self) -> Signal<bool> {
+        self.flash_layout
+    }
+
+    /// Returns the signal controlling whether Paint Flash rectangles are painted.
+    pub fn flash_paint_signal(&self) -> Signal<bool> {
+        self.flash_paint
+    }
+
+    /// Enables or disables Layout Flash overlay highlighting.
+    pub fn set_flash_layout(&self, cx: &mut Context<'_>, enabled: bool) -> Result<()> {
+        cx.set(self.flash_layout, enabled)
+    }
+
+    /// Enables or disables Paint Flash overlay highlighting.
+    pub fn set_flash_paint(&self, cx: &mut Context<'_>, enabled: bool) -> Result<()> {
+        cx.set(self.flash_paint, enabled)
+    }
+
+    /// Mutates the live style override for `node`, removing the entry automatically if empty.
+    pub fn edit_override(
+        &self,
+        cx: &mut Context<'_>,
+        node: NodeId,
+        edit: impl FnOnce(&mut InspectorStyleOverride),
+    ) -> Result<()> {
+        let mut next = cx.read(self.overrides)?.clone();
+        if let Some(pos) = next.iter().position(|(id, _)| *id == node) {
+            edit(&mut next[pos].1);
+            if next[pos].1.is_empty() {
+                next.remove(pos);
+            }
+        } else {
+            let mut ov = InspectorStyleOverride::default();
+            edit(&mut ov);
+            if !ov.is_empty() {
+                next.push((node, ov));
+            }
+        }
+        cx.set(self.overrides, next)
+    }
+
+    /// Restores the live style override for a single `node`.
+    pub fn reset_node_override(&self, cx: &mut Context<'_>, node: NodeId) -> Result<()> {
+        let mut next = cx.read(self.overrides)?.clone();
+        let before = next.len();
+        next.retain(|(id, _)| *id != node);
+        if next.len() != before {
+            cx.set(self.overrides, next)?;
+        }
+        Ok(())
+    }
+
+    /// Clears all active live style overrides across the view.
+    pub fn reset_all_overrides(&self, cx: &mut Context<'_>) -> Result<()> {
+        if !cx.read(self.overrides)?.is_empty() {
+            cx.set(self.overrides, Vec::new())?;
+        }
+        Ok(())
     }
 
     /// Returns the signal controlling whether the inspector panel is open.
@@ -109,10 +194,11 @@ impl InspectorController {
         cx.set(self.open, true)
     }
 
-    /// Closes the inspector panel and exits Pick Element mode.
+    /// Closes the inspector panel, exits Pick Element mode, and restores live style overrides.
     pub fn close(&self, cx: &mut Context<'_>) -> Result<()> {
         cx.set(self.picking, false)?;
         cx.set(self.hovered, None)?;
+        self.reset_all_overrides(cx)?;
         cx.set(self.open, false)
     }
 

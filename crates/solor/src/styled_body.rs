@@ -386,6 +386,29 @@ impl<E: LayoutNode> LayoutNode for StyledBody<E> {
         info.aspect_ratio = self.bounds.aspect_ratio;
         Some(info)
     }
+    fn apply_inspect_edit(&mut self, edit: &crate::inspect::LayoutInspectEdit) -> bool {
+        let mut changed = false;
+        if let Some(padding) = edit.padding
+            && self.bounds.padding != padding
+        {
+            self.bounds.padding = padding;
+            changed = true;
+        }
+        if let Some(margin) = edit.margin {
+            let next = Edges {
+                top: Some(ComputedLength::Pixels(margin.top)),
+                right: Some(ComputedLength::Pixels(margin.right)),
+                bottom: Some(ComputedLength::Pixels(margin.bottom)),
+                left: Some(ComputedLength::Pixels(margin.left)),
+            };
+            if self.bounds.margin_lengths() != next {
+                self.bounds.set_margin_lengths(next);
+                changed = true;
+            }
+        }
+        changed |= self.content.apply_inspect_edit(edit);
+        changed
+    }
 }
 
 pub(crate) type ApplyMargin =

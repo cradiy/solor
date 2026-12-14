@@ -164,3 +164,77 @@ fn f12_toggles_inspector_and_ctrl_shift_c_picks_element_with_box_model_highlight
 
     Ok(())
 }
+
+#[test]
+fn live_styles_and_flash_overlays_apply_and_restore_on_close() -> Result<()> {
+    let mut ui = Ui::new();
+    let ctrl_sig = ui.context().signal(None::<InspectorController>);
+
+    let view = ui.mount(component(move |_| {
+        InspectorHost::new(
+            div().w_full().h_full().p(px(16.0)).child(
+                div()
+                    .debug_name("SampleCard")
+                    .w(px(120.0))
+                    .h(px(48.0))
+                    .bg(rgb(0x1d4ed8))
+                    .child(text("Card")),
+            ),
+        )
+        .default_open(true)
+        .on_controller(move |ctrl, cx| cx.set(ctrl_sig, Some(ctrl)))
+    }))?;
+
+    frame(&mut ui, view, 960.0, 600.0)?;
+    let ctrl = ui
+        .context()
+        .read(ctrl_sig)?
+        .clone()
+        .expect("controller registered");
+    let snap = ui
+        .context()
+        .read(ctrl.snapshot_signal())?
+        .clone()
+        .expect("snapshot");
+    let card_id = snap
+        .nodes
+        .iter()
+        .find(|n| n.debug_name.as_deref() == Some("SampleCard"))
+        .expect("SampleCard")
+        .id;
+
+    // Enable Layout and Paint flash overlays and apply a live width + color override.
+    {
+        let mut cx = ui.context();
+        ctrl.set_flash_layout(&mut cx, true)?;
+        ctrl.set_flash_paint(&mut cx, true)?;
+        ctrl.edit_override(&mut cx, card_id, |ov| {
+            ov.width = Some(px(220.0).into());
+            ov.background = Some(Some(rgb(0xef4444)));
+        })?;
+    }
+    let flashed_frame = frame(&mut ui, view, 960.0, 600.0)?;
+    assert!(!flashed_frame.draws().is_empty());
+
+    let updated = ui
+        .context()
+        .read(ctrl.snapshot_signal())?
+        .clone()
+        .expect("updated snapshot");
+    let card = updated.get(card_id).expect("SampleCard");
+    assert!((card.bounds.width - 220.0).abs() < 0.2);
+    assert_eq!(card.style.background_color, Some(rgb(0xef4444)));
+
+    // Closing the inspector automatically restores the node back to 120px and original blue fill.
+    {
+        let mut cx = ui.context();
+        ctrl.close(&mut cx)?;
+    }
+    frame(&mut ui, view, 960.0, 600.0)?;
+    let after_close = ui.inspect_view(view)?;
+    let restored = after_close.get(card_id).expect("SampleCard after close");
+    assert!((restored.bounds.width - 120.0).abs() < 0.2);
+    assert_eq!(restored.style.background_color, Some(rgb(0x1d4ed8)));
+
+    Ok(())
+}

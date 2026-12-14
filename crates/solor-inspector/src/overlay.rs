@@ -209,16 +209,54 @@ pub(crate) fn highlight_overlay(ctrl: InspectorController) -> Overlay {
                 .w_full()
                 .h_full()
                 .paint(move |paint_cx| {
-                    let Some(target) = *paint_cx.read(paint_ctrl.hovered)? else {
+                    let Some(snap) = paint_cx.read(paint_ctrl.snapshot)?.as_ref() else {
                         return Ok(());
                     };
-                    let Some(snap) = paint_cx.read(paint_ctrl.snapshot)?.as_ref() else {
+                    let pal = *paint_cx.read(palette_sig)?;
+
+                    // Layout Flash overlay (cyan 2px border on nodes that reflowed).
+                    if *paint_cx.read(paint_ctrl.flash_layout)? {
+                        for &rect in &snap.flashed_layout {
+                            let inner = InspectorRect::new(
+                                rect.x + 2.0,
+                                rect.y + 2.0,
+                                (rect.width - 4.0).max(0.0),
+                                (rect.height - 4.0).max(0.0),
+                            );
+                            paint_frame_strips(paint_cx, rect, inner, pal.flash_layout)?;
+                        }
+                    }
+
+                    // Paint Flash overlay (Chrome-style green tint + 2px border on repainted nodes).
+                    if *paint_cx.read(paint_ctrl.flash_paint)? {
+                        for &rect in &snap.flashed_paint {
+                            paint_cx.fill_rect(
+                                Origin {
+                                    x: px(rect.x),
+                                    y: px(rect.y),
+                                },
+                                Size {
+                                    width: px(rect.width),
+                                    height: px(rect.height),
+                                },
+                                Fill::Solid(pal.flash_paint_fill),
+                            )?;
+                            let inner = InspectorRect::new(
+                                rect.x + 2.0,
+                                rect.y + 2.0,
+                                (rect.width - 4.0).max(0.0),
+                                (rect.height - 4.0).max(0.0),
+                            );
+                            paint_frame_strips(paint_cx, rect, inner, pal.flash_paint)?;
+                        }
+                    }
+
+                    let Some(target) = *paint_cx.read(paint_ctrl.hovered)? else {
                         return Ok(());
                     };
                     let Some(node) = snap.get(target) else {
                         return Ok(());
                     };
-                    let pal = *paint_cx.read(palette_sig)?;
                     let bm = node.box_model;
                     let mbox = bm.margin_box();
                     let bbox = bm.border_box;

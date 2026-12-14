@@ -348,6 +348,10 @@ pub trait LayoutNode: Any {
     fn inspect(&self, _inline_width: Option<Pixels>) -> Option<crate::inspect::LayoutInspectInfo> {
         None
     }
+    /// Optional reversible layout mutation hook for developer-tool live style overrides.
+    fn apply_inspect_edit(&mut self, _edit: &crate::inspect::LayoutInspectEdit) -> bool {
+        false
+    }
 }
 
 // A trace is evidence for one result, not a history of all reads by a node.
@@ -1460,6 +1464,7 @@ fn publish_layout(
     store: &mut NodeStore<Entry>,
     scratch: &mut Scratch,
     mut on_reflow: Option<ReflowChange<'_>>,
+    mut changed_out: Option<&mut Vec<NodeId>>,
 ) -> usize {
     let publish = |change: &mut Draft| {
         let entry = store
@@ -1475,6 +1480,9 @@ fn publish_layout(
             return 0;
         }
         entry.geometry = Some(change.geometry);
+        if let Some(out) = &mut changed_out {
+            out.push(change.node);
+        }
         if let Some(notify) = &mut on_reflow
             && let Some(old) = old
             // Moving a branch also moves descendants whose relative geometry is unchanged.
@@ -1816,6 +1824,34 @@ impl Scene {
         Ok(())
     }
 
+    pub(crate) fn preferred_size(&self, node: NodeId) -> Result<PreferredSize> {
+        Ok(self.store.get(node)?.item_style.preferred)
+    }
+
+    pub(crate) fn set_preferred_size(
+        &mut self,
+        node: NodeId,
+        preferred: PreferredSize,
+    ) -> Result<()> {
+        if self.store.get(node)?.item_style.preferred != preferred {
+            self.invalidate_input(node)?;
+            self.store.get_mut(node)?.item_style.preferred = preferred;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn apply_inspect_edit(
+        &mut self,
+        node: NodeId,
+        edit: &crate::inspect::LayoutInspectEdit,
+    ) -> Result<bool> {
+        let changed = self.store.get_mut(node)?.body.apply_inspect_edit(edit);
+        if changed {
+            self.invalidate_input(node)?;
+        }
+        Ok(changed)
+    }
+
     pub(crate) fn dimension(
         &self,
         node: NodeId,
@@ -1965,22 +2001,33 @@ impl Scene {
     /// Measure and arrange the root, then publish all geometry together. Returns the
     /// number of changed entries. Force bypasses cached measurements and placements.
     pub fn run(&mut self, query: Query, assigned: Option<Size>, force: bool) -> Result<usize> {
-        self.run_request(RootRequest::Measure(query, assigned), force, None)
+        self.run_request(RootRequest::Measure(query, assigned), force, None, None)
     }
 
     /// Place the root at the host allocation without requesting its preferred size.
     pub fn run_assigned(&mut self, size: Size, force: bool) -> Result<usize> {
-        self.run_request(RootRequest::Assigned(size), force, None)
+        self.run_request(RootRequest::Assigned(size), force, None, None)
     }
 
     // Report patchable boxes during content reflow. The count includes all geometry changes.
-    pub(crate) fn run_view(&mut self, size: Size, on_reflow: ReflowChange<'_>) -> Result<usize> {
-        self.run_request(RootRequest::Assigned(size), false, Some(on_reflow))
+    pub(crate) fn run_view(
+        &mut self,
+        size: Size,
+        on_reflow: ReflowChange<'_>,
+        changed_out: Option<&mut Vec<NodeId>>,
+    ) -> Result<usize> {
+        self.run_request(
+            RootRequest::Assigned(size),
+            false,
+            Some(on_reflow),
+            changed_out,
+        )
     }
 
     fn try_content_layout(
         &mut self,
         on_reflow: &mut Option<ReflowChange<'_>>,
+        changed_out: &mut Option<&mut Vec<NodeId>>,
     ) -> Result<Option<usize>> {
         let PendingLayout::Content(nodes) = &mut self.pending else {
             return Ok(None);
@@ -2047,6 +2094,7 @@ impl Scene {
             &mut self.store,
             attempt.0,
             on_reflow.take(),
+            changed_out.as_deref_mut(),
         )))
     }
 
@@ -2055,6 +2103,7 @@ impl Scene {
         request: RootRequest,
         force: bool,
         mut on_reflow: Option<ReflowChange<'_>>,
+        mut changed_out: Option<&mut Vec<NodeId>>,
     ) -> Result<usize> {
         if !self.is_pending() && self.request == Some(request) && !force {
             return Ok(0);
@@ -2067,12 +2116,18 @@ impl Scene {
         let content_only = !force
             && self.request == Some(request)
             && matches!(self.pending, PendingLayout::Content(_));
-        let published =
-            if content_only && let Some(changed) = self.try_content_layout(&mut on_reflow)? {
-                changed
-            } else {
-                self.layout_tree(request, force, if content_only { on_reflow } else { None })?
-            };
+        let published = if content_only
+            && let Some(changed) = self.try_content_layout(&mut on_reflow, &mut changed_out)?
+        {
+            changed
+        } else {
+            self.layout_tree(
+                request,
+                force,
+                if content_only { on_reflow } else { None },
+                changed_out,
+            )?
+        };
         self.finish_layout(request, published);
         #[cfg(feature = "layout-audit")]
         {
@@ -2086,6 +2141,7 @@ impl Scene {
         request: RootRequest,
         force: bool,
         on_reflow: Option<ReflowChange<'_>>,
+        changed_out: Option<&mut Vec<NodeId>>,
     ) -> Result<usize> {
         self.propagate_content_change()?;
         self.pending = PendingLayout::Tree;
@@ -2106,7 +2162,7 @@ impl Scene {
         } else {
             layout_root(&mut self.store, attempt.0, request, force)?;
         }
-        let mut published = publish_layout(&mut self.store, attempt.0, on_reflow);
+        let mut published = publish_layout(&mut self.store, attempt.0, on_reflow, changed_out);
         drop(attempt);
         while let Some(id) = hidden.pop() {
             if self.store.get_mut(id)?.geometry.take().is_some() {

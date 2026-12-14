@@ -48,6 +48,12 @@ pub struct InspectorPalette {
     pub badge_bg: Rgba,
     /// Foreground text of the floating dimension badge.
     pub badge_fg: Rgba,
+    /// Border highlight color for Layout Flash overlay.
+    pub flash_layout: Rgba,
+    /// Border highlight color for Paint Flash overlay.
+    pub flash_paint: Rgba,
+    /// Translucent interior tint for Paint Flash overlay.
+    pub flash_paint_fill: Rgba,
 }
 
 impl InspectorPalette {
@@ -76,6 +82,9 @@ impl InspectorPalette {
             box_outline: rgba(0x3b82f6d9),
             badge_bg: rgba(0x16181ee8),
             badge_fg: rgb(0xf8fafc),
+            flash_layout: rgba(0x06b6d4cc),
+            flash_paint: rgba(0x22c55ecc),
+            flash_paint_fill: rgba(0x22c55e1c),
         }
     }
 
@@ -104,6 +113,9 @@ impl InspectorPalette {
             box_outline: rgba(0x2563ebe0),
             badge_bg: rgba(0x111827eb),
             badge_fg: rgb(0xf9fafb),
+            flash_layout: rgba(0x0891b2d9),
+            flash_paint: rgba(0x16a34ad9),
+            flash_paint_fill: rgba(0x16a34a1c),
         }
     }
 }

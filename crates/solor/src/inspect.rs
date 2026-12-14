@@ -5,10 +5,10 @@
 //! subtrees marked with [`crate::Node::inspector_ignored`]), resolved box-model
 //! metrics, computed layout/appearance properties, semantics, and view-space
 //! hit-test picking in visual stacking order.
-use std::rc::Rc;
+use std::{cell::RefCell, rc::Rc};
 
 use crate::{
-    Context, Edges, Fill, Instance, NodeId, Pixels, Rgba, SharedString, Signal,
+    Context, Edges, Fill, Instance, Length, NodeId, Pixels, Rgba, SharedString, Signal,
     element::MountedNode,
     keyboard::KeyEvent,
     layout::{FlexDirection, Origin, Size},
@@ -21,12 +21,120 @@ use anyhow::Result;
 
 pub(crate) type InspectorKeyHandler = Rc<dyn Fn(&KeyEvent, &mut Context<'_>) -> Result<bool>>;
 
-/// Connects an in-view inspector UI to its host view's live inspection snapshot
-/// and optional view-level keyboard shortcut interceptor.
+/// Ordered list of live style overrides keyed by [`NodeId`].
+pub type InspectorOverrides = Vec<(NodeId, InspectorStyleOverride)>;
+
+/// Reversible live style override applied by a developer inspector to a mounted node.
+///
+/// Any field left as `None` keeps the node's original value.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct InspectorStyleOverride {
+    /// Overrides local visibility (`Some(false)` hides the node subtree).
+    pub visible: Option<bool>,
+    /// Overrides layer opacity (`0.0..=1.0`).
+    pub opacity: Option<f32>,
+    /// Overrides preferred width (`Some(Length::Auto)` clears fixed width).
+    pub width: Option<Length>,
+    /// Overrides preferred height (`Some(Length::Auto)` clears fixed height).
+    pub height: Option<Length>,
+    /// Overrides inner padding edges.
+    pub padding: Option<Edges>,
+    /// Overrides outer margin edges.
+    pub margin: Option<Edges>,
+    /// Overrides flex main-axis direction (for flex containers).
+    pub flex_direction: Option<FlexDirection>,
+    /// Overrides flex main-axis gap (for flex containers).
+    pub gap: Option<Pixels>,
+    /// Overrides flex cross-axis alignment (for flex containers).
+    pub align_items: Option<Align>,
+    /// Overrides flex main-axis distribution (for flex containers).
+    pub justify_content: Option<Distribution>,
+    /// Overrides background fill (`Some(Some(color))` sets solid fill, `Some(None)` clears fill).
+    pub background: Option<Option<Rgba>>,
+    /// Overrides stacking `z_index`.
+    pub z_index: Option<i32>,
+}
+
+impl InspectorStyleOverride {
+    /// Returns `true` when no field is overridden.
+    pub fn is_empty(&self) -> bool {
+        self.visible.is_none()
+            && self.opacity.is_none()
+            && self.width.is_none()
+            && self.height.is_none()
+            && self.padding.is_none()
+            && self.margin.is_none()
+            && self.flex_direction.is_none()
+            && self.gap.is_none()
+            && self.align_items.is_none()
+            && self.justify_content.is_none()
+            && self.background.is_none()
+            && self.z_index.is_none()
+    }
+}
+
+/// Layout-body mutation payload dispatched through [`crate::layout::LayoutNode::apply_inspect_edit`].
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct LayoutInspectEdit {
+    /// Replacement padding edges, if overridden.
+    pub padding: Option<Edges>,
+    /// Replacement margin edges, if overridden.
+    pub margin: Option<Edges>,
+    /// Replacement flex direction, if overridden.
+    pub flex_direction: Option<FlexDirection>,
+    /// Replacement main-axis gap, if overridden.
+    pub gap: Option<Pixels>,
+    /// Replacement cross-axis alignment, if overridden.
+    pub align_items: Option<Align>,
+    /// Replacement main-axis distribution, if overridden.
+    pub justify_content: Option<Distribution>,
+}
+
+/// Per-frame layout and paint telemetry captured while an inspector is active.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct InspectorFrameStats {
+    /// Number of non-ignored nodes whose geometry changed on the most recent layout pass.
+    pub layout_changed_count: usize,
+    /// Number of non-ignored nodes that re-recorded paint commands on the most recent frame.
+    pub painted_node_count: usize,
+    /// Total draw commands produced on the most recent recorded frame.
+    pub draw_count: usize,
+    /// Duration of the most recent layout pass in microseconds.
+    pub layout_duration_us: u64,
+    /// Duration of the most recent frame recording pass in microseconds.
+    pub paint_duration_us: u64,
+    /// Whether the view requested another animation frame.
+    pub requests_animation_frame: bool,
+}
+
+#[derive(Default)]
+pub(crate) struct InspectorTelemetry {
+    pub(crate) layout_changed_nodes: Vec<NodeId>,
+    pub(crate) painted_nodes: Vec<NodeId>,
+    pub(crate) layout_duration_us: u64,
+    pub(crate) paint_duration_us: u64,
+    pub(crate) draw_count: usize,
+    pub(crate) requests_animation_frame: bool,
+}
+
+pub(crate) struct SavedInspectorNode {
+    pub(crate) local_visible: bool,
+    pub(crate) opacity: f32,
+    pub(crate) z_index: i32,
+    pub(crate) background: crate::element::SavedBackground,
+    pub(crate) preferred: crate::layout::PreferredSize,
+    pub(crate) padding: Edges,
+    pub(crate) margin: Edges,
+    pub(crate) flex: Option<InspectorFlexStyle>,
+}
+
+/// Connects an in-view inspector UI to its host view's live inspection snapshot,
+/// optional live style override signal, and optional view-level keyboard shortcut interceptor.
 #[derive(Clone)]
 pub struct InspectorBinding {
     pub(crate) enabled: Property<bool>,
     pub(crate) snapshot: Signal<Option<Rc<InspectorSnapshot>>>,
+    pub(crate) overrides: Option<Signal<InspectorOverrides>>,
     pub(crate) on_key: Option<InspectorKeyHandler>,
 }
 
@@ -39,8 +147,15 @@ impl InspectorBinding {
         Self {
             enabled: enabled.into(),
             snapshot,
+            overrides: None,
             on_key: None,
         }
+    }
+
+    /// Connects a reactive signal carrying live style overrides applied while the inspector is active.
+    pub fn with_overrides(mut self, overrides: Signal<InspectorOverrides>) -> Self {
+        self.overrides = Some(overrides);
+        self
     }
 
     /// Registers a view-level key-down interceptor that runs before focus-path routing
@@ -58,6 +173,7 @@ impl InspectorBinding {
 pub(crate) struct InspectorRegistration {
     pub(crate) owner: NodeId,
     pub(crate) binding: InspectorBinding,
+    pub(crate) telemetry: RefCell<InspectorTelemetry>,
 }
 
 /// High-level element category reported for an inspected node.
@@ -335,6 +451,8 @@ pub struct InspectorNode {
     pub tag: &'static str,
     /// Optional developer-assigned [`crate::Node::debug_name`].
     pub debug_name: Option<SharedString>,
+    /// Source file and line (`file:line`) where this element was constructed in debug builds.
+    pub source_location: Option<SharedString>,
     /// Single-line truncated text content preview for text nodes.
     pub text_preview: Option<SharedString>,
     /// Effective visibility of this node.
@@ -372,6 +490,12 @@ pub struct InspectorSnapshot {
     pub nodes: Vec<InspectorNode>,
     /// Indices into [`Self::nodes`] ordered back-to-front in visual stacking order.
     pub paint_order: Vec<usize>,
+    /// Per-frame layout and paint timing/count metrics captured while inspecting.
+    pub frame_stats: InspectorFrameStats,
+    /// View-space rectangles of non-ignored nodes whose geometry changed on the latest layout pass.
+    pub flashed_layout: Vec<InspectorRect>,
+    /// View-space rectangles of non-ignored nodes that repainted on the latest recorded frame.
+    pub flashed_paint: Vec<InspectorRect>,
 }
 
 impl InspectorSnapshot {
@@ -445,6 +569,10 @@ impl InspectorSnapshot {
                 if node.tag.contains(&q)
                     || node
                         .debug_name
+                        .as_deref()
+                        .is_some_and(|s| s.to_ascii_lowercase().contains(&q))
+                    || node
+                        .source_location
                         .as_deref()
                         .is_some_and(|s| s.to_ascii_lowercase().contains(&q))
                     || node
@@ -661,6 +789,34 @@ pub(crate) fn build_snapshot(
         }
     }
 
+    let (frame_stats, flashed_layout, flashed_paint) =
+        if let Some(reg) = instance.inspector.as_ref() {
+            let tel = reg.telemetry.borrow();
+            let layout_rects: Vec<InspectorRect> = tel
+                .layout_changed_nodes
+                .iter()
+                .filter_map(|id| nodes.iter().find(|n| n.id == *id).map(|n| n.bounds))
+                .filter(|r| r.width > 0.0 && r.height > 0.0)
+                .collect();
+            let paint_rects: Vec<InspectorRect> = tel
+                .painted_nodes
+                .iter()
+                .filter_map(|id| nodes.iter().find(|n| n.id == *id).map(|n| n.bounds))
+                .filter(|r| r.width > 0.0 && r.height > 0.0)
+                .collect();
+            let stats = InspectorFrameStats {
+                layout_changed_count: layout_rects.len(),
+                painted_node_count: paint_rects.len(),
+                draw_count: tel.draw_count,
+                layout_duration_us: tel.layout_duration_us,
+                paint_duration_us: tel.paint_duration_us,
+                requests_animation_frame: tel.requests_animation_frame,
+            };
+            (stats, layout_rects, paint_rects)
+        } else {
+            (InspectorFrameStats::default(), Vec::new(), Vec::new())
+        };
+
     Ok(InspectorSnapshot {
         viewport,
         total_node_count: nodes.len(),
@@ -670,6 +826,9 @@ pub(crate) fn build_snapshot(
         roots,
         nodes,
         paint_order,
+        frame_stats,
+        flashed_layout,
+        flashed_paint,
     })
 }
 
@@ -799,6 +958,16 @@ fn visit_subtree(
 
     let semantics = read_semantics(body, state, instance.focused == Some(id));
     let debug_name = instance.debug_names.get(&id).cloned();
+    #[cfg(debug_assertions)]
+    let source_location = instance.call_sites.get(&id).map(|loc| {
+        SharedString::from(format!(
+            "{}:{}",
+            shorten_source_path(loc.file()),
+            loc.line()
+        ))
+    });
+    #[cfg(not(debug_assertions))]
+    let source_location = None;
 
     let my_idx = nodes.len();
     nodes.push(InspectorNode {
@@ -810,6 +979,7 @@ fn visit_subtree(
         kind,
         tag: kind.tag(),
         debug_name,
+        source_location,
         text_preview,
         visible: body.visible,
         is_overlay,
@@ -1009,7 +1179,7 @@ impl crate::Ui {
             .read(snapshot_sig)
             .ok()
             .and_then(|opt| opt.as_deref())
-            .is_some_and(|prev| prev == &snapshot);
+            .is_some_and(|prev| snapshots_equivalent(prev, &snapshot));
         if unchanged {
             return Ok(false);
         }
@@ -1020,5 +1190,309 @@ impl crate::Ui {
             .set(snapshot_sig, Some(Rc::new(snapshot)));
         self.flush()?;
         Ok(true)
+    }
+
+    /// Applies or replaces a reversible live style override on `node`.
+    ///
+    /// Passing an empty [`InspectorStyleOverride`] restores the node's original style.
+    pub fn set_inspector_override(
+        &mut self,
+        view: crate::ViewId,
+        node: NodeId,
+        override_style: InspectorStyleOverride,
+    ) -> Result<()> {
+        let instance = self
+            .instances
+            .get_mut(&view)
+            .ok_or(TreeError::InvalidNode(view.0))?;
+        if override_style.is_empty() {
+            instance.restore_inspector_override(node)?;
+            instance.inspector_applied.retain(|(id, _)| *id != node);
+        } else {
+            instance.apply_inspector_override(node, &override_style)?;
+            if let Some((_, existing)) = instance
+                .inspector_applied
+                .iter_mut()
+                .find(|(id, _)| *id == node)
+            {
+                *existing = override_style;
+            } else {
+                instance.inspector_applied.push((node, override_style));
+            }
+        }
+        Ok(())
+    }
+
+    /// Restores every active inspector style override in `view`.
+    pub fn clear_inspector_overrides(&mut self, view: crate::ViewId) -> Result<()> {
+        let instance = self
+            .instances
+            .get_mut(&view)
+            .ok_or(TreeError::InvalidNode(view.0))?;
+        instance.restore_all_inspector_overrides()
+    }
+
+    pub(crate) fn sync_inspector_overrides(&mut self, view: crate::ViewId) -> Result<()> {
+        let (enabled, desired) = {
+            let Some(instance) = self.instances.get(&view) else {
+                return Ok(());
+            };
+            let Some(reg) = instance.inspector.as_ref() else {
+                return Ok(());
+            };
+            let Some(overrides_sig) = reg.binding.overrides else {
+                return Ok(());
+            };
+            let state = self.state.try_borrow()?;
+            let enabled = reg.binding.enabled.read(&state).unwrap_or(false);
+            let desired = if enabled {
+                state.read(overrides_sig).ok().cloned().unwrap_or_default()
+            } else {
+                Vec::new()
+            };
+            (enabled, desired)
+        };
+
+        let instance = self
+            .instances
+            .get_mut(&view)
+            .ok_or(TreeError::InvalidNode(view.0))?;
+        if !enabled {
+            if !instance.inspector_saved.is_empty() {
+                instance.restore_all_inspector_overrides()?;
+            }
+            return Ok(());
+        }
+        if instance.inspector_applied == desired {
+            return Ok(());
+        }
+        // Restore any nodes removed from `desired` (or emptied).
+        let to_restore: Vec<NodeId> = instance
+            .inspector_saved
+            .keys()
+            .copied()
+            .filter(|id| {
+                !desired
+                    .iter()
+                    .any(|(d_id, ov)| d_id == id && !ov.is_empty())
+            })
+            .collect();
+        for id in to_restore {
+            instance.restore_inspector_override(id)?;
+        }
+        // Apply current overrides for all live nodes.
+        for (id, ov) in &desired {
+            if !ov.is_empty() {
+                let _ = instance.apply_inspector_override(*id, ov);
+            }
+        }
+        instance.inspector_applied = desired;
+        Ok(())
+    }
+}
+
+fn snapshots_equivalent(a: &InspectorSnapshot, b: &InspectorSnapshot) -> bool {
+    a.viewport == b.viewport
+        && a.total_node_count == b.total_node_count
+        && a.focused == b.focused
+        && a.signal_count == b.signal_count
+        && a.binding_count == b.binding_count
+        && a.roots == b.roots
+        && a.nodes == b.nodes
+        && a.paint_order == b.paint_order
+        && a.flashed_layout == b.flashed_layout
+        && a.flashed_paint == b.flashed_paint
+        && a.frame_stats.requests_animation_frame == b.frame_stats.requests_animation_frame
+        && a.frame_stats.draw_count == b.frame_stats.draw_count
+}
+
+#[cfg(debug_assertions)]
+fn shorten_source_path(file: &str) -> &str {
+    if let Some(idx) = file.rfind("crates/") {
+        return &file[idx..];
+    }
+    if let Some(idx) = file.rfind("src/") {
+        return &file[idx..];
+    }
+    file
+}
+
+impl Instance {
+    pub(crate) fn is_inspector_active(&self, state: &Runtime<()>) -> bool {
+        self.inspector
+            .as_ref()
+            .is_some_and(|reg| reg.binding.enabled.read(state).unwrap_or(false))
+    }
+
+    pub(crate) fn capture_inspector_baseline(&mut self, id: NodeId) -> Result<bool> {
+        if self.inspector_saved.contains_key(&id) {
+            return Ok(true);
+        }
+        let Some(body) = self.bodies.get(&id) else {
+            return Ok(false);
+        };
+        let preferred = self.scene.preferred_size(id)?;
+        let entry = self.scene.inspect_entry(id, None);
+        let (padding, margin, flex) = entry
+            .as_ref()
+            .map(|e| (e.body.padding, e.body.margin, e.body.flex))
+            .unwrap_or((Edges::default(), Edges::default(), None));
+        let saved = SavedInspectorNode {
+            local_visible: body.local_visible,
+            opacity: body.opacity,
+            z_index: body.z_index,
+            background: body.inspect_save_background(),
+            preferred,
+            padding,
+            margin,
+            flex,
+        };
+        self.inspector_saved.insert(id, saved);
+        Ok(true)
+    }
+
+    pub(crate) fn apply_inspector_override(
+        &mut self,
+        id: NodeId,
+        ov: &InspectorStyleOverride,
+    ) -> Result<()> {
+        if !self.capture_inspector_baseline(id)? {
+            return Ok(());
+        }
+        let saved = &self.inspector_saved[&id];
+        let mut preferred = saved.preferred;
+        if let Some(w) = ov.width {
+            preferred.width = self.units.dimension(w)?;
+        }
+        if let Some(h) = ov.height {
+            preferred.height = self.units.dimension(h)?;
+        }
+        self.scene.set_preferred_size(id, preferred)?;
+
+        let edit = LayoutInspectEdit {
+            padding: Some(ov.padding.unwrap_or(saved.padding)),
+            margin: Some(ov.margin.unwrap_or(saved.margin)),
+            flex_direction: ov
+                .flex_direction
+                .or_else(|| saved.flex.map(|f| f.direction)),
+            gap: ov.gap.or_else(|| saved.flex.map(|f| f.gap)),
+            align_items: ov.align_items.or_else(|| saved.flex.map(|f| f.align_items)),
+            justify_content: ov
+                .justify_content
+                .or_else(|| saved.flex.map(|f| f.justify_content)),
+        };
+        self.scene.apply_inspect_edit(id, &edit)?;
+
+        let target_visible = ov.visible.unwrap_or(saved.local_visible);
+        let target_opacity = ov.opacity.unwrap_or(saved.opacity).clamp(0.0, 1.0);
+        let target_z = ov.z_index.unwrap_or(saved.z_index);
+        let saved_bg = saved.background.clone();
+
+        let mut needs_pointer_invalidation = false;
+        let mut visibility_changed = false;
+        if let Some(body) = self.bodies.get_mut(&id) {
+            let was_group = body.is_group();
+            if body.opacity != target_opacity {
+                body.opacity = target_opacity;
+            }
+            if body.z_index != target_z {
+                body.z_index = target_z;
+                needs_pointer_invalidation = true;
+            }
+            if body.is_group() != was_group {
+                needs_pointer_invalidation = true;
+            }
+            match ov.background {
+                Some(Some(color)) => body.inspect_set_solid_background(color),
+                Some(None) => body.inspect_clear_background(),
+                None => body.inspect_restore_background(saved_bg),
+            }
+            if body.local_visible != target_visible {
+                body.local_visible = target_visible;
+                visibility_changed = true;
+            }
+        }
+        if visibility_changed {
+            self.propagate_inspector_visibility(id)?;
+            needs_pointer_invalidation = true;
+        }
+        self.repaints.borrow_mut().invalidate(id);
+        if needs_pointer_invalidation {
+            self.pointer.invalidate_geometry();
+        }
+        Ok(())
+    }
+
+    pub(crate) fn restore_inspector_override(&mut self, id: NodeId) -> Result<()> {
+        let Some(saved) = self.inspector_saved.remove(&id) else {
+            return Ok(());
+        };
+        if !self.bodies.contains_key(&id) {
+            return Ok(());
+        }
+        self.scene.set_preferred_size(id, saved.preferred)?;
+        let edit = LayoutInspectEdit {
+            padding: Some(saved.padding),
+            margin: Some(saved.margin),
+            flex_direction: saved.flex.map(|f| f.direction),
+            gap: saved.flex.map(|f| f.gap),
+            align_items: saved.flex.map(|f| f.align_items),
+            justify_content: saved.flex.map(|f| f.justify_content),
+        };
+        self.scene.apply_inspect_edit(id, &edit)?;
+
+        let mut visibility_changed = false;
+        if let Some(body) = self.bodies.get_mut(&id) {
+            body.opacity = saved.opacity;
+            body.z_index = saved.z_index;
+            body.inspect_restore_background(saved.background);
+            if body.local_visible != saved.local_visible {
+                body.local_visible = saved.local_visible;
+                visibility_changed = true;
+            }
+        }
+        if visibility_changed {
+            self.propagate_inspector_visibility(id)?;
+        }
+        self.repaints.borrow_mut().invalidate(id);
+        self.pointer.invalidate_geometry();
+        Ok(())
+    }
+
+    pub(crate) fn restore_all_inspector_overrides(&mut self) -> Result<()> {
+        let ids: Vec<NodeId> = self.inspector_saved.keys().copied().collect();
+        for id in ids {
+            self.restore_inspector_override(id)?;
+        }
+        self.inspector_applied.clear();
+        Ok(())
+    }
+
+    fn propagate_inspector_visibility(&mut self, root: NodeId) -> Result<()> {
+        let parent_visible = self
+            .scene
+            .parent(root)?
+            .and_then(|p| self.bodies.get(&p))
+            .is_none_or(|b| b.visible);
+        let mut stack = vec![(root, parent_visible)];
+        while let Some((id, pv)) = stack.pop() {
+            let Some(body) = self.bodies.get_mut(&id) else {
+                continue;
+            };
+            let next_vis = body.local_visible && pv;
+            if body.visible != next_vis {
+                body.visible = next_vis;
+                if next_vis {
+                    self.visible_nodes += 1;
+                } else {
+                    self.visible_nodes = self.visible_nodes.saturating_sub(1);
+                }
+                self.repaints.borrow_mut().invalidate(id);
+            }
+            for child in self.scene.children(id)? {
+                stack.push((child, next_vis));
+            }
+        }
+        Ok(())
     }
 }

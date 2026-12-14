@@ -77,8 +77,9 @@ mod frame;
 pub use frame::ViewFrame;
 pub mod inspect;
 pub use inspect::{
-    InspectorBinding, InspectorBoxModel, InspectorComputedStyle, InspectorNode, InspectorNodeKind,
-    InspectorRect, InspectorSnapshot,
+    InspectorBinding, InspectorBoxModel, InspectorComputedStyle, InspectorFrameStats,
+    InspectorNode, InspectorNodeKind, InspectorOverrides, InspectorRect, InspectorSnapshot,
+    InspectorStyleOverride,
 };
 pub mod keyboard;
 pub mod layout;
@@ -645,7 +646,11 @@ struct Instance {
     tracked_scroll: HashMap<NodeId, pointer::TrackedScroll>,
     focused_caret_scroll: Option<pointer::CaretScrollKey>,
     debug_names: FxHashMap<NodeId, SharedString>,
+    #[cfg(debug_assertions)]
+    call_sites: FxHashMap<NodeId, &'static std::panic::Location<'static>>,
     inspector: Option<inspect::InspectorRegistration>,
+    inspector_saved: FxHashMap<NodeId, inspect::SavedInspectorNode>,
+    inspector_applied: inspect::InspectorOverrides,
 }
 
 struct Attachment<'a> {
@@ -671,26 +676,40 @@ impl Instance {
     fn layout_pass(&mut self, size: layout::Size) -> Result<(usize, bool)> {
         let layout_pending = self.scene.is_pending();
         let mut retained = 0;
-        let mut changed = self.scene.run_view(size, &mut |id, old, new| {
-            let body = self.bodies.get_mut(&id).expect("mounted layout node");
-            if old.origin == new.origin && old.metrics.size == new.metrics.size {
-                if body.scroll_axes == pointer::ScrollAxes::default()
-                    || self
-                        .pointer
-                        .update_scroll_limit(id, body.scroll_axes.limit(new))
-                {
+        let track_layout = self.inspector.is_some();
+        let mut raw_changed: Vec<NodeId> = Vec::new();
+        let mut changed = self.scene.run_view(
+            size,
+            &mut |id, old, new| {
+                let body = self.bodies.get_mut(&id).expect("mounted layout node");
+                if old.origin == new.origin && old.metrics.size == new.metrics.size {
+                    if body.scroll_axes == pointer::ScrollAxes::default()
+                        || self
+                            .pointer
+                            .update_scroll_limit(id, body.scroll_axes.limit(new))
+                    {
+                        retained += 1;
+                    }
+                    return;
+                }
+                if body.scroll_axes != pointer::ScrollAxes::default() {
+                    return;
+                }
+                body.reflow_box = true;
+                if self.pointer.update_reflow_box(body, new) {
                     retained += 1;
                 }
-                return;
-            }
-            if body.scroll_axes != pointer::ScrollAxes::default() {
-                return;
-            }
-            body.reflow_box = true;
-            if self.pointer.update_reflow_box(body, new) {
-                retained += 1;
-            }
-        })?;
+            },
+            track_layout.then_some(&mut raw_changed),
+        )?;
+        let layout_changed_nodes: Vec<NodeId> = if track_layout {
+            raw_changed
+                .into_iter()
+                .filter(|id| self.bodies.get(id).is_some_and(|b| !b.inspector_ignored))
+                .collect()
+        } else {
+            Vec::new()
+        };
         changed += self.sync_anchored_overlays(size)?;
         if changed != 0 {
             self.pointer.scroll_offsets.retain(|id, offset| {
@@ -703,6 +722,11 @@ impl Instance {
             }
         }
         if layout_pending || changed != 0 {
+            if let Some(reg) = self.inspector.as_ref()
+                && !layout_changed_nodes.is_empty()
+            {
+                reg.telemetry.borrow_mut().layout_changed_nodes = layout_changed_nodes;
+            }
             let mut paint = self.repaints.borrow_mut();
             paint.layout_epoch = paint.layout_epoch.wrapping_add(1);
             #[cfg(any(feature = "gif", feature = "webp"))]
@@ -1706,6 +1730,8 @@ impl Instance {
             scroll_handle,
             on_frame,
             debug_name,
+            #[cfg(debug_assertions)]
+            call_site,
             inspector,
             children,
             watches,
@@ -1737,8 +1763,16 @@ impl Instance {
         if let Some(name) = debug_name {
             self.debug_names.insert(id, name);
         }
+        #[cfg(debug_assertions)]
+        if let Some(loc) = call_site {
+            self.call_sites.insert(id, loc);
+        }
         if let Some(binding) = inspector {
-            self.inspector = Some(inspect::InspectorRegistration { owner: id, binding });
+            self.inspector = Some(inspect::InspectorRegistration {
+                owner: id,
+                binding,
+                telemetry: Default::default(),
+            });
         }
         self.nodes.insert(path.to_vec(), id);
         self.tab_order = None;
@@ -1809,6 +1843,9 @@ impl Instance {
         state::maybe_shrink_map(&mut self.list_handles);
         state::maybe_shrink_map(&mut self.tracked_scroll);
         state::maybe_shrink_map(&mut self.debug_names);
+        #[cfg(debug_assertions)]
+        state::maybe_shrink_map(&mut self.call_sites);
+        state::maybe_shrink_map(&mut self.inspector_saved);
         state::maybe_shrink_map(&mut self.pointer.scroll_offsets);
         state::maybe_shrink_map(&mut self.observers.borrow_mut());
         self.repaints.borrow_mut().shrink_if_sparse();
@@ -1841,6 +1878,10 @@ impl Instance {
         }
         self.list_handles.remove(&node);
         self.debug_names.remove(&node);
+        #[cfg(debug_assertions)]
+        self.call_sites.remove(&node);
+        self.inspector_saved.remove(&node);
+        self.inspector_applied.retain(|(id, _)| *id != node);
         if self.inspector.as_ref().is_some_and(|reg| reg.owner == node) {
             self.inspector = None;
         }
@@ -2133,6 +2174,8 @@ impl Ui {
             scroll_handle,
             on_frame,
             debug_name,
+            #[cfg(debug_assertions)]
+            call_site,
             inspector,
             children,
             watches,
@@ -2184,10 +2227,15 @@ impl Ui {
             tracked_scroll: HashMap::new(),
             focused_caret_scroll: None,
             debug_names: debug_name.into_iter().map(|name| (root, name)).collect(),
+            #[cfg(debug_assertions)]
+            call_sites: call_site.into_iter().map(|loc| (root, loc)).collect(),
             inspector: inspector.map(|binding| inspect::InspectorRegistration {
                 owner: root,
                 binding,
+                telemetry: Default::default(),
             }),
+            inspector_saved: FxHashMap::default(),
+            inspector_applied: Vec::new(),
         };
         let mut cx = Attachment {
             tasks: &self.tasks,
@@ -2686,6 +2734,20 @@ impl Ui {
     /// number of geometry changes across the required layout passes.
     /// Call flush first to apply queued structural changes.
     pub fn layout(&mut self, view: ViewId, size: layout::Size) -> Result<usize> {
+        self.sync_inspector_overrides(view)?;
+        let track_timing = self
+            .instances
+            .get(&view)
+            .is_some_and(|inst| inst.is_inspector_active(self.state.get_mut()));
+        let layout_start = track_timing.then(crate::Instant::now);
+        if track_timing
+            && let Some(reg) = self
+                .instances
+                .get(&view)
+                .and_then(|inst| inst.inspector.as_ref())
+        {
+            reg.telemetry.borrow_mut().layout_changed_nodes.clear();
+        }
         let mut total = 0;
         let instance = loop {
             let instance = self
@@ -2732,6 +2794,17 @@ impl Ui {
             instance.update_tracked_scroll(self.state.get_mut())?;
         }
         instance.notify_list_ranges(self.state.get_mut(), &self.engine, &self.tasks)?;
+        if let Some(start) = layout_start
+            && let Some(reg) = self
+                .instances
+                .get(&view)
+                .and_then(|inst| inst.inspector.as_ref())
+        {
+            let mut tel = reg.telemetry.borrow_mut();
+            if !tel.layout_changed_nodes.is_empty() {
+                tel.layout_duration_us = start.elapsed().as_micros() as u64;
+            }
+        }
         if self.sync_inspector(view, size)? {
             loop {
                 let instance = self

@@ -89,6 +89,12 @@ fn tree_row(
                 move |r| Ok(*r.read(hov)? == Some(node_id))
             })
             .expect("tree row hovered");
+        let has_override = cx
+            .derived({
+                let ovs = ctrl.overrides;
+                move |r| Ok(r.read(ovs)?.iter().any(|(id, _)| *id == node_id))
+            })
+            .expect("tree row override");
 
         let row_bg = cx
             .derived(move |r| {
@@ -280,6 +286,15 @@ fn tree_row(
             })
             .child(arrow)
             .child(content)
+            .child_when(has_override, move || {
+                div()
+                    .inspector_ignored()
+                    .w(px(6.0))
+                    .h(px(6.0))
+                    .rounded(px(99.0))
+                    .flex_shrink(0.0)
+                    .bind_style(palette, false, |p, s| s.bg(p.name_color))
+            })
             .child(
                 text(dims)
                     .text_size(px(10.5))

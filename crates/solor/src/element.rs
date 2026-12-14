@@ -1786,10 +1786,17 @@ impl BoundColor {
     }
 }
 
+#[derive(Clone)]
 struct MountedBackground {
     color: Option<Rc<BoundColor>>,
     placement: crate::bitmap::Placement,
     source: Background,
+}
+
+#[derive(Clone)]
+pub(crate) struct SavedBackground {
+    background: Option<Box<MountedBackground>>,
+    frame_paint: FramePaint,
 }
 
 impl MountedBackground {
@@ -2131,6 +2138,32 @@ impl MountedNode {
 
     pub(crate) fn is_active_focus_trap(&self) -> bool {
         self.focus_trap && self.visible && !self.inert
+    }
+
+    pub(crate) fn inspect_save_background(&self) -> SavedBackground {
+        SavedBackground {
+            background: self.background.clone(),
+            frame_paint: self.frame_paint,
+        }
+    }
+
+    pub(crate) fn inspect_set_solid_background(&mut self, color: crate::Rgba) {
+        self.background = Some(Box::new(MountedBackground {
+            color: None,
+            placement: crate::bitmap::Placement::centered(crate::style::ObjectFit::Cover),
+            source: Background::Fixed(Fill::Solid(color)),
+        }));
+        self.frame_paint = FramePaint::Recorded;
+    }
+
+    pub(crate) fn inspect_clear_background(&mut self) {
+        self.background = None;
+        self.frame_paint = FramePaint::Recorded;
+    }
+
+    pub(crate) fn inspect_restore_background(&mut self, saved: SavedBackground) {
+        self.background = saved.background;
+        self.frame_paint = saved.frame_paint;
     }
 
     pub(crate) fn inspect_appearance(
@@ -2566,6 +2599,8 @@ pub(super) struct Installation {
     pub scroll_handle: Option<crate::ScrollHandle>,
     pub on_frame: Option<FrameHandler>,
     pub debug_name: Option<SharedString>,
+    #[cfg(debug_assertions)]
+    pub call_site: Option<&'static std::panic::Location<'static>>,
     pub inspector: Option<crate::inspect::InspectorBinding>,
     pub node: MountedNode,
     pub children: Vec<Child>,
@@ -2793,6 +2828,8 @@ impl AnyElement {
                 scroll_handle: node.scroll_handle,
                 on_frame: node.on_frame,
                 debug_name: node.debug_name,
+                #[cfg(debug_assertions)]
+                call_site: node.call_site,
                 inspector: node.inspector,
                 node: MountedNode::new(
                     id,
@@ -2939,6 +2976,8 @@ pub struct Node<E> {
     restore_focus: bool,
     inspector_ignored: bool,
     debug_name: Option<SharedString>,
+    #[cfg(debug_assertions)]
+    call_site: Option<&'static std::panic::Location<'static>>,
     inspector: Option<crate::inspect::InspectorBinding>,
     pub(crate) semantics: Option<Box<crate::semantics::NodeSemantics>>,
     scroll_handle: Option<crate::ScrollHandle>,
@@ -2953,10 +2992,12 @@ pub struct Node<E> {
 }
 
 /// Wraps a custom layout body in the common element builder.
+#[track_caller]
 pub fn element<E: Element>(body: E) -> Node<E> {
     node(body, Some(Box::new(record_content::<E>)))
 }
 
+#[track_caller]
 fn node<E>(body: E, record: Option<Record>) -> Node<E> {
     Node {
         layer_pair_role: LayerPairRole::Ordinary,
@@ -2970,6 +3011,8 @@ fn node<E>(body: E, record: Option<Record>) -> Node<E> {
         restore_focus: false,
         inspector_ignored: false,
         debug_name: None,
+        #[cfg(debug_assertions)]
+        call_site: Some(std::panic::Location::caller()),
         inspector: None,
         semantics: None,
         scroll_handle: None,
@@ -3348,6 +3391,8 @@ pub struct Label {
     selectable: bool,
     selection_handle: Option<crate::text::TextSelectionHandle>,
     range_click: Option<crate::text::TextRangeClick>,
+    #[cfg(debug_assertions)]
+    call_site: Option<&'static std::panic::Location<'static>>,
 }
 
 impl Label {
@@ -3388,6 +3433,7 @@ impl Styled for Label {
 }
 
 /// Declares a text leaf that uses the view's font engine.
+#[track_caller]
 pub fn text(content: impl Into<TextContent>) -> Label {
     Label {
         content: content.into(),
@@ -3395,6 +3441,8 @@ pub fn text(content: impl Into<TextContent>) -> Label {
         selectable: false,
         selection_handle: None,
         range_click: None,
+        #[cfg(debug_assertions)]
+        call_site: Some(std::panic::Location::caller()),
     }
 }
 
@@ -3466,6 +3514,8 @@ impl IntoElement for Label {
         let selectable = self.selectable;
         let selection_handle = self.selection_handle;
         let range_click = self.range_click;
+        #[cfg(debug_assertions)]
+        let call_site = self.call_site;
         AnyElement::new(fixed, move |cx, _| {
             let input = match &self.content {
                 TextContent::Input(s) => Some(*s),
@@ -3527,6 +3577,10 @@ impl IntoElement for Label {
                 )));
             }
             let mut node = element(leaf);
+            #[cfg(debug_assertions)]
+            {
+                node.call_site = call_site;
+            }
             node.style = self.style;
             if selectable && input.is_none() {
                 node.focusable = true;
@@ -3712,6 +3766,7 @@ fn paired_subtrees(
 
 /// Creates a container that stacks children vertically by default, or horizontally when
 /// [`Display::Flex`] (`.flex()`) is set without an explicit flex direction.
+#[track_caller]
 pub fn div() -> Div {
     node(
         FlexLayout {

@@ -3,10 +3,10 @@ use std::rc::Rc;
 
 use anyhow::Result;
 use solor::{
-    InspectorBinding, InspectorNodeKind, InspectorSnapshot, Overlay, OverlayPosition,
-    ParentElement, Styled, Ui, ViewId, component, div,
+    Edges, InspectorBinding, InspectorNodeKind, InspectorSnapshot, InspectorStyleOverride, Overlay,
+    OverlayPosition, ParentElement, Styled, Ui, ViewId, component, div,
     keyboard::{Key, KeyEvent, KeyState, Modifiers},
-    layout::{Origin, Size},
+    layout::{FlexDirection, Origin, Size},
     px, rgb,
     semantics::Role,
     text,
@@ -222,6 +222,117 @@ fn inspect_pick_respects_overflow_clip_and_binding_stays_idle_when_disabled() ->
             .and_then(|n| n.debug_name.as_deref()),
         Some("ClippedChild")
     );
+
+    Ok(())
+}
+
+#[test]
+fn inspect_live_style_overrides_restore_cleanly_and_capture_source_and_telemetry() -> Result<()> {
+    let mut ui = Ui::new();
+    let enabled = ui.context().signal(true);
+    let snapshot_sig = ui.context().signal(None::<Rc<InspectorSnapshot>>);
+
+    let view = ui.mount(component(move |_| {
+        let binding = InspectorBinding::new(enabled, snapshot_sig);
+        div()
+            .w(px(320.0))
+            .h(px(200.0))
+            .flex()
+            .flex_col()
+            .gap(px(4.0))
+            .debug_name("FlexHost")
+            .attach_inspector(binding)
+            .child(
+                div()
+                    .debug_name("TargetBox")
+                    .w(px(100.0))
+                    .h(px(30.0))
+                    .p(px(4.0))
+                    .bg(rgb(0x112233))
+                    .child(text("Live")),
+            )
+    }))?;
+
+    layout_view(&mut ui, view, 320.0, 200.0)?;
+    let initial = ui.inspect_view(view)?;
+
+    // Debug builds capture `#[track_caller]` source locations searchable by file name.
+    #[cfg(debug_assertions)]
+    {
+        let by_file = initial.search("inspect.rs");
+        assert!(
+            !by_file.is_empty(),
+            "expected debug source_location to include inspect.rs"
+        );
+    }
+    assert!(initial.frame_stats.draw_count > 0);
+    assert!(!initial.flashed_layout.is_empty());
+
+    let host_id = initial.nodes[initial.search("FlexHost")[0]].id;
+    let box_id = initial.nodes[initial.search("TargetBox")[0]].id;
+
+    // Apply live overrides to both container (flex_direction + gap) and child (width, padding, opacity, bg, visible).
+    ui.set_inspector_override(
+        view,
+        host_id,
+        InspectorStyleOverride {
+            flex_direction: Some(FlexDirection::Row),
+            gap: Some(px(20.0)),
+            ..Default::default()
+        },
+    )?;
+    ui.set_inspector_override(
+        view,
+        box_id,
+        InspectorStyleOverride {
+            width: Some(px(180.0).into()),
+            padding: Some(Edges::all(px(12.0))),
+            opacity: Some(0.5),
+            background: Some(Some(rgb(0xef4444))),
+            ..Default::default()
+        },
+    )?;
+    layout_view(&mut ui, view, 320.0, 200.0)?;
+
+    let edited = ui.inspect_view(view)?;
+    let host_edited = edited.get(host_id).expect("host");
+    let box_edited = edited.get(box_id).expect("box");
+    assert_eq!(
+        host_edited.style.flex.map(|f| (f.direction, f.gap)),
+        Some((FlexDirection::Row, px(20.0)))
+    );
+    assert!((box_edited.bounds.width - 180.0).abs() < 0.2);
+    assert_eq!(box_edited.box_model.padding.top, px(12.0));
+    assert!((box_edited.style.opacity - 0.5).abs() < 1e-3);
+    assert_eq!(box_edited.style.background_color, Some(rgb(0xef4444)));
+
+    // Hide the target box via live visibility override.
+    ui.set_inspector_override(
+        view,
+        box_id,
+        InspectorStyleOverride {
+            visible: Some(false),
+            ..Default::default()
+        },
+    )?;
+    layout_view(&mut ui, view, 320.0, 200.0)?;
+    assert!(!ui.inspect_view(view)?.get(box_id).expect("box").visible);
+
+    // Clear all overrides -> exact original values restored!
+    ui.clear_inspector_overrides(view)?;
+    layout_view(&mut ui, view, 320.0, 200.0)?;
+    let restored = ui.inspect_view(view)?;
+    let host_restored = restored.get(host_id).expect("host");
+    let box_restored = restored.get(box_id).expect("box");
+    assert_eq!(
+        host_restored.style.flex.map(|f| (f.direction, f.gap)),
+        Some((FlexDirection::Column, px(4.0)))
+    );
+    assert!((box_restored.bounds.width - 100.0).abs() < 0.2);
+    assert_eq!(box_restored.box_model.padding.top, px(4.0));
+    assert!((box_restored.style.opacity - 1.0).abs() < 1e-3);
+    assert_eq!(box_restored.style.background_color, Some(rgb(0x112233)));
+    assert!(box_restored.visible);
 
     Ok(())
 }
