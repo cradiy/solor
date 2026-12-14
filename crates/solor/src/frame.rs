@@ -1,7 +1,7 @@
 //! Immutable output of recording a mounted view.
 use std::{
-    cell::{Cell, OnceCell},
-    rc::Rc,
+    cell::{Cell, OnceCell, RefCell},
+    rc::{Rc, Weak},
     sync::Arc,
 };
 
@@ -30,6 +30,50 @@ struct FixedCommands {
     primitives: Vec<FixedDraw>,
     fills: Vec<Fill>,
     edges: Option<Rc<FixedEdges>>,
+    live: RefCell<LivePaint>,
+}
+
+#[derive(Default)]
+struct LivePaint {
+    epoch: u64,
+    slots: Vec<ReplaySlot>,
+}
+
+// Only the node cache owns its commands. Invalidation drops the owner even
+// when an older frame is still presented.
+#[derive(Default, Clone)]
+struct ReplaySlot(Option<Weak<[Draw]>>);
+
+impl ReplaySlot {
+    #[inline]
+    fn replay(&mut self, draws: &mut Vec<Draw>) -> bool {
+        let Some(commands) = self.0.as_ref().and_then(Weak::upgrade) else {
+            self.0 = None;
+            return false;
+        };
+        // Build a solid box in place without copying the full Draw payload.
+        if let [
+            Draw::Fill {
+                clip,
+                origin,
+                size,
+                fill: Fill::Solid(color),
+                corner_radii,
+            },
+        ] = commands.as_ref()
+        {
+            draws.push(Draw::Fill {
+                clip: clip.clone(),
+                origin: *origin,
+                size: *size,
+                fill: Fill::Solid(*color),
+                corner_radii: *corner_radii,
+            });
+        } else {
+            draws.extend_from_slice(&commands);
+        }
+        true
+    }
 }
 
 struct FixedEdges {
@@ -120,6 +164,7 @@ impl FixedDraw {
         })
     }
 
+    #[inline(always)]
     fn draw(&self, fills: &[Fill]) -> Draw {
         let clip = self.clip.clone();
         let origin = self.origin;
@@ -487,7 +532,7 @@ pub fn shift_draws(draws: &mut [Draw], offset: Origin) -> Result<()> {
 }
 
 pub(super) struct CachedPaint {
-    draws: Box<[Draw]>,
+    draws: Rc<[Draw]>,
     offset: Origin,
     clips: NodeClips,
     measures: usize,
@@ -502,6 +547,7 @@ impl Instance {
         offset: Origin,
         clips: &NodeClips,
         draws: &mut Vec<Draw>,
+        slot: Option<&mut ReplaySlot>,
     ) -> bool {
         let paint = self.repaints.borrow();
         let Some(saved) = paint.commands.get(&id) else {
@@ -521,6 +567,9 @@ impl Instance {
             }
             saved.verified_epoch.set(paint.layout_epoch);
         }
+        if let Some(slot) = slot {
+            slot.0 = Some(Rc::downgrade(&saved.draws));
+        }
         draws.extend_from_slice(&saved.draws);
         true
     }
@@ -538,7 +587,10 @@ impl Instance {
         paint.commands.insert(
             id,
             CachedPaint {
-                draws: draws.into(),
+                draws: match draws {
+                    [draw] => Rc::new([draw.clone()]),
+                    _ => draws.into(),
+                },
                 offset,
                 clips: clips.clone(),
                 measures: counts.measures,
@@ -554,21 +606,22 @@ impl Instance {
         entry: &PaintEntry<'_>,
         state: &mut Runtime<()>,
         draws: &mut Vec<Draw>,
+        slot: Option<&mut ReplaySlot>,
     ) -> Result<bool> {
         let (area, clips) = entry.placement();
         if let Some(rows) = entry.rows() {
             for (node, bounds) in rows {
-                self.paint_node(node, bounds, clips, true, state, draws)?;
+                self.paint_node(node, (bounds, clips), true, state, draws, None)?;
             }
             return Ok(false);
         }
         self.paint_node(
             entry.node(),
-            area,
-            clips,
+            (area, clips),
             entry.has_dynamic_clip(),
             state,
             draws,
+            slot,
         )
     }
 
@@ -576,13 +629,13 @@ impl Instance {
     fn paint_node(
         &self,
         node: crate::NodeId,
-        area: crate::platform::SurfaceRect,
-        clips: &NodeClips,
+        (area, clips): (crate::platform::SurfaceRect, &NodeClips),
         dynamic_clip: bool,
         state: &mut Runtime<()>,
         draws: &mut Vec<Draw>,
+        slot: Option<&mut ReplaySlot>,
     ) -> Result<bool> {
-        if self.replay_commands(node, area.origin, clips, draws) {
+        if self.replay_commands(node, area.origin, clips, draws, slot) {
             return Ok(false);
         }
         let body = &self.bodies[&node];
@@ -902,6 +955,14 @@ impl Ui {
         };
         if let Some(commands) = cache.commands.get() {
             let mut index = 0;
+            let mut live = commands.live.borrow_mut();
+            let epoch = instance.repaints.borrow().layout_epoch;
+            if live.epoch != epoch {
+                // Even unchanged bounds can require revalidating custom layout output.
+                live.slots.fill(ReplaySlot::default());
+                live.epoch = epoch;
+            }
+            let mut slots = live.slots.iter_mut();
             for run in &commands.runs {
                 groups.advance(index, instance, &mut draws);
                 match run {
@@ -914,9 +975,16 @@ impl Ui {
                         index += range.len();
                     }
                     PaintRun::Live(range) => {
-                        for entry in pointer.paint_range(range.clone()) {
+                        for (entry, slot) in pointer.paint_range(range.clone()).zip(&mut slots) {
                             let start = draws.len();
-                            next_frame |= instance.paint_at(&entry, &mut state, &mut draws)?;
+                            if !slot.replay(&mut draws) {
+                                next_frame |= instance.paint_at(
+                                    &entry,
+                                    &mut state,
+                                    &mut draws,
+                                    Some(slot),
+                                )?;
+                            }
                             if let Some(caret) = &mut caret {
                                 caret.record(entry.node(), &mut draws, start);
                             }
@@ -927,13 +995,16 @@ impl Ui {
             }
         } else if previous_peak.is_some() {
             let mut fixed = FixedCommands::default();
+            fixed.live.get_mut().epoch = instance.repaints.borrow().layout_epoch;
             let mut prefix = None;
             let mut suffix = 0;
             for (index, (slot, entry)) in pointer.paint_slots().enumerate() {
                 let boundary = groups.advance(index, instance, &mut draws);
                 let start = draws.len();
                 let body = &instance.bodies[&entry.node()];
-                next_frame |= instance.paint_at(&entry, &mut state, &mut draws)?;
+                let mut replay = ReplaySlot::default();
+                next_frame |=
+                    instance.paint_at(&entry, &mut state, &mut draws, Some(&mut replay))?;
                 let stable = !body.reflow_box && !entry.has_dynamic_clip();
                 if stable
                     && body.frame_paint.is_fixed_draw()
@@ -945,6 +1016,7 @@ impl Ui {
                     suffix += 1;
                 } else {
                     fixed.push(PaintRun::Live(slot..slot + 1), boundary);
+                    fixed.live.get_mut().slots.push(replay);
                     prefix.get_or_insert(index);
                     suffix = 0;
                 }
@@ -967,7 +1039,7 @@ impl Ui {
             for (index, entry) in pointer.paint_order().enumerate() {
                 groups.advance(index, instance, &mut draws);
                 let start = draws.len();
-                next_frame |= instance.paint_at(&entry, &mut state, &mut draws)?;
+                next_frame |= instance.paint_at(&entry, &mut state, &mut draws, None)?;
                 if let Some(caret) = &mut caret {
                     caret.record(entry.node(), &mut draws, start);
                 }
@@ -1044,7 +1116,7 @@ impl Ui {
             .skip(open_paint_idx + 1)
         {
             groups.advance(index, instance, &mut draws);
-            instance.paint_at(&entry, &mut state, &mut draws)?;
+            instance.paint_at(&entry, &mut state, &mut draws, None)?;
         }
         groups.advance(usize::MAX, instance, &mut draws);
         Ok(draws)

@@ -284,6 +284,9 @@ fn mounted_layer_inputs_cache_paint_independently() -> Result<()> {
     )?;
     for (phase, tint, expected_calls) in [
         (0., 0xabcdef, [1, 1]),
+        (0.25, 0xabcdef, [1, 1]),
+        (0.5, 0xabcdef, [1, 1]),
+        (0.75, 0xabcdef, [1, 1]),
         (0., 0x112233, [2, 1]),
         (1., 0x112233, [2, 1]),
     ] {

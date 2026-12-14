@@ -275,7 +275,11 @@ fn failed_paint_keeps_prior_commands_and_rejects_a_retired_signal() -> Result<()
     ui.layout(view, size)?;
     let mut commands = Vec::new();
     ui.paint(view, root, &mut commands)?;
+    for _ in 0..4 {
+        assert_eq!(ui.record_frame(view)?.draws(), commands);
+    }
     ui.unmount(owner)?;
+    assert!(ui.record_frame(view)?.draws().is_empty());
     assert!(ui.paint(view, root, &mut commands).is_err());
     assert_eq!(
         commands,
@@ -348,7 +352,9 @@ fn layout_edit_replaces_custom_paint_at_unchanged_geometry() -> Result<()> {
             })
             .expect("painted meter track"))
     };
-    assert_eq!(track_width(&ui)?, px(50.));
+    for _ in 0..4 {
+        assert_eq!(track_width(&ui)?, px(50.));
+    }
     let instance = ui.instances.get_mut(&view).unwrap();
     let id = instance.nodes[&[][..]];
     instance
