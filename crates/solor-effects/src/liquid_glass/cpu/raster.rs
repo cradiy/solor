@@ -829,21 +829,16 @@ fn bevel_at(p: &GlassRasterParams, pos_x: f32, pos_y: f32) -> Option<Bevel> {
 }
 
 #[inline(always)]
-fn render_bevel_pixel(
+fn sample_bevel(
     p: &GlassRasterParams,
     bevel: &Bevel,
-    pixel: BevelPx,
+    pixel: &BevelPx,
     source: &[[u8; 4]],
     blurred: Option<&[[u8; 4]]>,
-    dst: &mut [u8; 4],
-) {
-    let cfg = p.cfg;
+) -> ([f32; 3], f32) {
     let BevelPx {
-        idx,
-        pos_x,
-        pos_y,
-        top_sheen,
-    } = pixel;
+        idx, pos_x, pos_y, ..
+    } = *pixel;
     let sample_x = (p.half[0] + pos_x / bevel.mag_scale + bevel.offset[0]) * p.scale - p.off_x;
     let sample_y = (p.half[1] + pos_y / bevel.mag_scale + bevel.offset[1]) * p.scale - p.off_y;
     let [disp_px, disp_py] = bevel.dispersion;
@@ -873,9 +868,19 @@ fn render_bevel_pixel(
         }
     }
 
-    let orig = source[idx];
-    let orig_a = f32::from(orig[3]) * (1.0 / 255.0);
-    let bg_alpha = orig_a.max(sharp_a).clamp(0.0, 1.0);
+    (rgb, sharp_a)
+}
+
+#[inline(always)]
+fn shade_bevel(
+    p: &GlassRasterParams,
+    bevel: &Bevel,
+    mut rgb: [f32; 3],
+    top_sheen: f32,
+    bg_alpha: f32,
+    press_at: Option<[f32; 2]>,
+) -> [f32; 3] {
+    let cfg = p.cfg;
     finish_glass_base(
         &mut rgb,
         cfg.tint_rgb,
@@ -899,7 +904,7 @@ fn render_bevel_pixel(
         }
     }
 
-    if cfg.light.press_glow > 0.005 {
+    if let Some([pos_x, pos_y]) = press_at {
         apply_press_glow(
             &mut rgb,
             pos_x,
@@ -916,11 +921,37 @@ fn render_bevel_pixel(
         *c += (1.0 - *c) * bevel.fresnel;
     }
 
+    rgb
+}
+
+#[inline]
+fn opaque_pixel([r, g, b]: [f32; 3]) -> [u8; 4] {
+    [
+        (r * 255.0 + 0.5) as u8,
+        (g * 255.0 + 0.5) as u8,
+        (b * 255.0 + 0.5) as u8,
+        255,
+    ]
+}
+
+#[inline(always)]
+fn render_bevel_pixel(
+    p: &GlassRasterParams,
+    bevel: &Bevel,
+    pixel: BevelPx,
+    source: &[[u8; 4]],
+    blurred: Option<&[[u8; 4]]>,
+    dst: &mut [u8; 4],
+) {
+    let cfg = p.cfg;
+    let (rgb, sharp_a) = sample_bevel(p, bevel, &pixel, source, blurred);
+    let orig = source[pixel.idx];
+    let orig_a = f32::from(orig[3]) * (1.0 / 255.0);
+    let bg_alpha = orig_a.max(sharp_a).clamp(0.0, 1.0);
+    let press_at = p.has_press.then_some([pixel.pos_x, pixel.pos_y]);
+    let rgb = shade_bevel(p, bevel, rgb, pixel.top_sheen, bg_alpha, press_at);
     if bevel.coverage >= 1.0 && p.src_opaque {
-        dst[0] = ((rgb[0] * 255.0 + 0.5) as i32).clamp(0, 255) as u8;
-        dst[1] = ((rgb[1] * 255.0 + 0.5) as i32).clamp(0, 255) as u8;
-        dst[2] = ((rgb[2] * 255.0 + 0.5) as i32).clamp(0, 255) as u8;
-        dst[3] = 255;
+        *dst = opaque_pixel(rgb);
     } else {
         let out_a =
             (orig_a + (1.0 - orig_a) * cfg.tint_alpha.max(0.10 * p.presence)).clamp(0.0, 1.0);
@@ -960,7 +991,7 @@ pub(super) fn render_rows(
         let row_off = y * width;
         let dst_band = &mut dst_rows[local_y * width..(local_y + 1) * width];
 
-        let (ix_start, ix_end) = if in_inner_y
+        let (mut ix_start, mut ix_end) = if in_inner_y
             && p.src_opaque
             && !p.has_press
             && (!p.has_mag || cfg.frost >= 0.35)
@@ -1010,10 +1041,39 @@ pub(super) fn render_rows(
         } else {
             None
         };
+        let position = |x: usize| (x as f32 + p.off_x) * p.inv_scale - p.half[0];
+        let on_edge = |x: usize| p.half[0] - position(x).abs() >= straight;
+        if let Some(edge) = &shared
+            && edge.coverage >= 1.0
+            && p.src_opaque
+            && !p.has_press
+        {
+            ix_start = (0..width).find(|&x| on_edge(x)).unwrap_or(width);
+            ix_end = (ix_start..width)
+                .rfind(|&x| on_edge(x))
+                .map_or(ix_start, |x| x + 1);
+            // Keep texture gathers separate from uniform shading so adjacent
+            // colors can be processed together, including a partial last block.
+            const BLOCK: usize = 32;
+            let mut colors = [[0.0; 3]; BLOCK];
+            for (block, dst) in dst_band[ix_start..ix_end].chunks_mut(BLOCK).enumerate() {
+                let left = ix_start + block * BLOCK;
+                for (x, color) in (left..).zip(&mut colors[..dst.len()]) {
+                    let pixel = BevelPx {
+                        idx: row_off + x,
+                        pos_x: position(x),
+                        pos_y,
+                        top_sheen,
+                    };
+                    *color = sample_bevel(p, edge, &pixel, source, blurred).0;
+                }
+                for (out, &rgb) in dst.iter_mut().zip(&colors) {
+                    *out = opaque_pixel(shade_bevel(p, edge, rgb, top_sheen, 1.0, None));
+                }
+            }
+        }
         for x in (0..ix_start).chain(ix_end..width) {
-            let dev_x = x as f32 + p.off_x;
-            let lx = dev_x * p.inv_scale;
-            let pos_x = lx - p.half[0];
+            let pos_x = position(x);
             let idx = row_off + x;
 
             if in_inner_y && pos_x.abs() <= p.inner_hx {

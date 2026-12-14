@@ -42,19 +42,20 @@ pub(super) fn apply(pixels: &mut [[u8; 4]], region: FilterRegion, params: [f32; 
         let workers = 1;
 
         if workers > 1 {
-            let rows_per = height.div_ceil(workers);
-            let chunk_len = rows_per * width;
-            let params_ref = &raster_params;
+            // Bevel rows cost more than interior rows. Claim short strips and
+            // release the iterator lock before shading the disjoint pixels.
+            let rows_per = height.div_ceil(workers * 8);
+            let strips = std::sync::Mutex::new(pixels.chunks_mut(rows_per * width).enumerate());
+            let render = || loop {
+                let next = strips.lock().unwrap_or_else(|e| e.into_inner()).next();
+                let Some((i, band)) = next else { break };
+                render_rows(&raster_params, source, blurred, band, i * rows_per);
+            };
             std::thread::scope(|scope| {
-                let mut rem = pixels;
-                let mut y_start = 0;
-                while rem.len() > chunk_len {
-                    let (band, rest) = rem.split_at_mut(chunk_len);
-                    scope.spawn(move || render_rows(params_ref, source, blurred, band, y_start));
-                    rem = rest;
-                    y_start += rows_per;
+                for _ in 1..workers {
+                    scope.spawn(render);
                 }
-                render_rows(params_ref, source, blurred, rem, y_start);
+                render();
             });
         } else {
             render_rows(&raster_params, source, blurred, pixels, 0);
