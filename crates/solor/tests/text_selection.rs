@@ -673,3 +673,81 @@ fn selection_scope_coordinates_cross_node_drag_reverse_shift_copy_and_control_is
 
     Ok(())
 }
+
+#[test]
+fn wrapping_resizes_the_parent_and_moves_the_button_only_on_presentation() -> Result<()> {
+    let mut ui = Ui::with_font(FONT.to_vec())?;
+    let short = "Audio";
+    let long = "Audio settings and output device settings";
+    let label = ui.context().signal(SharedString::from(short));
+    let clicks = ui.context().signal(0);
+    let view = ui.mount(component(move |_| {
+        div()
+            .child(
+                div().w(px(140.)).bg(rgb(0xeeeeee)).child(
+                    text(label)
+                        .w_full()
+                        .line_height(px(20.))
+                        .whitespace_normal(),
+                ),
+            )
+            .child(
+                div()
+                    .size(px(16.))
+                    .bg(rgb(0x225588))
+                    .on_click(move |cx| cx.update(clicks, |n| *n += 1)),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .top(px(180.))
+                    .size(px(8.))
+                    .bg(rgb(0x778899)),
+            )
+    }))?;
+    let size = Size {
+        width: px(220.),
+        height: px(200.),
+    };
+    for value in [short, long, short] {
+        ui.context().set(label, value.into())?;
+        step_frame(&mut ui, view, size)?;
+    }
+    let before = step_frame(&mut ui, view, size)?;
+    ui.context().set(label, long.into())?;
+    ui.flush()?;
+    ui.layout(view, size)?;
+    let after = ui.record_frame(view)?;
+    let button = |frame: &solor::ViewFrame| {
+        let [
+            solor::Draw::Fill { size, .. },
+            solor::Draw::Text { .. },
+            solor::Draw::Fill { origin, .. },
+            _,
+        ] = frame.draws()
+        else {
+            panic!("expected a paragraph, button and fixed decoration")
+        };
+        assert_eq!(size.height, origin.y);
+        mouse(6., origin.y.get() + 4., false)
+    };
+    let old = button(&before);
+    let new = button(&after);
+    assert!(new.position.y > old.position.y);
+    assert_eq!(before.common_draw_edges(&after), (0, 1));
+    let click = |ui: &mut Ui, sample| -> Result<()> {
+        ui.dispatch_pointer(view, PointerInput::Down(sample, PointerButton::Primary))?;
+        ui.dispatch_pointer(view, PointerInput::Up(sample, PointerButton::Primary))?;
+        Ok(())
+    };
+    click(&mut ui, new)?;
+    assert_eq!(*ui.context().read(clicks)?, 0);
+    click(&mut ui, old)?;
+    assert_eq!(*ui.context().read(clicks)?, 1);
+    ui.accept_pointer_frame(after.into_pointer_frame())?;
+    click(&mut ui, old)?;
+    assert_eq!(*ui.context().read(clicks)?, 1);
+    click(&mut ui, new)?;
+    assert_eq!(*ui.context().read(clicks)?, 2);
+    Ok(())
+}

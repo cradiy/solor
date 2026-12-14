@@ -829,12 +829,14 @@ impl Ui {
                 let start = draws.len();
                 let body = &instance.bodies[&id];
                 next_frame |= instance.paint_at(id, offset, clips, &mut state, &mut draws)?;
-                if body.frame_paint == FramePaint::FixedLabel
+                if !body.reflow_box
+                    && body.frame_paint == FramePaint::FixedLabel
                     && let Some(label) = FixedLabel::from_commands(index, &draws[start..])
                 {
                     fixed.labels.push(label);
                     suffix += 1;
-                } else if body.frame_paint == FramePaint::FixedBackground
+                } else if !body.reflow_box
+                    && body.frame_paint == FramePaint::FixedBackground
                     && let [draw] = &draws[start..]
                 {
                     fixed.backgrounds.push((index, draw.clone()));

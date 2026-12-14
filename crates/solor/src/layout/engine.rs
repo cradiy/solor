@@ -1450,12 +1450,12 @@ fn layout_root(
     Ok(position)
 }
 
-type LeafChange<'a> = &'a mut dyn FnMut(NodeId, Geometry, Geometry);
+type ReflowChange<'a> = &'a mut dyn FnMut(NodeId, Geometry, Geometry);
 
 fn publish_layout(
     store: &mut NodeStore<Entry>,
     scratch: &mut Scratch,
-    mut on_leaf_change: Option<LeafChange<'_>>,
+    mut on_reflow: Option<ReflowChange<'_>>,
 ) -> usize {
     let publish = |change: &mut Draft| {
         let entry = store
@@ -1471,9 +1471,10 @@ fn publish_layout(
             return 0;
         }
         entry.geometry = Some(change.geometry);
-        if let Some(notify) = &mut on_leaf_change
+        if let Some(notify) = &mut on_reflow
             && let Some(old) = old
-            && store.child_count(change.node) == Ok(0)
+            // Moving a branch also moves descendants whose relative geometry is unchanged.
+            && (old.origin == change.geometry.origin || store.child_count(change.node) == Ok(0))
         {
             notify(change.node, old, change.geometry);
         }
@@ -1968,14 +1969,14 @@ impl Scene {
         self.run_request(RootRequest::Assigned(size), force, None)
     }
 
-    // Only local reflow reports leaf changes. The count includes every published change.
-    pub(crate) fn run_view(&mut self, size: Size, on_leaf_change: LeafChange<'_>) -> Result<usize> {
-        self.run_request(RootRequest::Assigned(size), false, Some(on_leaf_change))
+    // Report patchable boxes during content reflow. The count includes all geometry changes.
+    pub(crate) fn run_view(&mut self, size: Size, on_reflow: ReflowChange<'_>) -> Result<usize> {
+        self.run_request(RootRequest::Assigned(size), false, Some(on_reflow))
     }
 
     fn try_content_layout(
         &mut self,
-        on_leaf_change: Option<LeafChange<'_>>,
+        on_reflow: &mut Option<ReflowChange<'_>>,
     ) -> Result<Option<usize>> {
         let PendingLayout::Content(nodes) = &mut self.pending else {
             return Ok(None);
@@ -2041,7 +2042,7 @@ impl Scene {
         Ok(Some(publish_layout(
             &mut self.store,
             attempt.0,
-            on_leaf_change,
+            on_reflow.take(),
         )))
     }
 
@@ -2049,7 +2050,7 @@ impl Scene {
         &mut self,
         request: RootRequest,
         force: bool,
-        on_leaf_change: Option<LeafChange<'_>>,
+        mut on_reflow: Option<ReflowChange<'_>>,
     ) -> Result<usize> {
         if !self.is_pending() && self.request == Some(request) && !force {
             return Ok(0);
@@ -2059,14 +2060,15 @@ impl Scene {
             .publication
             .checked_add(1)
             .ok_or(LayoutError::RevisionExhausted)?;
-        let published = if !force
+        let content_only = !force
             && self.request == Some(request)
-            && let Some(changed) = self.try_content_layout(on_leaf_change)?
-        {
-            changed
-        } else {
-            self.layout_tree(request, force)?
-        };
+            && matches!(self.pending, PendingLayout::Content(_));
+        let published =
+            if content_only && let Some(changed) = self.try_content_layout(&mut on_reflow)? {
+                changed
+            } else {
+                self.layout_tree(request, force, if content_only { on_reflow } else { None })?
+            };
         self.finish_layout(request, published);
         #[cfg(feature = "layout-audit")]
         {
@@ -2075,7 +2077,12 @@ impl Scene {
         Ok(published)
     }
 
-    fn layout_tree(&mut self, request: RootRequest, force: bool) -> Result<usize> {
+    fn layout_tree(
+        &mut self,
+        request: RootRequest,
+        force: bool,
+        on_reflow: Option<ReflowChange<'_>>,
+    ) -> Result<usize> {
         self.propagate_content_change()?;
         self.pending = PendingLayout::Tree;
         let mut hidden = self.prepare_flow()?;
@@ -2095,7 +2102,7 @@ impl Scene {
         } else {
             layout_root(&mut self.store, attempt.0, request, force)?;
         }
-        let mut published = publish_layout(&mut self.store, attempt.0, None);
+        let mut published = publish_layout(&mut self.store, attempt.0, on_reflow);
         drop(attempt);
         while let Some(id) = hidden.pop() {
             if self.store.get_mut(id)?.geometry.take().is_some() {

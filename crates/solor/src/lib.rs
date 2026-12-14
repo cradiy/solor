@@ -654,15 +654,19 @@ struct Attachment<'a> {
 impl Instance {
     fn layout_pass(&mut self, size: layout::Size) -> Result<(usize, bool)> {
         let layout_pending = self.scene.is_pending();
-        // Recorded leaves keep their paint slot even when clipped. Text hits are
-        // resolved each frame, so only a changed border box affects pointer geometry.
-        let mut recorded_leaves = 0;
+        let mut retained = 0;
         let mut changed = self.scene.run_view(size, &mut |id, old, new| {
-            if self.bodies[&id].frame_paint == element::FramePaint::Recorded {
-                recorded_leaves += 1;
-                if old.origin != new.origin || old.metrics.size != new.metrics.size {
-                    self.pointer.update_leaf_box(id, new);
-                }
+            let body = self.bodies.get_mut(&id).expect("mounted layout node");
+            if body.scroll_axes != pointer::ScrollAxes::default() {
+                return;
+            }
+            if old.origin == new.origin && old.metrics.size == new.metrics.size {
+                retained += 1;
+                return;
+            }
+            body.reflow_box = true;
+            if self.pointer.update_reflow_box(id, new) {
+                retained += 1;
             }
         })?;
         changed += self.sync_anchored_overlays(size)?;
@@ -672,7 +676,7 @@ impl Instance {
                     self.bodies[id].scroll_axes.clamp_offset(offset, geometry)
                 })
             });
-            if recorded_leaves != changed {
+            if retained != changed {
                 self.pointer.invalidate_geometry();
                 self.fixed_draws = Default::default();
             }

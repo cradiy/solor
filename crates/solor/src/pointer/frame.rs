@@ -69,14 +69,18 @@ struct TouchSlopEntry {
 enum EntryArea {
     HitOnly(SurfaceRect),
     Painted(SurfaceRect),
-    Label(usize),
+    Reflow { slot: usize, painted: bool },
 }
 
 impl EntryArea {
-    fn resolve(&self, leaf_boxes: &[SurfaceRect]) -> SurfaceRect {
+    fn painted(&self) -> bool {
+        matches!(self, Self::Painted(_) | Self::Reflow { painted: true, .. })
+    }
+
+    fn resolve(&self, reflow_boxes: &[SurfaceRect]) -> SurfaceRect {
         match self {
             Self::HitOnly(area) | Self::Painted(area) => *area,
-            Self::Label(slot) => leaf_boxes[*slot],
+            Self::Reflow { slot, .. } => reflow_boxes[*slot],
         }
     }
 }
@@ -113,7 +117,7 @@ pub(crate) enum GroupEvent {
 pub struct PointerFrame {
     pub(super) view: ViewId,
     geometry: Arc<HitGeometry>,
-    leaf_boxes: Rc<[SurfaceRect]>,
+    reflow_boxes: Rc<[SurfaceRect]>,
     text_hits: Option<Rc<HashMap<NodeId, TextHit>>>,
     selectable_hits: Option<Rc<HashMap<NodeId, SelectableHit>>>,
 }
@@ -182,11 +186,12 @@ pub(super) struct ScrollViewport {
 }
 
 pub(super) struct CachedGeometry {
+    next_placement: usize,
     geometry: Arc<HitGeometry>,
-    leaf_boxes: Rc<[SurfaceRect]>,
+    reflow_boxes: Rc<[SurfaceRect]>,
 }
 
-struct LeafPlacement {
+struct ReflowPlacement {
     key: crate::tree::NodeKey,
     slot: usize,
     parent_origin: Origin,
@@ -194,7 +199,7 @@ struct LeafPlacement {
 }
 
 struct HitGeometry {
-    leaves: SmallVec<[LeafPlacement; 4]>,
+    placements: SmallVec<[ReflowPlacement; 4]>,
     fields: HashMap<NodeId, Field>,
     selectables: HashMap<NodeId, SelectableEntry>,
     selection_scopes: HashMap<NodeId, Vec<NodeId>>,
@@ -693,11 +698,11 @@ impl PointerFrame {
         self.geometry
             .entries
             .iter()
-            .filter(|entry| !matches!(entry.area, EntryArea::HitOnly(_)))
+            .filter(|entry| entry.area.painted())
             .map(|entry| {
                 (
                     entry.node,
-                    entry.area.resolve(&self.leaf_boxes).origin,
+                    entry.area.resolve(&self.reflow_boxes).origin,
                     &self.geometry.clips[entry.clips],
                 )
             })
@@ -740,12 +745,12 @@ impl PointerFrame {
         let Some(local_point) = self.map_view_point(entry.transform, view_point) else {
             return false;
         };
-        entry.area.resolve(&self.leaf_boxes).contains(local_point)
+        entry.area.resolve(&self.reflow_boxes).contains(local_point)
             && self.entry_clips_contain(entry, view_point, local_point)
     }
 
     fn entry_view_bounds(&self, entry: &Entry) -> SurfaceRect {
-        let area = entry.area.resolve(&self.leaf_boxes);
+        let area = entry.area.resolve(&self.reflow_boxes);
         if entry.transform == 0 {
             area
         } else {
@@ -803,7 +808,7 @@ impl PointerFrame {
             if !self.entry_clips_contain(entry, p, p_local) {
                 continue;
             }
-            let area = entry.area.resolve(&self.leaf_boxes);
+            let area = entry.area.resolve(&self.reflow_boxes);
             let dx = f64::from(
                 (area.origin.x - p_local.x)
                     .max(px(0.0))
@@ -832,7 +837,7 @@ impl PointerFrame {
 
     pub(super) fn same_hover_geometry(&self, other: &Self) -> bool {
         if !Arc::ptr_eq(&self.geometry, &other.geometry)
-            || !Rc::ptr_eq(&self.leaf_boxes, &other.leaf_boxes)
+            || !Rc::ptr_eq(&self.reflow_boxes, &other.reflow_boxes)
         {
             return false;
         }
@@ -892,7 +897,8 @@ impl PointerFrame {
 
     pub(super) fn is_current(&self, router: &super::PointerRouter) -> bool {
         router.geometry.get().is_some_and(|g| {
-            Arc::ptr_eq(&g.geometry, &self.geometry) && Rc::ptr_eq(&g.leaf_boxes, &self.leaf_boxes)
+            Arc::ptr_eq(&g.geometry, &self.geometry)
+                && Rc::ptr_eq(&g.reflow_boxes, &self.reflow_boxes)
         })
     }
 
@@ -903,7 +909,7 @@ impl PointerFrame {
     pub(super) fn text_input_scroll(&self, owner: NodeId) -> Option<TextInputScroll> {
         let field = self.geometry.fields.get(&owner)?;
         let entry = &self.geometry.entries[field.entry];
-        let area = entry.area.resolve(&self.leaf_boxes);
+        let area = entry.area.resolve(&self.reflow_boxes);
         let clip = self.geometry.clips[entry.clips].content.as_deref();
         let y = clip.and_then(|clip| clip.y.as_ref());
         let x = clip.and_then(|clip| clip.x.as_ref());
@@ -1113,7 +1119,7 @@ impl PointerFrame {
             return Some((
                 self.geometry.entries[target.entry]
                     .area
-                    .resolve(&self.leaf_boxes),
+                    .resolve(&self.reflow_boxes),
                 Some(target.padding),
             ));
         }
@@ -1138,7 +1144,7 @@ impl PointerFrame {
                 sample,
                 button,
                 bounds: self.entry_view_bounds(entry),
-                local_bounds: entry.area.resolve(&self.leaf_boxes),
+                local_bounds: entry.area.resolve(&self.reflow_boxes),
                 inv_transform,
                 padding: target.padding,
             });
@@ -1167,7 +1173,8 @@ impl Ui {
         let cache = &instance.pointer.geometry;
         let CachedGeometry {
             geometry,
-            leaf_boxes,
+            reflow_boxes,
+            ..
         } = match cache.get() {
             Some(cached) => cached,
             None => {
@@ -1178,7 +1185,7 @@ impl Ui {
         let mut frame = PointerFrame {
             view,
             geometry: geometry.clone(),
-            leaf_boxes: leaf_boxes.clone(),
+            reflow_boxes: reflow_boxes.clone(),
             text_hits: None,
             selectable_hits: None,
         };
@@ -1188,7 +1195,7 @@ impl Ui {
             for (&owner, field) in &geometry.fields {
                 let hit = (|| -> Result<TextHit> {
                     let body = instance.scene.body::<StyledBody<Text>>(field.label)?;
-                    let area = geometry.entries[field.entry].area.resolve(leaf_boxes);
+                    let area = geometry.entries[field.entry].area.resolve(reflow_boxes);
                     let size = body.content_size(area.size);
                     let paragraph = body
                         .content
@@ -1225,10 +1232,9 @@ impl Ui {
         }
         if !geometry.selectables.is_empty() {
             let viewport = crate::text::clipped_viewport(
-                geometry
-                    .entries
-                    .first()
-                    .map_or(Size::default(), |entry| entry.area.resolve(leaf_boxes).size),
+                geometry.entries.first().map_or(Size::default(), |entry| {
+                    entry.area.resolve(reflow_boxes).size
+                }),
             );
             let mut hits = HashMap::with_capacity(geometry.selectables.len());
             for (&owner, sel_entry) in &geometry.selectables {
@@ -1237,7 +1243,7 @@ impl Ui {
                     let Some(sel) = body.content.selection.as_ref() else {
                         return Ok(());
                     };
-                    let area = geometry.entries[sel_entry.entry].area.resolve(leaf_boxes);
+                    let area = geometry.entries[sel_entry.entry].area.resolve(reflow_boxes);
                     let content_size = body.content_size(area.size);
                     let paragraph = body
                         .content
@@ -1317,53 +1323,63 @@ impl Ui {
 }
 
 impl super::PointerRouter {
-    pub(crate) fn update_leaf_box(&mut self, id: NodeId, new: Geometry) {
-        if let Some(cache) = self.geometry.get_mut()
-            && !cache.update_leaf(id, new)
-        {
-            self.invalidate_geometry();
-        }
+    pub(crate) fn update_reflow_box(&mut self, id: NodeId, new: Geometry) -> bool {
+        self.geometry
+            .get_mut()
+            .is_some_and(|cache| cache.update_reflow(id, new))
     }
 }
 
 impl CachedGeometry {
-    fn update_leaf(&mut self, id: NodeId, new: Geometry) -> bool {
-        let leaves = &self.geometry.leaves;
-        let Ok(index) = leaves.binary_search_by_key(&id.local_key(), |leaf| leaf.key) else {
+    fn update_reflow(&mut self, id: NodeId, new: Geometry) -> bool {
+        let placements = &self.geometry.placements;
+        // Siblings often move together in tree order.
+        let key = id.local_key();
+        let index = if placements
+            .get(self.next_placement)
+            .is_some_and(|p| p.key == key)
+        {
+            self.next_placement
+        } else if let Ok(index) = placements.binary_search_by_key(&key, |p| p.key) {
+            index
+        } else {
             return false;
         };
-        let leaf = &leaves[index];
-        let Some(origin) = leaf.parent_origin.checked_add(new.origin) else {
+        self.next_placement = index + 1;
+        let placement = &placements[index];
+        let Some(origin) = placement.parent_origin.checked_add(new.origin) else {
             return false;
         };
         let size = new.metrics.size;
-        let old = self.leaf_boxes[leaf.slot];
-        if let Some(clip) = &self.geometry.clips[leaf.clips].inherited
+        let old = self.reflow_boxes[placement.slot];
+        if let Some(clip) = &self.geometry.clips[placement.clips].inherited
             && clip.intersects(old.origin, old.size) != clip.intersects(origin, size)
         {
             return false;
         }
         // Submitted frames keep the positions at which they were painted.
-        Rc::make_mut(&mut self.leaf_boxes)[leaf.slot] = SurfaceRect { origin, size };
+        Rc::make_mut(&mut self.reflow_boxes)[placement.slot] = SurfaceRect { origin, size };
         true
     }
 }
 
 impl HitGeometry {
-    fn finish(mut self, leaf_boxes: &[SurfaceRect]) -> CachedGeometry {
-        self.leaves.sort_unstable_by_key(|leaf| leaf.key);
+    fn finish(mut self, reflow_boxes: &[SurfaceRect]) -> CachedGeometry {
+        self.placements
+            .sort_unstable_by_key(|placement| placement.key);
         CachedGeometry {
+            next_placement: 0,
             geometry: Arc::new(self),
-            leaf_boxes: Rc::from(leaf_boxes),
+            reflow_boxes: Rc::from(reflow_boxes),
         }
     }
 
     fn from_layout(instance: &Instance) -> Result<CachedGeometry> {
         let mut row_indices = instance.pointer.scroll_rows.borrow_mut();
         let indexed = row_indices.indexed();
-        let mut leaf_boxes = SmallVec::<[SurfaceRect; 4]>::new();
+        let mut reflow_boxes = SmallVec::<[SurfaceRect; 4]>::new();
         let mut frame = Self {
-            leaves: SmallVec::new(),
+            placements: SmallVec::new(),
             fields: HashMap::new(),
             selectables: HashMap::new(),
             selection_scopes: HashMap::new(),
@@ -1389,7 +1405,7 @@ impl HitGeometry {
         };
         let root = &instance.bodies[&instance.scene.root()];
         if !root.visible {
-            return Ok(frame.finish(&leaf_boxes));
+            return Ok(frame.finish(&reflow_boxes));
         }
         let mut pending = vec![root];
         let mut branches = vec![(
@@ -1399,10 +1415,18 @@ impl HitGeometry {
             0,
             0_usize,
             false,
+            false,
         )];
         let mut paint_index = 0;
-        while let Some(&(start, offset, inherited, inherited_clip, transform_idx, group)) =
-            branches.last()
+        while let Some(&(
+            start,
+            offset,
+            inherited,
+            inherited_clip,
+            transform_idx,
+            group,
+            indexed_row,
+        )) = branches.last()
         {
             if pending.len() == start {
                 if group {
@@ -1509,27 +1533,14 @@ impl HitGeometry {
             } else if body.can_focus() {
                 frame.focus_only.push(frame.entries.len());
             }
-            let mut label_slot = None;
+            let mut reflow = body.reflow_box;
             // Input, selectable and reactive labels all retain a recorded paint slot.
             if body.frame_paint == FramePaint::Recorded
                 && !body.disabled
                 && !body.inert
                 && let Ok(text_body) = instance.scene.body::<StyledBody<Text>>(id)
             {
-                if body.transform.is_none()
-                    && body.overflow_clip == OverflowClip::default()
-                    && pointer_handlers.is_none()
-                {
-                    let slot = leaf_boxes.len();
-                    frame.leaves.push(LeafPlacement {
-                        key,
-                        slot,
-                        parent_origin: offset,
-                        clips: inherited_clip,
-                    });
-                    leaf_boxes.push(area);
-                    label_slot = Some(slot);
-                }
+                reflow = true;
                 if let Some(owner) = recipients.focus.map(node_id)
                     && let Some(input) = instance.bodies[&owner]
                         .handlers
@@ -1639,12 +1650,35 @@ impl HitGeometry {
                 .inherited
                 .as_ref()
                 .is_none_or(|clip| clip.intersects(origin, area.size));
-            let entry_area = match body.frame_paint {
-                FramePaint::Empty => EntryArea::HitOnly(area),
-                FramePaint::FixedBackground if !intersects_clip => EntryArea::HitOnly(area),
-                _ => label_slot.map_or(EntryArea::Painted(area), EntryArea::Label),
+            let painted = match body.frame_paint {
+                FramePaint::Empty => false,
+                FramePaint::FixedBackground => intersects_clip,
+                _ => true,
             };
-            paint_index += usize::from(!matches!(entry_area, EntryArea::HitOnly(_)));
+            let entry_area = if reflow
+                && !indexed_row
+                && body.transform.is_none()
+                && body.overflow_clip == OverflowClip::default()
+                && pointer_handlers.is_none_or(|h| {
+                    h.touch_min_size.is_none() && h.touch_hit_slop == Default::default()
+                })
+                && !(body.frame_paint == FramePaint::FixedLabel && inherited_clip != 0)
+            {
+                let slot = reflow_boxes.len();
+                frame.placements.push(ReflowPlacement {
+                    key,
+                    slot,
+                    parent_origin: offset,
+                    clips: inherited_clip,
+                });
+                reflow_boxes.push(area);
+                EntryArea::Reflow { slot, painted }
+            } else if painted {
+                EntryArea::Painted(area)
+            } else {
+                EntryArea::HitOnly(area)
+            };
+            paint_index += usize::from(entry_area.painted());
             if body.layer_pair_role == crate::element::LayerPairRole::Owner {
                 frame
                     .group_events
@@ -1702,6 +1736,7 @@ impl HitGeometry {
             let mut sorted = true;
             let mut previous_z = i32::MIN;
             let mut range = 0..children.len();
+            let mut indexed_children = indexed_row;
             if scrolls_vertically
                 && let Some(clip) = frame.clips[child_clip]
                     .content
@@ -1709,6 +1744,8 @@ impl HitGeometry {
                     .and_then(|c| c.y.as_ref())
                 && let Some(rows) = row_indices.layout(instance, id)?
             {
+                // Offscreen row bounds and hit targets must change with the visible entries.
+                indexed_children = true;
                 range = rows.visible(instance, id, child_origin.y, clip)?;
                 if range.len() < children.len()
                     && let Some(targets) = rows.targets_at(child_origin)
@@ -1737,6 +1774,7 @@ impl HitGeometry {
                     child_clip,
                     node_transform_idx,
                     group,
+                    indexed_children,
                 ));
             } else if group {
                 frame.group_events.push((paint_index, GroupEvent::Close));
@@ -1748,7 +1786,7 @@ impl HitGeometry {
         frame
             .focus_only
             .sort_unstable_by_key(|&i| frame.entries[i].node.sort_key());
-        Ok(frame.finish(&leaf_boxes))
+        Ok(frame.finish(&reflow_boxes))
     }
 
     fn resolve_clips(
