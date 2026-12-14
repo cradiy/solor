@@ -1,0 +1,3 @@
+disallowed-types = [
+    { path = "std::time::Instant", reason = "Use solor::Instant or, below the UI layer, solor_base::Instant." },
+]

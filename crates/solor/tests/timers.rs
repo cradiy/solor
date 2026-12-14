@@ -1,12 +1,12 @@
 //! Timer wakeups and registration lifetime without a UI or executor.
 
-use solor::sleep;
+use solor::{Instant, sleep};
 use std::{
     future::Future,
     pin::pin,
     sync::{Arc, mpsc},
     task::{Context, Poll, Wake, Waker},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 const WAIT: Duration = Duration::from_secs(5);

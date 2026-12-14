@@ -1,12 +1,13 @@
 use super::tools::{output, probe_deadline};
 use anyhow::{Context, Result, bail, ensure};
+use solor_base::Instant;
 use std::{
     collections::HashSet,
     num::NonZeroU32,
     path::Path,
     process::{Command, Stdio},
     thread,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 #[derive(Debug, PartialEq, Eq)]

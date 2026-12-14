@@ -1,8 +1,8 @@
 use futures::channel::oneshot;
+use solor_base::Instant;
 use std::{cell::Cell, io, rc::Rc, time::Duration};
 use wasm_bindgen::{JsCast, closure::Closure};
 use web_sys::Window;
-use web_time::Instant;
 
 pub(super) async fn sleep(duration: Duration) -> io::Result<()> {
     if duration.is_zero() {

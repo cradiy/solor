@@ -1149,6 +1149,54 @@ fn captured_pointer_keeps_owner_cursor_while_dragging_over_other_elements() -> R
 }
 
 #[test]
+fn scroll_listener_shares_the_viewport_and_only_excess_reaches_the_parent() -> Result<()> {
+    use solor::pointer::{PointerInput::Scroll, ScrollDelta};
+    let mut ui = Ui::new();
+    let received = ui.context().signal(px(0.));
+    let excess = ui.context().signal(px(0.));
+    let handle = solor::ScrollHandle::new();
+    let tracked = handle.clone();
+    let view = ui.mount(component(move |_| {
+        div()
+            .on_scroll(move |e, cx| cx.set(excess, e.delta.y))
+            .child(
+                div()
+                    .size(px(40.))
+                    .overflow_y_scroll()
+                    .track_scroll(&tracked)
+                    .on_scroll(move |e, cx| {
+                        cx.set(received, e.delta.y)?;
+                        if e.delta.y < px(0.) {
+                            cx.propagate_remaining(ScrollDelta {
+                                y: e.delta.y * 0.5,
+                                ..e.delta
+                            })?;
+                        }
+                        Ok(())
+                    })
+                    .child(div().h(px(100.)).flex_shrink(0.)),
+            )
+    }))?;
+    for (input, offset, remainder) in [(25., 25., 0.), (-10., 20., 0.), (48., 60., 8.)] {
+        accept(&mut ui, view, 60.)?;
+        ui.dispatch_pointer(
+            view,
+            Scroll(
+                sample(1, 5., 5.),
+                ScrollDelta {
+                    x: px(0.),
+                    y: px(input),
+                },
+            ),
+        )?;
+        assert_eq!(*ui.context().read(received)?, px(input));
+        assert_eq!(handle.metrics().unwrap().offset.y, px(offset));
+        assert_eq!(*ui.context().read(excess)?, px(remainder));
+    }
+    Ok(())
+}
+
+#[test]
 fn dominant_wheel_axis_uses_each_event_and_chains_at_the_viewport_edge() -> Result<()> {
     use solor::pointer::{PointerInput::Scroll, ScrollDelta};
     let mut ui = Ui::new();
@@ -1572,6 +1620,10 @@ fn a_press_after_recording_keeps_capture_and_focus_on_the_scrolled_out_row() -> 
     let pointer = sample(1, 2.0, 12.0);
     ui.dispatch_pointer(view, Down(pointer, Primary))?;
     ui.accept_pointer_frame(queued)?;
+    scroll(&mut ui, 86.5)?;
+    let near = ui.prepare_pointer_frame(view)?;
+    scroll(&mut ui, 96.25)?;
+    let farther = ui.prepare_pointer_frame(view)?;
     scroll(&mut ui, 40.0)?;
     ui.layout(
         view,
@@ -1582,7 +1634,12 @@ fn a_press_after_recording_keeps_capture_and_focus_on_the_scrolled_out_row() -> 
     )?;
     let next = ui.prepare_pointer_frame(view)?;
 
-    for (frame, expected_y, width) in [(None, -72.5, 40.0), (Some(next), -30.0, 56.0)] {
+    for (frame, expected_y, width) in [
+        (None, -72.5, 40.0),
+        (Some(near), -76.5, 40.0),
+        (Some(farther), -86.25, 40.0),
+        (Some(next), -30.0, 56.0),
+    ] {
         if let Some(frame) = frame {
             ui.accept_pointer_frame(frame)?;
         }
@@ -2014,5 +2071,223 @@ fn touch_pan_claims_vertical_preserves_taps_honors_exclusions_and_second_contact
     ui.dispatch_pointer(view, Down(touch(6, 70.0, 20.0), Primary))?;
     assert_eq!(*ui.context().read(pan_cancels)?, 1);
 
+    Ok(())
+}
+
+#[test]
+fn wrapping_changes_the_presented_scroll_range_and_clamps_displaced_content() -> Result<()> {
+    use solor::{
+        ScrollHandle, SharedString,
+        pointer::{PointerInput::Scroll, ScrollDelta},
+        rgb,
+    };
+    let mut ui = Ui::with_font(
+        include_bytes!("../../../fixtures/fonts/NotoSansCJKsc-fixture.otf").to_vec(),
+    )?;
+    let label = ui.context().signal(SharedString::from("Audio"));
+    let parent = ui.context().signal(px(0.));
+    let clicks = ui.context().signal(0);
+    let handle = ScrollHandle::new();
+    let tracked = handle.clone();
+    let view = ui.mount(component(move |_| {
+        div()
+            .on_scroll(move |e, cx| cx.update(parent, |total| *total += e.delta.y))
+            .child(
+                div()
+                    .w(px(140.))
+                    .h(px(40.))
+                    .overflow_y_scroll()
+                    .track_scroll(&tracked)
+                    .child(
+                        text(label)
+                            .w_full()
+                            .line_height(px(20.))
+                            .whitespace_normal()
+                            .flex_shrink(0.),
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .top(px(24.))
+                            .size(px(8.))
+                            .overflow_hidden()
+                            .child(
+                                div()
+                                    .size(px(12.))
+                                    .bg(rgb(0x225588))
+                                    .on_click(move |cx| cx.update(clicks, |n| *n += 1)),
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .left(px(144.))
+                    .size(px(8.))
+                    .bg(rgb(0x778899)),
+            )
+    }))?;
+    let size = Size {
+        width: px(160.),
+        height: px(40.),
+    };
+    let wheel = |ui: &mut Ui| -> Result<()> {
+        ui.dispatch_pointer(
+            view,
+            Scroll(
+                sample(1, 5., 5.),
+                ScrollDelta {
+                    x: px(0.),
+                    y: px(25.),
+                },
+            ),
+        )?;
+        Ok(())
+    };
+    accept(&mut ui, view, 160.)?;
+    ui.context()
+        .set(label, "Audio settings and output device settings".into())?;
+    ui.flush()?;
+    ui.layout(view, size)?;
+    let expanded = ui.record_frame(view)?;
+    assert_eq!(handle.metrics().unwrap().max_offset.height, px(20.));
+    wheel(&mut ui)?;
+    assert_eq!(*ui.context().read(parent)?, px(25.));
+    ui.accept_pointer_frame(expanded.into_pointer_frame())?;
+    wheel(&mut ui)?;
+    assert_eq!(*ui.context().read(parent)?, px(30.));
+    assert_eq!(handle.metrics().unwrap().offset.y, px(20.));
+    let marker = |frame: &solor::ViewFrame| {
+        let [
+            _,
+            solor::Draw::Fill {
+                origin,
+                clip: Some(clip),
+                ..
+            },
+            _,
+        ] = frame.draws()
+        else {
+            panic!("expected clipped marker")
+        };
+        assert_eq!(clip.y, Some(origin.y..origin.y + px(8.)));
+        origin.y
+    };
+    let scrolled = ui.record_frame(view)?;
+    assert_eq!(marker(&scrolled), px(4.));
+    ui.accept_pointer_frame(scrolled.into_pointer_frame())?;
+    let viewport = ui.children(view, ui.root(view)?)?.next().unwrap();
+    ui.set_scroll_offset(
+        view,
+        viewport,
+        Origin {
+            x: px(0.),
+            y: px(12.25),
+        },
+    )?;
+    let shifted = ui.record_frame(view)?;
+    assert_eq!(marker(&shifted), px(11.75));
+    ui.accept_pointer_frame(shifted.pointer_frame().clone())?;
+    ui.context().set(label, "Audio".into())?;
+    ui.flush()?;
+    ui.layout(view, size)?;
+    assert_eq!(handle.metrics().unwrap().offset.y, px(0.));
+    let clamped = ui.record_frame(view)?;
+    assert_eq!(marker(&clamped), px(24.));
+    assert_eq!(shifted.common_draw_edges(&clamped), (0, 1));
+    let click = |ui: &mut Ui, y| -> Result<()> {
+        let p = sample(1, 4., y);
+        ui.dispatch_pointer(view, Down(p, Primary))?;
+        ui.dispatch_pointer(view, Up(p, Primary))?;
+        Ok(())
+    };
+    click(&mut ui, 14.)?;
+    assert_eq!(*ui.context().read(clicks)?, 1);
+    ui.accept_pointer_frame(clamped.into_pointer_frame())?;
+    click(&mut ui, 14.)?;
+    click(&mut ui, 34.)?;
+    assert_eq!(*ui.context().read(clicks)?, 1);
+    click(&mut ui, 26.)?;
+    assert_eq!(*ui.context().read(clicks)?, 2);
+    wheel(&mut ui)?;
+    assert_eq!(*ui.context().read(parent)?, px(55.));
+    Ok(())
+}
+
+#[test]
+fn scrolling_presents_new_rows_and_reuses_surrounding_draws() -> Result<()> {
+    use solor::{Draw, rgb};
+    let mut ui = Ui::new();
+    let selected = ui.context().signal(None);
+    let inert = ui.context().signal(false);
+    let view = ui.mount(component(move |_| {
+        div()
+            .flex_row()
+            .bg(rgb(0xffffff))
+            .child(
+                div()
+                    .inert(inert)
+                    .w(px(40.))
+                    .h_full()
+                    .overflow_y_scroll()
+                    .children((0..100).map(|row| {
+                        div()
+                            .w_full()
+                            .min_h(px(10.))
+                            .bg(rgb(row))
+                            .on_click(move |cx| cx.set(selected, Some(row)))
+                    })),
+            )
+            .child(div().size(px(8.)).bg(rgb(0x772211)))
+    }))?;
+    accept(&mut ui, view, 60.)?;
+    let list = ui.children(view, ui.root(view)?)?.next().unwrap();
+    let scroll = |ui: &mut Ui, y| {
+        ui.set_scroll_offset(
+            view,
+            list,
+            Origin {
+                x: px(0.),
+                y: px(y),
+            },
+        )?;
+        ui.record_frame(view)
+    };
+    let click = |ui: &mut Ui| -> Result<_> {
+        let p = sample(1, 4., 4.);
+        ui.context().set(selected, None)?;
+        ui.dispatch_pointer(view, Down(p, Primary))?;
+        ui.dispatch_pointer(view, Up(p, Primary))?;
+        Ok(*ui.context().read(selected)?)
+    };
+    let first = scroll(&mut ui, 12.)?;
+    ui.accept_pointer_frame(first.into_pointer_frame())?;
+    let before = scroll(&mut ui, 14.5)?;
+    ui.accept_pointer_frame(before.pointer_frame().clone())?;
+    let after = scroll(&mut ui, 30.)?;
+    assert_eq!(before.common_draw_edges(&after), (1, 1));
+    let [_, rows @ .., _] = after.draws() else {
+        panic!("missing surrounding fills")
+    };
+    assert_eq!(rows.len(), 4);
+    for (index, draw) in rows.iter().enumerate() {
+        assert!(matches!(draw, Draw::Fill {origin, fill, ..}
+            if origin.y == px(index as f32 * 10.) && *fill == rgb(index as u32 + 3).into()));
+    }
+    assert_eq!(click(&mut ui)?, Some(1));
+    ui.accept_pointer_frame(after.into_pointer_frame())?;
+    assert_eq!(click(&mut ui)?, Some(3));
+    let far = scroll(&mut ui, 824.25)?;
+    assert_eq!(before.common_draw_edges(&far), (1, 1));
+    assert_eq!(far.draws().len(), 7);
+    let back = scroll(&mut ui, 0.)?;
+    ui.accept_pointer_frame(far.into_pointer_frame())?;
+    assert_eq!(click(&mut ui)?, Some(82));
+    ui.accept_pointer_frame(back.pointer_frame().clone())?;
+    assert_eq!(click(&mut ui)?, Some(0));
+    ui.context().set(inert, true)?;
+    accept(&mut ui, view, 60.)?;
+    assert_eq!(click(&mut ui)?, None);
+    assert_eq!(ui.record_frame(view)?.draws(), back.draws());
     Ok(())
 }

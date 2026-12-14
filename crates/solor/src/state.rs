@@ -6,38 +6,19 @@ pub use derived::ReadContext;
 pub use signal_vec::SignalVec;
 
 use std::any::Any;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::fmt;
+use std::hash::{BuildHasher, Hash};
 use std::marker::PhantomData;
 
 use slotmap::{SlotMap, new_key_type};
 
+use crate::capacity::{maybe_shrink_vec, maybe_shrink_vec_for, shrink_target};
 use crate::tree::{NodeId, Tree, TreeError};
 
-const SHRINK_MIN_CAPACITY: usize = 64;
-
-pub(crate) fn maybe_shrink_map<K: Eq + std::hash::Hash, V>(map: &mut HashMap<K, V>) {
-    let cap = map.capacity();
-    if cap > SHRINK_MIN_CAPACITY && map.len().saturating_mul(4) < cap {
-        map.shrink_to(map.len().saturating_mul(2).max(SHRINK_MIN_CAPACITY));
-    }
-}
-
-pub(crate) fn maybe_shrink_set<T: Eq + std::hash::Hash>(set: &mut HashSet<T>) {
-    let cap = set.capacity();
-    if cap > SHRINK_MIN_CAPACITY && set.len().saturating_mul(4) < cap {
-        set.shrink_to(set.len().saturating_mul(2).max(SHRINK_MIN_CAPACITY));
-    }
-}
-
-pub(crate) fn maybe_shrink_vec<T>(vec: &mut Vec<T>) {
-    maybe_shrink_vec_for(vec, vec.len());
-}
-
-pub(crate) fn maybe_shrink_vec_for<T>(vec: &mut Vec<T>, active_len: usize) {
-    let cap = vec.capacity();
-    if cap > SHRINK_MIN_CAPACITY && active_len.saturating_mul(4) < cap {
-        vec.shrink_to(active_len.saturating_mul(2).max(SHRINK_MIN_CAPACITY));
+pub(crate) fn maybe_shrink_map<K: Eq + Hash, V>(map: &mut HashMap<K, V, impl BuildHasher>) {
+    if let Some(target) = shrink_target(map.capacity(), map.len()) {
+        map.shrink_to(target);
     }
 }
 

@@ -1,19 +1,20 @@
 //! Immutable output of recording a mounted view.
 use std::{
-    cell::{Cell, OnceCell},
-    rc::Rc,
+    cell::{Cell, OnceCell, RefCell},
+    rc::{Rc, Weak},
     sync::Arc,
 };
 
 use anyhow::{Context as _, Result};
 
 use crate::{
-    ContentClip, Draw, Ink, Instance, Ui, ViewId,
+    ContentClip, Draw, Fill, Ink, Instance, Pixels, Rgba, Ui, ViewId,
     clip::NodeClips,
-    element::{FramePaint, MountedNode},
+    element::MountedNode,
     layout::{Origin, Size},
-    pointer::{GroupEvent, PointerFrame},
+    pointer::{GroupEvent, PaintEntry, PointerFrame},
     state::Runtime,
+    style::Corners,
     text::Paragraph,
 };
 
@@ -25,9 +26,87 @@ pub(super) struct FixedDraws {
 
 #[derive(Default)]
 struct FixedCommands {
-    labels: Vec<FixedLabel>,
-    backgrounds: Vec<(usize, Draw)>,
+    runs: Vec<PaintRun>,
+    primitives: Vec<FixedDraw>,
+    colors: Vec<ColorDraw>,
+    fills: Vec<Fill>,
     edges: Option<Rc<FixedEdges>>,
+    live: RefCell<LivePaint>,
+}
+
+#[derive(Default)]
+struct LivePaint {
+    epoch: u64,
+    slots: Vec<ReplaySlot>,
+}
+
+// Replay slots must not keep retired resources alive.
+#[derive(Default, Clone)]
+struct ReplaySlot(Option<Weak<[Draw]>>);
+
+impl ReplaySlot {
+    #[inline]
+    fn replay(&mut self, draws: &mut Vec<Draw>) -> bool {
+        let Some(commands) = self.0.as_ref().and_then(Weak::upgrade) else {
+            self.0 = None;
+            return false;
+        };
+        // Build a solid box in place without copying the full Draw payload.
+        if let [
+            Draw::Fill {
+                clip,
+                origin,
+                size,
+                fill: Fill::Solid(color),
+                corner_radii,
+            },
+        ] = commands.as_ref()
+        {
+            draws.push(Draw::Fill {
+                clip: clip.clone(),
+                origin: *origin,
+                size: *size,
+                fill: Fill::Solid(*color),
+                corner_radii: *corner_radii,
+            });
+        } else {
+            draws.extend_from_slice(&commands);
+        }
+        true
+    }
+}
+
+struct ColorDraw {
+    color: Rc<crate::element::BoundColor>,
+    clip: Option<Arc<ContentClip>>,
+    origin: Origin,
+    size: Size,
+    corner_radii: Corners<Pixels>,
+}
+
+impl ColorDraw {
+    fn capture(body: &MountedNode, draws: &[Draw]) -> Option<Self> {
+        let color = body.bound_color()?;
+        let [
+            Draw::Fill {
+                clip,
+                origin,
+                size,
+                corner_radii,
+                ..
+            },
+        ] = draws
+        else {
+            return None;
+        };
+        Some(Self {
+            color: color.clone(),
+            clip: clip.clone(),
+            origin: *origin,
+            size: *size,
+            corner_radii: *corner_radii,
+        })
+    }
 }
 
 struct FixedEdges {
@@ -35,48 +114,116 @@ struct FixedEdges {
     suffix: usize,
 }
 
-struct FixedLabel {
-    clip: Option<Arc<ContentClip>>,
-    index: usize,
-    origin: Origin,
-    size: Size,
-    paragraph: Rc<Paragraph>,
-    color: Ink,
+// Fixed ranges address cached commands. Live ranges address the matching geometry.
+enum PaintRun {
+    Fixed(std::ops::Range<usize>),
+    Live(std::ops::Range<usize>),
+    Colors(std::ops::Range<usize>),
 }
 
-impl FixedLabel {
-    fn from_commands(index: usize, commands: &[Draw]) -> Option<Self> {
-        let [
-            Draw::Text {
+impl FixedCommands {
+    fn push(&mut self, run: PaintRun, boundary: bool) {
+        if !boundary {
+            match (self.runs.last_mut(), &run) {
+                (Some(PaintRun::Fixed(prev)), PaintRun::Fixed(next))
+                | (Some(PaintRun::Colors(prev)), PaintRun::Colors(next))
+                | (Some(PaintRun::Live(prev)), PaintRun::Live(next)) => {
+                    prev.end = next.end;
+                    return;
+                }
+                _ => {}
+            }
+        }
+        self.runs.push(run);
+    }
+}
+
+// Keep large brushes out of the common text and solid background records.
+struct FixedDraw {
+    clip: Option<Arc<ContentClip>>,
+    origin: Origin,
+    size: Size,
+    kind: FixedKind,
+}
+
+enum FixedKind {
+    Label(Rc<Paragraph>, Ink),
+    Solid(Rgba, Corners<Pixels>),
+    Brush(usize, Corners<Pixels>),
+}
+
+impl FixedDraw {
+    fn capture(commands: &[Draw], fills: &mut Vec<Fill>) -> Option<Self> {
+        let (clip, origin, size, kind) = match commands {
+            [
+                Draw::Text {
+                    clip,
+                    origin,
+                    size,
+                    paragraph,
+                    span: None,
+                    color,
+                },
+            ] => (
                 clip,
                 origin,
                 size,
-                paragraph,
-                span: None,
-                color,
-            },
-        ] = commands
-        else {
-            return None;
+                FixedKind::Label(paragraph.clone(), color.clone()),
+            ),
+            [
+                Draw::Fill {
+                    clip,
+                    origin,
+                    size,
+                    fill,
+                    corner_radii,
+                },
+            ] => {
+                let kind = match fill {
+                    Fill::Solid(color) => FixedKind::Solid(*color, *corner_radii),
+                    _ => {
+                        let index = fills.len();
+                        fills.push(fill.clone());
+                        FixedKind::Brush(index, *corner_radii)
+                    }
+                };
+                (clip, origin, size, kind)
+            }
+            _ => return None,
         };
         Some(Self {
             clip: clip.clone(),
-            index,
             origin: *origin,
             size: *size,
-            paragraph: paragraph.clone(),
-            color: color.clone(),
+            kind,
         })
     }
 
-    fn draw(&self) -> Draw {
-        Draw::Text {
-            clip: self.clip.clone(),
-            origin: self.origin,
-            size: self.size,
-            paragraph: self.paragraph.clone(),
-            span: None,
-            color: self.color.clone(),
+    #[inline(always)]
+    fn draw(&self, fills: &[Fill]) -> Draw {
+        let clip = self.clip.clone();
+        let origin = self.origin;
+        let size = self.size;
+        let (fill, corner_radii) = match &self.kind {
+            FixedKind::Label(paragraph, color) => {
+                return Draw::Text {
+                    clip,
+                    origin,
+                    size,
+                    paragraph: paragraph.clone(),
+                    span: None,
+                    color: color.clone(),
+                };
+            }
+            FixedKind::Solid(color, radii) => (Fill::Solid(*color), *radii),
+            FixedKind::Brush(index, radii) => (fills[*index].clone(), *radii),
+        };
+        Draw::Fill {
+            clip,
+            origin,
+            size,
+            fill,
+            corner_radii,
         }
     }
 }
@@ -161,7 +308,9 @@ struct PaintGroups<'a> {
 }
 
 impl PaintGroups<'_> {
-    fn advance(&mut self, index: usize, instance: &Instance, draws: &mut Vec<Draw>) {
+    // A replay run cannot cross a layer boundary, even when neither side paints a layer owner.
+    fn advance(&mut self, index: usize, instance: &Instance, draws: &mut Vec<Draw>) -> bool {
+        let pending = self.events.len();
         while let Some(((at, event), rest)) = self.events.split_first() {
             if *at > index {
                 break;
@@ -242,6 +391,7 @@ impl PaintGroups<'_> {
                 }
             }
         }
+        self.events.len() != pending
     }
 }
 
@@ -416,37 +566,168 @@ pub fn shift_draws(draws: &mut [Draw], offset: Origin) -> Result<()> {
     Ok(())
 }
 
-impl Instance {
-    fn replay_commands(&self, id: crate::NodeId, draws: &mut Vec<Draw>) -> bool {
-        if let Some(saved) = self.repaints.borrow().commands.get(&id) {
-            draws.extend_from_slice(saved);
-            true
-        } else {
-            false
+pub(super) struct CachedPaint {
+    draws: Rc<[Draw]>,
+    offset: Origin,
+    clips: NodeClips,
+    measures: usize,
+    layouts: usize,
+    verified_epoch: Cell<Option<u64>>,
+}
+
+impl CachedPaint {
+    fn refill(&mut self, draws: &[Draw]) -> Option<Rc<[Draw]>> {
+        if self.draws.len() != draws.len() {
+            return None;
         }
+        Rc::get_mut(&mut self.draws)?.clone_from_slice(draws);
+        Some(self.draws.clone())
+    }
+
+    pub(super) fn recycle(&mut self) -> bool {
+        // Keep only resource-free fills with no live replay slots.
+        if Rc::weak_count(&self.draws) != 0
+            || !self.draws.iter().all(|draw| {
+                matches!(
+                    draw,
+                    Draw::Fill {
+                        clip: None,
+                        fill: Fill::Solid(_),
+                        ..
+                    }
+                )
+            })
+        {
+            return false;
+        }
+        self.clips = NodeClips::default();
+        self.verified_epoch.set(None);
+        true
+    }
+}
+
+impl Instance {
+    fn replay_commands(
+        &self,
+        id: crate::NodeId,
+        offset: Origin,
+        clips: &NodeClips,
+        draws: &mut Vec<Draw>,
+        slot: Option<&mut ReplaySlot>,
+    ) -> bool {
+        let paint = self.repaints.borrow();
+        let Some(saved) = paint.commands.get(&id) else {
+            return false;
+        };
+        let Some(epoch) = saved.verified_epoch.get() else {
+            return false;
+        };
+        if epoch != paint.layout_epoch {
+            // Custom elements may update paint data while measuring or placing, even at the same size.
+            let Ok(counts) = self.scene.node_counts(id) else {
+                return false;
+            };
+            if counts.measures != saved.measures
+                || counts.layouts != saved.layouts
+                || offset != saved.offset
+                || *clips != saved.clips
+            {
+                return false;
+            }
+            saved.verified_epoch.set(Some(paint.layout_epoch));
+        }
+        if let Some(slot) = slot {
+            slot.0 = Some(Rc::downgrade(&saved.draws));
+        }
+        draws.extend_from_slice(&saved.draws);
+        true
+    }
+
+    fn cache_paint(
+        &self,
+        id: crate::NodeId,
+        offset: Origin,
+        clips: &NodeClips,
+        draws: &[Draw],
+    ) -> Result<()> {
+        let counts = self.scene.node_counts(id)?;
+        let mut paint = self.repaints.borrow_mut();
+        let epoch = paint.layout_epoch;
+        let mut entry = paint.commands.entry(id);
+        let buffer = match &mut entry {
+            std::collections::hash_map::Entry::Occupied(saved) => saved.get_mut().refill(draws),
+            std::collections::hash_map::Entry::Vacant(_) => None,
+        };
+        let cached = CachedPaint {
+            draws: buffer.unwrap_or_else(|| match draws {
+                [draw] => Rc::new([draw.clone()]),
+                _ => draws.into(),
+            }),
+            offset,
+            clips: clips.clone(),
+            measures: counts.measures,
+            layouts: counts.layouts,
+            verified_epoch: Cell::new(Some(epoch)),
+        };
+        entry.insert_entry(cached);
+        Ok(())
+    }
+    #[inline]
+    fn paint_at(
+        &self,
+        entry: &PaintEntry<'_>,
+        state: &mut Runtime<()>,
+        draws: &mut Vec<Draw>,
+        slot: Option<&mut ReplaySlot>,
+    ) -> Result<bool> {
+        let (area, clips) = entry.placement();
+        if let Some(rows) = entry.rows() {
+            for (node, bounds) in rows {
+                self.paint_node(node, (bounds, clips), true, state, draws, None)?;
+            }
+            return Ok(false);
+        }
+        self.paint_node(
+            entry.node(),
+            (area, clips),
+            entry.has_dynamic_clip(),
+            state,
+            draws,
+            slot,
+        )
+    }
+
+    #[inline]
+    fn paint_node(
+        &self,
+        node: crate::NodeId,
+        (area, clips): (crate::platform::SurfaceRect, &NodeClips),
+        dynamic_clip: bool,
+        state: &mut Runtime<()>,
+        draws: &mut Vec<Draw>,
+        slot: Option<&mut ReplaySlot>,
+    ) -> Result<bool> {
+        if self.replay_commands(node, area.origin, clips, draws, slot) {
+            return Ok(false);
+        }
+        let body = &self.bodies[&node];
+        if dynamic_clip
+            && body.frame_paint.is_fixed_draw()
+            && let Some(clip) = &clips.inherited
+            && !body.intersects_clip(self, area, clip)?
+        {
+            return Ok(false);
+        }
+        body.record_at(area.origin, clips, dynamic_clip, self, state, draws)
     }
 }
 
 impl MountedNode {
-    #[inline]
-    fn paint_at(
-        &self,
-        offset: Origin,
-        clips: &NodeClips,
-        instance: &Instance,
-        state: &mut Runtime<()>,
-        draws: &mut Vec<Draw>,
-    ) -> Result<bool> {
-        if instance.replay_commands(self.id, draws) {
-            return Ok(false);
-        }
-        self.record_at(offset, clips, instance, state, draws)
-    }
-
     fn record_at(
         &self,
         offset: Origin,
         clips: &NodeClips,
+        dynamic_clip: bool,
         instance: &Instance,
         state: &mut Runtime<()>,
         draws: &mut Vec<Draw>,
@@ -462,25 +743,24 @@ impl MountedNode {
         let observed = if self.frame_paint.is_fixed_draw() {
             Ok(())
         } else {
-            instance.observe_paint(self.id, state)
+            instance.observe_paint(self, state)
         };
         let next_frame = match (painted, observed) {
             (Ok(next_frame), Ok(())) => next_frame,
             (Err(error), _) | (_, Err(error)) => {
                 draws.truncate(start);
-                let mut saved = instance.repaints.borrow_mut();
-                saved.forget_commands(self.id);
-                saved.commands.insert(self.id, Vec::new());
+                instance.repaints.borrow_mut().forget_commands(self.id);
+                instance.cache_paint(self.id, offset, clips, &[])?;
                 log::warn!("painting element {:?}: {error:#}", self.id);
                 return Ok(false);
             }
         };
-        if !self.frame_paint.is_fixed_draw() {
-            let mut saved = instance.repaints.borrow_mut();
+        let retained_color = !dynamic_clip && !self.reflow_box && self.bound_color().is_some();
+        if !self.frame_paint.is_fixed_draw() && !retained_color {
             if next_frame {
-                saved.commands.remove(&self.id);
+                instance.repaints.borrow_mut().commands.remove(&self.id);
             } else {
-                saved.commands.insert(self.id, draws[start..].to_vec());
+                instance.cache_paint(self.id, offset, clips, &draws[start..])?;
             }
         }
         Ok(next_frame)
@@ -587,6 +867,25 @@ impl Ui {
         if clip_changed {
             instance.invalidate_geometry();
         }
+        instance.transitions.transforms.advance(now, |id, ops| {
+            let node = instance
+                .bodies
+                .get_mut(&id)
+                .expect("mounted transition owner");
+            let spec = node.transform.as_mut().expect("active transform");
+            if spec.ops != ops {
+                if ops.is_empty() {
+                    node.transform = None;
+                    instance.repaints.borrow_mut().recheck_clips();
+                } else {
+                    spec.ops = ops;
+                }
+                instance.pointer.invalidate_geometry();
+                instance.semantic_state.mark_structure_dirty();
+                instance.repaints.borrow_mut().dirty.insert(id);
+            }
+            Ok(())
+        })?;
         instance.transitions.opacity.advance(now, |id, opacity| {
             let opacity = opacity.clamp(0.0, 1.0);
             let node = instance
@@ -694,7 +993,7 @@ impl Ui {
         {
             let mut paint = instance.repaints.borrow_mut();
             if !paint.image_deadlines.is_empty() {
-                let now = web_time::Instant::now();
+                let now = crate::Instant::now();
                 let crate::PaintState {
                     image_deadlines,
                     commands,
@@ -710,8 +1009,7 @@ impl Ui {
                 });
             }
         }
-        let pointer = self.prepare_pointer_frame(view)?;
-        let cache = &instance.fixed_draws;
+        let (pointer, cache) = self.prepare_recording(view)?;
         let mut state = self.state.try_borrow_mut()?;
         let mut caret = pointer.focused_caret(instance, &state);
         let mut next_frame =
@@ -730,50 +1028,94 @@ impl Ui {
             peak: 0,
         };
         if let Some(commands) = cache.commands.get() {
-            let mut labels = commands.labels.iter().peekable();
-            let mut backgrounds = commands.backgrounds.iter().peekable();
-            for (index, (id, offset, clips)) in pointer.paint_order().enumerate() {
+            let mut index = 0;
+            let mut live = commands.live.borrow_mut();
+            let epoch = instance.repaints.borrow().layout_epoch;
+            if live.epoch != epoch {
+                // Even unchanged bounds can require revalidating custom layout output.
+                live.slots.fill(ReplaySlot::default());
+                live.epoch = epoch;
+            }
+            let mut slots = live.slots.iter_mut();
+            for run in &commands.runs {
                 groups.advance(index, instance, &mut draws);
-                let start = draws.len();
-                if let Some(label) = labels.next_if(|label| label.index == index) {
-                    draws.push(label.draw());
-                } else if let Some((_, draw)) =
-                    backgrounds.next_if(|(position, _)| *position == index)
-                {
-                    draws.push(draw.clone());
-                } else if !instance.replay_commands(id, &mut draws) {
-                    next_frame |= instance.bodies[&id]
-                        .record_at(offset, clips, instance, &mut state, &mut draws)?;
-                }
-                if let Some(caret) = &mut caret {
-                    caret.record(id, &mut draws, start);
+                match run {
+                    PaintRun::Fixed(range) => {
+                        draws.extend(
+                            commands.primitives[range.clone()]
+                                .iter()
+                                .map(|command| command.draw(&commands.fills)),
+                        );
+                        index += range.len();
+                    }
+                    PaintRun::Colors(range) => {
+                        for command in &commands.colors[range.clone()] {
+                            if let Some(value) = command.color.sample(&state) {
+                                draws.push(Draw::Fill {
+                                    clip: command.clip.clone(),
+                                    origin: command.origin,
+                                    size: command.size,
+                                    fill: Fill::Solid(value),
+                                    corner_radii: command.corner_radii,
+                                });
+                            }
+                        }
+                        index += range.len();
+                    }
+                    PaintRun::Live(range) => {
+                        for (entry, slot) in pointer.paint_range(range.clone()).zip(&mut slots) {
+                            let start = draws.len();
+                            if !slot.replay(&mut draws) {
+                                next_frame |= instance.paint_at(
+                                    &entry,
+                                    &mut state,
+                                    &mut draws,
+                                    Some(slot),
+                                )?;
+                            }
+                            if let Some(caret) = &mut caret {
+                                caret.record(entry.node(), &mut draws, start);
+                            }
+                            index += 1;
+                        }
+                    }
                 }
             }
         } else if previous_peak.is_some() {
             let mut fixed = FixedCommands::default();
+            fixed.live.get_mut().epoch = instance.repaints.borrow().layout_epoch;
             let mut prefix = None;
             let mut suffix = 0;
-            for (index, (id, offset, clips)) in pointer.paint_order().enumerate() {
-                groups.advance(index, instance, &mut draws);
+            for (index, (slot, entry)) in pointer.paint_slots().enumerate() {
+                let boundary = groups.advance(index, instance, &mut draws);
                 let start = draws.len();
-                let body = &instance.bodies[&id];
-                next_frame |= body.paint_at(offset, clips, instance, &mut state, &mut draws)?;
-                if body.frame_paint == FramePaint::FixedLabel
-                    && let Some(label) = FixedLabel::from_commands(index, &draws[start..])
+                let body = &instance.bodies[&entry.node()];
+                let mut replay = ReplaySlot::default();
+                next_frame |=
+                    instance.paint_at(&entry, &mut state, &mut draws, Some(&mut replay))?;
+                let stable = !body.reflow_box && !entry.has_dynamic_clip();
+                if stable
+                    && body.frame_paint.is_fixed_draw()
+                    && let Some(command) = FixedDraw::capture(&draws[start..], &mut fixed.fills)
                 {
-                    fixed.labels.push(label);
-                    suffix += 1;
-                } else if body.frame_paint == FramePaint::FixedBackground
-                    && let [draw] = &draws[start..]
-                {
-                    fixed.backgrounds.push((index, draw.clone()));
+                    let i = fixed.primitives.len();
+                    fixed.push(PaintRun::Fixed(i..i + 1), boundary);
+                    fixed.primitives.push(command);
                     suffix += 1;
                 } else {
+                    if stable && let Some(command) = ColorDraw::capture(body, &draws[start..]) {
+                        let i = fixed.colors.len();
+                        fixed.push(PaintRun::Colors(i..i + 1), boundary);
+                        fixed.colors.push(command);
+                    } else {
+                        fixed.push(PaintRun::Live(slot..slot + 1), boundary);
+                        fixed.live.get_mut().slots.push(replay);
+                    }
                     prefix.get_or_insert(index);
                     suffix = 0;
                 }
                 if let Some(caret) = &mut caret {
-                    caret.record(id, &mut draws, start);
+                    caret.record(entry.node(), &mut draws, start);
                 }
             }
             if pointer.group_events().is_empty() {
@@ -788,13 +1130,12 @@ impl Ui {
             cache.commands.get_or_init(|| fixed);
         } else {
             // Keep one-off layouts allocation-free with respect to the fixed draw cache.
-            for (index, (id, offset, clips)) in pointer.paint_order().enumerate() {
+            for (index, entry) in pointer.paint_order().enumerate() {
                 groups.advance(index, instance, &mut draws);
                 let start = draws.len();
-                next_frame |= instance.bodies[&id]
-                    .paint_at(offset, clips, instance, &mut state, &mut draws)?;
+                next_frame |= instance.paint_at(&entry, &mut state, &mut draws, None)?;
                 if let Some(caret) = &mut caret {
-                    caret.record(id, &mut draws, start);
+                    caret.record(entry.node(), &mut draws, start);
                 }
             }
         }
@@ -862,14 +1203,14 @@ impl Ui {
             stack: Vec::new(),
             peak: 0,
         };
-        for (index, (id, offset, clips)) in pointer
+        for (index, entry) in pointer
             .paint_order()
             .enumerate()
             .take(close_paint_idx)
             .skip(open_paint_idx + 1)
         {
             groups.advance(index, instance, &mut draws);
-            instance.bodies[&id].paint_at(offset, clips, instance, &mut state, &mut draws)?;
+            instance.paint_at(&entry, &mut state, &mut draws, None)?;
         }
         groups.advance(usize::MAX, instance, &mut draws);
         Ok(draws)

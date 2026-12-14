@@ -1,5 +1,6 @@
 use anyhow::{Context, Result};
 use percent_encoding::percent_decode_str;
+use solor_base::Instant;
 use std::{
     fs::File,
     io::{self, Read, Write},
@@ -10,7 +11,7 @@ use std::{
         atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     thread,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 const MAX_CONNECTIONS: usize = 32;

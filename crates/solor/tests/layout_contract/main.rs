@@ -4,6 +4,8 @@ use solor::{Pixels, node_store, style::Align, tree};
 
 const MEASUREMENT_CACHE_SLOTS: usize = 3;
 
+#[path = "../../src/capacity.rs"]
+mod capacity;
 #[path = "../../src/column.rs"]
 mod column;
 mod dependency_tests;

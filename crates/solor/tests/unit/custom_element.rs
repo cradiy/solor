@@ -275,7 +275,11 @@ fn failed_paint_keeps_prior_commands_and_rejects_a_retired_signal() -> Result<()
     ui.layout(view, size)?;
     let mut commands = Vec::new();
     ui.paint(view, root, &mut commands)?;
+    for _ in 0..4 {
+        assert_eq!(ui.record_frame(view)?.draws(), commands);
+    }
     ui.unmount(owner)?;
+    assert!(ui.record_frame(view)?.draws().is_empty());
     assert!(ui.paint(view, root, &mut commands).is_err());
     assert_eq!(
         commands,
@@ -320,5 +324,45 @@ fn custom_layout_can_offer_less_than_its_childs_minimum_width() -> Result<()> {
             px(used)
         );
     }
+    Ok(())
+}
+
+#[test]
+fn layout_edit_replaces_custom_paint_at_unchanged_geometry() -> Result<()> {
+    let mut ui = test_ui();
+    let active = ui.context().signal(false);
+    let view = ui.mount(Meter {
+        active,
+        percent: 25,
+    })?;
+    let size = Size {
+        width: px(200.),
+        height: px(48.),
+    };
+    ui.flush()?;
+    ui.layout(view, size)?;
+    let track_width = |ui: &crate::Ui| -> Result<_> {
+        Ok(ui
+            .record_frame(view)?
+            .draws()
+            .iter()
+            .find_map(|command| match command {
+                Draw::Fill { size, .. } if size.height == TRACK => Some(size.width),
+                _ => None,
+            })
+            .expect("painted meter track"))
+    };
+    for _ in 0..4 {
+        assert_eq!(track_width(&ui)?, px(50.));
+    }
+    let instance = ui.instances.get_mut(&view).unwrap();
+    let id = instance.nodes[&[][..]];
+    instance
+        .scene
+        .edit_layout::<crate::styled_body::StyledBody<MeterTrack>>(id, |body| {
+            body.content.percent = 75
+        })?;
+    assert_eq!(ui.layout(view, size)?, 0);
+    assert_eq!(track_width(&ui)?, px(150.));
     Ok(())
 }

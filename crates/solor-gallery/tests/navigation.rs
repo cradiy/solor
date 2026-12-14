@@ -2,7 +2,7 @@
 use anyhow::Result;
 use solor::clipboard::{ClipboardRead, PlatformClipboard};
 use solor::{
-    WindowControl,
+    Instant, WindowControl,
     keyboard::{Key, KeyEvent, KeyState, NamedKey},
     layout::{Origin, Size},
     platform::{WindowEvent, WindowHandler},
@@ -655,7 +655,6 @@ fn market_advances_freezes_and_retires_its_frame_listener() -> Result<()> {
 #[test]
 #[ignore = "release throughput measurement"]
 fn market_frame_cost() -> Result<()> {
-    use std::time::Instant;
     for scale in [RasterScale::ONE, RasterScale(1.5)] {
         for inspecting in [false, true] {
             let (mut window, size) = market_window(scale)?;
@@ -1491,7 +1490,7 @@ fn tone_sheet_selects_the_last_swatch_after_scrolling_both_axes() -> Result<()> 
 #[ignore = "release frame recording measurement"]
 fn tone_sheet_recording_cost() -> Result<()> {
     use solor::Draw;
-    use std::{hint::black_box, time::Instant};
+    use std::hint::black_box;
 
     let (mut ui, root) = gallery()?;
     let view = ui.mount(root)?;
@@ -1568,7 +1567,7 @@ fn tone_sheet_pan(frame: usize) -> PointerInput {
 #[test]
 #[ignore = "release CPU scroll measurement"]
 fn tone_sheet_cpu_frame_cost() -> Result<()> {
-    use std::{hint::black_box, time::Instant};
+    use std::hint::black_box;
 
     let size = Size {
         width: px(800.0),
@@ -1945,7 +1944,7 @@ fn phone_dark_mode_keeps_all_pages_visible_within_narrow_width() -> Result<()> {
 #[test]
 #[ignore = "debug/release frame cost measurement for Design systems page"]
 fn design_systems_frame_cost() -> Result<()> {
-    use std::{hint::black_box, time::Instant};
+    use std::hint::black_box;
 
     let size = Size {
         width: px(800.0),

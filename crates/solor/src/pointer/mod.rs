@@ -12,8 +12,8 @@ use crate::{
     layout::{Origin, Size},
     platform::SurfaceRect,
 };
-pub(crate) use frame::GroupEvent;
 pub use frame::PointerFrame;
+pub(crate) use frame::{GroupEvent, PaintEntry};
 pub(crate) use routing::PointerRouter;
 
 /// Lifecycle phase delivered to an ancestor [`Node::on_touch_pan`] coordinator.
@@ -271,7 +271,7 @@ pub struct ScrollContext<'a> {
 }
 
 impl ScrollContext<'_> {
-    /// Forwards all the distance received by this listener to the next listening ancestor.
+    /// Passes the full delta to this element's viewport, then any remainder to its parent.
     pub fn propagate(&mut self) {
         self.remaining = self.received;
     }
@@ -463,7 +463,10 @@ impl<E: crate::Element> crate::Node<E> {
         self
     }
 
-    /// Overrides wheel scrolling on this element. Call `cx.propagate()` to pass the delta to an ancestor.
+    /// Receives the delta before built-in scrolling. A scroll container applies the delta
+    /// and passes any excess to its parent. Other elements consume it unless `cx.propagate()`
+    /// is called. Use `cx.propagate_remaining(...)` to forward only part of the delta.
+    /// For the actual offset, use [`ScrollHandle::observe_position`].
     pub fn on_scroll(
         mut self,
         handler: impl Fn(&ScrollEvent, &mut ScrollContext<'_>) -> Result<()> + 'static,

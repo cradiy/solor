@@ -48,6 +48,31 @@ fn shadows_respect_transparent_interiors_and_layer_order() -> Result<()> {
 }
 
 #[test]
+fn a_centered_soft_shadow_fades_evenly_from_both_sides() -> Result<()> {
+    let mut window = CpuWindow::mount(
+        Ui::new(),
+        component(|_| {
+            div().p(px(32.)).child(
+                div()
+                    .size(px(64.))
+                    .shadow([BoxShadow::new(px(0.), px(0.), rgb(0)).blur(px(16.))]),
+            )
+        }),
+    )?;
+    let frame = window.frame(
+        Size {
+            width: px(128.),
+            height: px(128.),
+        },
+        RasterScale::ONE,
+    )?;
+    let gray = |x: usize| frame.rgba[4 * (64 * 128 + x)];
+    assert!(gray(31) < gray(28) && gray(96) < gray(99));
+    assert!(gray(31).abs_diff(gray(96)) <= 2);
+    Ok(())
+}
+
+#[test]
 fn moving_a_soft_shadow_repairs_its_tail_through_an_ancestor_clip() -> Result<()> {
     let shadows = |x| {
         [
@@ -142,6 +167,97 @@ fn a_soft_shadow_along_the_top_edge_is_independent_of_distant_bottom_corners() -
         let square = render(0., inset)?;
         assert!(round.as_chunks::<4>().0.iter().any(|pixel| pixel[3] > 64));
         assert_eq!(square, round);
+    }
+    Ok(())
+}
+
+#[test]
+fn tall_shadow_stays_continuous_when_scrolled_past_the_top_edge() -> Result<()> {
+    let mut window = CpuWindow::mount(
+        Ui::new(),
+        component(|cx| {
+            let top = cx.signal(px(24.));
+            div()
+                .w_full()
+                .h_full()
+                .paint(move |cx| {
+                    cx.paint_shadow(
+                        Origin {
+                            x: px(32.),
+                            y: *cx.read(top)?,
+                        },
+                        Size {
+                            width: px(64.),
+                            height: px(520.),
+                        },
+                        px(12.),
+                        BoxShadow::new(px(0.), px(0.), rgb(0)).blur(px(16.)),
+                    )
+                })
+                .on_frame(move |_, cx| cx.set(top, px(-128.)))
+        }),
+    )?;
+    let size = Size {
+        width: px(128.),
+        height: px(576.),
+    };
+    let frame = window.frame(size, RasterScale::ONE)?;
+    let stride = 128 * 4;
+    let expected = frame.rgba[152 * stride..].to_vec();
+    assert!(expected[31 * 4] < 255);
+    window.frame_submitted()?;
+    window.event(WindowEvent::FrameReady(Duration::from_millis(16)))?;
+    let frame = window.frame(size, RasterScale::ONE)?;
+    assert!(frame.rgba[..expected.len()] == expected);
+    Ok(())
+}
+
+#[test]
+fn scrolling_shadows_match_fresh_frames_across_clips_and_tints() -> Result<()> {
+    let scene = |initial: usize| {
+        component(move |cx| {
+            let step = cx.signal(initial);
+            div()
+                .w_full()
+                .h_full()
+                .overflow_hidden()
+                .paint(move |cx| {
+                    let i = *cx.read(step)?;
+                    let x = [32., 24., 8., 10., 10.5][i];
+                    let tint = if i < 2 { 0x18385380 } else { 0x85331380 };
+                    cx.fill(cx.size, rgb(if i < 2 { 0xffffff } else { 0xe0f0df }));
+                    cx.paint_shadow(
+                        Origin {
+                            x: px(x),
+                            y: px(28. - 8. * i as f32),
+                        },
+                        Size {
+                            width: px(64.),
+                            height: px(40.),
+                        },
+                        px(12.),
+                        BoxShadow::new(px(0.), px(2.), solor::rgba(tint)).blur(px(12.)),
+                    )
+                })
+                .on_frame(move |_, cx| cx.update(step, |i| *i += 1))
+        })
+    };
+    let size = Size {
+        width: px(136.),
+        height: px(100.),
+    };
+    let scale = RasterScale(1.5);
+    let mut window = CpuWindow::mount(Ui::new(), scene(0))?;
+    for step in 0..5 {
+        if step > 0 {
+            window.event(WindowEvent::FrameReady(Duration::from_millis(
+                step as u64 * 16,
+            )))?;
+        }
+        let mut fresh = CpuWindow::mount(Ui::new(), scene(step))?;
+        let frame = window.frame(size, scale)?;
+        assert!(frame.rgba == fresh.frame(size, scale)?.rgba, "frame {step}");
+        window.frame_submitted()?;
     }
     Ok(())
 }

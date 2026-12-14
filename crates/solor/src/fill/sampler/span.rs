@@ -48,6 +48,7 @@ impl<'a> OpaqueLinearGradient<'a> {
     }
 
     /// Writes consecutive pixel centers starting at device coordinate `(x, y)`.
+    #[inline]
     pub fn write_span(&self, x: u32, y: u32, pixels: &mut [[u8; 4]]) -> Result<(), GradientError> {
         if pixels.is_empty() {
             return Ok(());

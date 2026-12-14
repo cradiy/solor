@@ -25,6 +25,7 @@ pub struct Rgba {
 
 impl Rgba {
     /// Creates a color from straight sRGB channels and linear alpha.
+    #[inline]
     pub const fn new(red: u8, green: u8, blue: u8, alpha: u8) -> Self {
         Self {
             red,

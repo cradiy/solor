@@ -1,11 +1,12 @@
 use std::{
     fs::File,
     os::{fd::OwnedFd, unix::fs::FileExt},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use anyhow::{Context as _, Result, ensure};
 use solor::{
+    Instant,
     keyboard::{Key, KeyEvent, KeyState, Modifiers, NamedKey},
     platform::{PlatformWindow, WindowEvent},
 };

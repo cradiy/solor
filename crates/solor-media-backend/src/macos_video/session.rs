@@ -28,6 +28,7 @@ use solor_media_core::{
 };
 
 pub(crate) type IoSurfacePresenter = Arc<dyn Fn(IoSurfaceVideoFrame) -> Result<()> + Send + Sync>;
+use solor_base::Instant;
 use std::{
     ops::RangeInclusive,
     ptr::NonNull,
@@ -36,7 +37,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
     thread::{self, JoinHandle},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 const AV_PLAYER_ITEM_STATUS_READY_TO_PLAY: isize = 1;

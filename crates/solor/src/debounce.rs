@@ -1,7 +1,6 @@
-use crate::Context;
+use crate::{Context, Instant};
 use anyhow::Result;
 use std::{cell::Cell, time::Duration};
-use web_time::Instant;
 
 /// Accepts the first call in a burst. Share one gate with `Rc` to debounce several handlers together.
 pub struct Debounce {

@@ -1,9 +1,9 @@
 //! Cylindrical 3D drum date and time wheel picker.
-use std::{cell::RefCell, f32::consts::PI, rc::Rc, time::Instant};
+use std::{cell::RefCell, f32::consts::PI, rc::Rc};
 
 use anyhow::Result;
 use solor::{
-    Context, IntoElement, Render, SharedString, Signal, StyleRefinement, Styled, div,
+    Context, Instant, IntoElement, Render, SharedString, Signal, StyleRefinement, Styled, div,
     keyboard::Key,
     pointer::PointerId,
     px,

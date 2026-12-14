@@ -137,7 +137,7 @@ pub(super) fn prepare<E: Element>(
         outline: outline::MountedOutline::resolve(&style, units)?,
         opacity: opacity(&style)?,
         backdrop_blur: backdrop_blur(&style, units)?,
-        transform: transform_spec(&style)?,
+        transform: transform_spec(&style, units)?,
         background: MountedBackground::resolve(&style, units)?,
         style,
         text,
@@ -250,36 +250,17 @@ fn opacity(style: &Style) -> Result<f32> {
     normalized_opacity(value)
 }
 
-pub(super) fn transform_spec(style: &Style) -> Result<Option<Box<TransformSpec>>> {
+fn transform_spec(style: &Style, units: UnitResolver) -> Result<Option<Box<TransformSpec>>> {
     let Some(appearance) = style.appearance.as_deref() else {
         return Ok(None);
     };
     let Some(ops) = appearance.transform.as_ref().filter(|ops| !ops.is_empty()) else {
         return Ok(None);
     };
-    for &op in ops.iter() {
-        match op {
-            crate::style::Transform::Translate(lx, ly) => {
-                for len in [lx, ly] {
-                    if let crate::Length::Percent(p) = len {
-                        anyhow::ensure!(
-                            p.is_finite(),
-                            "transform translate percentage must be finite"
-                        );
-                    }
-                }
-            }
-            crate::style::Transform::Scale(sx, sy) => {
-                anyhow::ensure!(
-                    sx.is_finite() && sy.is_finite(),
-                    "transform scale must be finite"
-                );
-            }
-            crate::style::Transform::RotateDegrees(deg) => {
-                anyhow::ensure!(deg.is_finite(), "transform rotation must be finite");
-            }
-        }
-    }
+    let ops = ops
+        .iter()
+        .map(|&op| crate::transform::Operation::resolve(op, units))
+        .collect::<Result<_>>()?;
     let origin_x = appearance.transform_origin_x.unwrap_or(crate::Length::Auto);
     let origin_y = appearance.transform_origin_y.unwrap_or(crate::Length::Auto);
     for len in [origin_x, origin_y] {
@@ -288,10 +269,41 @@ pub(super) fn transform_spec(style: &Style) -> Result<Option<Box<TransformSpec>>
         }
     }
     Ok(Some(Box::new(TransformSpec {
-        ops: ops.clone(),
+        ops,
         origin_x,
         origin_y,
     })))
+}
+
+fn transition_transform(
+    tracks: &mut crate::transition::Tracks<crate::transform::Operations>,
+    id: NodeId,
+    current: Option<&TransformSpec>,
+    mut target: Option<Box<TransformSpec>>,
+    timing: Option<crate::Transition>,
+) -> Option<Box<TransformSpec>> {
+    let from = current.map(|s| s.ops.as_slice()).unwrap_or_default();
+    let to = target
+        .as_ref()
+        .map(|s| s.ops.as_slice())
+        .unwrap_or_default();
+    if timing.is_none_or(crate::Transition::is_immediate)
+        || from == to
+        || from
+            .iter()
+            .zip(to)
+            .any(|(a, b)| std::mem::discriminant(a) != std::mem::discriminant(b))
+    {
+        tracks.remove(id);
+        return target;
+    }
+    let to = target
+        .as_mut()
+        .map(|s| std::mem::take(&mut s.ops))
+        .unwrap_or_default();
+    let mut displayed = target.or_else(|| current.cloned().map(Box::new))?;
+    displayed.ops = tracks.retarget(id, from.into(), to, timing);
+    Some(displayed)
 }
 
 struct VisibilityObserver {
@@ -381,7 +393,7 @@ impl StyleRecipe {
     }
 }
 
-pub(super) fn item_style(
+pub(super) fn item_style<E: Element>(
     style: &Style,
     gutter: Size,
     units: UnitResolver,
@@ -421,6 +433,7 @@ pub(super) fn item_style(
         .and_then(|layout| layout.align_self)
         .unwrap_or(Align::Auto);
     Ok(crate::layout::FlexItemStyle {
+        flex_container: std::any::TypeId::of::<E>() == std::any::TypeId::of::<FlexLayout>(),
         display_none: style.display_none(),
         overflow_clip: OverflowClip::from_layout(style.layout.as_deref(), gutter),
         grow,
@@ -446,10 +459,10 @@ impl crate::Instance {
     fn update_style<E: Element>(&mut self, id: NodeId, style: Style, layout: bool) -> Result<()> {
         let opacity = opacity(&style)?;
         let blur = backdrop_blur(&style, self.units)?;
-        let next_transform = transform_spec(&style)?;
+        let next_transform = transform_spec(&style, self.units)?;
         let scroll_axes =
             crate::pointer::ScrollAxes::from_layout(style.layout.as_deref(), self.units)?;
-        let mut item = item_style(&style, scroll_axes.gutter, self.units)?;
+        let mut item = item_style::<E>(&style, scroll_axes.gutter, self.units)?;
         let node = self.bodies.get_mut(&id).expect("mounted style target");
         let rules = style.transitions.as_deref().filter(|_| node.visible);
         let timing =
@@ -458,7 +471,7 @@ impl crate::Instance {
         let mut outline = outline::MountedOutline::resolve(&style, self.units)?;
         let mut background = MountedBackground::resolve(&style, self.units)?;
         // Custom content can use any declared property to determine its metrics.
-        let builtin = std::any::TypeId::of::<E>() == std::any::TypeId::of::<FlexLayout>()
+        let builtin = item.flex_container
             || std::any::TypeId::of::<E>() == std::any::TypeId::of::<Text>()
             || std::any::TypeId::of::<E>() == std::any::TypeId::of::<super::image::ImageBody>();
         let gap_timing = timing(crate::TransitionProperty::Gap);
@@ -622,10 +635,23 @@ impl crate::Instance {
         }
         node.scroll_axes = scroll_axes;
         let was_group = node.is_group();
+        let next_transform = transition_transform(
+            &mut self.transitions.transforms,
+            id,
+            node.transform.as_deref(),
+            next_transform,
+            timing(crate::TransitionProperty::Transform),
+        );
         let transform_changed = node.transform != next_transform;
         node.blend_mode = appearance.and_then(|a| a.blend_mode).unwrap_or_default();
         node.gradient_map = gradient_map(&style);
+        if node.transform.is_some() != next_transform.is_some() {
+            self.repaints.borrow_mut().recheck_clips();
+        }
         node.transform = next_transform;
+        if transform_changed {
+            self.semantic_state.mark_structure_dirty();
+        }
         let radius_timing = timing(crate::TransitionProperty::BorderRadius);
         let radii = if radius_timing.is_none_or(crate::Transition::is_immediate) {
             self.transitions.radii.remove_with_data(id);

@@ -527,6 +527,7 @@ dependencies = [
  "percent-encoding",
  "serde_json",
  "sha2",
+ "solor-base",
  "tempfile",
  "toml",
  "walrus",
@@ -3418,11 +3419,13 @@ dependencies = [
  "pastey",
  "read-fonts 0.37.0",
  "resvg",
+ "rustc-hash 2.1.3",
  "serde",
  "serde_json",
  "slotmap",
  "smallvec",
  "smol_str",
+ "solor-base",
  "solor-io",
  "solor-macros",
  "solor-media-core",
@@ -3439,7 +3442,6 @@ dependencies = [
  "usvg",
  "wasm-bindgen",
  "wasm-bindgen-futures",
- "web-time",
  "zeno",
  "zune-jpeg",
 ]
@@ -3458,6 +3460,13 @@ dependencies = [
  "solor-io",
  "solor-media-core",
  "solor-render-cpu",
+]
+
+[[package]]
+name = "solor-base"
+version = "0.1.0"
+dependencies = [
+ "web-time",
 ]
 
 [[package]]
@@ -3506,12 +3515,12 @@ dependencies = [
  "pollster",
  "rustix",
  "serde",
+ "solor-base",
  "tempfile",
  "trash",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",
- "web-time",
  "windows 0.61.3",
  "windows-sys 0.61.2",
 ]
@@ -3655,6 +3664,7 @@ dependencies = [
  "rodio",
  "roxmltree 0.21.2",
  "solor-android",
+ "solor-base",
  "solor-io",
  "solor-media-core",
  "symphonia",

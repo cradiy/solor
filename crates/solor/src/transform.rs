@@ -1,11 +1,77 @@
 //! Two-dimensional affine transform matrices resolved from [`crate::style::Transform`] lists.
 use crate::{
     Length, Pixels, Result,
-    layout::{Origin, Size},
+    layout::{ComputedLength, Origin, Size},
     length::UnitResolver,
     px,
     style::Transform,
+    transition::Interpolate,
 };
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Operation {
+    Translate(ComputedLength, ComputedLength),
+    Scale(f32, f32),
+    Rotate(f32),
+}
+
+pub(crate) type Operations = smallvec::SmallVec<[Operation; 2]>;
+
+impl Operation {
+    pub(crate) fn resolve(op: Transform, units: UnitResolver) -> Result<Self> {
+        Ok(match op {
+            Transform::Translate(x, y) => {
+                let zero = ComputedLength::Pixels(px(0.0));
+                Self::Translate(
+                    units.offset(x)?.unwrap_or(zero),
+                    units.offset(y)?.unwrap_or(zero),
+                )
+            }
+            Transform::Scale(x, y) => {
+                anyhow::ensure!(
+                    x.is_finite() && y.is_finite(),
+                    "transform scale must be finite"
+                );
+                Self::Scale(x, y)
+            }
+            Transform::RotateDegrees(deg) => {
+                anyhow::ensure!(deg.is_finite(), "transform rotation must be finite");
+                Self::Rotate(deg)
+            }
+        })
+    }
+
+    fn identity(self) -> Self {
+        match self {
+            Self::Translate(..) => {
+                let zero = ComputedLength::Pixels(px(0.0));
+                Self::Translate(zero, zero)
+            }
+            Self::Scale(..) => Self::Scale(1.0, 1.0),
+            Self::Rotate(_) => Self::Rotate(0.0),
+        }
+    }
+}
+
+impl Interpolate for Operations {
+    fn interpolate(&self, target: &Self, t: f32) -> Self {
+        use Operation::*;
+        (0..self.len().max(target.len()))
+            .map(|i| {
+                let a = self.get(i).copied().unwrap_or_else(|| target[i].identity());
+                let b = target.get(i).copied().unwrap_or_else(|| a.identity());
+                match (a, b) {
+                    (Translate(x, y), Translate(u, v)) => {
+                        Translate(x.interpolate(&u, t), y.interpolate(&v, t))
+                    }
+                    (Scale(x, y), Scale(u, v)) => Scale(x.interpolate(&u, t), y.interpolate(&v, t)),
+                    (Rotate(a), Rotate(b)) => Rotate(a.interpolate(&b, t)),
+                    _ => unreachable!("only matching transform operations are animated"),
+                }
+            })
+            .collect()
+    }
+}
 
 /// Two-dimensional affine matrix mapping `(x, y)` to
 /// `(a * x + c * y + tx, b * x + d * y + ty)` in view-local logical coordinates.
@@ -218,7 +284,7 @@ impl Transform2D {
     }
 
     pub(crate) fn from_style(
-        ops: &[Transform],
+        ops: &[Operation],
         origin_x: Length,
         origin_y: Length,
         bounds_origin: Origin,
@@ -240,22 +306,12 @@ impl Transform2D {
         let mut acc = Self::translation(px_origin, py_origin);
         for &op in ops {
             let step = match op {
-                Transform::Translate(lx, ly) => {
-                    let dx = resolve_translate_axis(lx, bounds_size.width, units)?;
-                    let dy = resolve_translate_axis(ly, bounds_size.height, units)?;
-                    Self::translation(dx, dy)
-                }
-                Transform::Scale(sx, sy) => {
-                    anyhow::ensure!(
-                        sx.is_finite() && sy.is_finite(),
-                        "transform scale must be finite"
-                    );
-                    Self::scale(sx, sy)
-                }
-                Transform::RotateDegrees(deg) => {
-                    anyhow::ensure!(deg.is_finite(), "transform rotation must be finite");
-                    Self::rotation_degrees(deg)
-                }
+                Operation::Translate(x, y) => Self::translation(
+                    x.resolve_at(bounds_size.width).get(),
+                    y.resolve_at(bounds_size.height).get(),
+                ),
+                Operation::Scale(x, y) => Self::scale(x, y),
+                Operation::Rotate(deg) => Self::rotation_degrees(deg),
             };
             acc = acc.concat(step);
         }
@@ -279,21 +335,5 @@ fn resolve_origin_axis(length: Length, reference: Pixels, units: UnitResolver) -
         Length::Absolute(abs) => units.absolute(abs).get(),
     };
     anyhow::ensure!(val.is_finite(), "transform origin must be finite");
-    Ok(val)
-}
-
-fn resolve_translate_axis(length: Length, reference: Pixels, units: UnitResolver) -> Result<f32> {
-    let val = match length {
-        Length::Auto => 0.0,
-        Length::Percent(p) => {
-            anyhow::ensure!(
-                p.is_finite(),
-                "transform translate percentage must be finite"
-            );
-            reference.get() * (p * 0.01)
-        }
-        Length::Absolute(abs) => units.absolute(abs).get(),
-    };
-    anyhow::ensure!(val.is_finite(), "transform translation must be finite");
     Ok(val)
 }

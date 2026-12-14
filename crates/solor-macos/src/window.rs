@@ -40,7 +40,7 @@ use objc2_foundation::{
 };
 use objc2_quartz_core::CALayer;
 use solor::{
-    ResizeEdge,
+    Instant, ResizeEdge,
     keyboard::KeyState,
     layout::{Origin, Size},
     platform::{
@@ -59,7 +59,6 @@ use std::{
     rc::{Rc, Weak},
     sync::Arc,
     task::Waker,
-    time::Instant,
 };
 
 const DEFAULT_INTEGRATED_TITLEBAR_HEIGHT: f64 = 52.0;

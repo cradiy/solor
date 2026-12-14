@@ -483,13 +483,127 @@ fn audit_replays_the_basis_and_grown_width_used_to_measure_a_label() -> Result<(
                 .flex_grow(1.0),
         )
     }))?;
+    let row = ui.root(view)?;
     let scene = &mut ui.instances.get_mut(&view).unwrap().scene;
     let query = Query::Exact(px(180.0));
     scene.run(query, None, false)?;
     let target = CheckTarget::Measure(query);
-    let checkpoint = scene.capture_dependencies(scene.root(), target)?.unwrap();
+    let checkpoint = scene.capture_dependencies(row, target)?.unwrap();
     let report = scene.check_dependencies(&checkpoint, target)?;
     assert!(report.checked_reads >= 2);
     assert_eq!(report.outcome, CheckOutcome::Unchanged);
+    Ok(())
+}
+
+#[test]
+fn text_reflow_preserves_parent_layout_until_the_field_moves_its_siblings() -> Result<()> {
+    use crate::text::{TextInputEvent, TextInputState};
+
+    for fixed in [true, false] {
+        let mut ui = test_ui();
+        let input = ui.context().signal(TextInputState::new("a"));
+        let view = ui.mount(component(move |_| {
+            let editable = div()
+                .flex_1()
+                .auto_focus()
+                .multiline_text_input(input)
+                .child(text(input).w_full());
+            let field = div()
+                .w_full()
+                .flex_row()
+                .child(editable)
+                .child(div().w(px(10.)));
+            div()
+                .child(div().h(px(12.)))
+                .child(if fixed {
+                    field.h(px(48.)).overflow_hidden()
+                } else {
+                    field
+                })
+                .child(div().h(px(8.)))
+        }))?;
+        let size = Size {
+            width: px(200.),
+            height: px(160.),
+        };
+        ui.flush()?;
+        ui.layout(view, size)?;
+        let root = ui.root(view)?;
+        let last = ui.children(view, root)?.last().unwrap();
+        for value in ["b", "\na", "c"] {
+            let before = ui.instances[&view].scene.node_counts(root)?;
+            let y = ui.geometry(view, last).unwrap().origin.y;
+            ui.dispatch_text_input(view, TextInputEvent::Commit(value.into()))?;
+            ui.flush()?;
+            ui.layout(view, size)?;
+
+            let moved = ui.geometry(view, last).unwrap().origin.y != y;
+            assert_eq!(moved, !fixed && value.starts_with('\n'));
+            let scene = &mut ui.instances.get_mut(&view).unwrap().scene;
+            if !moved {
+                assert_eq!(scene.node_counts(root)?, before);
+            }
+            let retained = scene.snapshot();
+            scene.run_assigned(size, true)?;
+            assert_eq!(retained, scene.snapshot());
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn batched_labels_reflow_inside_their_row_until_its_height_changes() -> Result<()> {
+    let mut ui = test_ui();
+    let left = ui.context().signal(SharedString::from("a"));
+    let right = ui.context().signal(SharedString::from("x"));
+    let view = ui.mount(component(move |_| {
+        div()
+            .child(div().h(px(8.)))
+            .child(
+                div()
+                    .w_full()
+                    .flex_row()
+                    .child(text(left))
+                    .child(div().child(div().child(text(right)))),
+            )
+            .child(div().h(px(12.)))
+    }))?;
+    let size = Size {
+        width: px(200.),
+        height: px(180.),
+    };
+    ui.flush()?;
+    ui.layout(view, size)?;
+    let root = ui.root(view)?;
+    let row = ui.children(view, root)?.nth(1).unwrap();
+    let second = ui.children(view, row)?.last().unwrap();
+    let last = ui.children(view, root)?.last().unwrap();
+    for (a, b, moves) in [
+        ("ab", "xyz", false),
+        ("abcd", "xy", false),
+        ("a\nb", "x\ny\nz", true),
+        ("c", "d", true),
+    ] {
+        let before = ui.instances[&view].scene.node_counts(root)?;
+        let x = ui.geometry(view, second).unwrap().origin.x;
+        let y = ui.geometry(view, last).unwrap().origin.y;
+        ui.context().set(left, "intermediate".into())?;
+        ui.flush()?;
+        ui.context().set(right, b.into())?;
+        ui.context().set(left, a.into())?;
+        ui.flush()?;
+        ui.layout(view, size)?;
+        assert_eq!(ui.geometry(view, last).unwrap().origin.y != y, moves);
+        if !moves {
+            assert!(ui.geometry(view, second).unwrap().origin.x > x);
+        }
+        let scene = &mut ui.instances.get_mut(&view).unwrap().scene;
+        if !moves {
+            assert_eq!(scene.node_counts(root)?, before);
+        }
+        let retained = scene.snapshot();
+        scene.run_assigned(size, true)?;
+        assert_eq!(retained, scene.snapshot());
+    }
     Ok(())
 }

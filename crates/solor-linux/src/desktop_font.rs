@@ -1,8 +1,9 @@
 //! Linux desktop interface font selection at application startup.
+use solor::Instant;
 use std::{
     path::PathBuf,
     sync::{OnceLock, mpsc},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use dbus::{

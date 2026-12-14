@@ -225,7 +225,9 @@ impl FlexLayout {
             cursor = add(cursor, spacing.margin(leading))?;
             let end = add(cursor, extent)?;
             let main = if reverse { main_size - end } else { cursor };
-            let output = cx.layout_child(index, child.size)?;
+            let output = cx
+                .layout_child(index, child.size)?
+                .for_flex_item(child.size);
             let x = if row {
                 main
             } else {
@@ -247,12 +249,8 @@ impl FlexLayout {
             } else {
                 spacing.margin(margins.bottom)
             };
-            let width = add(child.size.width, right)?
-                .max(child.size.width)
-                .max(output.content.width);
-            let height = add(child.size.height, bottom)?
-                .max(child.size.height)
-                .max(output.content.height);
+            let width = add(child.size.width, right)?.max(output.content.width);
+            let height = add(child.size.height, bottom)?.max(output.content.height);
             content.width = content.width.max(add(x, width)?);
             if row && shares_row_baseline(align, margins) {
                 let local = output.baseline.unwrap_or(child.size.height);
@@ -671,15 +669,13 @@ impl FlexLayout {
                 } else {
                     cursor
                 };
-                let output = cx.layout_child(index, child.size)?;
+                let output = cx
+                    .layout_child(index, child.size)?
+                    .for_flex_item(child.size);
                 let right = spacing.margin(margins.right);
                 let bottom = margins.bottom.fixed_or_zero();
-                let width = add(child.size.width, right)?
-                    .max(child.size.width)
-                    .max(output.content.width);
-                let height = add(child.size.height, bottom)?
-                    .max(child.size.height)
-                    .max(output.content.height);
+                let width = add(child.size.width, right)?.max(output.content.width);
+                let height = add(child.size.height, bottom)?.max(output.content.height);
                 content.width = content.width.max(add(x, width)?);
 
                 if shares_row_baseline(align, margins) {
@@ -818,15 +814,13 @@ impl FlexLayout {
                         align,
                     )?,
                 )?;
-                let output = cx.layout_child(index, child.size)?;
+                let output = cx
+                    .layout_child(index, child.size)?
+                    .for_flex_item(child.size);
                 let right = margins.right.fixed_or_zero();
                 let bottom = spacing.margin(margins.bottom);
-                let width = add(child.size.width, right)?
-                    .max(child.size.width)
-                    .max(output.content.width);
-                let height = add(child.size.height, bottom)?
-                    .max(child.size.height)
-                    .max(output.content.height);
+                let width = add(child.size.width, right)?.max(output.content.width);
+                let height = add(child.size.height, bottom)?.max(output.content.height);
                 cx.place_child(index, Origin { x, y })?;
                 content.width = content.width.max(add(x, width)?);
                 content.height = content.height.max(add(y, height)?);

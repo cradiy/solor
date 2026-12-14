@@ -1,9 +1,9 @@
 //! Retained row identity and scroll work through the window and frame boundaries.
-use std::{cell::Cell, rc::Rc, time::Instant};
+use std::{cell::Cell, rc::Rc};
 
 use anyhow::Result;
 use solor::{
-    IntoElement, ListScrollHandle, ScrollAlignment, Styled, Ui, ViewId, component, div,
+    Instant, IntoElement, ListScrollHandle, ScrollAlignment, Styled, Ui, ViewId, component, div,
     layout::{Origin, Size},
     platform::{WindowEvent, WindowHandler},
     pointer::{PointerButton, PointerId, PointerInput, PointerKind, PointerSample, ScrollDelta},

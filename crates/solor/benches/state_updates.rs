@@ -1,6 +1,7 @@
 //! Signal dispatch and coalescing workloads.
+use solor::Instant;
 use std::hint::black_box;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use solor::state::{Runtime, Signal};
 

@@ -2,8 +2,8 @@
 #![cfg(any(target_os = "linux", target_os = "macos"))]
 
 use anyhow::Result;
-use solor::{EffectShader, raster::DeviceSize};
-use std::{hint::black_box, time::Instant};
+use solor::{EffectShader, Instant, raster::DeviceSize};
+use std::hint::black_box;
 
 use surface::{Footprint, ROUNDED_RECT, SPOTLIGHT, SWEEP};
 const RIBBON: &str = include_str!("../examples/cpu_shader/ribbon.wgsl");

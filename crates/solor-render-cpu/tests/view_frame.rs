@@ -186,6 +186,57 @@ fn clipped_gradient_samples_use_the_entire_box() -> Result<()> {
 }
 
 #[test]
+fn large_diagonal_gradient_respects_clip_and_device_row_offsets() -> Result<()> {
+    use solor::{layout::Size, linear_gradient, raster::OpaqueLinearGradient};
+
+    let scale = RasterScale(1.5);
+    let canvas = DeviceSize {
+        width: 720,
+        height: 502,
+    }
+    .at_unit_scale();
+    let origin = Origin {
+        x: px(4.),
+        y: px(6.),
+    };
+    let size = Size {
+        width: px(800.),
+        height: px(600.),
+    };
+    let ramp = linear_gradient(
+        135.,
+        [
+            color_stop(rgb(0x802156), 0.),
+            color_stop(rgb(0x23fbee), 0.4),
+            color_stop(rgb(0xffbc23), 1.),
+        ],
+    )?;
+    let mut ui = Ui::new();
+    let view = ui.mount(component(|_| {
+        div().bg(rgb(0x123456)).child(
+            div()
+                .absolute()
+                .left(origin.x)
+                .top(origin.y)
+                .w(size.width)
+                .h(size.height)
+                .bg(ramp.clone()),
+        )
+    }))?;
+    ui.layout(view, canvas)?;
+    let image = Surface::draw_view(&ui.record_frame(view)?, scale.buffer_size(canvas)?, scale)?;
+    let sampler = OpaqueLinearGradient::new(&ramp, origin, size, scale).unwrap();
+    let mut row = vec![[0x12, 0x34, 0x56, 255]; image.size.width as usize];
+    for (y, actual) in image.rgba.chunks_exact(row.len() * 4).enumerate() {
+        if y >= 9 {
+            sampler.write_span(6, y as u32, &mut row[6..])?;
+        }
+        assert!(actual == row.as_flattened(), "unexpected pixels in row {y}");
+    }
+    Ok(())
+}
+
+#[test]
 fn translucent_gradient_spans_composite_over_the_previous_fill() -> Result<()> {
     use solor::ColorSpace;
 
@@ -357,6 +408,63 @@ fn a_failed_background_does_not_hide_children_or_siblings() -> Result<()> {
     assert_eq!(row[4], [0, 255, 0, 255]);
     assert_eq!(row[12], [0, 0, 255, 255]);
     assert_eq!(row[20], [255, 0, 0, 255]);
+    Ok(())
+}
+
+#[test]
+fn shared_background_colors_repair_rounded_boxes_and_retire_with_the_source() -> Result<()> {
+    use solor::platform::{ViewRenderer, WindowBackground};
+    use solor::style::Property;
+    use solor_render_cpu::CpuRenderer;
+
+    let mut ui = Ui::new();
+    let handle = Cell::new(None);
+    let owner = ui.mount(component(|cx| {
+        handle.set(Some(cx.signal(rgb(0xff0000))));
+        div()
+    }))?;
+    let color = handle.get().unwrap();
+    let mapped = Property::from_signal(
+        color,
+        |&c| if c == rgb(0xff0000) { rgb(0x0000ff) } else { c },
+    );
+    let view = ui.mount(component(move |_| {
+        div()
+            .flex_row()
+            .bg(rgb(0))
+            .child(div().size(px(8.)).rounded_full().bg(color))
+            .child(div().size(px(8.)).bg(mapped))
+            .child(div().size(px(8.)).bg(rgb(0xffffff)))
+    }))?;
+    let size = DeviceSize {
+        width: 24,
+        height: 8,
+    };
+    let logical = size.at_unit_scale();
+    let scale = RasterScale::ONE;
+    ui.flush()?;
+    ui.layout(view, logical)?;
+    let mut renderer = CpuRenderer::from(WindowBackground::Opaque);
+    for _ in 0..2 {
+        renderer.render(ui.record_frame(view)?, logical, scale, false)?;
+    }
+    let held = ui.record_frame(view)?;
+    ui.context().set(color, rgb(0x00ff00))?;
+    ui.flush()?;
+    let changed = renderer.render(ui.record_frame(view)?, logical, scale, false)?;
+    let at =
+        |pixels: &[u8], x: usize, y: usize| pixels.as_chunks::<4>().0[y * size.width as usize + x];
+    assert_eq!(at(changed.rgba, 0, 0), [0, 0, 0, 255]);
+    assert_eq!(at(changed.rgba, 4, 4), [0, 255, 0, 255]);
+    assert_eq!(at(changed.rgba, 12, 4), [0, 255, 0, 255]);
+    ui.unmount(owner)?;
+    let retired = renderer.render(ui.record_frame(view)?, logical, scale, false)?;
+    assert_eq!(at(retired.rgba, 4, 4), [0, 0, 0, 255]);
+    assert_eq!(at(retired.rgba, 12, 4), [0, 0, 0, 255]);
+    assert_eq!(at(retired.rgba, 20, 4), [255; 4]);
+    let old = Surface::draw_view(&held, size, scale)?;
+    assert_eq!(pixel(&old, 4, 4), [255, 0, 0, 255]);
+    assert_eq!(pixel(&old, 12, 4), [0, 0, 255, 255]);
     Ok(())
 }
 
@@ -1569,5 +1677,82 @@ fn an_invalid_draw_does_not_abort_pixel_repair_or_hide_its_siblings() -> Result<
     assert_eq!(row[4], [255; 4]);
     assert_eq!(row[12], [255; 4]);
     assert_eq!(row[20], [0, 0, 255, 255]);
+    Ok(())
+}
+
+#[test]
+fn text_edits_reuse_stationary_paint_and_refresh_moved_or_clipped_content() -> Result<()> {
+    use solor::text::{TextInputEvent, TextInputState};
+    use std::rc::Rc;
+
+    let font = include_bytes!("../../../fixtures/fonts/NotoSansCJKsc-fixture.otf");
+    let mut ui = Ui::with_font(font.to_vec())?;
+    let input = ui.context().signal(TextInputState::new("Aa"));
+    let left = ui.context().signal(px(0.));
+    let width = ui.context().signal(px(40.));
+    let scene = |calls: Rc<Cell<usize>>| {
+        component(move |_| {
+            div()
+                .flex_col()
+                .items_start()
+                .child(
+                    div()
+                        .w_full()
+                        .h(px(32.))
+                        .auto_focus()
+                        .text_input(input)
+                        .child(text(input).w_full()),
+                )
+                .child(
+                    div()
+                        .relative()
+                        .left(left)
+                        .w(width)
+                        .h(px(16.))
+                        .items_start()
+                        .rounded(px(5.))
+                        .overflow_hidden()
+                        .child(
+                            div()
+                                .w(px(80.))
+                                .h(px(16.))
+                                .flex_shrink(0.)
+                                .paint(move |cx| {
+                                    calls.set(calls.get() + 1);
+                                    cx.fill(cx.size, rgb(0x349876));
+                                    Ok(())
+                                }),
+                        ),
+                )
+        })
+    };
+    let calls = Rc::new(Cell::new(0));
+    let view = ui.mount(scene(calls.clone()))?;
+    let size = DeviceSize {
+        width: 200,
+        height: 100,
+    };
+    let render = |ui: &mut Ui, view| -> Result<Surface> {
+        ui.flush()?;
+        ui.layout(view, size.at_unit_scale())?;
+        Ok(Surface::draw_view(
+            &ui.record_frame(view)?,
+            size,
+            RasterScale::ONE,
+        )?)
+    };
+    render(&mut ui, view)?;
+    assert_eq!(calls.get(), 1);
+    assert!(ui.dispatch_text_input(view, TextInputEvent::Commit("b".into()))?);
+    for (x, width_px, expected_calls) in [(0., 40., 1), (8., 40., 2), (8., 28., 3)] {
+        ui.context().set(left, px(x))?;
+        ui.context().set(width, px(width_px))?;
+        let retained = render(&mut ui, view)?;
+        assert_eq!(calls.get(), expected_calls);
+        let fresh = ui.mount(scene(Rc::default()))?;
+        let reference = render(&mut ui, fresh)?;
+        assert!(retained.rgba == reference.rgba);
+        ui.unmount(fresh)?;
+    }
     Ok(())
 }

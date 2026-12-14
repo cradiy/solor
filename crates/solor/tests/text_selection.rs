@@ -320,8 +320,75 @@ fn range_geometry_accounts_for_wrapping_clips_transforms_and_disabled_selection(
 }
 
 #[test]
+fn reflowed_link_and_fixed_footer_follow_the_presented_frame() -> Result<()> {
+    let mut ui = Ui::with_font(FONT.to_vec())?;
+    let label = ui.context().signal(SharedString::from("Go home"));
+    let clicks = ui.context().signal(0);
+    let view = ui.mount(component(move |_| {
+        div()
+            .p(px(3.25))
+            .child(
+                div()
+                    .w_full()
+                    .overflow_hidden()
+                    .flex_row()
+                    .justify_between()
+                    .child(text("Next"))
+                    .child(text(label).on_range_click([0..2, 3..7], move |_, cx| {
+                        cx.update(clicks, |count| *count += 1)
+                    })),
+            )
+            .child(div().h(px(12.)).bg(rgb(0x4488ff)))
+    }))?;
+    let size = Size {
+        width: px(240.),
+        height: px(120.),
+    };
+    step_frame(&mut ui, view, size)?;
+    let before = step_frame(&mut ui, view, size)?;
+    ui.context().set(label, "Go back to files".into())?;
+    ui.flush()?;
+    ui.layout(view, size)?;
+    let wider = ui.record_frame(view)?;
+    assert_eq!(before.common_draw_edges(&wider), (1, 1));
+    let [
+        _,
+        solor::Draw::Text { origin, .. },
+        solor::Draw::Fill { origin: footer, .. },
+    ] = wider.draws()
+    else {
+        panic!("expected a heading, link and footer");
+    };
+    let p = mouse(origin.x.get() + 2., origin.y.get() + 8., false);
+    let click = |ui: &mut Ui| -> Result<()> {
+        ui.dispatch_pointer(view, PointerInput::Down(p, PointerButton::Primary))?;
+        ui.dispatch_pointer(view, PointerInput::Up(p, PointerButton::Primary))?;
+        Ok(())
+    };
+    ui.dispatch_pointer(view, PointerInput::Move(p))?;
+    click(&mut ui)?;
+    assert_eq!(*ui.context().read(clicks)?, 0);
+    ui.accept_pointer_frame(wider.pointer_frame().clone())?;
+    assert_eq!(ui.pointer_cursor(view, p.id), Cursor::Pointer);
+    click(&mut ui)?;
+    assert_eq!(*ui.context().read(clicks)?, 1);
+
+    ui.context().set(label, "Go\nback to files".into())?;
+    let taller = step_frame(&mut ui, view, size)?;
+    let Some(solor::Draw::Fill { origin, .. }) = taller.draws().last() else {
+        panic!("expected a footer");
+    };
+    assert!(origin.y > footer.y);
+    assert_eq!(wider.common_draw_edges(&taller).1, 0);
+    Ok(())
+}
+
+#[test]
 fn range_click_shows_pointer_cursor_and_skips_when_dragging() -> Result<()> {
     let mut ui = Ui::with_font(FONT.to_vec())?;
+    let label = ui
+        .context()
+        .signal(SharedString::from("Read docs or guide"));
     let handle = TextSelectionHandle::new();
     let handle_for_view = handle.clone();
     let clicked = Rc::new(RefCell::new(Vec::<usize>::new()));
@@ -330,7 +397,8 @@ fn range_click_shows_pointer_cursor_and_skips_when_dragging() -> Result<()> {
     let view = ui.mount(component(move |_| {
         let clicked_cb = Rc::clone(&clicked_cb);
         div().w_full().h_full().p(px(20.)).child(
-            text("Read docs or guide")
+            text(label)
+                .w_full()
                 .text_size(px(16.))
                 .line_height(px(24.))
                 .selectable(true)
@@ -356,6 +424,12 @@ fn range_click_shows_pointer_cursor_and_skips_when_dragging() -> Result<()> {
 
     // Hovering "docs" shows Pointer; hovering "Read" shows Text (I-beam).
     ui.dispatch_pointer(view, PointerInput::Move(mouse(docs_x, docs_y, false)))?;
+    assert_eq!(ui.pointer_cursor(view, PointerId(1)), Cursor::Pointer);
+    ui.context().set(label, "iiii docs or guide".into())?;
+    step_frame(&mut ui, view, size)?;
+    assert_eq!(ui.pointer_cursor(view, PointerId(1)), Cursor::Text);
+    ui.context().set(label, "Read docs or guide".into())?;
+    step_frame(&mut ui, view, size)?;
     assert_eq!(ui.pointer_cursor(view, PointerId(1)), Cursor::Pointer);
     ui.dispatch_pointer(view, PointerInput::Move(mouse(read_x, docs_y, false)))?;
     assert_eq!(ui.pointer_cursor(view, PointerId(1)), Cursor::Text);
@@ -597,5 +671,186 @@ fn selection_scope_coordinates_cross_node_drag_reverse_shift_copy_and_control_is
     assert!(h2.selection().unwrap().is_empty());
     assert!(h3.selection().unwrap().is_empty());
 
+    Ok(())
+}
+
+#[test]
+fn wrapping_resizes_the_parent_and_moves_the_button_only_on_presentation() -> Result<()> {
+    let mut ui = Ui::with_font(FONT.to_vec())?;
+    let short = "Audio";
+    let long = "Audio settings and output device settings";
+    let label = ui.context().signal(SharedString::from(short));
+    let clicks = ui.context().signal(0);
+    let view = ui.mount(component(move |_| {
+        div()
+            .child(
+                div().w(px(140.)).bg(rgb(0xeeeeee)).child(
+                    text(label)
+                        .w_full()
+                        .line_height(px(20.))
+                        .whitespace_normal(),
+                ),
+            )
+            .child(
+                div()
+                    .size(px(16.))
+                    .bg(rgb(0x225588))
+                    .on_click(move |cx| cx.update(clicks, |n| *n += 1)),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .top(px(180.))
+                    .size(px(8.))
+                    .bg(rgb(0x778899)),
+            )
+    }))?;
+    let size = Size {
+        width: px(220.),
+        height: px(200.),
+    };
+    for value in [short, long, short] {
+        ui.context().set(label, value.into())?;
+        step_frame(&mut ui, view, size)?;
+    }
+    let before = step_frame(&mut ui, view, size)?;
+    ui.context().set(label, long.into())?;
+    ui.flush()?;
+    ui.layout(view, size)?;
+    let after = ui.record_frame(view)?;
+    let button = |frame: &solor::ViewFrame| {
+        let [
+            solor::Draw::Fill { size, .. },
+            solor::Draw::Text { .. },
+            solor::Draw::Fill { origin, .. },
+            _,
+        ] = frame.draws()
+        else {
+            panic!("expected a paragraph, button and fixed decoration")
+        };
+        assert_eq!(size.height, origin.y);
+        mouse(6., origin.y.get() + 4., false)
+    };
+    let old = button(&before);
+    let new = button(&after);
+    assert!(new.position.y > old.position.y);
+    assert_eq!(before.common_draw_edges(&after), (0, 1));
+    let click = |ui: &mut Ui, sample| -> Result<()> {
+        ui.dispatch_pointer(view, PointerInput::Down(sample, PointerButton::Primary))?;
+        ui.dispatch_pointer(view, PointerInput::Up(sample, PointerButton::Primary))?;
+        Ok(())
+    };
+    click(&mut ui, new)?;
+    assert_eq!(*ui.context().read(clicks)?, 0);
+    click(&mut ui, old)?;
+    assert_eq!(*ui.context().read(clicks)?, 1);
+    ui.accept_pointer_frame(after.into_pointer_frame())?;
+    click(&mut ui, old)?;
+    assert_eq!(*ui.context().read(clicks)?, 1);
+    click(&mut ui, new)?;
+    assert_eq!(*ui.context().read(clicks)?, 2);
+    Ok(())
+}
+
+#[test]
+fn wrapping_reveals_clipped_hits_with_the_presented_text() -> Result<()> {
+    let mut ui = Ui::with_font(FONT.to_vec())?;
+    let short = "Audio";
+    let long = "Audio settings and output device settings";
+    let label = ui.context().signal(SharedString::from(short));
+    let clicks = ui.context().signal(0);
+    let handle = TextSelectionHandle::new();
+    let selection = handle.clone();
+    let view = ui.mount(component(move |_| {
+        div()
+            .child(
+                div()
+                    .w(px(140.))
+                    .overflow_hidden()
+                    .rounded(px(12.))
+                    .child(
+                        text(label)
+                            .w_full()
+                            .line_height(px(20.))
+                            .whitespace_normal()
+                            .selection_handle(&selection),
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .top(px(40.))
+                            .left(px(0.))
+                            .size(px(20.))
+                            .overflow_hidden()
+                            .child(
+                                div()
+                                    .size(px(20.))
+                                    .bg(rgb(0x225588))
+                                    .on_click(move |cx| cx.update(clicks, |n| *n += 1)),
+                            ),
+                    )
+                    .child(
+                        text("Info")
+                            .absolute()
+                            .top(px(40.))
+                            .left(px(40.))
+                            .line_height(px(16.)),
+                    ),
+            )
+            .child(div().absolute().top(px(96.)).size(px(8.)).bg(rgb(0x778899)))
+    }))?;
+    let size = Size {
+        width: px(200.),
+        height: px(120.),
+    };
+    for value in [short, long, short] {
+        ui.context().set(label, value.into())?;
+        step_frame(&mut ui, view, size)?;
+    }
+    let hit = |ui: &mut Ui, x, y| -> Result<bool> {
+        let before = *ui.context().read(clicks)?;
+        let p = mouse(x, y, false);
+        ui.dispatch_pointer(view, PointerInput::Down(p, PointerButton::Primary))?;
+        ui.dispatch_pointer(view, PointerInput::Up(p, PointerButton::Primary))?;
+        Ok(*ui.context().read(clicks)? > before)
+    };
+    let mut previous = step_frame(&mut ui, view, size)?;
+    let mut presented = short;
+    for (value, height) in [(long, 60.), (short, 20.), (long, 60.)] {
+        ui.context().set(label, value.into())?;
+        ui.flush()?;
+        ui.layout(view, size)?;
+        let frame = ui.record_frame(view)?;
+        assert_eq!(previous.common_draw_edges(&frame), (0, 1));
+        let [
+            solor::Draw::Text {
+                clip: Some(clip), ..
+            },
+            revealed @ ..,
+            solor::Draw::Fill { .. },
+        ] = frame.draws()
+        else {
+            panic!("expected clipped text")
+        };
+        if value == long {
+            assert!(matches!(
+                revealed,
+                [solor::Draw::Fill { .. }, solor::Draw::Text { .. }]
+            ));
+        } else {
+            assert!(revealed.is_empty());
+        }
+        assert_eq!(clip.y, Some(px(0.)..px(height)));
+        let rounded = clip.rounded.as_ref().unwrap().iter().next().unwrap();
+        assert_eq!(rounded.size.height, px(height));
+        let ranges = handle.range_geometry(0..value.len()).unwrap();
+        assert!(ranges.last().unwrap().visible_bounds.is_some());
+        assert_eq!(hit(&mut ui, 10., 50.)?, presented == long);
+        ui.accept_pointer_frame(frame.pointer_frame().clone())?;
+        previous = frame;
+        assert!(!hit(&mut ui, 1., 59.)?);
+        assert_eq!(hit(&mut ui, 10., 50.)?, value == long);
+        presented = value;
+    }
     Ok(())
 }

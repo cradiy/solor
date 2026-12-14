@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/cargo-solor", "crates/solor-android", "crates/solor", "crates/solor-gallery", "crates/solor-effects", "crates/solor-io", "crates/solor-liquid-glass", "crates/solor-macros", "crates/solor-material3", "crates/solor-media-core", "crates/solor-media-backend", "crates/solor-media", "crates/solor-neutral", "crates/solor-linux", "crates/solor-macos", "crates/solor-platform", "crates/solor-render-cpu", "crates/solor-shader", "crates/solor-render-gpu", "crates/solor-web", "crates/solor-widgets"]
+members = ["crates/cargo-solor", "crates/solor-android", "crates/solor-base", "crates/solor", "crates/solor-gallery", "crates/solor-effects", "crates/solor-io", "crates/solor-liquid-glass", "crates/solor-macros", "crates/solor-material3", "crates/solor-media-core", "crates/solor-media-backend", "crates/solor-media", "crates/solor-neutral", "crates/solor-linux", "crates/solor-macos", "crates/solor-platform", "crates/solor-render-cpu", "crates/solor-shader", "crates/solor-render-gpu", "crates/solor-web", "crates/solor-widgets"]
 resolver = "3"
 
 [workspace.package]
@@ -8,6 +8,7 @@ license = "MIT"
 publish = false
 
 [workspace.dependencies]
+solor-base = { path = "crates/solor-base" }
 solor = { path = "crates/solor", default-features = false }
 solor-widgets = { path = "crates/solor-widgets" }
 solor-neutral = { path = "crates/solor-neutral" }
@@ -47,4 +48,11 @@ unsafe_code = "deny"
 missing_docs = "deny"
 
 [workspace.lints.clippy]
-all = "warn"
+all = { level = "warn", priority = -1 }
+disallowed_types = "deny"
+
+[profile.dev.package.solor-effects]
+opt-level = 2
+
+[profile.dev.package.solor-render-cpu]
+opt-level = 2

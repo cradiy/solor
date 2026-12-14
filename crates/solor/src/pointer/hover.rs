@@ -2,7 +2,6 @@
 use super::{HoverPosition, PointerFrame, PointerId, PointerInput, PointerKind, PointerSample};
 use crate::{NodeId, WindowControl, style::Cursor};
 use smallvec::SmallVec;
-use std::collections::HashMap;
 
 type Owners = SmallVec<[NodeId; 4]>;
 
@@ -75,7 +74,7 @@ impl Hover {
     pub(super) fn reconcile(
         &mut self,
         frame: Option<&PointerFrame>,
-        bodies: &HashMap<NodeId, crate::element::MountedNode>,
+        bodies: &crate::MountedNodes,
         fixed_size: bool,
         allow_node: impl Fn(NodeId) -> bool,
     ) -> SmallVec<[(NodeId, HoverChange); 4]> {

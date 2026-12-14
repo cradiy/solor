@@ -228,8 +228,11 @@ fn moving_a_translucent_group_in_a_long_display_list_matches_full_repaint() -> R
     .at_unit_scale();
     let scale = RasterScale(1.5);
     let mut window = CpuWindow::mount(Ui::new(), scene(0))?;
-    window.frame(size, scale)?;
-    window.frame_submitted()?;
+    // Warm the fixed runs on both sides of the layer before changing its tint.
+    for _ in 0..2 {
+        window.frame(size, scale)?;
+        window.frame_submitted()?;
+    }
     for phase in 1..=3 {
         window.event(WindowEvent::FrameReady(Duration::from_secs(phase)))?;
         let frame = window.frame(size, scale)?;

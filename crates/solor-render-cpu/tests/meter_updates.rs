@@ -1,9 +1,10 @@
 //! Mounted meter updates through the RGBA window handler.
-use std::{hint::black_box, time::Instant};
+use std::hint::black_box;
 
 use anyhow::Result;
 use solor::{
-    Context, Element, IntoElement, PaintContext, Signal, Styled, Ui, component, div, element,
+    Context, Element, Instant, IntoElement, PaintContext, Signal, Styled, Ui, component, div,
+    element,
     layout::{
         self, LayoutContext, LayoutNode, LayoutOutput, MeasureContext, Metrics, Origin, Query, Size,
     },

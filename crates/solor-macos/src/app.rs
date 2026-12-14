@@ -643,7 +643,7 @@ impl AppState {
         });
     }
 
-    fn sync_active_drag(state: &Rc<RefCell<Self>>, waker: &Waker) -> Option<std::time::Instant> {
+    fn sync_active_drag(state: &Rc<RefCell<Self>>, waker: &Waker) -> Option<solor::Instant> {
         let cancel_id = {
             let st = state.borrow();
             let active = st.active_drag.as_ref()?;

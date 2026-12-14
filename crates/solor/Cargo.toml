@@ -28,6 +28,7 @@ layout-audit = []
 web-split = ["solor-macros/web-split", "solor-io/web-split", "dep:wasm-bindgen"]
 
 [dependencies]
+solor-base.workspace = true
 serde = { version = "1", features = ["derive", "rc"], optional = true }
 serde_json = { version = "1", optional = true }
 bytes.workspace = true
@@ -50,6 +51,7 @@ kurbo = "0.13"
 usvg = { version = "=0.48.1", default-features = false }
 keyboard-types = "0.8"
 pastey = "0.2"
+rustc-hash = "2"
 slotmap.workspace = true
 smallvec.workspace = true
 ttf-parser = { version = "0.25", default-features = false }
@@ -62,7 +64,6 @@ unicode-bidi = "0.3"
 unicode-linebreak = "0.1"
 unicode-script = "0.5"
 unicode-segmentation = "1"
-web-time = "1"
 cosmic-text = { version = "=0.19.0", default-features = false, features = ["std", "fontconfig"] }
 
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]

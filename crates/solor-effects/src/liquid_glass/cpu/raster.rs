@@ -46,7 +46,7 @@ pub(super) struct GlassRasterParams {
     pub(super) sat_fp: i32,
     pub(super) inv_tint_fp: i32,
     pub(super) interior_x_range: Option<(usize, usize)>,
-    pub(super) blur_meta: Option<(f32, f32, usize, usize)>,
+    pub(super) blur_meta: Option<(usize, f32, usize, usize)>,
     pub(super) src_opaque: bool,
 }
 
@@ -57,7 +57,7 @@ impl GlassRasterParams {
         width: usize,
         height: usize,
         scale: f32,
-        blur_meta: Option<(f32, f32, usize, usize)>,
+        blur_meta: Option<(usize, f32, usize, usize)>,
         src_opaque: bool,
     ) -> Self {
         let size = [region.size.width.get(), region.size.height.get()];
@@ -249,16 +249,27 @@ struct RefractSample {
     signed_pull: f32,
 }
 
-#[derive(Clone, Copy)]
 struct BevelPx {
     idx: usize,
     pos_x: f32,
     pos_y: f32,
     top_sheen: f32,
-    dist: f32,
-    r_gx: f32,
-    r_gy: f32,
+}
+
+struct Bevel {
     coverage: f32,
+    mag_scale: f32,
+    pull: f32,
+    offset: [f32; 2],
+    dispersion: [f32; 2],
+    frost_mix: f32,
+    tint_mix: f32,
+    shade: f32,
+    caustic: f32,
+    key_val: f32,
+    key_alpha: f32,
+    rim: f32,
+    fresnel: f32,
 }
 
 fn render_fast_interior_span(
@@ -290,61 +301,57 @@ fn render_fast_interior_span(
     } = span;
 
     if !p.has_mag {
-        if let (Some((_, inv_ds, bw, bh)), Some(blur_buf)) = (p.blur_meta, blurred) {
+        if let (Some((ds, inv_ds, bw, bh)), Some(blur_buf)) = (p.blur_meta, blurred) {
             let bsy = ((y as f32 + 0.5) * inv_ds - 0.5).clamp(0.0, (bh - 1) as f32);
-            let by0 = bsy.floor() as usize;
+            let by0 = bsy as u32 as usize;
             let by1 = (by0 + 1).min(bh - 1);
             let fy = ((bsy - by0 as f32) * 256.0).round() as i32;
             let inv_fy = 256 - fy;
             let br0 = &blur_buf[by0 * bw..];
             let br1 = &blur_buf[by1 * bw..];
-            let mut bsx_fp = (((ix_start as f32 + 0.5) * inv_ds - 0.5) * 65536.0).round() as i32;
-            let step_fp = (inv_ds * 65536.0).round() as i32;
-            let max_bx_fp = ((bw - 1) as i32) << 16;
-            for (dst, &orig) in dst_row.iter_mut().zip(src_row.iter()) {
-                let c_fp = bsx_fp.clamp(0, max_bx_fp) as u32;
-                bsx_fp += step_fp;
-                let bx0 = (c_fp >> 16) as usize;
-                let bx1 = (bx0 + 1).min(bw - 1);
-                let fx = (((c_fp & 0xffff) + 128) >> 8) as i32;
-                let inv_fx = 256 - fx;
-                let w00 = inv_fx * inv_fy;
-                let w10 = fx * inv_fy;
-                let w01 = inv_fx * fy;
-                let w11 = fx * fy;
-                let p00 = br0[bx0];
-                let p10 = br0[bx1];
-                let p01 = br1[bx0];
-                let p11 = br1[bx1];
-                let b0 = (i32::from(p00[0]) * w00
-                    + i32::from(p10[0]) * w10
-                    + i32::from(p01[0]) * w01
-                    + i32::from(p11[0]) * w11
-                    + 32768)
-                    >> 16;
-                let b1 = (i32::from(p00[1]) * w00
-                    + i32::from(p10[1]) * w10
-                    + i32::from(p01[1]) * w01
-                    + i32::from(p11[1]) * w11
-                    + 32768)
-                    >> 16;
-                let b2 = (i32::from(p00[2]) * w00
-                    + i32::from(p10[2]) * w10
-                    + i32::from(p01[2]) * w01
-                    + i32::from(p11[2]) * w11
-                    + 32768)
-                    >> 16;
-                let m0 = i32::from(orig[0]) + (((b0 - i32::from(orig[0])) * frost_fp + 128) >> 8);
-                let m1 = i32::from(orig[1]) + (((b1 - i32::from(orig[1])) * frost_fp + 128) >> 8);
-                let m2 = i32::from(orig[2]) + (((b2 - i32::from(orig[2])) * frost_fp + 128) >> 8);
-                let luma = (54 * m0 + 183 * m1 + 19 * m2 + 128) >> 8;
-                let s0 = (luma + (((m0 - luma) * sat_fp + 128) >> 8)).clamp(0, 255);
-                let s1 = (luma + (((m1 - luma) * sat_fp + 128) >> 8)).clamp(0, 255);
-                let s2 = (luma + (((m2 - luma) * sat_fp + 128) >> 8)).clamp(0, 255);
-                dst[0] = ((s0 * inv_tint_fp + bias_r_fp + 2048) >> 12).clamp(0, 255) as u8;
-                dst[1] = ((s1 * inv_tint_fp + bias_g_fp + 2048) >> 12).clamp(0, 255) as u8;
-                dst[2] = ((s2 * inv_tint_fp + bias_b_fp + 2048) >> 12).clamp(0, 255) as u8;
-                dst[3] = 255;
+            // A low-resolution column contributes to a whole group of output
+            // pixels. Keep the vertical interpolation unrounded until the final mix.
+            let column = |x: usize| -> [i32; 3] {
+                let x = x.min(bw - 1);
+                let a = br0[x];
+                let b = br1[x];
+                std::array::from_fn(|i| i32::from(a[i]) * inv_fy + i32::from(b[i]) * fy)
+            };
+            let step = 256 / ds as i32;
+            let mut start = 0;
+            let first = ix_start + ds / 2;
+            let mut bx = first / ds;
+            let mut phase = first % ds;
+            let mut left = column(bx.saturating_sub(1));
+            while start < dst_row.len() {
+                let right = column(bx);
+                let end = dst_row.len().min(start + ds - phase);
+                let mut fx = if ds == 1 {
+                    256
+                } else {
+                    (phase as i32 * 2 + 1) * (step / 2)
+                };
+                for (dst, &orig) in dst_row[start..end].iter_mut().zip(&src_row[start..end]) {
+                    let mix = |i: usize| {
+                        let base = i32::from(orig[i]);
+                        let blurred = (left[i] * 256 + (right[i] - left[i]) * fx + 32768) >> 16;
+                        base + (((blurred - base) * frost_fp + 128) >> 8)
+                    };
+                    let [m0, m1, m2] = [mix(0), mix(1), mix(2)];
+                    fx += step;
+                    let luma = (54 * m0 + 183 * m1 + 19 * m2 + 128) >> 8;
+                    let s0 = (luma + (((m0 - luma) * sat_fp + 128) >> 8)).clamp(0, 255);
+                    let s1 = (luma + (((m1 - luma) * sat_fp + 128) >> 8)).clamp(0, 255);
+                    let s2 = (luma + (((m2 - luma) * sat_fp + 128) >> 8)).clamp(0, 255);
+                    dst[0] = ((s0 * inv_tint_fp + bias_r_fp + 2048) >> 12).clamp(0, 255) as u8;
+                    dst[1] = ((s1 * inv_tint_fp + bias_g_fp + 2048) >> 12).clamp(0, 255) as u8;
+                    dst[2] = ((s2 * inv_tint_fp + bias_b_fp + 2048) >> 12).clamp(0, 255) as u8;
+                    dst[3] = 255;
+                }
+                left = right;
+                bx += 1;
+                phase = 0;
+                start = end;
             }
         } else {
             for (dst, &orig) in dst_row.iter_mut().zip(src_row.iter()) {
@@ -365,7 +372,7 @@ fn render_fast_interior_span(
         // Opaque magnified frosted interior: constant scale along the scanline.
         let sy =
             ((half[1] + pos_y * inv_mag_interior) * scale - off_y).clamp(0.0, (height - 1) as f32);
-        let sy0 = sy.floor() as usize;
+        let sy0 = sy as u32 as usize;
         let sy1 = (sy0 + 1).min(height - 1);
         let sfy = ((sy - sy0 as f32) * 256.0).round() as i32;
         let inv_sfy = 256 - sfy;
@@ -375,7 +382,7 @@ fn render_fast_interior_span(
         let mut sx_f = (half[0] + start_pos_x * inv_mag_interior) * scale - off_x;
         let max_sx = (width - 1) as f32;
         let bsy = ((sy + 0.5) * inv_ds - 0.5).clamp(0.0, (bh - 1) as f32);
-        let by0 = bsy.floor() as usize;
+        let by0 = bsy as u32 as usize;
         let by1 = (by0 + 1).min(bh - 1);
         let bfy = ((bsy - by0 as f32) * 256.0).round() as i32;
         let inv_bfy = 256 - bfy;
@@ -486,7 +493,7 @@ fn render_interior_pixel(
             (px_ctx.blur_row_params, blurred)
         {
             let bsx = ((px_ctx.x as f32 + 0.5) * inv_ds - 0.5).clamp(0.0, (bw - 1) as f32);
-            let bx0 = bsx.floor() as usize;
+            let bx0 = bsx as u32 as usize;
             let bx1 = (bx0 + 1).min(bw - 1);
             let bfx = bsx - bx0 as f32;
             let b_inv_fx = 1.0 - bfx;
@@ -670,13 +677,7 @@ fn sample_refracted_rgb(
 }
 
 #[inline(always)]
-fn apply_rim_and_fresnel(
-    p: &GlassRasterParams,
-    dir: [f32; 2],
-    dist: f32,
-    dome: f32,
-    rgb: &mut [f32; 3],
-) {
+fn rim_and_fresnel(p: &GlassRasterParams, dir: [f32; 2], dist: f32, dome: f32) -> (f32, f32) {
     let cfg = p.cfg;
     const STUDIO_DIR: [f32; 2] = [
         -std::f32::consts::FRAC_1_SQRT_2,
@@ -720,14 +721,13 @@ fn apply_rim_and_fresnel(
     let fresnel_boost = 1.0 + cfg.light.press_glow * 0.45;
     let lip_width = 1.25 * (diag * 1.414).max(1.0).sqrt();
     let along = (-dist).max(0.0) / lip_width;
-    if along < 1.0 {
+    let rim = if along < 1.0 {
         let sheen = rim_dir * (1.0 - along * along.sqrt());
         let max_rim = if cfg.dark { 0.78 } else { 0.86 } * cfg.rim_light * rim_boost;
-        let rim_mix = (sheen * max_rim).clamp(0.0, 0.96);
-        for c in &mut *rgb {
-            *c += (1.0 - *c) * rim_mix;
-        }
-    }
+        (sheen * max_rim).clamp(0.0, 0.96)
+    } else {
+        0.0
+    };
 
     let fresnel_pow = if cfg.convex_lens {
         (1.0 - dome).powi(5) * 0.14
@@ -735,70 +735,119 @@ fn apply_rim_and_fresnel(
         (1.0 - dome).powi(4) * 0.24
     };
     let fresnel = (fresnel_pow * fresnel_dir * cfg.rim_light * fresnel_boost).clamp(0.0, 0.55);
-    for c in rgb {
-        *c += (1.0 - *c) * fresnel;
-    }
+    (rim, fresnel)
 }
 
 #[inline(always)]
-fn render_bevel_pixel(
-    p: &GlassRasterParams,
-    px_ctx: BevelPx,
-    source: &[[u8; 4]],
-    blurred: Option<&[[u8; 4]]>,
-    dst: &mut [u8; 4],
-) {
+fn bevel_at(p: &GlassRasterParams, pos_x: f32, pos_y: f32) -> Option<Bevel> {
     let cfg = p.cfg;
+    let (dist, r_gx, r_gy) = sd_round_box_with_grad(pos_x, pos_y, p.half[0], p.half[1], p.radius);
+    let coverage = (0.5 - dist / p.px_size).clamp(0.0, 1.0);
+    if coverage <= 0.0 {
+        return None;
+    }
     let (gx, gy) = if p.same_field_r {
-        (px_ctx.r_gx, px_ctx.r_gy)
+        (r_gx, r_gy)
     } else {
-        let (_, fgx, fgy) =
-            sd_round_box_with_grad(px_ctx.pos_x, px_ctx.pos_y, p.half[0], p.half[1], p.field_r);
+        let (_, fgx, fgy) = sd_round_box_with_grad(pos_x, pos_y, p.half[0], p.half[1], p.field_r);
         (fgx, fgy)
     };
     let g_len_sq = gx * gx + gy * gy;
     let dir = if g_len_sq < 1e-8 {
-        let fx = px_ctx.pos_x - 0.001;
-        let fy = px_ctx.pos_y - 0.001;
+        let fx = pos_x - 0.001;
+        let fy = pos_y - 0.001;
         let fl = (fx * fx + fy * fy).sqrt().max(1e-5);
         [fx / fl, fy / fl]
     } else {
         [gx, gy]
     };
 
-    let bevel_x = (-px_ctx.dist / p.eff_bevel).clamp(0.0, 1.0);
+    let bevel_x = (-dist / p.eff_bevel).clamp(0.0, 1.0);
     let edge = 1.0 - bevel_x;
     let dome = ((2.0 - bevel_x) * bevel_x).max(0.0).sqrt();
     let signed_pull = if cfg.convex_lens {
-        let u = (-px_ctx.dist / p.lens_band).clamp(0.0, 1.0);
+        let u = (-dist / p.lens_band).clamp(0.0, 1.0);
         let lens_bump = 6.75 * u * u * (1.0 - u);
         p.lens_max_refract * lens_bump
     } else {
-        let b = 1.0 - smoothstep(0.0, p.std_rb, -px_ctx.dist);
+        let b = 1.0 - smoothstep(0.0, p.std_rb, -dist);
         -(cfg.refraction * b * b.sqrt())
     };
 
     let mag_scale = 1.0 + cfg.magnification * (1.0 - edge * edge);
-    let mag_pos_x = px_ctx.pos_x / mag_scale;
-    let mag_pos_y = px_ctx.pos_y / mag_scale;
-    let bent_lx = p.half[0] + mag_pos_x + dir[0] * signed_pull;
-    let bent_ly = p.half[1] + mag_pos_y + dir[1] * signed_pull;
-    let sample_x = bent_lx * p.scale - p.off_x;
-    let sample_y = bent_ly * p.scale - p.off_y;
+    let frost_mix = (cfg.frost * (0.78 + 0.22 * smoothstep(0.0, 0.55, bevel_x))).clamp(0.0, 1.0);
+    let inner_band = 1.0 - smoothstep(0.0, p.inner_band_w, -dist);
+    let top_weight = 0.4 + 0.6 * (-dir[1] * 0.5 + 0.5).clamp(0.0, 1.0);
+    let ring = if cfg.convex_lens {
+        let hx = (-dist - p.eff_bevel * 0.45) / (p.eff_bevel * 0.26).max(1.0);
+        (-hx * hx).exp() * if cfg.dark { 0.075 } else { 0.035 } * p.presence
+    } else {
+        0.0
+    };
+    let shade = (1.0 - inner_band * p.inner_depth * top_weight - ring).max(0.0);
 
-    let disp_px = dir[0] * signed_pull * (p.eff_disp * p.disp_scale) * p.scale;
-    let disp_py = dir[1] * signed_pull * (p.eff_disp * p.disp_scale) * p.scale;
+    let caustic = smoothstep(0.65, 1.0, edge)
+        * dir[1].clamp(0.0, 1.0)
+        * if cfg.dark { 0.025 } else { 0.035 }
+        * p.presence;
+    let key_reach = if cfg.convex_lens { 1.0 } else { 0.95 };
+    let (key_val, key_alpha) = if -dist < key_reach && p.presence > 0.005 {
+        let keyline = 1.0 - smoothstep(0.0, key_reach, -dist);
+        let (key_val, key_amp) = if cfg.convex_lens {
+            (0.0, if cfg.dark { 0.34 } else { 0.14 })
+        } else if cfg.dark {
+            (1.0, 0.24)
+        } else {
+            (0.0, 0.08)
+        };
+        let key_alpha = keyline * key_amp * p.presence;
+        (key_val, key_alpha)
+    } else {
+        (0.0, 0.0)
+    };
+    let (rim, fresnel) = rim_and_fresnel(p, dir, dist, dome);
+    let offset = dir.map(|d| d * signed_pull);
+    Some(Bevel {
+        coverage,
+        mag_scale,
+        pull: signed_pull,
+        offset,
+        dispersion: offset.map(|d| d * (p.eff_disp * p.disp_scale) * p.scale),
+        frost_mix,
+        tint_mix: cfg.tint_alpha * (1.0 - edge * 0.16),
+        shade,
+        caustic,
+        key_val,
+        key_alpha,
+        rim,
+        fresnel,
+    })
+}
 
+#[inline(always)]
+fn sample_bevel(
+    p: &GlassRasterParams,
+    bevel: &Bevel,
+    pixel: &BevelPx,
+    source: &[[u8; 4]],
+    blurred: Option<&[[u8; 4]]>,
+) -> ([f32; 3], f32) {
+    let BevelPx {
+        idx, pos_x, pos_y, ..
+    } = *pixel;
+    let sample_x = (p.half[0] + pos_x / bevel.mag_scale + bevel.offset[0]) * p.scale - p.off_x;
+    let sample_y = (p.half[1] + pos_y / bevel.mag_scale + bevel.offset[1]) * p.scale - p.off_y;
+    let [disp_px, disp_py] = bevel.dispersion;
     let (mut rgb, sharp_a) = sample_refracted_rgb(
         p,
         source,
         RefractSample {
-            idx: px_ctx.idx,
+            idx,
             sample_x,
             sample_y,
             disp_px,
             disp_py,
-            signed_pull,
+            signed_pull: bevel.pull,
         },
     );
 
@@ -810,68 +859,52 @@ fn render_bevel_pixel(
         } else {
             unpremul_f32(sample_clamped_rgba(blur_buf, bw, bh, bx, by))
         };
-        let frost_mix =
-            (cfg.frost * (0.78 + 0.22 * smoothstep(0.0, 0.55, bevel_x))).clamp(0.0, 1.0);
         for c in 0..3 {
-            rgb[c] += (frost_u[c] - rgb[c]) * frost_mix;
+            rgb[c] += (frost_u[c] - rgb[c]) * bevel.frost_mix;
         }
     }
 
-    let orig = source[px_ctx.idx];
-    let orig_a = f32::from(orig[3]) * (1.0 / 255.0);
-    let bg_alpha = orig_a.max(sharp_a).clamp(0.0, 1.0);
-    let tint_mix = cfg.tint_alpha * (1.0 - edge * 0.16);
+    (rgb, sharp_a)
+}
+
+#[inline(always)]
+fn shade_bevel(
+    p: &GlassRasterParams,
+    bevel: &Bevel,
+    mut rgb: [f32; 3],
+    top_sheen: f32,
+    bg_alpha: f32,
+    press_at: Option<[f32; 2]>,
+) -> [f32; 3] {
+    let cfg = p.cfg;
     finish_glass_base(
         &mut rgb,
         cfg.tint_rgb,
         bg_alpha,
         cfg.saturation,
-        tint_mix,
-        px_ctx.top_sheen,
+        bevel.tint_mix,
+        top_sheen,
     );
 
-    let inner_band = 1.0 - smoothstep(0.0, p.inner_band_w, -px_ctx.dist);
-    let top_weight = 0.4 + 0.6 * (-dir[1] * 0.5 + 0.5).clamp(0.0, 1.0);
-    let ring = if cfg.convex_lens {
-        let hx = (-px_ctx.dist - p.eff_bevel * 0.45) / (p.eff_bevel * 0.26).max(1.0);
-        (-hx * hx).exp() * if cfg.dark { 0.075 } else { 0.035 } * p.presence
-    } else {
-        0.0
-    };
-    let shade = (1.0 - inner_band * p.inner_depth * top_weight - ring).max(0.0);
     for c in &mut rgb {
-        *c *= shade;
+        *c *= bevel.shade;
     }
-
-    let caustic = smoothstep(0.65, 1.0, edge)
-        * dir[1].clamp(0.0, 1.0)
-        * if cfg.dark { 0.025 } else { 0.035 }
-        * p.presence;
+    let caustic = bevel.caustic;
     rgb[0] = (rgb[0] + caustic).clamp(0.0, 1.0);
     rgb[1] = (rgb[1] + 0.94 * caustic).clamp(0.0, 1.0);
     rgb[2] = (rgb[2] + 0.88 * caustic).clamp(0.0, 1.0);
 
-    let key_reach = if cfg.convex_lens { 1.0 } else { 0.95 };
-    if -px_ctx.dist < key_reach && p.presence > 0.005 {
-        let keyline = 1.0 - smoothstep(0.0, key_reach, -px_ctx.dist);
-        let (key_val, key_amp) = if cfg.convex_lens {
-            (0.0, if cfg.dark { 0.34 } else { 0.14 })
-        } else if cfg.dark {
-            (1.0, 0.24)
-        } else {
-            (0.0, 0.08)
-        };
-        let key_alpha = keyline * key_amp * p.presence;
+    if bevel.key_alpha > 0.0 {
         for c in &mut rgb {
-            *c += (key_val - *c) * key_alpha;
+            *c += (bevel.key_val - *c) * bevel.key_alpha;
         }
     }
 
-    if cfg.light.press_glow > 0.005 {
+    if let Some([pos_x, pos_y]) = press_at {
         apply_press_glow(
             &mut rgb,
-            px_ctx.pos_x,
-            px_ctx.pos_y,
+            pos_x,
+            pos_y,
             p.press_cx,
             p.press_cy,
             p.inv_glow_r_sq,
@@ -879,13 +912,42 @@ fn render_bevel_pixel(
         );
     }
 
-    apply_rim_and_fresnel(p, dir, px_ctx.dist, dome, &mut rgb);
+    for c in &mut rgb {
+        *c += (1.0 - *c) * bevel.rim;
+        *c += (1.0 - *c) * bevel.fresnel;
+    }
 
-    if px_ctx.coverage >= 1.0 && p.src_opaque {
-        dst[0] = ((rgb[0] * 255.0 + 0.5) as i32).clamp(0, 255) as u8;
-        dst[1] = ((rgb[1] * 255.0 + 0.5) as i32).clamp(0, 255) as u8;
-        dst[2] = ((rgb[2] * 255.0 + 0.5) as i32).clamp(0, 255) as u8;
-        dst[3] = 255;
+    rgb
+}
+
+#[inline]
+fn opaque_pixel([r, g, b]: [f32; 3]) -> [u8; 4] {
+    [
+        (r * 255.0 + 0.5) as u8,
+        (g * 255.0 + 0.5) as u8,
+        (b * 255.0 + 0.5) as u8,
+        255,
+    ]
+}
+
+#[inline(always)]
+fn render_bevel_pixel(
+    p: &GlassRasterParams,
+    bevel: &Bevel,
+    pixel: BevelPx,
+    source: &[[u8; 4]],
+    blurred: Option<&[[u8; 4]]>,
+    dst: &mut [u8; 4],
+) {
+    let cfg = p.cfg;
+    let (rgb, sharp_a) = sample_bevel(p, bevel, &pixel, source, blurred);
+    let orig = source[pixel.idx];
+    let orig_a = f32::from(orig[3]) * (1.0 / 255.0);
+    let bg_alpha = orig_a.max(sharp_a).clamp(0.0, 1.0);
+    let press_at = p.has_press.then_some([pixel.pos_x, pixel.pos_y]);
+    let rgb = shade_bevel(p, bevel, rgb, pixel.top_sheen, bg_alpha, press_at);
+    if bevel.coverage >= 1.0 && p.src_opaque {
+        *dst = opaque_pixel(rgb);
     } else {
         let out_a =
             (orig_a + (1.0 - orig_a) * cfg.tint_alpha.max(0.10 * p.presence)).clamp(0.0, 1.0);
@@ -897,7 +959,7 @@ fn render_bevel_pixel(
         ];
         for c in 0..4 {
             let blended =
-                f32::from(orig[c]) * (1.0 - px_ctx.coverage) + glass_px[c] * px_ctx.coverage;
+                f32::from(orig[c]) * (1.0 - bevel.coverage) + glass_px[c] * bevel.coverage;
             dst[c] = blended.round().clamp(0.0, 255.0) as u8;
         }
     }
@@ -925,7 +987,7 @@ pub(super) fn render_rows(
         let row_off = y * width;
         let dst_band = &mut dst_rows[local_y * width..(local_y + 1) * width];
 
-        let (ix_start, ix_end) = if in_inner_y
+        let (mut ix_start, mut ix_end) = if in_inner_y
             && p.src_opaque
             && !p.has_press
             && (!p.has_mag || cfg.frost >= 0.35)
@@ -958,7 +1020,7 @@ pub(super) fn render_rows(
         let blur_row_params = if in_inner_y && !p.has_mag {
             p.blur_meta.map(|(_, inv_ds, bw, bh)| {
                 let bsy = ((y as f32 + 0.5) * inv_ds - 0.5).clamp(0.0, (bh - 1) as f32);
-                let by0 = bsy.floor() as usize;
+                let by0 = bsy as u32 as usize;
                 let by1 = (by0 + 1).min(bh - 1);
                 let bfy = bsy - by0 as f32;
                 (by0 * bw, by1 * bw, bfy, 1.0 - bfy, inv_ds, bw)
@@ -967,10 +1029,47 @@ pub(super) fn render_rows(
             None
         };
 
+        // On a horizontal edge both rounded boxes have a vertical normal
+        // and a constant distance. Only the texture coordinates and glow vary.
+        let straight = p.radius.max(p.field_r).max(p.half[1] - pos_y.abs());
+        let shared = if !in_inner_y && p.half[0] > straight {
+            bevel_at(p, 0.0, pos_y)
+        } else {
+            None
+        };
+        let position = |x: usize| (x as f32 + p.off_x) * p.inv_scale - p.half[0];
+        let on_edge = |x: usize| p.half[0] - position(x).abs() >= straight;
+        if let Some(edge) = &shared
+            && edge.coverage >= 1.0
+            && p.src_opaque
+            && !p.has_press
+        {
+            ix_start = (0..width).find(|&x| on_edge(x)).unwrap_or(width);
+            ix_end = (ix_start..width)
+                .rfind(|&x| on_edge(x))
+                .map_or(ix_start, |x| x + 1);
+            // Keep texture gathers separate from uniform shading so adjacent
+            // colors can be processed together, including a partial last block.
+            const BLOCK: usize = 32;
+            let mut colors = [[0.0; 3]; BLOCK];
+            for (block, dst) in dst_band[ix_start..ix_end].chunks_mut(BLOCK).enumerate() {
+                let left = ix_start + block * BLOCK;
+                for (x, color) in (left..).zip(&mut colors[..dst.len()]) {
+                    let pixel = BevelPx {
+                        idx: row_off + x,
+                        pos_x: position(x),
+                        pos_y,
+                        top_sheen,
+                    };
+                    *color = sample_bevel(p, edge, &pixel, source, blurred).0;
+                }
+                for (out, &rgb) in dst.iter_mut().zip(&colors) {
+                    *out = opaque_pixel(shade_bevel(p, edge, rgb, top_sheen, 1.0, None));
+                }
+            }
+        }
         for x in (0..ix_start).chain(ix_end..width) {
-            let dev_x = x as f32 + p.off_x;
-            let lx = dev_x * p.inv_scale;
-            let pos_x = lx - p.half[0];
+            let pos_x = position(x);
             let idx = row_off + x;
 
             if in_inner_y && pos_x.abs() <= p.inner_hx {
@@ -992,24 +1091,26 @@ pub(super) fn render_rows(
                 continue;
             }
 
-            let (dist, r_gx, r_gy) =
-                sd_round_box_with_grad(pos_x, pos_y, p.half[0], p.half[1], p.radius);
-            let coverage = (0.5 - dist / p.px_size).clamp(0.0, 1.0);
-            if coverage <= 0.0 {
-                continue;
-            }
-
+            let local;
+            let bevel = if let Some(edge) = &shared
+                && p.half[0] - pos_x.abs() >= straight
+            {
+                edge
+            } else {
+                let Some(edge) = bevel_at(p, pos_x, pos_y) else {
+                    continue;
+                };
+                local = edge;
+                &local
+            };
             render_bevel_pixel(
                 p,
+                bevel,
                 BevelPx {
                     idx,
                     pos_x,
                     pos_y,
                     top_sheen,
-                    dist,
-                    r_gx,
-                    r_gy,
-                    coverage,
                 },
                 source,
                 blurred,

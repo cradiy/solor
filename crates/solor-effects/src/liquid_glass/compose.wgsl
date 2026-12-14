@@ -61,32 +61,36 @@ fn compose(uv: vec2f, params: vec4f, size: vec2f) -> vec4f {
     }
 
     let eff_bevel = max(min(bevel, max_r), 1.0);
-    let field_r = clamp(max(radius, eff_bevel), 1.0, max_r);
-    let fd = sd_round_box(pos, half, field_r);
-    let e = 1.0;
-    let grad = vec2f(
-        sd_round_box(pos + vec2f(e, 0.0), half, field_r) - fd,
-        sd_round_box(pos + vec2f(0.0, e), half, field_r) - fd,
-    );
-    let fallback_dir = normalize(pos + vec2f(-0.001, -0.001));
-    let dir = select(normalize(grad + vec2f(1e-5)), fallback_dir, dot(grad, grad) < 1e-8);
-
-    // Smoothly widen the refracting bevel band for larger panels while keeping small switch/slider
-    // lenses narrow and crisp.
     let x = clamp(-dist / eff_bevel, 0.0, 1.0);
     let edge = 1.0 - x;
     let dome = sqrt(max((2.0 - x) * x, 0.0));
-    let band_ratio = mix(0.38, 0.78, smoothstep(18.0, 36.0, max_r));
-    let std_rim_band = max(eff_bevel * band_ratio, 3.5);
-    let std_bend = 1.0 - smoothstep(0.0, std_rim_band, -dist);
-    let lens_band = max(eff_bevel, 4.0);
-    let lens_u = clamp(-dist / lens_band, 0.0, 1.0);
-    let lens_bump = 6.75 * lens_u * lens_u * (1.0 - lens_u);
-    let signed_pull = select(
-        -refract * pow(std_bend, 1.6),
-        min(refract, max_r * 0.45) * lens_bump,
-        convex_lens,
-    );
+    // Past the bevel only magnification, frost, tint and lighting remain.
+    let interior = !convex_lens && -dist >= max(eff_bevel, 3.5);
+    var dir = vec2f(0.0);
+    var signed_pull = 0.0;
+    if !interior {
+        let field_r = clamp(max(radius, eff_bevel), 1.0, max_r);
+        let fd = sd_round_box(pos, half, field_r);
+        let e = 1.0;
+        let grad = vec2f(
+            sd_round_box(pos + vec2f(e, 0.0), half, field_r) - fd,
+            sd_round_box(pos + vec2f(0.0, e), half, field_r) - fd,
+        );
+        let fallback_dir = normalize(pos + vec2f(-0.001, -0.001));
+        dir = select(normalize(grad + vec2f(1e-5)), fallback_dir, dot(grad, grad) < 1e-8);
+
+        let band_ratio = mix(0.38, 0.78, smoothstep(18.0, 36.0, max_r));
+        let std_rim_band = max(eff_bevel * band_ratio, 3.5);
+        let std_bend = 1.0 - smoothstep(0.0, std_rim_band, -dist);
+        let lens_band = max(eff_bevel, 4.0);
+        let lens_u = clamp(-dist / lens_band, 0.0, 1.0);
+        let lens_bump = 6.75 * lens_u * lens_u * (1.0 - lens_u);
+        signed_pull = select(
+            -refract * pow(std_bend, 1.6),
+            min(refract, max_r * 0.45) * lens_bump,
+            convex_lens,
+        );
+    }
     let pull_abs = abs(signed_pull);
     let mag_pos = pos / (1.0 + mag * (1.0 - edge * edge));
 
@@ -147,24 +151,26 @@ fn compose(uv: vec2f, params: vec4f, size: vec2f) -> vec4f {
     let top_sheen = (1.0 - smoothstep(-0.9, 0.4, ny)) * sheen_amp;
     rgb = clamp(rgb + vec3f(top_sheen), vec3f(0.0), vec3f(1.0));
 
-    let inner_band_w = select(max(eff_bevel * 0.25, 1.0), max(eff_bevel * 0.32, 2.0), convex_lens);
-    let inner_band = 1.0 - smoothstep(0.0, inner_band_w, -dist);
-    let inner_depth = select(select(0.045, 0.11, dark), select(0.06, 0.14, dark), convex_lens) * presence;
-    let top_weight = 0.4 + 0.6 * clamp(-dir.y * 0.5 + 0.5, 0.0, 1.0);
-    let hx = (-dist - eff_bevel * 0.45) / max(eff_bevel * 0.26, 1.0);
-    let ring = select(0.0, exp(-hx * hx) * select(0.035, 0.075, dark), convex_lens) * presence;
-    rgb *= max(1.0 - inner_band * inner_depth * top_weight - ring, 0.0);
+    if !interior {
+        let inner_band_w = select(max(eff_bevel * 0.25, 1.0), max(eff_bevel * 0.32, 2.0), convex_lens);
+        let inner_band = 1.0 - smoothstep(0.0, inner_band_w, -dist);
+        let inner_depth = select(select(0.045, 0.11, dark), select(0.06, 0.14, dark), convex_lens) * presence;
+        let top_weight = 0.4 + 0.6 * clamp(-dir.y * 0.5 + 0.5, 0.0, 1.0);
+        let hx = (-dist - eff_bevel * 0.45) / max(eff_bevel * 0.26, 1.0);
+        let ring = select(0.0, exp(-hx * hx) * select(0.035, 0.075, dark), convex_lens) * presence;
+        rgb *= max(1.0 - inner_band * inner_depth * top_weight - ring, 0.0);
 
-    let caustic = smoothstep(0.65, 1.0, edge) * clamp(dir.y, 0.0, 1.0) * select(0.035, 0.025, dark) * presence;
-    rgb = clamp(rgb + vec3f(1.0, 0.94, 0.88) * caustic, vec3f(0.0), vec3f(1.0));
+        let caustic = smoothstep(0.65, 1.0, edge) * clamp(dir.y, 0.0, 1.0) * select(0.035, 0.025, dark) * presence;
+        rgb = clamp(rgb + vec3f(1.0, 0.94, 0.88) * caustic, vec3f(0.0), vec3f(1.0));
 
-    // Crisp structural glass keyline so unlit dark & light edges stay clearly defined.
-    let key_reach = select(0.95, 1.0, convex_lens);
-    if -dist < key_reach && presence > 0.005 {
-        let keyline = 1.0 - smoothstep(0.0, key_reach, -dist);
-        let key_col = select(select(vec3f(0.0), vec3f(1.0), dark), vec3f(0.0), convex_lens);
-        let key_alpha = select(select(0.08, 0.24, dark), select(0.14, 0.34, dark), convex_lens) * presence;
-        rgb = mix(rgb, key_col, keyline * key_alpha);
+        // Crisp structural glass keyline so unlit dark & light edges stay clearly defined.
+        let key_reach = select(0.95, 1.0, convex_lens);
+        if -dist < key_reach && presence > 0.005 {
+            let keyline = 1.0 - smoothstep(0.0, key_reach, -dist);
+            let key_col = select(select(vec3f(0.0), vec3f(1.0), dark), vec3f(0.0), convex_lens);
+            let key_alpha = select(select(0.08, 0.24, dark), select(0.14, 0.34, dark), convex_lens) * presence;
+            rgb = mix(rgb, key_col, keyline * key_alpha);
+        }
     }
 
     // Subtle localized internal luminance pulse (no milky white wash).
@@ -178,45 +184,47 @@ fn compose(uv: vec2f, params: vec4f, size: vec2f) -> vec4f {
         rgb = clamp(rgb * (target_lum / lum), vec3f(0.0), vec3f(1.0));
     }
 
-    // Directional specular rim glint (~1.25px lip) + Fresnel sheen.
-    // Studio upper-left key + opposing echo blended in intensity space with cursor-aimed light
-    // (smooth 360° orbit with zero opposing-vector cancellation).
-    let studio_dir = vec2f(-0.70710678, -0.70710678);
-    let studio_dot = dot(dir, studio_dir);
-    let studio_diag = select(abs(studio_dot), max(abs(studio_dot), 0.52 * dir.y * dir.y), convex_lens);
-    let studio_echo = select(0.58, 1.0, studio_dot >= 0.0);
-    let studio_rim = pow(clamp(studio_diag * 1.12, 0.0, 1.0), 1.65) * studio_echo;
-    let studio_fresnel_dir = (0.28 + 0.72 * studio_diag) * studio_echo;
+    if !interior {
+        // Directional specular rim glint (~1.25px lip) + Fresnel sheen.
+        // Studio upper-left key + opposing echo blended in intensity space with cursor-aimed light
+        // (smooth 360° orbit with zero opposing-vector cancellation).
+        let studio_dir = vec2f(-0.70710678, -0.70710678);
+        let studio_dot = dot(dir, studio_dir);
+        let studio_diag = select(abs(studio_dot), max(abs(studio_dot), 0.52 * dir.y * dir.y), convex_lens);
+        let studio_echo = select(0.58, 1.0, studio_dot >= 0.0);
+        let studio_rim = pow(clamp(studio_diag * 1.12, 0.0, 1.0), 1.65) * studio_echo;
+        let studio_fresnel_dir = (0.28 + 0.72 * studio_diag) * studio_echo;
 
-    let raw_aim = vec2f(lx - 0.5, ly - 0.5);
-    let aim_len_sq = dot(raw_aim, raw_aim);
-    let cursor_dir = select(studio_dir, raw_aim * inverseSqrt(aim_len_sq), aim_len_sq > 1e-4);
-    let cursor_dot = dot(dir, cursor_dir);
-    let facing = clamp(cursor_dot, 0.0, 1.0);
-    let away = clamp(-cursor_dot, 0.0, 1.0);
-    let aimed_diag = select(max(facing, away), max(max(facing, away), 0.52 * dir.y * dir.y), convex_lens);
-    let aimed_rim = pow(clamp(facing * 1.12, 0.0, 1.0), 1.65)
-        + pow(clamp(away * 1.12, 0.0, 1.0), 1.65) * 0.55;
-    let aimed_fresnel_dir = 0.22 + 0.78 * (facing + away * 0.45);
+        let raw_aim = vec2f(lx - 0.5, ly - 0.5);
+        let aim_len_sq = dot(raw_aim, raw_aim);
+        let cursor_dir = select(studio_dir, raw_aim * inverseSqrt(aim_len_sq), aim_len_sq > 1e-4);
+        let cursor_dot = dot(dir, cursor_dir);
+        let facing = clamp(cursor_dot, 0.0, 1.0);
+        let away = clamp(-cursor_dot, 0.0, 1.0);
+        let aimed_diag = select(max(facing, away), max(max(facing, away), 0.52 * dir.y * dir.y), convex_lens);
+        let aimed_rim = pow(clamp(facing * 1.12, 0.0, 1.0), 1.65)
+            + pow(clamp(away * 1.12, 0.0, 1.0), 1.65) * 0.55;
+        let aimed_fresnel_dir = 0.22 + 0.78 * (facing + away * 0.45);
 
-    let lean = clamp(cursor_lean, 0.0, 1.0);
-    let diag = mix(studio_diag, aimed_diag, lean);
-    let rim_dir = mix(studio_rim, aimed_rim, lean);
-    let fresnel_dir = mix(studio_fresnel_dir, aimed_fresnel_dir, lean);
+        let lean = clamp(cursor_lean, 0.0, 1.0);
+        let diag = mix(studio_diag, aimed_diag, lean);
+        let rim_dir = mix(studio_rim, aimed_rim, lean);
+        let fresnel_dir = mix(studio_fresnel_dir, aimed_fresnel_dir, lean);
 
-    let rim_boost = 1.0 + press_glow * 0.35;
-    let fresnel_boost = 1.0 + press_glow * 0.45;
-    let lip_width = 1.25 * sqrt(max(1.0, diag * 1.414));
-    let along = max(-dist, 0.0) / lip_width;
-    if along < 1.0 {
-        let sheen = rim_dir * (1.0 - pow(along, 1.5));
-        let max_rim = select(0.86, 0.78, dark) * rim_light * rim_boost;
-        rgb = mix(rgb, vec3f(1.0), clamp(sheen * max_rim, 0.0, 0.96));
+        let rim_boost = 1.0 + press_glow * 0.35;
+        let fresnel_boost = 1.0 + press_glow * 0.45;
+        let lip_width = 1.25 * sqrt(max(1.0, diag * 1.414));
+        let along = max(-dist, 0.0) / lip_width;
+        if along < 1.0 {
+            let sheen = rim_dir * (1.0 - pow(along, 1.5));
+            let max_rim = select(0.86, 0.78, dark) * rim_light * rim_boost;
+            rgb = mix(rgb, vec3f(1.0), clamp(sheen * max_rim, 0.0, 0.96));
+        }
+
+        let fresnel_pow = select(pow(1.0 - dome, 4.0) * 0.24, pow(1.0 - dome, 5.0) * 0.14, convex_lens);
+        let fresnel = fresnel_pow * fresnel_dir * rim_light * fresnel_boost;
+        rgb = mix(rgb, vec3f(1.0), clamp(fresnel, 0.0, 0.55));
     }
-
-    let fresnel_pow = select(pow(1.0 - dome, 4.0) * 0.24, pow(1.0 - dome, 5.0) * 0.14, convex_lens);
-    let fresnel = fresnel_pow * fresnel_dir * rim_light * fresnel_boost;
-    rgb = mix(rgb, vec3f(1.0), clamp(fresnel, 0.0, 0.55));
 
     let out_alpha = clamp(orig.a + (1.0 - orig.a) * max(tint_a, 0.10 * presence), 0.0, 1.0);
     let out_glass = vec4f(rgb * out_alpha, out_alpha);

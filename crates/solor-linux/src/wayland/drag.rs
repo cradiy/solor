@@ -1,7 +1,6 @@
 use std::{
     cell::Cell,
     rc::{Rc, Weak},
-    time::Instant,
 };
 
 use anyhow::Result;
@@ -27,6 +26,7 @@ use super::{
 };
 use crate::surface_control::InputRegion;
 use solor::{
+    Instant,
     layout::{Origin, Size},
     platform::{
         DragSourceWindowPolicy, PlatformDragSession, PlatformWindow, SystemDragEnd,

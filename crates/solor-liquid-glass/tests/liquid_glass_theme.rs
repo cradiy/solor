@@ -799,13 +799,13 @@ fn liquid_glass_theme_resolves_and_renders_milestone2_widgets() -> Result<()> {
 #[ignore = "release-profile offscreen CPU frame benchmark"]
 fn showcase_cpu_scroll_and_popover_benchmark() -> Result<()> {
     use solor::{
-        ScrollHandle, color_stop, layout::Origin, linear_gradient, pointer::ScrollDelta, rgba,
-        style::BoxShadow, text,
+        Instant, ScrollHandle, color_stop, layout::Origin, linear_gradient, pointer::ScrollDelta,
+        rgba, style::BoxShadow, text,
     };
     use solor_widgets::{
         AppBar, BuiltinIcon, DropdownMenu, MenuItem, NavigationBar, NavigationBarItem, Popover,
     };
-    use std::{rc::Rc, time::Instant};
+    use std::rc::Rc;
 
     let scale = RasterScale(2.0);
     let size = solor::layout::Size {

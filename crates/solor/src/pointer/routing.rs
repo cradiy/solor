@@ -2,7 +2,6 @@
 use std::{
     cell::{OnceCell, RefCell},
     collections::HashMap,
-    sync::Arc,
 };
 
 use crate::state::Runtime;
@@ -12,7 +11,7 @@ use super::{
     Handlers, PointerButton, PointerDownContext, PointerEvent, PointerFrame, PointerId,
     PointerInput, PointerSample, ScrollContext, ScrollDelta, ScrollEvent, TouchPanEvent,
     TouchPanPhase, TouchPanResponse,
-    frame::{HitGeometry, Recipients},
+    frame::{CachedGeometry, Recipients},
     hover::HoverChange,
 };
 use crate::{
@@ -157,7 +156,7 @@ pub(crate) struct PointerRouter {
     pub(crate) scroll_offsets: HashMap<NodeId, crate::layout::Origin>,
     pub(super) scroll_pending: bool,
     pub(super) scroll_rows: RefCell<super::scroll_rows::ScrollRows>,
-    pub(super) geometry: OnceCell<Arc<HitGeometry>>,
+    pub(super) geometry: OnceCell<CachedGeometry>,
     presses: HashMap<PointerId, Vec<Press>>,
     text_drags: HashMap<PointerId, TextSelectionDrag>,
     range_clicks: HashMap<PointerId, RangeClickPress>,
@@ -260,6 +259,11 @@ impl Instance {
         self.bodies
             .get(&id)
             .is_some_and(|b| !b.disabled && !b.inert)
+    }
+
+    fn hit_scroll(&self, position: crate::layout::Origin) -> Option<NodeId> {
+        let frame = self.pointer.frame.as_ref()?;
+        self.hit_recipient(position, |r| frame.scroll_target(r.scroll?))
     }
 
     fn hit_recipient(
@@ -1078,13 +1082,10 @@ impl Delivery<'_> {
             && self.instance.pointer.touch_scroll.is_none()
             && self.instance.pointer.capture(sample.id).is_none()
             && !self.instance.pointer.has_text_drag(sample.id)
-            && self
-                .instance
-                .hit_recipient(sample.position, |r| r.scroll)
-                .is_some_and(|id| {
-                    self.instance.bodies.get(&id).is_some_and(|b| !b.inert)
-                        && !self.instance.blocked_by_modal(id)
-                })
+            && self.instance.hit_scroll(sample.position).is_some_and(|id| {
+                self.instance.bodies.get(&id).is_some_and(|b| !b.inert)
+                    && !self.instance.blocked_by_modal(id)
+            })
         {
             self.instance.pointer.touch_scroll =
                 Some(TouchScroll::new(sample.id, sample.position, Instant::now()));
@@ -1103,14 +1104,10 @@ impl Delivery<'_> {
         mut delta: ScrollDelta,
         vertical_input: bool,
     ) -> Result<ScrollDelta> {
-        let Some(mut owner) = self
-            .instance
-            .hit_recipient(sample.position, |r| r.scroll)
-            .filter(|id| {
-                self.instance.bodies.get(id).is_some_and(|b| !b.inert)
-                    && !self.instance.blocked_by_modal(*id)
-            })
-        else {
+        let Some(mut owner) = self.instance.hit_scroll(sample.position).filter(|id| {
+            self.instance.bodies.get(id).is_some_and(|b| !b.inert)
+                && !self.instance.blocked_by_modal(*id)
+        }) else {
             return Ok(delta);
         };
         loop {
@@ -1121,7 +1118,28 @@ impl Delivery<'_> {
                 .as_ref()
                 .expect("accepted scroll hit");
             let parent = frame.scroll_parent(owner);
-            if let Some(viewport) = frame.scroll_viewport(owner) {
+            let viewport = frame.scroll_viewport(owner);
+            if viewport.is_none_or(|v| v.listener) {
+                let pointer = self.event(owner, sample, None)?;
+                let built_in =
+                    self.instance.bodies[&owner].scroll_axes != super::ScrollAxes::default();
+                let (handlers, context) = self.handlers(owner).expect("live scroll ancestor");
+                let scroll = handlers.scroll.as_ref().expect("accepted scroll listener");
+                let mut cx = ScrollContext {
+                    context,
+                    received: delta,
+                    remaining: if built_in {
+                        delta
+                    } else {
+                        ScrollDelta::default()
+                    },
+                };
+                scroll(&ScrollEvent { pointer, delta }, &mut cx)?;
+                delta = cx.remaining;
+            }
+            if let Some(viewport) = viewport
+                && delta != ScrollDelta::default()
+            {
                 delta = self.instance.scroll_children(
                     owner,
                     viewport,
@@ -1129,17 +1147,6 @@ impl Delivery<'_> {
                     vertical_input,
                     self.state,
                 )?;
-            } else {
-                let pointer = self.event(owner, sample, None)?;
-                let (handlers, context) = self.handlers(owner).expect("live scroll ancestor");
-                let scroll = handlers.scroll.as_ref().expect("accepted scroll listener");
-                let mut cx = ScrollContext {
-                    context,
-                    received: delta,
-                    remaining: ScrollDelta::default(),
-                };
-                scroll(&ScrollEvent { pointer, delta }, &mut cx)?;
-                delta = cx.remaining;
             }
             if delta == ScrollDelta::default() {
                 break;
@@ -2507,7 +2514,7 @@ impl Ui {
             let changed = router
                 .frame
                 .as_ref()
-                .is_none_or(|old| !old.same_geometry(&frame));
+                .is_none_or(|old| !old.same_hover_geometry(&frame));
             if frame.is_current(router) {
                 router.scroll_pending = false;
             }

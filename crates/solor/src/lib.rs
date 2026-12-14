@@ -6,6 +6,7 @@ use std::rc::Rc;
 use crate::layout::Scene;
 use crate::state::{BindingId, Runtime, SignalId};
 use anyhow::Result;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 macro_rules! impl_event_context {
     ($name:ident) => {
@@ -51,15 +52,15 @@ pub mod __private {
 }
 
 mod tasks;
+pub use solor_base::Instant;
 pub use solor_io::sleep;
 pub use tasks::{AsyncContext, TaskHandle};
 use tasks::{TaskScope, Tasks};
 #[cfg(feature = "url")]
 pub use url::Url;
-/// A monotonic clock reading for desktop and Web. Use [`std::time::Duration`] for intervals.
-pub use web_time::Instant;
 mod assets;
 pub use assets::{AssetSource, Assets, ImageResource};
+mod capacity;
 mod clip;
 pub mod clipboard;
 pub use clip::{ContentClip, RoundedClip, RoundedClips};
@@ -475,12 +476,17 @@ struct MountedOverlay {
 #[derive(Default)]
 struct PaintState {
     #[cfg(any(feature = "gif", feature = "webp"))]
-    image_deadlines: HashMap<NodeId, web_time::Instant>,
-    dirty: HashSet<NodeId>,
-    commands: HashMap<NodeId, Vec<Draw>>,
+    image_deadlines: FxHashMap<NodeId, Instant>,
+    dirty: FxHashSet<NodeId>,
+    commands: FxHashMap<NodeId, frame::CachedPaint>,
+    layout_epoch: u64,
 }
 
 impl PaintState {
+    fn recheck_clips(&mut self) {
+        self.layout_epoch = self.layout_epoch.wrapping_add(1);
+    }
+
     fn clear_commands(&mut self) {
         self.commands.clear();
         #[cfg(any(feature = "gif", feature = "webp"))]
@@ -502,12 +508,20 @@ impl PaintState {
     }
 
     fn invalidate(&mut self, node: NodeId) {
-        self.forget_commands(node);
+        if !self.commands.is_empty()
+            && let std::collections::hash_map::Entry::Occupied(mut entry) =
+                self.commands.entry(node)
+            && !entry.get_mut().recycle()
+        {
+            entry.remove();
+        }
+        #[cfg(any(feature = "gif", feature = "webp"))]
+        self.image_deadlines.remove(&node);
         self.dirty.insert(node);
     }
 
     fn shrink_if_sparse(&mut self) {
-        state::maybe_shrink_set(&mut self.dirty);
+        capacity::maybe_shrink_set(&mut self.dirty);
         state::maybe_shrink_map(&mut self.commands);
         #[cfg(any(feature = "gif", feature = "webp"))]
         state::maybe_shrink_map(&mut self.image_deadlines);
@@ -588,6 +602,8 @@ enum ContentUpdate {
 }
 type ContentUpdates = Rc<RefCell<HashMap<(ViewId, NodeId), ContentUpdate>>>;
 
+type MountedNodes = FxHashMap<NodeId, MountedNode>;
+
 struct Instance {
     focus_targets: HashMap<FocusHandle, NodeId>,
     anchor_targets: HashMap<AnchorHandle, NodeId>,
@@ -606,14 +622,13 @@ struct Instance {
     scope: NodeId,
     content_root: NodeId,
     paint_reads: RefCell<Vec<SignalId>>,
-    observers: RefCell<HashMap<NodeId, Vec<(SignalId, BindingId)>>>,
+    observers: RefCell<FxHashMap<NodeId, Vec<(SignalId, BindingId)>>>,
     pointer: pointer::PointerRouter,
     mouse_position: Signal<Option<layout::Origin>>,
-    fixed_draws: frame::FixedDraws,
     units: UnitResolver,
     repaints: Repaints,
     scene: Scene,
-    bodies: HashMap<NodeId, MountedNode>,
+    bodies: MountedNodes,
     visible_nodes: usize,
     nodes: BTreeMap<Path, NodeId>,
     branches: BTreeMap<Path, Branch>,
@@ -648,7 +663,27 @@ struct Attachment<'a> {
 impl Instance {
     fn layout_pass(&mut self, size: layout::Size) -> Result<(usize, bool)> {
         let layout_pending = self.scene.is_pending();
-        let mut changed = self.scene.run_assigned(size, false)?;
+        let mut retained = 0;
+        let mut changed = self.scene.run_view(size, &mut |id, old, new| {
+            let body = self.bodies.get_mut(&id).expect("mounted layout node");
+            if old.origin == new.origin && old.metrics.size == new.metrics.size {
+                if body.scroll_axes == pointer::ScrollAxes::default()
+                    || self
+                        .pointer
+                        .update_scroll_limit(id, body.scroll_axes.limit(new))
+                {
+                    retained += 1;
+                }
+                return;
+            }
+            if body.scroll_axes != pointer::ScrollAxes::default() {
+                return;
+            }
+            body.reflow_box = true;
+            if self.pointer.update_reflow_box(body, new) {
+                retained += 1;
+            }
+        })?;
         changed += self.sync_anchored_overlays(size)?;
         if changed != 0 {
             self.pointer.scroll_offsets.retain(|id, offset| {
@@ -656,11 +691,24 @@ impl Instance {
                     self.bodies[id].scroll_axes.clamp_offset(offset, geometry)
                 })
             });
-            self.invalidate_geometry();
-            self.semantic_state.mark_structure_dirty();
-        } else if layout_pending {
-            // Custom layout can change internal paint data at the same published size.
-            self.repaints.borrow_mut().clear_commands();
+            if retained != changed || !self.pointer.try_refresh_clips(&self.bodies) {
+                self.pointer.invalidate_geometry();
+            }
+        }
+        if layout_pending || changed != 0 {
+            let mut paint = self.repaints.borrow_mut();
+            paint.layout_epoch = paint.layout_epoch.wrapping_add(1);
+            #[cfg(any(feature = "gif", feature = "webp"))]
+            {
+                let PaintState {
+                    commands,
+                    image_deadlines,
+                    ..
+                } = &mut *paint;
+                for (id, _) in image_deadlines.drain() {
+                    commands.remove(&id);
+                }
+            }
             self.semantic_state.mark_structure_dirty();
         }
         Ok((changed, layout_pending || changed != 0))
@@ -922,7 +970,8 @@ impl Instance {
         Ok(false)
     }
 
-    fn observe_paint(&self, node: NodeId, runtime: &mut Runtime<()>) -> Result<()> {
+    fn observe_paint(&self, body: &MountedNode, runtime: &mut Runtime<()>) -> Result<()> {
+        let node = body.id;
         let reads = self.paint_reads.borrow();
         let mut observers = self.observers.borrow_mut();
         if reads.is_empty() && !observers.contains_key(&node) {
@@ -944,7 +993,7 @@ impl Instance {
                     runtime,
                     source,
                     self.scope,
-                    node,
+                    body,
                     &self.repaints,
                 )?;
                 bindings.push((source, binding));
@@ -957,6 +1006,7 @@ impl Instance {
     }
 
     fn unobserve_paint(&mut self, node: NodeId, state: &mut Runtime<()>) {
+        self.repaints.borrow_mut().forget_commands(node);
         if let Some(bindings) = self.observers.get_mut().remove(&node) {
             for (_, binding) in bindings {
                 let _ = state.unbind(binding);
@@ -966,7 +1016,6 @@ impl Instance {
 
     fn invalidate_geometry(&mut self) {
         self.pointer.invalidate_geometry();
-        self.fixed_draws = Default::default();
         self.repaints.borrow_mut().clear_commands();
     }
 
@@ -1034,7 +1083,6 @@ impl Instance {
                 list.dirty.set(true);
             }
             self.pointer.invalidate_geometry();
-            self.fixed_draws = Default::default();
             self.semantic_state.mark_structure_dirty();
             if self.focused.is_none() && !restore_candidates.is_empty() {
                 self.restore_focus_if_needed(&restore_candidates, state, engine, tasks);
@@ -1135,7 +1183,7 @@ impl Instance {
             }
         }
         if any_snapped {
-            self.fixed_draws = Default::default();
+            self.pointer.clear_fixed_draws();
         }
         Ok(())
     }
@@ -1342,15 +1390,16 @@ impl Instance {
             _ => false,
         };
         if leaf.content() != content.as_ref() || !text::TextRuns::same_fonts(previous, &runs) {
-            self.scene.edit_layout::<StyledBody<Text>>(node, |body| {
-                let leaf = &mut body.content;
-                if leaf.content() != content.as_ref() {
-                    leaf.replace_content(content.into());
-                } else {
-                    leaf.release_cache();
-                }
-                leaf.runs = runs;
-            })?;
+            self.scene
+                .edit_leaf_content::<StyledBody<Text>>(node, |body| {
+                    let leaf = &mut body.content;
+                    if leaf.content() != content.as_ref() {
+                        leaf.replace_content(content.into());
+                    } else {
+                        leaf.release_cache();
+                    }
+                    leaf.runs = runs;
+                })?;
             self.mark_semantic_node_dirty(node);
         } else if !same_runs {
             self.scene.body_mut::<StyledBody<Text>>(node)?.content.runs = runs;
@@ -1367,9 +1416,10 @@ impl Instance {
         value: impl AsRef<str> + Into<SharedString>,
     ) -> Result<()> {
         if self.scene.body::<StyledBody<Text>>(node)?.content.content() != value.as_ref() {
-            self.scene.edit_layout::<StyledBody<Text>>(node, |body| {
-                body.content.replace_content(value.into())
-            })?;
+            self.scene
+                .edit_leaf_content::<StyledBody<Text>>(node, |body| {
+                    body.content.replace_content(value.into())
+                })?;
             if self.bodies[&node].visible {
                 self.repaints.borrow_mut().invalidate(node);
             }
@@ -2094,12 +2144,11 @@ impl Ui {
             observers: Default::default(),
             pointer: Default::default(),
             mouse_position,
-            fixed_draws: Default::default(),
             units,
             repaints: Repaints::default(),
             scene,
             visible_nodes: 1 + usize::from(root_node.visible),
-            bodies: HashMap::from([
+            bodies: MountedNodes::from_iter([
                 (host_root, MountedNode::host_root(host_root)),
                 (root, root_node),
             ]),
@@ -2266,7 +2315,7 @@ impl Ui {
                                 }
                                 if let Some(inst) = self.instances.get_mut(&view) {
                                     inst.repaints.borrow_mut().invalidate(owner);
-                                    inst.fixed_draws = Default::default();
+                                    inst.pointer.clear_fixed_draws();
                                 }
                                 snap_subtrees.push((view, owner));
                             } else {
@@ -2687,7 +2736,7 @@ impl Ui {
             None,
             None,
         );
-        instance.observe_paint(node, &mut state)?;
+        instance.observe_paint(body, &mut state)?;
         let mut repaints = instance.repaints.borrow_mut();
         repaints.commands.remove(&node);
         repaints.dirty.remove(&node);

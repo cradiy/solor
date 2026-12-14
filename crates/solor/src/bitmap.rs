@@ -11,7 +11,7 @@ pub(crate) mod remote;
 pub use custom::{CustomImage, ImageRegion, ImageRenderer};
 
 use crate::{
-    Fill, Style,
+    Fill, Pixels, Style,
     layout::{ComputedLength, Origin, Size},
     length::UnitResolver,
     px,
@@ -313,13 +313,14 @@ impl From<ImageAsset> for Fill {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Placement {
     fit: ObjectFit,
-    position: [ComputedLength; 2],
+    // Pixel offset and fraction of the remaining space on each axis.
+    position: [(Pixels, f32); 2],
 }
 impl Placement {
     pub(crate) fn centered(fit: ObjectFit) -> Self {
         Self {
             fit,
-            position: [ComputedLength::Fraction(0.5); 2],
+            position: [(px(0.0), 0.5); 2],
         }
     }
     pub(crate) fn resolve(style: &Style, units: UnitResolver, default: ObjectFit) -> Result<Self> {
@@ -329,7 +330,8 @@ impl Placement {
         let position = |value| -> Result<_> {
             Ok(units
                 .offset(value)?
-                .unwrap_or(ComputedLength::Fraction(0.5)))
+                .unwrap_or(ComputedLength::Fraction(0.5))
+                .components())
         };
         Ok(Self {
             fit: a.object_fit.unwrap_or(default),
@@ -355,13 +357,10 @@ impl Placement {
             ObjectFit::ScaleDown => scaled(x.min(y).min(1.0)),
         };
         size.validate()?;
+        let [(x, fx), (y, fy)] = self.position;
         let origin = Origin {
-            x: self.position[0]
-                .resolve(Some(target.width - size.width))
-                .unwrap(),
-            y: self.position[1]
-                .resolve(Some(target.height - size.height))
-                .unwrap(),
+            x: x + (target.width - size.width) * fx,
+            y: y + (target.height - size.height) * fy,
         };
         ensure!(
             origin.x.get().is_finite() && origin.y.get().is_finite(),

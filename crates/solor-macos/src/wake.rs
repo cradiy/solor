@@ -3,6 +3,7 @@ use block2::RcBlock;
 use dispatch2::DispatchQueue;
 use objc2::{MainThreadMarker, rc::Retained};
 use objc2_foundation::{NSRunLoop, NSRunLoopCommonModes, NSTimer};
+use solor::Instant;
 use std::{
     cell::RefCell,
     ffi::c_void,
@@ -12,7 +13,6 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
     task::Wake,
-    time::Instant,
 };
 
 thread_local! {

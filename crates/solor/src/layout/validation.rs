@@ -343,7 +343,7 @@ impl Scene {
                 } else {
                     layout_root(&mut self.store, attempt.0, request, false)?;
                 }
-                let published = publish_layout(&mut self.store, attempt.0);
+                let published = publish_layout(&mut self.store, attempt.0, None);
                 let hits = attempt.0.reuse.as_ref().unwrap().hits;
                 drop(attempt);
                 self.finish_layout(request, published);

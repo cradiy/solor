@@ -1,4 +1,5 @@
 use anyhow::{Context, Result, bail, ensure};
+use solor_base::Instant;
 use std::{
     env,
     fs::File,
@@ -6,7 +7,7 @@ use std::{
     path::{Path, PathBuf},
     process::{Command, Stdio},
     thread,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 const PROBE_TIMEOUT: Duration = Duration::from_secs(10);

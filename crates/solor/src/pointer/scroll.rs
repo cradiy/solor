@@ -843,11 +843,23 @@ impl Instance {
             offsets.insert(owner, next);
         }
         self.pointer.scroll_pending = true;
-        self.pointer.geometry.take();
-        self.fixed_draws = Default::default();
-        self.semantic_state.mark_structure_dirty();
-        // Retained draw commands include absolute origins and inherited clips.
+        if !self
+            .pointer
+            .geometry
+            .get_mut()
+            .is_some_and(|cache| cache.move_scroll(owner, next))
+            || !self.pointer.try_refresh_clips(&self.bodies)
         {
+            self.pointer.geometry.take();
+        }
+        self.semantic_state.mark_structure_dirty();
+        let indexed = self
+            .pointer
+            .scroll_rows
+            .get_mut()
+            .note_scroll(owner, next.y - previous.y);
+        // Only unindexed content can contain recorded commands with absolute origins.
+        if !indexed {
             let mut paint = self.repaints.borrow_mut();
             if paint.has_cached_paint() {
                 let mut pending: Vec<_> = self.scene.children(owner)?.collect();

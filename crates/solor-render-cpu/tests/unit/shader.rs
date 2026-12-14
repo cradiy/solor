@@ -1,8 +1,8 @@
 use super::{rasterize, render, unorm};
 use anyhow::Result;
 use solor::EffectShader;
-use solor::{ImageAsset, ImageRegion, raster::DeviceSize};
-use std::{hint::black_box, time::Instant};
+use solor::{ImageAsset, ImageRegion, Instant, raster::DeviceSize};
+use std::hint::black_box;
 
 const SWEEP: &str = include_str!("../../../solor-platform/examples/cpu_shader/sweep.wgsl");
 

@@ -38,14 +38,18 @@ pub trait ImageRenderer {
 /// A shared image whose pixels are supplied by the application during rasterization.
 #[derive(Clone)]
 pub struct CustomImage {
-    renderer: Rc<dyn ImageRenderer>,
-    size: DeviceSize,
-    change: Option<Rc<ImageChange>>,
+    snapshot: Rc<ImageSnapshot<dyn ImageRenderer>>,
     pub(crate) placement: Placement,
 }
 
+struct ImageSnapshot<R: ?Sized> {
+    size: DeviceSize,
+    change: Option<Box<ImageChange>>,
+    renderer: R,
+}
+
 struct ImageChange {
-    previous: Weak<dyn ImageRenderer>,
+    previous: Weak<ImageSnapshot<dyn ImageRenderer>>,
     regions: smallvec::SmallVec<[Clip; 1]>,
 }
 
@@ -55,9 +59,11 @@ impl CustomImage {
         let size = renderer.dimensions();
         ensure!(size.width != 0 && size.height != 0, "empty custom image");
         Ok(Self {
-            renderer: Rc::new(renderer),
-            size,
-            change: None,
+            snapshot: Rc::new(ImageSnapshot {
+                size,
+                change: None,
+                renderer,
+            }),
             placement: Placement::centered(ObjectFit::Cover),
         })
     }
@@ -80,12 +86,12 @@ impl CustomImage {
         regions: impl IntoIterator<Item = Clip>,
         renderer: impl ImageRenderer + 'static,
     ) -> Result<Self> {
-        let mut next = Self::new(renderer)?;
+        let size = renderer.dimensions();
         ensure!(
-            next.size == self.size,
+            size == self.dimensions(),
             "regional image update changed dimensions"
         );
-        let canvas = Clip::canvas(self.size);
+        let canvas = Clip::canvas(size);
         let mut damage = Damage::default();
         for region in regions {
             ensure!(
@@ -96,12 +102,18 @@ impl CustomImage {
             damage.include_with_gap(region, 0);
         }
         ensure!(!damage.is_empty(), "empty image update");
-        next.change = Some(Rc::new(ImageChange {
-            previous: Rc::downgrade(&self.renderer),
+        let change = ImageChange {
+            previous: Rc::downgrade(&self.snapshot),
             regions: smallvec::SmallVec::from_slice(damage.rects()),
-        }));
-        next.placement = self.placement;
-        Ok(next)
+        };
+        Ok(Self {
+            snapshot: Rc::new(ImageSnapshot {
+                size,
+                change: Some(Box::new(change)),
+                renderer,
+            }),
+            placement: self.placement,
+        })
     }
 
     /// Returns the bounding rectangle of all changes since the painted snapshot when
@@ -116,20 +128,21 @@ impl CustomImage {
     /// Returns source rectangles covering the changes since the direct predecessor
     /// when placement matches. Dense batches may be coalesced.
     pub fn changed_regions_since(&self, previous: &Self) -> Option<&[Clip]> {
-        let change = self.change.as_ref()?;
+        let change = self.snapshot.change.as_ref()?;
         (self.placement == previous.placement
-            && change.previous.ptr_eq(&Rc::downgrade(&previous.renderer)))
+            && change.previous.ptr_eq(&Rc::downgrade(&previous.snapshot)))
         .then_some(&change.regions)
     }
 
     /// Returns the intrinsic image dimensions.
     pub fn dimensions(&self) -> DeviceSize {
-        self.size
+        self.snapshot.size
     }
 
     /// Resolves the fitted logical image rectangle within a paint box.
     pub fn bounds(&self, target: Size) -> Result<(Origin, Size)> {
-        self.placement.bounds(self.size.at_unit_scale(), target)
+        self.placement
+            .bounds(self.dimensions().at_unit_scale(), target)
     }
 
     /// Requests the specified pixels and checks the returned buffer dimensions.
@@ -141,7 +154,7 @@ impl CustomImage {
                 && region.source_step.iter().all(|n| n.is_finite() && *n > 0.0),
             "invalid image region"
         );
-        let image = self.renderer.render(region)?;
+        let image = self.snapshot.renderer.render(region)?;
         ensure!(
             image.dimensions() == region.output,
             "custom image returned the wrong output dimensions"
@@ -152,13 +165,13 @@ impl CustomImage {
 
 impl PartialEq for CustomImage {
     fn eq(&self, other: &Self) -> bool {
-        Rc::ptr_eq(&self.renderer, &other.renderer) && self.placement == other.placement
+        Rc::ptr_eq(&self.snapshot, &other.snapshot) && self.placement == other.placement
     }
 }
 impl fmt::Debug for CustomImage {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("CustomImage")
-            .field("size", &self.size)
+            .field("size", &self.dimensions())
             .field("placement", &self.placement)
             .finish_non_exhaustive()
     }

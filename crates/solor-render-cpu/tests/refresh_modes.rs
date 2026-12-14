@@ -1,13 +1,9 @@
 //! Retained and host-paced elements sharing one mounted CPU window.
-use std::{
-    cell::Cell,
-    rc::Rc,
-    time::{Duration, Instant},
-};
+use std::{cell::Cell, rc::Rc, time::Duration};
 
 use anyhow::Result;
 use solor::{
-    Element, Node, PaintContext, RefreshMode, Styled, Ui, component, div, element,
+    Element, Instant, Node, PaintContext, RefreshMode, Styled, Ui, component, div, element,
     layout::{
         self, LayoutContext, LayoutNode, LayoutOutput, MeasureContext, Metrics, Origin, Query, Size,
     },
@@ -199,7 +195,8 @@ fn failed_paint_discards_its_draws_and_keeps_dependencies_for_recovery() -> Resu
     ready.clear();
     ui.collect_repaints(view, &mut ready)?;
     assert_eq!(ready, [children[1]]);
-    ui.record_frame(view)?;
+    let recovered = ui.record_frame(view)?;
+    assert_eq!(recovered.draws().len(), 4);
 
     ui.context().set(first, 15)?;
     ui.flush()?;
@@ -226,6 +223,11 @@ fn failed_paint_discards_its_draws_and_keeps_dependencies_for_recovery() -> Resu
         })
         .collect();
     assert_eq!(widths, [px(20.0), px(21.0), px(22.0)]);
+    assert_eq!(ui.record_frame(view)?.draws(), frame.draws());
+    assert_eq!(recovered.draws().len(), 4);
+    assert!(
+        matches!(recovered.draws().last(), Some(solor::Draw::Fill { size, .. }) if size.width == px(21.))
+    );
 
     ui.context().set(visible, false)?;
     ui.flush()?;

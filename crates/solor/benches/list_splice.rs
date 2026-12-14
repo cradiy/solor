@@ -1,13 +1,10 @@
 //! Offscreen variable-list frame recording after a splice above the reading row.
 use anyhow::Result;
 use solor::{
-    ListScrollHandle, Pixels, ScrollAlignment, Styled, Ui, component, div, layout::Size, px,
-    variable_list,
+    Instant, ListScrollHandle, Pixels, ScrollAlignment, Styled, Ui, component, div, layout::Size,
+    px, variable_list,
 };
-use std::{
-    ops::Range,
-    time::{Duration, Instant},
-};
+use std::{ops::Range, time::Duration};
 
 struct Sample {
     edit: Duration,

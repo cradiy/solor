@@ -50,7 +50,7 @@ pub(super) fn prepare_blur(
     height: usize,
     scale: f32,
     frost: f32,
-) -> (Option<(f32, f32, usize, usize)>, bool) {
+) -> (Option<(usize, f32, usize, usize)>, bool) {
     if frost > 0.005 {
         let raw_blur_px = frost * 6.0 * scale;
         let ds = if (raw_blur_px >= 14.0 && width >= 32 && height >= 32)
@@ -80,17 +80,9 @@ pub(super) fn prepare_blur(
             box_blur_separable_into(blur_a, blur_b, blur_c, col_sum, bw, bh, blur_radius);
             box_blur_separable_into(blur_b, blur_a, blur_c, col_sum, bw, bh, blur_radius);
         }
-        (Some((ds as f32, 1.0 / (ds as f32), bw, bh)), all_opaque)
+        (Some((ds, 1.0 / (ds as f32), bw, bh)), all_opaque)
     } else {
         (None, scratch.source.iter().all(|p| p[3] == 255))
-    }
-}
-
-#[inline]
-pub(super) fn bw_bh_len(blur_meta: Option<(f32, f32, usize, usize)>) -> usize {
-    match blur_meta {
-        Some((_, _, bw, bh)) => bw * bh,
-        None => 0,
     }
 }
 

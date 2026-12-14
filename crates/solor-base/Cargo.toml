@@ -1,0 +1,13 @@
+[package]
+name = "solor-base"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Cross-platform types shared by Solor and its lower-level crates"
+
+[lints]
+workspace = true
+
+[dependencies]
+web-time = "1"
