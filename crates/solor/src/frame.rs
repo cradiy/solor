@@ -12,7 +12,7 @@ use crate::{
     clip::NodeClips,
     element::{FramePaint, MountedNode},
     layout::{Origin, Size},
-    pointer::{GroupEvent, PointerFrame},
+    pointer::{GroupEvent, PaintEntry, PointerFrame},
     state::Runtime,
     text::Paragraph,
 };
@@ -481,16 +481,23 @@ impl Instance {
     #[inline]
     fn paint_at(
         &self,
-        id: crate::NodeId,
-        offset: Origin,
-        clips: &NodeClips,
+        entry: &PaintEntry<'_>,
         state: &mut Runtime<()>,
         draws: &mut Vec<Draw>,
     ) -> Result<bool> {
-        if self.replay_commands(id, offset, clips, draws) {
+        let (area, clips) = entry.placement();
+        if self.replay_commands(entry.node(), area.origin, clips, draws) {
             return Ok(false);
         }
-        self.bodies[&id].record_at(offset, clips, self, state, draws)
+        let body = &self.bodies[&entry.node()];
+        if entry.has_dynamic_clip()
+            && body.frame_paint.is_fixed_draw()
+            && let Some(clip) = &clips.inherited
+            && !body.intersects_clip(self, area, clip)?
+        {
+            return Ok(false);
+        }
+        body.record_at(area.origin, clips, self, state, draws)
     }
 }
 
@@ -804,7 +811,7 @@ impl Ui {
         if let Some(commands) = cache.commands.get() {
             let mut labels = commands.labels.iter().peekable();
             let mut backgrounds = commands.backgrounds.iter().peekable();
-            for (index, (id, offset, clips)) in pointer.paint_order().enumerate() {
+            for (index, entry) in pointer.paint_order().enumerate() {
                 groups.advance(index, instance, &mut draws);
                 let start = draws.len();
                 if let Some(label) = labels.next_if(|label| label.index == index) {
@@ -814,28 +821,29 @@ impl Ui {
                 {
                     draws.push(draw.clone());
                 } else {
-                    next_frame |= instance.paint_at(id, offset, clips, &mut state, &mut draws)?;
+                    next_frame |= instance.paint_at(&entry, &mut state, &mut draws)?;
                 }
                 if let Some(caret) = &mut caret {
-                    caret.record(id, &mut draws, start);
+                    caret.record(entry.node(), &mut draws, start);
                 }
             }
         } else if previous_peak.is_some() {
             let mut fixed = FixedCommands::default();
             let mut prefix = None;
             let mut suffix = 0;
-            for (index, (id, offset, clips)) in pointer.paint_order().enumerate() {
+            for (index, entry) in pointer.paint_order().enumerate() {
                 groups.advance(index, instance, &mut draws);
                 let start = draws.len();
-                let body = &instance.bodies[&id];
-                next_frame |= instance.paint_at(id, offset, clips, &mut state, &mut draws)?;
-                if !body.reflow_box
+                let body = &instance.bodies[&entry.node()];
+                next_frame |= instance.paint_at(&entry, &mut state, &mut draws)?;
+                let stable = !body.reflow_box && !entry.has_dynamic_clip();
+                if stable
                     && body.frame_paint == FramePaint::FixedLabel
                     && let Some(label) = FixedLabel::from_commands(index, &draws[start..])
                 {
                     fixed.labels.push(label);
                     suffix += 1;
-                } else if !body.reflow_box
+                } else if stable
                     && body.frame_paint == FramePaint::FixedBackground
                     && let [draw] = &draws[start..]
                 {
@@ -846,7 +854,7 @@ impl Ui {
                     suffix = 0;
                 }
                 if let Some(caret) = &mut caret {
-                    caret.record(id, &mut draws, start);
+                    caret.record(entry.node(), &mut draws, start);
                 }
             }
             if pointer.group_events().is_empty() {
@@ -861,12 +869,12 @@ impl Ui {
             cache.commands.get_or_init(|| fixed);
         } else {
             // Keep one-off layouts allocation-free with respect to the fixed draw cache.
-            for (index, (id, offset, clips)) in pointer.paint_order().enumerate() {
+            for (index, entry) in pointer.paint_order().enumerate() {
                 groups.advance(index, instance, &mut draws);
                 let start = draws.len();
-                next_frame |= instance.paint_at(id, offset, clips, &mut state, &mut draws)?;
+                next_frame |= instance.paint_at(&entry, &mut state, &mut draws)?;
                 if let Some(caret) = &mut caret {
-                    caret.record(id, &mut draws, start);
+                    caret.record(entry.node(), &mut draws, start);
                 }
             }
         }
@@ -934,14 +942,14 @@ impl Ui {
             stack: Vec::new(),
             peak: 0,
         };
-        for (index, (id, offset, clips)) in pointer
+        for (index, entry) in pointer
             .paint_order()
             .enumerate()
             .take(close_paint_idx)
             .skip(open_paint_idx + 1)
         {
             groups.advance(index, instance, &mut draws);
-            instance.paint_at(id, offset, clips, &mut state, &mut draws)?;
+            instance.paint_at(&entry, &mut state, &mut draws)?;
         }
         groups.advance(usize::MAX, instance, &mut draws);
         Ok(draws)

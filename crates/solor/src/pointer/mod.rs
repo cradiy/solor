@@ -12,8 +12,8 @@ use crate::{
     layout::{Origin, Size},
     platform::SurfaceRect,
 };
-pub(crate) use frame::GroupEvent;
 pub use frame::PointerFrame;
+pub(crate) use frame::{GroupEvent, PaintEntry};
 pub(crate) use routing::PointerRouter;
 
 /// Lifecycle phase delivered to an ancestor [`Node::on_touch_pan`] coordinator.

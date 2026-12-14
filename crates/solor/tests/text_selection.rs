@@ -762,32 +762,42 @@ fn wrapping_reveals_clipped_hits_with_the_presented_text() -> Result<()> {
     let handle = TextSelectionHandle::new();
     let selection = handle.clone();
     let view = ui.mount(component(move |_| {
-        div().child(
-            div()
-                .w(px(140.))
-                .overflow_hidden()
-                .rounded(px(12.))
-                .child(
-                    text(label)
-                        .w_full()
-                        .line_height(px(20.))
-                        .whitespace_normal()
-                        .selection_handle(&selection),
-                )
-                .child(
-                    div()
-                        .absolute()
-                        .top(px(40.))
-                        .left(px(0.))
-                        .size(px(20.))
-                        .overflow_hidden()
-                        .child(
-                            div()
-                                .size(px(20.))
-                                .on_click(move |cx| cx.update(clicks, |n| *n += 1)),
-                        ),
-                ),
-        )
+        div()
+            .child(
+                div()
+                    .w(px(140.))
+                    .overflow_hidden()
+                    .rounded(px(12.))
+                    .child(
+                        text(label)
+                            .w_full()
+                            .line_height(px(20.))
+                            .whitespace_normal()
+                            .selection_handle(&selection),
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .top(px(40.))
+                            .left(px(0.))
+                            .size(px(20.))
+                            .overflow_hidden()
+                            .child(
+                                div()
+                                    .size(px(20.))
+                                    .bg(rgb(0x225588))
+                                    .on_click(move |cx| cx.update(clicks, |n| *n += 1)),
+                            ),
+                    )
+                    .child(
+                        text("Info")
+                            .absolute()
+                            .top(px(40.))
+                            .left(px(40.))
+                            .line_height(px(16.)),
+                    ),
+            )
+            .child(div().absolute().top(px(96.)).size(px(8.)).bg(rgb(0x778899)))
     }))?;
     let size = Size {
         width: px(200.),
@@ -804,27 +814,40 @@ fn wrapping_reveals_clipped_hits_with_the_presented_text() -> Result<()> {
         ui.dispatch_pointer(view, PointerInput::Up(p, PointerButton::Primary))?;
         Ok(*ui.context().read(clicks)? > before)
     };
+    let mut previous = step_frame(&mut ui, view, size)?;
     let mut presented = short;
     for (value, height) in [(long, 60.), (short, 20.), (long, 60.)] {
         ui.context().set(label, value.into())?;
         ui.flush()?;
         ui.layout(view, size)?;
         let frame = ui.record_frame(view)?;
+        assert_eq!(previous.common_draw_edges(&frame), (0, 1));
         let [
             solor::Draw::Text {
                 clip: Some(clip), ..
             },
+            revealed @ ..,
+            solor::Draw::Fill { .. },
         ] = frame.draws()
         else {
             panic!("expected clipped text")
         };
+        if value == long {
+            assert!(matches!(
+                revealed,
+                [solor::Draw::Fill { .. }, solor::Draw::Text { .. }]
+            ));
+        } else {
+            assert!(revealed.is_empty());
+        }
         assert_eq!(clip.y, Some(px(0.)..px(height)));
         let rounded = clip.rounded.as_ref().unwrap().iter().next().unwrap();
         assert_eq!(rounded.size.height, px(height));
         let ranges = handle.range_geometry(0..value.len()).unwrap();
         assert!(ranges.last().unwrap().visible_bounds.is_some());
         assert_eq!(hit(&mut ui, 10., 50.)?, presented == long);
-        ui.accept_pointer_frame(frame.into_pointer_frame())?;
+        ui.accept_pointer_frame(frame.pointer_frame().clone())?;
+        previous = frame;
         assert!(!hit(&mut ui, 1., 59.)?);
         assert_eq!(hit(&mut ui, 10., 50.)?, value == long);
         presented = value;

@@ -139,6 +139,51 @@ struct Entry {
     transform: usize,
 }
 
+pub(crate) struct PaintEntry<'a> {
+    frame: &'a PointerFrame,
+    entry: &'a Entry,
+}
+
+impl PaintEntry<'_> {
+    pub fn node(&self) -> NodeId {
+        self.entry.node
+    }
+
+    pub fn has_dynamic_clip(&self) -> bool {
+        !matches!(self.entry.clips, ClipSlot::Fixed(_))
+    }
+
+    pub fn placement(&self) -> (SurfaceRect, &NodeClips) {
+        (
+            self.entry.area.resolve(&self.frame.reflow_boxes),
+            self.frame.clips(self.entry),
+        )
+    }
+}
+
+impl MountedNode {
+    pub(crate) fn intersects_clip(
+        &self,
+        instance: &Instance,
+        area: SurfaceRect,
+        clip: &ContentClip,
+    ) -> Result<bool> {
+        if clip.intersects(area.origin, area.size) {
+            return Ok(true);
+        }
+        if self.frame_paint != FramePaint::FixedLabel {
+            return Ok(false);
+        }
+        // Padding can put the text command outside the label's border box.
+        let label = instance.scene.body::<StyledBody<Text>>(self.id)?;
+        let origin = area
+            .origin
+            .checked_add(label.origin())
+            .context("paint origin outside layout range")?;
+        Ok(clip.intersects(origin, label.content_size(area.size)))
+    }
+}
+
 struct TransformNode {
     parent: usize,
     clip: ClipSlot,
@@ -751,18 +796,12 @@ impl PointerFrame {
             .resolve(&self.geometry.clips, &self.reflow_clips)
     }
 
-    pub(crate) fn paint_order(&self) -> impl Iterator<Item = (NodeId, Origin, &NodeClips)> + '_ {
+    pub(crate) fn paint_order(&self) -> impl Iterator<Item = PaintEntry<'_>> {
         self.geometry
             .entries
             .iter()
             .filter(|entry| entry.area.painted())
-            .map(|entry| {
-                (
-                    entry.node,
-                    entry.area.resolve(&self.reflow_boxes).origin,
-                    self.clips(entry),
-                )
-            })
+            .map(|entry| PaintEntry { frame: self, entry })
     }
 
     pub(super) fn has_recipient(&self, node: NodeId) -> bool {
@@ -1469,8 +1508,12 @@ impl CachedGeometry {
         let previous = placement
             .clips
             .resolve(&self.geometry.clips, &self.reflow_clips);
-        if (body.frame_paint == FramePaint::FixedBackground
-            || !matches!(placement.clips, ClipSlot::Child(_)))
+        let dynamic_parent = match placement.clips {
+            ClipSlot::Fixed(_) => false,
+            ClipSlot::Owner(index) => self.clip_owners[index].parent.is_some(),
+            ClipSlot::Child(_) => true,
+        };
+        if !dynamic_parent
             && let Some(clip) = &previous.inherited
             && clip.intersects(old.origin, old.size) != clip.intersects(origin, size)
         {
@@ -1637,27 +1680,17 @@ impl HitGeometry {
                 (body.transform.is_some() && clips.get(inherited_clip).content.is_some())
                     .then_some(Transform2D::IDENTITY)
             });
-            // These descendants bake the inherited clip into commands or row visibility.
-            if body.frame_paint.is_fixed_draw()
-                || body.transform.is_some()
-                || body.scroll_axes != Default::default()
-            {
+            // Transform groups and scroll rows retain the inherited clip.
+            if body.transform.is_some() || body.scroll_axes != Default::default() {
                 clips.block_ancestors(inherited_clip);
             }
-            // A fixed label is a leaf. Omit it only when neither its border hit box
-            // nor its padded text command can intersect the inherited clip.
             if local_transform.is_none()
                 && body.frame_paint == FramePaint::FixedLabel
+                && matches!(inherited_clip, ClipSlot::Fixed(_))
                 && let Some(clip) = &clips.get(inherited_clip).content
-                && !clip.intersects(origin, area.size)
+                && !body.intersects_clip(instance, area, clip)?
             {
-                let label = instance.scene.body::<StyledBody<Text>>(id)?;
-                let text_origin = origin
-                    .checked_add(label.origin())
-                    .context("paint origin outside layout range")?;
-                if !clip.intersects(text_origin, label.content_size(area.size)) {
-                    continue;
-                }
+                continue;
             }
             let key = id.local_key();
             let node_id = |key| id.in_same_tree(key);
@@ -1826,7 +1859,7 @@ impl HitGeometry {
                     h.touch_min_size.is_none() && h.touch_hit_slop == Default::default()
                 })
                 && !(body.frame_paint == FramePaint::FixedLabel
-                    && !matches!(inherited_clip, ClipSlot::Fixed(0)));
+                    && matches!(inherited_clip, ClipSlot::Fixed(index) if index != 0));
             let (entry_clip, child_clip) = clips.resolve(
                 local_inherited_clip,
                 body,
@@ -1856,9 +1889,12 @@ impl HitGeometry {
                 .inherited
                 .as_ref()
                 .is_none_or(|clip| clip.intersects(origin, area.size));
+            // A changing clip can reveal a child without moving it. Keep its paint
+            // and hit slots in tree order even when this frame hides it.
+            let retained = intersects_clip || matches!(local_inherited_clip, ClipSlot::Child(_));
             let painted = match body.frame_paint {
                 FramePaint::Empty => false,
-                FramePaint::FixedBackground => intersects_clip,
+                FramePaint::FixedBackground => retained,
                 _ => true,
             };
             let entry_area = if track {
@@ -1882,10 +1918,7 @@ impl HitGeometry {
                     .group_events
                     .push((paint_index, GroupEvent::PairInputs));
             }
-            // A changing clip may reveal a previously hidden child without moving it.
-            if hit_enabled
-                && (intersects_clip || matches!(local_inherited_clip, ClipSlot::Child(_)))
-            {
+            if hit_enabled && retained {
                 let index = frame.entries.len();
                 if let Some(last) = frame.hit_ranges.last_mut()
                     && last.end == index
