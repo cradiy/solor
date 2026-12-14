@@ -19,6 +19,10 @@ pub(super) struct ScrollRows {
 }
 
 impl ScrollRows {
+    pub(super) fn is_indexed(&self, owner: NodeId) -> bool {
+        matches!(self.containers.get(&owner), Some(Some(_)))
+    }
+
     pub(super) fn indexed(&self) -> usize {
         self.indexed
     }

@@ -780,7 +780,12 @@ fn wrapping_reveals_clipped_hits_with_the_presented_text() -> Result<()> {
                         .top(px(40.))
                         .left(px(0.))
                         .size(px(20.))
-                        .on_click(move |cx| cx.update(clicks, |n| *n += 1)),
+                        .overflow_hidden()
+                        .child(
+                            div()
+                                .size(px(20.))
+                                .on_click(move |cx| cx.update(clicks, |n| *n += 1)),
+                        ),
                 ),
         )
     }))?;

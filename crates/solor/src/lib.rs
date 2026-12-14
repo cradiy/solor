@@ -657,11 +657,17 @@ impl Instance {
         let mut retained = 0;
         let mut changed = self.scene.run_view(size, &mut |id, old, new| {
             let body = self.bodies.get_mut(&id).expect("mounted layout node");
-            if body.scroll_axes != pointer::ScrollAxes::default() {
+            if old.origin == new.origin && old.metrics.size == new.metrics.size {
+                if body.scroll_axes == pointer::ScrollAxes::default()
+                    || self
+                        .pointer
+                        .update_scroll_limit(id, body.scroll_axes.limit(new))
+                {
+                    retained += 1;
+                }
                 return;
             }
-            if old.origin == new.origin && old.metrics.size == new.metrics.size {
-                retained += 1;
+            if body.scroll_axes != pointer::ScrollAxes::default() {
                 return;
             }
             body.reflow_box = true;
@@ -676,7 +682,7 @@ impl Instance {
                     self.bodies[id].scroll_axes.clamp_offset(offset, geometry)
                 })
             });
-            if retained != changed {
+            if retained != changed || !self.pointer.try_refresh_clips(&self.bodies) {
                 self.pointer.invalidate_geometry();
                 self.fixed_draws = Default::default();
             }

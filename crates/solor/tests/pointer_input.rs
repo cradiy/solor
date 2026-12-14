@@ -2064,3 +2064,86 @@ fn touch_pan_claims_vertical_preserves_taps_honors_exclusions_and_second_contact
 
     Ok(())
 }
+
+#[test]
+fn wrapping_changes_the_presented_scroll_range_and_clamps_displaced_content() -> Result<()> {
+    use solor::{
+        ScrollHandle, SharedString,
+        pointer::{PointerInput::Scroll, ScrollDelta},
+        rgb,
+    };
+    let mut ui = Ui::with_font(
+        include_bytes!("../../../fixtures/fonts/NotoSansCJKsc-fixture.otf").to_vec(),
+    )?;
+    let label = ui.context().signal(SharedString::from("Audio"));
+    let parent = ui.context().signal(px(0.));
+    let handle = ScrollHandle::new();
+    let tracked = handle.clone();
+    let view = ui.mount(component(move |_| {
+        div()
+            .on_scroll(move |e, cx| cx.update(parent, |total| *total += e.delta.y))
+            .child(
+                div()
+                    .w(px(140.))
+                    .h(px(40.))
+                    .overflow_y_scroll()
+                    .track_scroll(&tracked)
+                    .child(
+                        text(label)
+                            .w_full()
+                            .line_height(px(20.))
+                            .whitespace_normal()
+                            .flex_shrink(0.),
+                    )
+                    .child(div().absolute().top(px(24.)).size(px(8.)).bg(rgb(0x225588))),
+            )
+    }))?;
+    let size = Size {
+        width: px(160.),
+        height: px(40.),
+    };
+    let wheel = |ui: &mut Ui| -> Result<()> {
+        ui.dispatch_pointer(
+            view,
+            Scroll(
+                sample(1, 5., 5.),
+                ScrollDelta {
+                    x: px(0.),
+                    y: px(25.),
+                },
+            ),
+        )?;
+        Ok(())
+    };
+    accept(&mut ui, view, 160.)?;
+    ui.context()
+        .set(label, "Audio settings and output device settings".into())?;
+    ui.flush()?;
+    ui.layout(view, size)?;
+    let expanded = ui.record_frame(view)?;
+    assert_eq!(handle.metrics().unwrap().max_offset.height, px(20.));
+    wheel(&mut ui)?;
+    assert_eq!(*ui.context().read(parent)?, px(25.));
+    ui.accept_pointer_frame(expanded.into_pointer_frame())?;
+    wheel(&mut ui)?;
+    assert_eq!(*ui.context().read(parent)?, px(30.));
+    assert_eq!(handle.metrics().unwrap().offset.y, px(20.));
+    let marker = |ui: &mut Ui| -> Result<_> {
+        let frame = ui.record_frame(view)?;
+        let Some(solor::Draw::Fill { origin, .. }) = frame.draws().last() else {
+            panic!("expected marker")
+        };
+        let top = origin.y;
+        ui.accept_pointer_frame(frame.into_pointer_frame())?;
+        Ok(top)
+    };
+    assert_eq!(marker(&mut ui)?, px(4.));
+    ui.context().set(label, "Audio".into())?;
+    ui.flush()?;
+    ui.layout(view, size)?;
+    assert_eq!(handle.metrics().unwrap().offset.y, px(0.));
+    assert_eq!(marker(&mut ui)?, px(24.));
+    wheel(&mut ui)?;
+    assert_eq!(*ui.context().read(parent)?, px(55.));
+    Ok(())
+}

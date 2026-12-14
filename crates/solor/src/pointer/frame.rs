@@ -98,7 +98,15 @@ struct ClipPair {
     children: NodeClips,
 }
 
+struct ClipOwner {
+    entry: usize,
+    parent: Option<usize>,
+    blocked: bool,
+    dirty: bool,
+}
+
 struct ClipBuilder {
+    owners: Vec<ClipOwner>,
     fixed: Vec<NodeClips>,
     reflow: Vec<ClipPair>,
 }
@@ -157,6 +165,7 @@ pub struct PointerFrame {
     geometry: Arc<HitGeometry>,
     reflow_boxes: Rc<[SurfaceRect]>,
     reflow_clips: Rc<[ClipPair]>,
+    scroll_viewports: Rc<HashMap<NodeId, ScrollViewport>>,
     text_hits: Option<Rc<HashMap<NodeId, TextHit>>>,
     selectable_hits: Option<Rc<HashMap<NodeId, SelectableHit>>>,
 }
@@ -226,9 +235,12 @@ pub(super) struct ScrollViewport {
 
 pub(super) struct CachedGeometry {
     next_placement: usize,
+    clip_owners: Vec<ClipOwner>,
+    first_dirty_clip: usize,
     geometry: Arc<HitGeometry>,
     reflow_boxes: Rc<[SurfaceRect]>,
     reflow_clips: Rc<[ClipPair]>,
+    scroll_viewports: Rc<HashMap<NodeId, ScrollViewport>>,
 }
 
 struct ReflowPlacement {
@@ -256,7 +268,6 @@ struct HitGeometry {
     touch_slop: Vec<TouchSlopEntry>,
     hover_parents: HashMap<NodeId, Option<NodeId>>,
     scroll_parents: HashMap<NodeId, NodeId>,
-    scroll_viewports: HashMap<NodeId, ScrollViewport>,
     has_cursor: bool,
 }
 
@@ -942,18 +953,34 @@ impl PointerFrame {
     }
 
     pub(super) fn scroll_viewport(&self, owner: NodeId) -> Option<ScrollViewport> {
-        self.geometry.scroll_viewports.get(&owner).copied()
+        self.scroll_viewports
+            .get(&owner)
+            .copied()
+            .filter(|v| v.limit != Size::default())
+    }
+
+    // Keep the route stable when wrapping adds or removes overflow.
+    pub(super) fn scroll_target(&self, mut owner: NodeId) -> Option<NodeId> {
+        while self
+            .scroll_viewports
+            .get(&owner)
+            .is_some_and(|v| !v.listener && v.limit == Size::default())
+        {
+            owner = *self.geometry.scroll_parents.get(&owner)?;
+        }
+        Some(owner)
     }
 
     pub(super) fn is_current(&self, router: &super::PointerRouter) -> bool {
         router.geometry.get().is_some_and(|g| {
             Arc::ptr_eq(&g.geometry, &self.geometry)
                 && Rc::ptr_eq(&g.reflow_boxes, &self.reflow_boxes)
+                && Rc::ptr_eq(&g.scroll_viewports, &self.scroll_viewports)
         })
     }
 
     pub(super) fn scroll_parent(&self, owner: NodeId) -> Option<NodeId> {
-        self.geometry.scroll_parents.get(&owner).copied()
+        self.scroll_target(*self.geometry.scroll_parents.get(&owner)?)
     }
 
     pub(super) fn text_input_scroll(&self, owner: NodeId) -> Option<TextInputScroll> {
@@ -1225,6 +1252,7 @@ impl Ui {
             geometry,
             reflow_boxes,
             reflow_clips,
+            scroll_viewports,
             ..
         } = match cache.get() {
             Some(cached) => cached,
@@ -1238,6 +1266,7 @@ impl Ui {
             geometry: geometry.clone(),
             reflow_boxes: reflow_boxes.clone(),
             reflow_clips: reflow_clips.clone(),
+            scroll_viewports: scroll_viewports.clone(),
             text_hits: None,
             selectable_hits: None,
         };
@@ -1376,6 +1405,38 @@ impl Ui {
 }
 
 impl super::PointerRouter {
+    pub(crate) fn update_scroll_limit(&mut self, id: NodeId, limit: Size) -> bool {
+        let Some(cache) = self.geometry.get_mut() else {
+            return false;
+        };
+        let Some(viewport) = cache.scroll_viewports.get(&id) else {
+            return false;
+        };
+        if viewport.limit == limit {
+            return true;
+        }
+        if self.scroll_rows.get_mut().is_indexed(id)
+            || self
+                .scroll_offsets
+                .get(&id)
+                .is_some_and(|offset| offset.x > limit.width || offset.y > limit.height)
+        {
+            // Updating the limit alone cannot move rows back into view.
+            return false;
+        }
+        Rc::make_mut(&mut cache.scroll_viewports)
+            .get_mut(&id)
+            .expect("cached viewport")
+            .limit = limit;
+        true
+    }
+
+    pub(crate) fn try_refresh_clips(&mut self, bodies: &HashMap<NodeId, MountedNode>) -> bool {
+        self.geometry
+            .get_mut()
+            .is_none_or(|cache| cache.refresh_clips(bodies).is_ok())
+    }
+
     pub(crate) fn update_reflow_box(&mut self, body: &MountedNode, new: Geometry) -> bool {
         self.geometry
             .get_mut()
@@ -1408,37 +1469,81 @@ impl CachedGeometry {
         let previous = placement
             .clips
             .resolve(&self.geometry.clips, &self.reflow_clips);
-        if !matches!(placement.clips, ClipSlot::Child(_))
+        if (body.frame_paint == FramePaint::FixedBackground
+            || !matches!(placement.clips, ClipSlot::Child(_)))
             && let Some(clip) = &previous.inherited
             && clip.intersects(old.origin, old.size) != clip.intersects(origin, size)
         {
             return false;
         }
         if let ClipSlot::Owner(index) = placement.clips {
-            let Ok(clips) = body.overflow_clip.resolve(
-                previous.inherited.clone(),
-                origin,
-                size,
-                size,
-                body.corner_radii,
-            ) else {
+            let owner = &mut self.clip_owners[index];
+            if owner.blocked {
                 return false;
-            };
-            Rc::make_mut(&mut self.reflow_clips)[index] = ClipPair::new(clips);
+            }
+            owner.dirty = true;
+            self.first_dirty_clip = self.first_dirty_clip.min(index);
         }
         // Submitted frames keep the positions at which they were painted.
         Rc::make_mut(&mut self.reflow_boxes)[placement.slot] = SurfaceRect { origin, size };
         true
     }
+
+    // Layout can publish a child before its parent. Resolve clips in paint order
+    // once all boxes are final, including descendants whose own size stayed fixed.
+    fn refresh_clips(&mut self, bodies: &HashMap<NodeId, MountedNode>) -> Result<()> {
+        let first = self.first_dirty_clip;
+        if first == self.clip_owners.len() {
+            return Ok(());
+        }
+        let pairs = Rc::make_mut(&mut self.reflow_clips);
+        for index in first..self.clip_owners.len() {
+            let (ancestors, rest) = self.clip_owners.split_at_mut(index);
+            let owner = &mut rest[0];
+            if let Some(parent) = owner.parent {
+                owner.dirty |= ancestors[parent].dirty;
+            }
+            if !owner.dirty {
+                continue;
+            }
+            let inherited = match owner.parent {
+                Some(parent) => pairs[parent].owner.content.clone(),
+                None => pairs[index].owner.inherited.clone(),
+            };
+            let entry = &self.geometry.entries[owner.entry];
+            let area = entry.area.resolve(&self.reflow_boxes);
+            let body = &bodies[&entry.node];
+            pairs[index] = ClipPair::new(body.overflow_clip.resolve(
+                inherited,
+                area.origin,
+                area.size,
+                area.size,
+                body.corner_radii,
+            )?);
+        }
+        for owner in &mut self.clip_owners[first..] {
+            owner.dirty = false;
+        }
+        self.first_dirty_clip = self.clip_owners.len();
+        Ok(())
+    }
 }
 
 impl HitGeometry {
-    fn finish(mut self, reflow_boxes: &[SurfaceRect], clips: ClipBuilder) -> CachedGeometry {
+    fn finish(
+        mut self,
+        reflow_boxes: &[SurfaceRect],
+        clips: ClipBuilder,
+        scroll_viewports: HashMap<NodeId, ScrollViewport>,
+    ) -> CachedGeometry {
         self.clips = clips.fixed;
         self.placements
             .sort_unstable_by_key(|placement| placement.key);
         CachedGeometry {
             next_placement: 0,
+            first_dirty_clip: clips.owners.len(),
+            clip_owners: clips.owners,
+            scroll_viewports: Rc::new(scroll_viewports),
             geometry: Arc::new(self),
             reflow_boxes: Rc::from(reflow_boxes),
             reflow_clips: clips.reflow.into(),
@@ -1448,7 +1553,9 @@ impl HitGeometry {
     fn from_layout(instance: &Instance) -> Result<CachedGeometry> {
         let mut row_indices = instance.pointer.scroll_rows.borrow_mut();
         let indexed = row_indices.indexed();
+        let mut scroll_viewports = HashMap::new();
         let mut clips = ClipBuilder {
+            owners: Vec::new(),
             fixed: vec![NodeClips::default()],
             reflow: Vec::new(),
         };
@@ -1475,12 +1582,11 @@ impl HitGeometry {
             touch_slop: Vec::new(),
             hover_parents: HashMap::new(),
             scroll_parents: HashMap::new(),
-            scroll_viewports: HashMap::new(),
             has_cursor: false,
         };
         let root = &instance.bodies[&instance.scene.root()];
         if !root.visible {
-            return Ok(frame.finish(&reflow_boxes, clips));
+            return Ok(frame.finish(&reflow_boxes, clips, scroll_viewports));
         }
         let mut pending = vec![root];
         let mut branches = vec![(
@@ -1531,6 +1637,13 @@ impl HitGeometry {
                 (body.transform.is_some() && clips.get(inherited_clip).content.is_some())
                     .then_some(Transform2D::IDENTITY)
             });
+            // These descendants bake the inherited clip into commands or row visibility.
+            if body.frame_paint.is_fixed_draw()
+                || body.transform.is_some()
+                || body.scroll_axes != Default::default()
+            {
+                clips.block_ancestors(inherited_clip);
+            }
             // A fixed label is a leaf. Omit it only when neither its border hit box
             // nor its padded text command can intersect the inherited clip.
             if local_transform.is_none()
@@ -1660,26 +1773,24 @@ impl HitGeometry {
             if body.scroll_axes != super::ScrollAxes::default() && children.len() != 0 {
                 let limit = body.scroll_axes.limit(geometry);
                 scrolls_vertically = limit.height > crate::px(0.0);
-                if limit != Size::default() {
-                    if let Some(offset) = instance.pointer.scroll_offsets.get(&id) {
-                        child_origin.x = origin.x - offset.x.min(limit.width);
-                        child_origin.y = origin.y - offset.y.min(limit.height);
-                    }
-                    if hit_enabled {
-                        frame.scroll_viewports.insert(
-                            id,
-                            ScrollViewport {
-                                limit,
-                                wheel: body.scroll_axes.wheel,
-                                listener: scroll_listener,
-                                vertical_bounds: [
-                                    origin.y,
-                                    origin.y + body.scroll_axes.viewport(area.size).height,
-                                ],
-                            },
-                        );
-                        scroll_listener = true;
-                    }
+                if let Some(offset) = instance.pointer.scroll_offsets.get(&id) {
+                    child_origin.x = origin.x - offset.x.min(limit.width);
+                    child_origin.y = origin.y - offset.y.min(limit.height);
+                }
+                if hit_enabled {
+                    scroll_viewports.insert(
+                        id,
+                        ScrollViewport {
+                            limit,
+                            wheel: body.scroll_axes.wheel,
+                            listener: scroll_listener,
+                            vertical_bounds: [
+                                origin.y,
+                                origin.y + body.scroll_axes.viewport(area.size).height,
+                            ],
+                        },
+                    );
+                    scroll_listener = true;
                 }
             }
             if hit_enabled && scroll_listener {
@@ -1715,11 +1826,15 @@ impl HitGeometry {
                     h.touch_min_size.is_none() && h.touch_hit_slop == Default::default()
                 })
                 && !(body.frame_paint == FramePaint::FixedLabel
-                    && !matches!(inherited_clip, ClipSlot::Fixed(0)))
-                && (body.overflow_clip == OverflowClip::default()
-                    || Self::can_reclip(instance, id)?);
-            let (entry_clip, child_clip) =
-                clips.resolve(local_inherited_clip, body, area, children.len() > 0, track)?;
+                    && !matches!(inherited_clip, ClipSlot::Fixed(0)));
+            let (entry_clip, child_clip) = clips.resolve(
+                local_inherited_clip,
+                body,
+                area,
+                children.len() > 0,
+                track,
+                frame.entries.len(),
+            )?;
             if body.layer_pair_role == crate::element::LayerPairRole::SecondInput {
                 frame
                     .group_events
@@ -1768,7 +1883,9 @@ impl HitGeometry {
                     .push((paint_index, GroupEvent::PairInputs));
             }
             // A changing clip may reveal a previously hidden child without moving it.
-            if hit_enabled && (intersects_clip || matches!(entry_clip, ClipSlot::Child(_))) {
+            if hit_enabled
+                && (intersects_clip || matches!(local_inherited_clip, ClipSlot::Child(_)))
+            {
                 let index = frame.entries.len();
                 if let Some(last) = frame.hit_ranges.last_mut()
                     && last.end == index
@@ -1871,28 +1988,24 @@ impl HitGeometry {
         frame
             .focus_only
             .sort_unstable_by_key(|&i| frame.entries[i].node.sort_key());
-        Ok(frame.finish(&reflow_boxes, clips))
-    }
-
-    // These children keep their paint slots regardless of the clip. Nested clips,
-    // transforms and fixed draws capture bounds that require a full rebuild.
-    fn can_reclip(instance: &Instance, owner: NodeId) -> Result<bool> {
-        for id in instance.scene.children(owner)? {
-            let child = &instance.bodies[&id];
-            if child.visible
-                && (child.frame_paint.is_fixed_draw()
-                    || child.transform.is_some()
-                    || child.overflow_clip != OverflowClip::default()
-                    || instance.scene.children(id)?.len() != 0)
-            {
-                return Ok(false);
-            }
-        }
-        Ok(true)
+        Ok(frame.finish(&reflow_boxes, clips, scroll_viewports))
     }
 }
 
 impl ClipBuilder {
+    fn block_ancestors(&mut self, inherited: ClipSlot) {
+        let ClipSlot::Child(mut index) = inherited else {
+            return;
+        };
+        while !self.owners[index].blocked {
+            self.owners[index].blocked = true;
+            let Some(parent) = self.owners[index].parent else {
+                break;
+            };
+            index = parent;
+        }
+    }
+
     fn get(&self, slot: ClipSlot) -> &NodeClips {
         slot.resolve(&self.fixed, &self.reflow)
     }
@@ -1904,6 +2017,7 @@ impl ClipBuilder {
         area: SurfaceRect,
         has_children: bool,
         track: bool,
+        entry: usize,
     ) -> Result<(ClipSlot, ClipSlot)> {
         if body.overflow_clip == OverflowClip::default() {
             return Ok((inherited, inherited));
@@ -1915,8 +2029,18 @@ impl ClipBuilder {
             area.size,
             body.corner_radii,
         )?;
-        if track {
+        let parent = match inherited {
+            ClipSlot::Child(index) if !self.owners[index].blocked => Some(index),
+            _ => None,
+        };
+        if track || parent.is_some() {
             let slot = self.reflow.len();
+            self.owners.push(ClipOwner {
+                entry,
+                parent,
+                blocked: false,
+                dirty: false,
+            });
             self.reflow.push(ClipPair::new(owner));
             return Ok((ClipSlot::Owner(slot), ClipSlot::Child(slot)));
         }

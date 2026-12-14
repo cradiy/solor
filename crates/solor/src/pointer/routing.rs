@@ -261,6 +261,11 @@ impl Instance {
             .is_some_and(|b| !b.disabled && !b.inert)
     }
 
+    fn hit_scroll(&self, position: crate::layout::Origin) -> Option<NodeId> {
+        let frame = self.pointer.frame.as_ref()?;
+        self.hit_recipient(position, |r| frame.scroll_target(r.scroll?))
+    }
+
     fn hit_recipient(
         &self,
         position: crate::layout::Origin,
@@ -1077,13 +1082,10 @@ impl Delivery<'_> {
             && self.instance.pointer.touch_scroll.is_none()
             && self.instance.pointer.capture(sample.id).is_none()
             && !self.instance.pointer.has_text_drag(sample.id)
-            && self
-                .instance
-                .hit_recipient(sample.position, |r| r.scroll)
-                .is_some_and(|id| {
-                    self.instance.bodies.get(&id).is_some_and(|b| !b.inert)
-                        && !self.instance.blocked_by_modal(id)
-                })
+            && self.instance.hit_scroll(sample.position).is_some_and(|id| {
+                self.instance.bodies.get(&id).is_some_and(|b| !b.inert)
+                    && !self.instance.blocked_by_modal(id)
+            })
         {
             self.instance.pointer.touch_scroll =
                 Some(TouchScroll::new(sample.id, sample.position, Instant::now()));
@@ -1102,14 +1104,10 @@ impl Delivery<'_> {
         mut delta: ScrollDelta,
         vertical_input: bool,
     ) -> Result<ScrollDelta> {
-        let Some(mut owner) = self
-            .instance
-            .hit_recipient(sample.position, |r| r.scroll)
-            .filter(|id| {
-                self.instance.bodies.get(id).is_some_and(|b| !b.inert)
-                    && !self.instance.blocked_by_modal(*id)
-            })
-        else {
+        let Some(mut owner) = self.instance.hit_scroll(sample.position).filter(|id| {
+            self.instance.bodies.get(id).is_some_and(|b| !b.inert)
+                && !self.instance.blocked_by_modal(*id)
+        }) else {
             return Ok(delta);
         };
         loop {
