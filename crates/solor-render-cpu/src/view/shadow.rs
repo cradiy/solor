@@ -33,21 +33,17 @@ pub(super) fn draw(geometry: &BoxShadowGeometry, surface: &mut Surface, clip: Cl
     let bot_r = geometry.base.corners[2][1]
         .max(geometry.base.corners[3][1])
         .max(1.0);
-    let use_single_soft = geometry.blur >= 2.0;
+    let wide_blur = geometry.blur >= 2.;
     let interpolate_skirt = geometry.blur >= 14.0 && !geometry.inset;
 
     for y in clip.top..clip.bottom {
         let row = y as f64;
-        let single_soft =
-            use_single_soft.then(|| BlurRow::new(&geometry.caster, row, row + 1.0, geometry.blur));
-        let needs_subrows = !use_single_soft
+        let needs_subrows = !wide_blur
             || (row + 1.0 > geometry.base.bounds[1] && row < geometry.base.bounds[1] + top_r)
             || (row + 1.0 > geometry.base.bounds[3] - bot_r && row < geometry.base.bounds[3]);
 
         let mut bands = [Band::default(); 8];
         let mut count = 0;
-        let mut solid_left = f64::NEG_INFINITY;
-        let mut solid_right = f64::INFINITY;
         if needs_subrows {
             let mut cuts = [
                 row,
@@ -83,8 +79,6 @@ pub(super) fn draw(geometry: &BoxShadowGeometry, surface: &mut Surface, clip: Cl
                     };
                     count += 1;
                 }
-                solid_left = solid_left.max(base_span.0);
-                solid_right = solid_right.min(base_span.1);
             }
         } else {
             let sy = row + 0.5;
@@ -95,37 +89,44 @@ pub(super) fn draw(geometry: &BoxShadowGeometry, surface: &mut Surface, clip: Cl
                 bottom: row + 1.,
                 base: base_span,
                 caster: caster_span,
-                soft: single_soft,
+                soft: None,
             };
             count = 1;
-            solid_left = base_span.0;
-            solid_right = base_span.1;
         }
         let bands = &mut bands[..count];
-        if geometry.blur > 0. {
-            if let Some(soft) = single_soft {
-                for band in &mut *bands {
-                    band.soft = Some(soft);
-                }
-            } else {
-                for band in &mut *bands {
-                    band.soft = Some(BlurRow::new(
-                        &geometry.caster,
-                        band.top,
-                        band.bottom,
-                        geometry.blur,
-                    ));
-                }
-            }
-        }
+        let mut solid_left = f64::NEG_INFINITY;
+        let mut solid_right = f64::INFINITY;
         let mut base_min_x = f64::INFINITY;
         let mut base_max_x = f64::NEG_INFINITY;
-        for b in &*bands {
-            if b.base.0 < b.base.1 {
-                base_min_x = base_min_x.min(b.base.0);
-                base_max_x = base_max_x.max(b.base.1);
+        for band in &mut *bands {
+            let (left, right) = band.base;
+            solid_left = solid_left.max(left);
+            solid_right = solid_right.min(right);
+            if left < right {
+                base_min_x = base_min_x.min(left);
+                base_max_x = base_max_x.max(right);
+            }
+            if geometry.blur > 0. {
+                band.soft = Some(BlurRow::new(
+                    &geometry.caster,
+                    band.top,
+                    band.bottom,
+                    geometry.blur,
+                ));
             }
         }
+        // Only pixels fully inside or outside the silhouette can share a
+        // whole-row kernel. At the edge each band needs its own vertical weights.
+        let full_row;
+        let whole = if let [band] = &*bands {
+            band.soft.as_ref()
+        } else if wide_blur {
+            full_row = BlurRow::new(&geometry.caster, row, row + 1., geometry.blur);
+            Some(&full_row)
+        } else {
+            None
+        };
+        let interior = (solid_left, solid_right);
         let has_base_x = base_min_x < base_max_x;
         let stride = surface.size.width as usize;
         let row_start = 4 * (y as usize * stride + clip.left as usize);
@@ -133,11 +134,16 @@ pub(super) fn draw(geometry: &BoxShadowGeometry, surface: &mut Surface, clip: Cl
         let pixels = surface.rgba[row_start..row_end].as_chunks_mut::<4>().0;
         let alpha_at = |x: i64| {
             let pixel = (x as f64, x as f64 + 1.);
-            if !geometry.inset
-                && let Some(soft) = single_soft
-                && (!has_base_x || pixel.1 <= base_min_x || pixel.0 >= base_max_x)
-            {
-                return (soft.coverage(pixel, geometry.blur) * 255.).round() as u8;
+            if let Some(soft) = whole {
+                let outside = pixel.1 <= base_min_x || pixel.0 >= base_max_x;
+                let inside = pixel.0 >= interior.0 && pixel.1 <= interior.1;
+                if outside || inside {
+                    if geometry.inset != inside {
+                        return 0;
+                    }
+                    let ink = soft.coverage(pixel, geometry.blur);
+                    return (255. * if inside { 1. - ink } else { ink }).round() as u8;
+                }
             }
             let coverage: f64 = bands
                 .iter()
@@ -153,15 +159,19 @@ pub(super) fn draw(geometry: &BoxShadowGeometry, surface: &mut Surface, clip: Cl
                 }
             }
         };
-        let run_interp = |pixels: &mut [[u8; 4]], rx0: i64, rx1: i64| {
+        let run_interp = |pixels: &mut [[u8; 4]], rx0: i64, rx1: i64, soft: &BlurRow| {
             if rx0 >= rx1 {
                 return;
             }
+            // Grid points may fall under the box. Interpolate the unmasked shadow.
+            let sample = |x: i64| {
+                (soft.coverage((x as f64, x as f64 + 1.), geometry.blur) * 255.).round() as u8
+            };
             let mut gx = rx0 & !3;
-            let mut a0 = alpha_at(gx);
+            let mut a0 = sample(gx);
             while gx < rx1 {
                 let gx_next = gx + 4;
-                let a1 = alpha_at(gx_next);
+                let a1 = sample(gx_next);
                 if a0 != 0 || a1 != 0 {
                     let s0 = gx.max(rx0);
                     let s1 = gx_next.min(rx1);
@@ -191,16 +201,18 @@ pub(super) fn draw(geometry: &BoxShadowGeometry, surface: &mut Surface, clip: Cl
                 if seg0 >= seg1 {
                     continue;
                 }
-                if !interpolate_skirt {
+                let Some(soft) = whole.filter(|_| interpolate_skirt) else {
                     run_exact(pixels, seg0, seg1);
-                } else if !has_base_x {
-                    run_interp(pixels, seg0, seg1);
+                    continue;
+                };
+                if !has_base_x {
+                    run_interp(pixels, seg0, seg1, soft);
                 } else {
                     let exact_lo = (base_min_x.floor() as i64).clamp(seg0, seg1);
                     let exact_hi = (base_max_x.ceil() as i64).clamp(exact_lo, seg1);
-                    run_interp(pixels, seg0, exact_lo);
+                    run_interp(pixels, seg0, exact_lo, soft);
                     run_exact(pixels, exact_lo, exact_hi);
-                    run_interp(pixels, exact_hi, seg1);
+                    run_interp(pixels, exact_hi, seg1, soft);
                 }
             }
         };

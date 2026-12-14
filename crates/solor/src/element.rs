@@ -20,6 +20,7 @@ use crate::{
 use anyhow::Context as _;
 use std::{
     cell::{Cell, RefCell},
+    num::NonZeroU32,
     rc::Rc,
     sync::Arc,
 };
@@ -305,7 +306,7 @@ pub enum BlendMode {
 struct LayerPass {
     source: Arc<str>,
     params: Option<[f32; 4]>,
-    downsample: Option<u32>,
+    downsample: Option<NonZeroU32>,
 }
 
 /// Geometry of the visible portion of a subtree captured for software filtering.
@@ -411,7 +412,7 @@ pub struct LayerShader {
     pub first: Arc<str>,
     following: Option<Arc<Vec<LayerPass>>>,
     downsample: u32,
-    first_downsample: Option<u32>,
+    first_downsample: Option<NonZeroU32>,
 }
 
 impl LayerShader {
@@ -440,7 +441,7 @@ impl LayerShader {
     /// Sets the output resolution divisor for the most recently added pass.
     /// Overrides the chain default when another pass follows. The final output is full size.
     pub fn at_downsample(mut self, factor: u32) -> Self {
-        let divisor = Some(factor.max(1));
+        let divisor = NonZeroU32::new(factor.max(1));
         if let Some(passes) = &mut self.following {
             Arc::make_mut(passes).last_mut().unwrap().downsample = divisor;
         } else {
@@ -481,7 +482,8 @@ impl LayerShader {
         std::iter::once((
             &self.first,
             params,
-            self.first_downsample.unwrap_or(self.downsample),
+            self.first_downsample
+                .map_or(self.downsample, NonZeroU32::get),
         ))
         .chain(
             self.following
@@ -492,7 +494,7 @@ impl LayerShader {
                     (
                         &pass.source,
                         pass.params.unwrap_or(params),
-                        pass.downsample.unwrap_or(self.downsample),
+                        pass.downsample.map_or(self.downsample, NonZeroU32::get),
                     )
                 }),
         )

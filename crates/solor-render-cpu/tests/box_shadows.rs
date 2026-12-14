@@ -48,6 +48,31 @@ fn shadows_respect_transparent_interiors_and_layer_order() -> Result<()> {
 }
 
 #[test]
+fn a_centered_soft_shadow_fades_evenly_from_both_sides() -> Result<()> {
+    let mut window = CpuWindow::mount(
+        Ui::new(),
+        component(|_| {
+            div().p(px(32.)).child(
+                div()
+                    .size(px(64.))
+                    .shadow([BoxShadow::new(px(0.), px(0.), rgb(0)).blur(px(16.))]),
+            )
+        }),
+    )?;
+    let frame = window.frame(
+        Size {
+            width: px(128.),
+            height: px(128.),
+        },
+        RasterScale::ONE,
+    )?;
+    let gray = |x: usize| frame.rgba[4 * (64 * 128 + x)];
+    assert!(gray(31) < gray(28) && gray(96) < gray(99));
+    assert!(gray(31).abs_diff(gray(96)) <= 2);
+    Ok(())
+}
+
+#[test]
 fn moving_a_soft_shadow_repairs_its_tail_through_an_ancestor_clip() -> Result<()> {
     let shadows = |x| {
         [
