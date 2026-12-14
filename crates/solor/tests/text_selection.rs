@@ -751,3 +751,78 @@ fn wrapping_resizes_the_parent_and_moves_the_button_only_on_presentation() -> Re
     assert_eq!(*ui.context().read(clicks)?, 2);
     Ok(())
 }
+
+#[test]
+fn wrapping_reveals_clipped_hits_with_the_presented_text() -> Result<()> {
+    let mut ui = Ui::with_font(FONT.to_vec())?;
+    let short = "Audio";
+    let long = "Audio settings and output device settings";
+    let label = ui.context().signal(SharedString::from(short));
+    let clicks = ui.context().signal(0);
+    let handle = TextSelectionHandle::new();
+    let selection = handle.clone();
+    let view = ui.mount(component(move |_| {
+        div().child(
+            div()
+                .w(px(140.))
+                .overflow_hidden()
+                .rounded(px(12.))
+                .child(
+                    text(label)
+                        .w_full()
+                        .line_height(px(20.))
+                        .whitespace_normal()
+                        .selection_handle(&selection),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .top(px(40.))
+                        .left(px(0.))
+                        .size(px(20.))
+                        .on_click(move |cx| cx.update(clicks, |n| *n += 1)),
+                ),
+        )
+    }))?;
+    let size = Size {
+        width: px(200.),
+        height: px(120.),
+    };
+    for value in [short, long, short] {
+        ui.context().set(label, value.into())?;
+        step_frame(&mut ui, view, size)?;
+    }
+    let hit = |ui: &mut Ui, x, y| -> Result<bool> {
+        let before = *ui.context().read(clicks)?;
+        let p = mouse(x, y, false);
+        ui.dispatch_pointer(view, PointerInput::Down(p, PointerButton::Primary))?;
+        ui.dispatch_pointer(view, PointerInput::Up(p, PointerButton::Primary))?;
+        Ok(*ui.context().read(clicks)? > before)
+    };
+    let mut presented = short;
+    for (value, height) in [(long, 60.), (short, 20.), (long, 60.)] {
+        ui.context().set(label, value.into())?;
+        ui.flush()?;
+        ui.layout(view, size)?;
+        let frame = ui.record_frame(view)?;
+        let [
+            solor::Draw::Text {
+                clip: Some(clip), ..
+            },
+        ] = frame.draws()
+        else {
+            panic!("expected clipped text")
+        };
+        assert_eq!(clip.y, Some(px(0.)..px(height)));
+        let rounded = clip.rounded.as_ref().unwrap().iter().next().unwrap();
+        assert_eq!(rounded.size.height, px(height));
+        let ranges = handle.range_geometry(0..value.len()).unwrap();
+        assert!(ranges.last().unwrap().visible_bounds.is_some());
+        assert_eq!(hit(&mut ui, 10., 50.)?, presented == long);
+        ui.accept_pointer_frame(frame.into_pointer_frame())?;
+        assert!(!hit(&mut ui, 1., 59.)?);
+        assert_eq!(hit(&mut ui, 10., 50.)?, value == long);
+        presented = value;
+    }
+    Ok(())
+}

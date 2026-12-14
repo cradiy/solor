@@ -85,17 +85,55 @@ impl EntryArea {
     }
 }
 
+#[derive(Clone, Copy)]
+enum ClipSlot {
+    Fixed(usize),
+    Owner(usize),
+    Child(usize),
+}
+
+#[derive(Clone)]
+struct ClipPair {
+    owner: NodeClips,
+    children: NodeClips,
+}
+
+struct ClipBuilder {
+    fixed: Vec<NodeClips>,
+    reflow: Vec<ClipPair>,
+}
+
+impl ClipPair {
+    fn new(owner: NodeClips) -> Self {
+        let children = NodeClips {
+            inherited: owner.content.clone(),
+            content: owner.content.clone(),
+        };
+        Self { owner, children }
+    }
+}
+
+impl ClipSlot {
+    fn resolve<'a>(self, fixed: &'a [NodeClips], reflow: &'a [ClipPair]) -> &'a NodeClips {
+        match self {
+            Self::Fixed(index) => &fixed[index],
+            Self::Owner(index) => &reflow[index].owner,
+            Self::Child(index) => &reflow[index].children,
+        }
+    }
+}
+
 struct Entry {
     area: EntryArea,
     node: NodeId,
     recipients: Recipients<Option<crate::tree::NodeKey>>,
-    clips: usize,
+    clips: ClipSlot,
     transform: usize,
 }
 
 struct TransformNode {
     parent: usize,
-    clip: usize,
+    clip: ClipSlot,
     world: Transform2D,
     inv_world: Option<Transform2D>,
 }
@@ -118,6 +156,7 @@ pub struct PointerFrame {
     pub(super) view: ViewId,
     geometry: Arc<HitGeometry>,
     reflow_boxes: Rc<[SurfaceRect]>,
+    reflow_clips: Rc<[ClipPair]>,
     text_hits: Option<Rc<HashMap<NodeId, TextHit>>>,
     selectable_hits: Option<Rc<HashMap<NodeId, SelectableHit>>>,
 }
@@ -189,13 +228,14 @@ pub(super) struct CachedGeometry {
     next_placement: usize,
     geometry: Arc<HitGeometry>,
     reflow_boxes: Rc<[SurfaceRect]>,
+    reflow_clips: Rc<[ClipPair]>,
 }
 
 struct ReflowPlacement {
     key: crate::tree::NodeKey,
     slot: usize,
     parent_origin: Origin,
-    clips: usize,
+    clips: ClipSlot,
 }
 
 struct HitGeometry {
@@ -694,6 +734,12 @@ impl PointerFrame {
         &self.geometry.group_events
     }
 
+    fn clips(&self, entry: &Entry) -> &NodeClips {
+        entry
+            .clips
+            .resolve(&self.geometry.clips, &self.reflow_clips)
+    }
+
     pub(crate) fn paint_order(&self) -> impl Iterator<Item = (NodeId, Origin, &NodeClips)> + '_ {
         self.geometry
             .entries
@@ -703,7 +749,7 @@ impl PointerFrame {
                 (
                     entry.node,
                     entry.area.resolve(&self.reflow_boxes).origin,
-                    &self.geometry.clips[entry.clips],
+                    self.clips(entry),
                 )
             })
     }
@@ -724,7 +770,7 @@ impl PointerFrame {
     }
 
     fn entry_clips_contain(&self, entry: &Entry, view_point: Origin, local_point: Origin) -> bool {
-        if !self.geometry.clips[entry.clips].contains(local_point) {
+        if !self.clips(entry).contains(local_point) {
             return false;
         }
         let mut cur = entry.transform;
@@ -733,7 +779,11 @@ impl PointerFrame {
             let Some(parent_point) = self.map_view_point(node.parent, view_point) else {
                 return false;
             };
-            if !self.geometry.clips[node.clip].contains(parent_point) {
+            if !node
+                .clip
+                .resolve(&self.geometry.clips, &self.reflow_clips)
+                .contains(parent_point)
+            {
                 return false;
             }
             cur = node.parent;
@@ -910,7 +960,7 @@ impl PointerFrame {
         let field = self.geometry.fields.get(&owner)?;
         let entry = &self.geometry.entries[field.entry];
         let area = entry.area.resolve(&self.reflow_boxes);
-        let clip = self.geometry.clips[entry.clips].content.as_deref();
+        let clip = self.clips(entry).content.as_deref();
         let y = clip.and_then(|clip| clip.y.as_ref());
         let x = clip.and_then(|clip| clip.x.as_ref());
         let horizontal = self
@@ -1023,7 +1073,7 @@ impl PointerFrame {
         };
         let entry = &self.geometry.entries[entry_idx];
         let editor = self.entry_view_bounds(entry);
-        let clip = self.geometry.clips[entry.clips].inherited.as_ref();
+        let clip = self.clips(entry).inherited.as_ref();
         let y = clip.and_then(|clip| clip.y.as_ref());
         let x = clip.and_then(|clip| clip.x.as_ref());
         let (mut top, mut bottom) = (editor.origin.y, editor.origin.y + editor.size.height);
@@ -1174,6 +1224,7 @@ impl Ui {
         let CachedGeometry {
             geometry,
             reflow_boxes,
+            reflow_clips,
             ..
         } = match cache.get() {
             Some(cached) => cached,
@@ -1186,6 +1237,7 @@ impl Ui {
             view,
             geometry: geometry.clone(),
             reflow_boxes: reflow_boxes.clone(),
+            reflow_clips: reflow_clips.clone(),
             text_hits: None,
             selectable_hits: None,
         };
@@ -1258,7 +1310,7 @@ impl Ui {
                         let entry = &geometry.entries[sel_entry.entry];
                         let world = geometry.transforms[entry.transform].world;
                         let mut clips = Vec::new();
-                        if let Some(content) = &geometry.clips[entry.clips].content
+                        if let Some(content) = &frame.clips(entry).content
                             && (content.x.is_some() || content.y.is_some())
                         {
                             clips.push(crate::text::PublishedClip {
@@ -1271,7 +1323,8 @@ impl Ui {
                         while cur != 0 {
                             let node = &geometry.transforms[cur];
                             let parent_world = geometry.transforms[node.parent].world;
-                            if let Some(content) = &geometry.clips[node.clip].content
+                            if let Some(content) =
+                                &node.clip.resolve(&geometry.clips, reflow_clips).content
                                 && (content.x.is_some() || content.y.is_some())
                             {
                                 clips.push(crate::text::PublishedClip {
@@ -1323,18 +1376,18 @@ impl Ui {
 }
 
 impl super::PointerRouter {
-    pub(crate) fn update_reflow_box(&mut self, id: NodeId, new: Geometry) -> bool {
+    pub(crate) fn update_reflow_box(&mut self, body: &MountedNode, new: Geometry) -> bool {
         self.geometry
             .get_mut()
-            .is_some_and(|cache| cache.update_reflow(id, new))
+            .is_some_and(|cache| cache.update_reflow(body, new))
     }
 }
 
 impl CachedGeometry {
-    fn update_reflow(&mut self, id: NodeId, new: Geometry) -> bool {
+    fn update_reflow(&mut self, body: &MountedNode, new: Geometry) -> bool {
         let placements = &self.geometry.placements;
         // Siblings often move together in tree order.
-        let key = id.local_key();
+        let key = body.id.local_key();
         let index = if placements
             .get(self.next_placement)
             .is_some_and(|p| p.key == key)
@@ -1352,10 +1405,26 @@ impl CachedGeometry {
         };
         let size = new.metrics.size;
         let old = self.reflow_boxes[placement.slot];
-        if let Some(clip) = &self.geometry.clips[placement.clips].inherited
+        let previous = placement
+            .clips
+            .resolve(&self.geometry.clips, &self.reflow_clips);
+        if !matches!(placement.clips, ClipSlot::Child(_))
+            && let Some(clip) = &previous.inherited
             && clip.intersects(old.origin, old.size) != clip.intersects(origin, size)
         {
             return false;
+        }
+        if let ClipSlot::Owner(index) = placement.clips {
+            let Ok(clips) = body.overflow_clip.resolve(
+                previous.inherited.clone(),
+                origin,
+                size,
+                size,
+                body.corner_radii,
+            ) else {
+                return false;
+            };
+            Rc::make_mut(&mut self.reflow_clips)[index] = ClipPair::new(clips);
         }
         // Submitted frames keep the positions at which they were painted.
         Rc::make_mut(&mut self.reflow_boxes)[placement.slot] = SurfaceRect { origin, size };
@@ -1364,19 +1433,25 @@ impl CachedGeometry {
 }
 
 impl HitGeometry {
-    fn finish(mut self, reflow_boxes: &[SurfaceRect]) -> CachedGeometry {
+    fn finish(mut self, reflow_boxes: &[SurfaceRect], clips: ClipBuilder) -> CachedGeometry {
+        self.clips = clips.fixed;
         self.placements
             .sort_unstable_by_key(|placement| placement.key);
         CachedGeometry {
             next_placement: 0,
             geometry: Arc::new(self),
             reflow_boxes: Rc::from(reflow_boxes),
+            reflow_clips: clips.reflow.into(),
         }
     }
 
     fn from_layout(instance: &Instance) -> Result<CachedGeometry> {
         let mut row_indices = instance.pointer.scroll_rows.borrow_mut();
         let indexed = row_indices.indexed();
+        let mut clips = ClipBuilder {
+            fixed: vec![NodeClips::default()],
+            reflow: Vec::new(),
+        };
         let mut reflow_boxes = SmallVec::<[SurfaceRect; 4]>::new();
         let mut frame = Self {
             placements: SmallVec::new(),
@@ -1387,10 +1462,10 @@ impl HitGeometry {
             group_events: Vec::new(),
             entries: Vec::with_capacity(instance.visible_nodes - indexed),
             hit_ranges: Vec::new(),
-            clips: vec![NodeClips::default()],
+            clips: Vec::new(),
             transforms: vec![TransformNode {
                 parent: 0,
-                clip: 0,
+                clip: ClipSlot::Fixed(0),
                 world: Transform2D::IDENTITY,
                 inv_world: Some(Transform2D::IDENTITY),
             }],
@@ -1405,14 +1480,14 @@ impl HitGeometry {
         };
         let root = &instance.bodies[&instance.scene.root()];
         if !root.visible {
-            return Ok(frame.finish(&reflow_boxes));
+            return Ok(frame.finish(&reflow_boxes, clips));
         }
         let mut pending = vec![root];
         let mut branches = vec![(
             0,
             Origin::default(),
             Recipients::default(),
-            0,
+            ClipSlot::Fixed(0),
             0_usize,
             false,
             false,
@@ -1453,14 +1528,14 @@ impl HitGeometry {
             };
             // Keep the inherited clip on the group even as an animation crosses identity.
             let local_transform = body.resolve_transform(area, instance.units)?.or_else(|| {
-                (body.transform.is_some() && frame.clips[inherited_clip].content.is_some())
+                (body.transform.is_some() && clips.get(inherited_clip).content.is_some())
                     .then_some(Transform2D::IDENTITY)
             });
             // A fixed label is a leaf. Omit it only when neither its border hit box
             // nor its padded text command can intersect the inherited clip.
             if local_transform.is_none()
                 && body.frame_paint == FramePaint::FixedLabel
-                && let Some(clip) = &frame.clips[inherited_clip].content
+                && let Some(clip) = &clips.get(inherited_clip).content
                 && !clip.intersects(origin, area.size)
             {
                 let label = instance.scene.body::<StyledBody<Text>>(id)?;
@@ -1624,12 +1699,27 @@ impl HitGeometry {
                         world,
                         inv_world,
                     });
-                    (next_idx, 0, frame.clips[inherited_clip].content.clone())
+                    (
+                        next_idx,
+                        ClipSlot::Fixed(0),
+                        clips.get(inherited_clip).content.clone(),
+                    )
                 } else {
                     (transform_idx, inherited_clip, None)
                 };
-            let (clips, child_clip) =
-                frame.resolve_clips(local_inherited_clip, body, area, children.len() > 0)?;
+            let track = reflow
+                && !indexed_row
+                && body.transform.is_none()
+                && body.scroll_axes == Default::default()
+                && pointer_handlers.is_none_or(|h| {
+                    h.touch_min_size.is_none() && h.touch_hit_slop == Default::default()
+                })
+                && !(body.frame_paint == FramePaint::FixedLabel
+                    && !matches!(inherited_clip, ClipSlot::Fixed(0)))
+                && (body.overflow_clip == OverflowClip::default()
+                    || Self::can_reclip(instance, id)?);
+            let (entry_clip, child_clip) =
+                clips.resolve(local_inherited_clip, body, area, children.len() > 0, track)?;
             if body.layer_pair_role == crate::element::LayerPairRole::SecondInput {
                 frame
                     .group_events
@@ -1646,7 +1736,8 @@ impl HitGeometry {
                     },
                 ));
             }
-            let intersects_clip = frame.clips[clips]
+            let intersects_clip = clips
+                .get(entry_clip)
                 .inherited
                 .as_ref()
                 .is_none_or(|clip| clip.intersects(origin, area.size));
@@ -1655,21 +1746,13 @@ impl HitGeometry {
                 FramePaint::FixedBackground => intersects_clip,
                 _ => true,
             };
-            let entry_area = if reflow
-                && !indexed_row
-                && body.transform.is_none()
-                && body.overflow_clip == OverflowClip::default()
-                && pointer_handlers.is_none_or(|h| {
-                    h.touch_min_size.is_none() && h.touch_hit_slop == Default::default()
-                })
-                && !(body.frame_paint == FramePaint::FixedLabel && inherited_clip != 0)
-            {
+            let entry_area = if track {
                 let slot = reflow_boxes.len();
                 frame.placements.push(ReflowPlacement {
                     key,
                     slot,
                     parent_origin: offset,
-                    clips: inherited_clip,
+                    clips: entry_clip,
                 });
                 reflow_boxes.push(area);
                 EntryArea::Reflow { slot, painted }
@@ -1684,7 +1767,8 @@ impl HitGeometry {
                     .group_events
                     .push((paint_index, GroupEvent::PairInputs));
             }
-            if hit_enabled && intersects_clip {
+            // A changing clip may reveal a previously hidden child without moving it.
+            if hit_enabled && (intersects_clip || matches!(entry_clip, ClipSlot::Child(_))) {
                 let index = frame.entries.len();
                 if let Some(last) = frame.hit_ranges.last_mut()
                     && last.end == index
@@ -1728,7 +1812,7 @@ impl HitGeometry {
             frame.entries.push(Entry {
                 area: entry_area,
                 recipients,
-                clips,
+                clips: entry_clip,
                 transform: node_transform_idx,
                 node: id,
             });
@@ -1738,7 +1822,8 @@ impl HitGeometry {
             let mut range = 0..children.len();
             let mut indexed_children = indexed_row;
             if scrolls_vertically
-                && let Some(clip) = frame.clips[child_clip]
+                && let Some(clip) = clips
+                    .get(child_clip)
                     .content
                     .as_ref()
                     .and_then(|c| c.y.as_ref())
@@ -1786,38 +1871,64 @@ impl HitGeometry {
         frame
             .focus_only
             .sort_unstable_by_key(|&i| frame.entries[i].node.sort_key());
-        Ok(frame.finish(&reflow_boxes))
+        Ok(frame.finish(&reflow_boxes, clips))
     }
 
-    fn resolve_clips(
+    // These children keep their paint slots regardless of the clip. Nested clips,
+    // transforms and fixed draws capture bounds that require a full rebuild.
+    fn can_reclip(instance: &Instance, owner: NodeId) -> Result<bool> {
+        for id in instance.scene.children(owner)? {
+            let child = &instance.bodies[&id];
+            if child.visible
+                && (child.frame_paint.is_fixed_draw()
+                    || child.transform.is_some()
+                    || child.overflow_clip != OverflowClip::default()
+                    || instance.scene.children(id)?.len() != 0)
+            {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+}
+
+impl ClipBuilder {
+    fn get(&self, slot: ClipSlot) -> &NodeClips {
+        slot.resolve(&self.fixed, &self.reflow)
+    }
+
+    fn resolve(
         &mut self,
-        inherited: usize,
+        inherited: ClipSlot,
         body: &MountedNode,
         area: SurfaceRect,
         has_children: bool,
-    ) -> Result<(usize, usize)> {
+        track: bool,
+    ) -> Result<(ClipSlot, ClipSlot)> {
         if body.overflow_clip == OverflowClip::default() {
             return Ok((inherited, inherited));
         }
-        let clips = body.overflow_clip.resolve(
-            self.clips[inherited].content.clone(),
+        let owner = body.overflow_clip.resolve(
+            self.get(inherited).content.clone(),
             area.origin,
             body.scroll_axes.viewport(area.size),
             area.size,
             body.corner_radii,
         )?;
-        let own = self.clips.len();
-        self.clips.push(clips);
+        if track {
+            let slot = self.reflow.len();
+            self.reflow.push(ClipPair::new(owner));
+            return Ok((ClipSlot::Owner(slot), ClipSlot::Child(slot)));
+        }
+        let own = ClipSlot::Fixed(self.fixed.len());
         if !has_children {
+            self.fixed.push(owner);
             return Ok((own, own));
         }
-        // Descendants use the viewport's content clip for both their border and content.
-        let content = self.clips[own].content.clone();
-        let children = self.clips.len();
-        self.clips.push(NodeClips {
-            inherited: content.clone(),
-            content,
-        });
-        Ok((own, children))
+        let pair = ClipPair::new(owner);
+        self.fixed.push(pair.owner);
+        let child = ClipSlot::Fixed(self.fixed.len());
+        self.fixed.push(pair.children);
+        Ok((own, child))
     }
 }

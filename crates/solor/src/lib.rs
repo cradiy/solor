@@ -665,7 +665,7 @@ impl Instance {
                 return;
             }
             body.reflow_box = true;
-            if self.pointer.update_reflow_box(id, new) {
+            if self.pointer.update_reflow_box(body, new) {
                 retained += 1;
             }
         })?;
