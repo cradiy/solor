@@ -646,9 +646,7 @@ impl crate::Instance {
         node.blend_mode = appearance.and_then(|a| a.blend_mode).unwrap_or_default();
         node.gradient_map = gradient_map(&style);
         if node.transform.is_some() != next_transform.is_some() {
-            self.repaints
-                .borrow_mut()
-                .recheck_clips(&mut self.fixed_draws);
+            self.repaints.borrow_mut().recheck_clips();
         }
         node.transform = next_transform;
         if transform_changed {

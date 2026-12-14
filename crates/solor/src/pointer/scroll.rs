@@ -851,7 +851,6 @@ impl Instance {
             || !self.pointer.try_refresh_clips(&self.bodies)
         {
             self.pointer.geometry.take();
-            self.fixed_draws = Default::default();
         }
         self.semantic_state.mark_structure_dirty();
         let indexed = self

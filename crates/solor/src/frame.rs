@@ -8,12 +8,13 @@ use std::{
 use anyhow::{Context as _, Result};
 
 use crate::{
-    ContentClip, Draw, Ink, Instance, Ui, ViewId,
+    ContentClip, Draw, Fill, Ink, Instance, Pixels, Rgba, Ui, ViewId,
     clip::NodeClips,
-    element::{FramePaint, MountedNode},
+    element::MountedNode,
     layout::{Origin, Size},
     pointer::{GroupEvent, PaintEntry, PointerFrame},
     state::Runtime,
+    style::Corners,
     text::Paragraph,
 };
 
@@ -25,8 +26,9 @@ pub(super) struct FixedDraws {
 
 #[derive(Default)]
 struct FixedCommands {
-    labels: Vec<FixedLabel>,
-    backgrounds: Vec<(usize, Draw)>,
+    runs: Vec<PaintRun>,
+    primitives: Vec<FixedDraw>,
+    fills: Vec<Fill>,
     edges: Option<Rc<FixedEdges>>,
 }
 
@@ -35,48 +37,113 @@ struct FixedEdges {
     suffix: usize,
 }
 
-struct FixedLabel {
-    clip: Option<Arc<ContentClip>>,
-    index: usize,
-    origin: Origin,
-    size: Size,
-    paragraph: Rc<Paragraph>,
-    color: Ink,
+// Fixed ranges address cached commands. Live ranges address the matching geometry.
+enum PaintRun {
+    Fixed(std::ops::Range<usize>),
+    Live(std::ops::Range<usize>),
 }
 
-impl FixedLabel {
-    fn from_commands(index: usize, commands: &[Draw]) -> Option<Self> {
-        let [
-            Draw::Text {
+impl FixedCommands {
+    fn push(&mut self, run: PaintRun, boundary: bool) {
+        if !boundary {
+            match (self.runs.last_mut(), &run) {
+                (Some(PaintRun::Fixed(prev)), PaintRun::Fixed(next))
+                | (Some(PaintRun::Live(prev)), PaintRun::Live(next)) => {
+                    prev.end = next.end;
+                    return;
+                }
+                _ => {}
+            }
+        }
+        self.runs.push(run);
+    }
+}
+
+// Keep large brushes out of the common text and solid background records.
+struct FixedDraw {
+    clip: Option<Arc<ContentClip>>,
+    origin: Origin,
+    size: Size,
+    kind: FixedKind,
+}
+
+enum FixedKind {
+    Label(Rc<Paragraph>, Ink),
+    Solid(Rgba, Corners<Pixels>),
+    Brush(usize, Corners<Pixels>),
+}
+
+impl FixedDraw {
+    fn capture(commands: &[Draw], fills: &mut Vec<Fill>) -> Option<Self> {
+        let (clip, origin, size, kind) = match commands {
+            [
+                Draw::Text {
+                    clip,
+                    origin,
+                    size,
+                    paragraph,
+                    span: None,
+                    color,
+                },
+            ] => (
                 clip,
                 origin,
                 size,
-                paragraph,
-                span: None,
-                color,
-            },
-        ] = commands
-        else {
-            return None;
+                FixedKind::Label(paragraph.clone(), color.clone()),
+            ),
+            [
+                Draw::Fill {
+                    clip,
+                    origin,
+                    size,
+                    fill,
+                    corner_radii,
+                },
+            ] => {
+                let kind = match fill {
+                    Fill::Solid(color) => FixedKind::Solid(*color, *corner_radii),
+                    _ => {
+                        let index = fills.len();
+                        fills.push(fill.clone());
+                        FixedKind::Brush(index, *corner_radii)
+                    }
+                };
+                (clip, origin, size, kind)
+            }
+            _ => return None,
         };
         Some(Self {
             clip: clip.clone(),
-            index,
             origin: *origin,
             size: *size,
-            paragraph: paragraph.clone(),
-            color: color.clone(),
+            kind,
         })
     }
 
-    fn draw(&self) -> Draw {
-        Draw::Text {
-            clip: self.clip.clone(),
-            origin: self.origin,
-            size: self.size,
-            paragraph: self.paragraph.clone(),
-            span: None,
-            color: self.color.clone(),
+    fn draw(&self, fills: &[Fill]) -> Draw {
+        let clip = self.clip.clone();
+        let origin = self.origin;
+        let size = self.size;
+        let (fill, corner_radii) = match &self.kind {
+            FixedKind::Label(paragraph, color) => {
+                return Draw::Text {
+                    clip,
+                    origin,
+                    size,
+                    paragraph: paragraph.clone(),
+                    span: None,
+                    color: color.clone(),
+                };
+            }
+            FixedKind::Solid(color, radii) => (Fill::Solid(*color), *radii),
+            FixedKind::Brush(index, radii) => (fills[*index].clone(), *radii),
+        };
+        Draw::Fill {
+            clip,
+            origin,
+            size,
+            fill,
+            corner_radii,
         }
     }
 }
@@ -161,7 +228,9 @@ struct PaintGroups<'a> {
 }
 
 impl PaintGroups<'_> {
-    fn advance(&mut self, index: usize, instance: &Instance, draws: &mut Vec<Draw>) {
+    // A replay run cannot cross a layer boundary, even when neither side paints a layer owner.
+    fn advance(&mut self, index: usize, instance: &Instance, draws: &mut Vec<Draw>) -> bool {
+        let pending = self.events.len();
         while let Some(((at, event), rest)) = self.events.split_first() {
             if *at > index {
                 break;
@@ -242,6 +311,7 @@ impl PaintGroups<'_> {
                 }
             }
         }
+        self.events.len() != pending
     }
 }
 
@@ -679,10 +749,7 @@ impl Ui {
             if spec.ops != ops {
                 if ops.is_empty() {
                     node.transform = None;
-                    instance
-                        .repaints
-                        .borrow_mut()
-                        .recheck_clips(&mut instance.fixed_draws);
+                    instance.repaints.borrow_mut().recheck_clips();
                 } else {
                     spec.ops = ops;
                 }
@@ -815,8 +882,7 @@ impl Ui {
                 });
             }
         }
-        let pointer = self.prepare_pointer_frame(view)?;
-        let cache = &instance.fixed_draws;
+        let (pointer, cache) = self.prepare_recording(view)?;
         let mut state = self.state.try_borrow_mut()?;
         let mut caret = pointer.focused_caret(instance, &state);
         let mut next_frame =
@@ -835,47 +901,50 @@ impl Ui {
             peak: 0,
         };
         if let Some(commands) = cache.commands.get() {
-            let mut labels = commands.labels.iter().peekable();
-            let mut backgrounds = commands.backgrounds.iter().peekable();
-            for (index, entry) in pointer.paint_order().enumerate() {
+            let mut index = 0;
+            for run in &commands.runs {
                 groups.advance(index, instance, &mut draws);
-                let start = draws.len();
-                if let Some(label) = labels.next_if(|label| label.index == index) {
-                    draws.push(label.draw());
-                } else if let Some((_, draw)) =
-                    backgrounds.next_if(|(position, _)| *position == index)
-                {
-                    draws.push(draw.clone());
-                } else {
-                    next_frame |= instance.paint_at(&entry, &mut state, &mut draws)?;
-                }
-                if let Some(caret) = &mut caret {
-                    caret.record(entry.node(), &mut draws, start);
+                match run {
+                    PaintRun::Fixed(range) => {
+                        draws.extend(
+                            commands.primitives[range.clone()]
+                                .iter()
+                                .map(|command| command.draw(&commands.fills)),
+                        );
+                        index += range.len();
+                    }
+                    PaintRun::Live(range) => {
+                        for entry in pointer.paint_range(range.clone()) {
+                            let start = draws.len();
+                            next_frame |= instance.paint_at(&entry, &mut state, &mut draws)?;
+                            if let Some(caret) = &mut caret {
+                                caret.record(entry.node(), &mut draws, start);
+                            }
+                            index += 1;
+                        }
+                    }
                 }
             }
         } else if previous_peak.is_some() {
             let mut fixed = FixedCommands::default();
             let mut prefix = None;
             let mut suffix = 0;
-            for (index, entry) in pointer.paint_order().enumerate() {
-                groups.advance(index, instance, &mut draws);
+            for (index, (slot, entry)) in pointer.paint_slots().enumerate() {
+                let boundary = groups.advance(index, instance, &mut draws);
                 let start = draws.len();
                 let body = &instance.bodies[&entry.node()];
                 next_frame |= instance.paint_at(&entry, &mut state, &mut draws)?;
                 let stable = !body.reflow_box && !entry.has_dynamic_clip();
                 if stable
-                    && body.frame_paint == FramePaint::FixedLabel
-                    && let Some(label) = FixedLabel::from_commands(index, &draws[start..])
+                    && body.frame_paint.is_fixed_draw()
+                    && let Some(command) = FixedDraw::capture(&draws[start..], &mut fixed.fills)
                 {
-                    fixed.labels.push(label);
-                    suffix += 1;
-                } else if stable
-                    && body.frame_paint == FramePaint::FixedBackground
-                    && let [draw] = &draws[start..]
-                {
-                    fixed.backgrounds.push((index, draw.clone()));
+                    let i = fixed.primitives.len();
+                    fixed.push(PaintRun::Fixed(i..i + 1), boundary);
+                    fixed.primitives.push(command);
                     suffix += 1;
                 } else {
+                    fixed.push(PaintRun::Live(slot..slot + 1), boundary);
                     prefix.get_or_insert(index);
                     suffix = 0;
                 }

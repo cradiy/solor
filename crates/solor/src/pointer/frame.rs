@@ -323,6 +323,7 @@ pub(super) struct ScrollViewport {
 }
 
 pub(super) struct CachedGeometry {
+    fixed_draws: crate::frame::FixedDraws,
     next_placement: usize,
     clip_owners: Vec<ClipOwner>,
     scrolls: Vec<ScrollContent>,
@@ -858,8 +859,20 @@ impl PointerFrame {
     }
 
     pub(crate) fn paint_order(&self) -> impl Iterator<Item = PaintEntry<'_>> {
+        self.paint_slots().map(|(_, entry)| entry)
+    }
+
+    pub(crate) fn paint_slots(&self) -> impl Iterator<Item = (usize, PaintEntry<'_>)> {
         self.geometry
             .entries
+            .iter()
+            .enumerate()
+            .filter(|(_, entry)| entry.area.painted())
+            .map(|(slot, entry)| (slot, PaintEntry { frame: self, entry }))
+    }
+
+    pub(crate) fn paint_range(&self, range: Range<usize>) -> impl Iterator<Item = PaintEntry<'_>> {
+        self.geometry.entries[range]
             .iter()
             .filter(|entry| entry.area.painted())
             .map(|entry| PaintEntry { frame: self, entry })
@@ -1352,10 +1365,18 @@ impl PointerFrame {
 impl Ui {
     /// Snapshots the laid-out border boxes in paint order for one submission.
     pub fn prepare_pointer_frame(&self, view: ViewId) -> Result<PointerFrame> {
+        self.prepare_recording(view).map(|(pointer, _)| pointer)
+    }
+
+    pub(crate) fn prepare_recording(
+        &self,
+        view: ViewId,
+    ) -> Result<(PointerFrame, &crate::frame::FixedDraws)> {
         let instance = self.instance(view)?;
         ensure!(!instance.scene.is_pending(), "layout pending");
         let cache = &instance.pointer.geometry;
         let CachedGeometry {
+            fixed_draws,
             geometry,
             batches,
             reflow_boxes,
@@ -1512,11 +1533,17 @@ impl Ui {
             }
             frame.selectable_hits = Some(Rc::new(hits));
         }
-        Ok(frame)
+        Ok((frame, fixed_draws))
     }
 }
 
 impl super::PointerRouter {
+    pub(crate) fn clear_fixed_draws(&mut self) {
+        if let Some(cache) = self.geometry.get_mut() {
+            cache.fixed_draws = Default::default();
+        }
+    }
+
     pub(crate) fn update_scroll_limit(&mut self, id: NodeId, limit: Size) -> bool {
         let Some(cache) = self.geometry.get_mut() else {
             return false;
@@ -1707,6 +1734,7 @@ impl HitGeometry {
         self.placements
             .sort_unstable_by_key(|placement| placement.key);
         CachedGeometry {
+            fixed_draws: Default::default(),
             batches: batches.into(),
             next_placement: 0,
             first_dirty_clip: clips.owners.len(),

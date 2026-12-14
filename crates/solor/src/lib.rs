@@ -482,8 +482,7 @@ struct PaintState {
 }
 
 impl PaintState {
-    fn recheck_clips(&mut self, fixed: &mut frame::FixedDraws) {
-        *fixed = Default::default();
+    fn recheck_clips(&mut self) {
         self.layout_epoch = self.layout_epoch.wrapping_add(1);
     }
 
@@ -615,7 +614,6 @@ struct Instance {
     observers: RefCell<HashMap<NodeId, Vec<(SignalId, BindingId)>>>,
     pointer: pointer::PointerRouter,
     mouse_position: Signal<Option<layout::Origin>>,
-    fixed_draws: frame::FixedDraws,
     units: UnitResolver,
     repaints: Repaints,
     scene: Scene,
@@ -684,7 +682,6 @@ impl Instance {
             });
             if retained != changed || !self.pointer.try_refresh_clips(&self.bodies) {
                 self.pointer.invalidate_geometry();
-                self.fixed_draws = Default::default();
             }
         }
         if layout_pending || changed != 0 {
@@ -1006,7 +1003,6 @@ impl Instance {
 
     fn invalidate_geometry(&mut self) {
         self.pointer.invalidate_geometry();
-        self.fixed_draws = Default::default();
         self.repaints.borrow_mut().clear_commands();
     }
 
@@ -1074,7 +1070,6 @@ impl Instance {
                 list.dirty.set(true);
             }
             self.pointer.invalidate_geometry();
-            self.fixed_draws = Default::default();
             self.semantic_state.mark_structure_dirty();
             if self.focused.is_none() && !restore_candidates.is_empty() {
                 self.restore_focus_if_needed(&restore_candidates, state, engine, tasks);
@@ -1175,7 +1170,7 @@ impl Instance {
             }
         }
         if any_snapped {
-            self.fixed_draws = Default::default();
+            self.pointer.clear_fixed_draws();
         }
         Ok(())
     }
@@ -2136,7 +2131,6 @@ impl Ui {
             observers: Default::default(),
             pointer: Default::default(),
             mouse_position,
-            fixed_draws: Default::default(),
             units,
             repaints: Repaints::default(),
             scene,
@@ -2308,7 +2302,7 @@ impl Ui {
                                 }
                                 if let Some(inst) = self.instances.get_mut(&view) {
                                     inst.repaints.borrow_mut().invalidate(owner);
-                                    inst.fixed_draws = Default::default();
+                                    inst.pointer.clear_fixed_draws();
                                 }
                                 snap_subtrees.push((view, owner));
                             } else {

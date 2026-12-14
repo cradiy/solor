@@ -2219,12 +2219,14 @@ fn scrolling_presents_new_rows_and_reuses_surrounding_draws() -> Result<()> {
     use solor::{Draw, rgb};
     let mut ui = Ui::new();
     let selected = ui.context().signal(None);
+    let inert = ui.context().signal(false);
     let view = ui.mount(component(move |_| {
         div()
             .flex_row()
             .bg(rgb(0xffffff))
             .child(
                 div()
+                    .inert(inert)
                     .w(px(40.))
                     .h_full()
                     .overflow_y_scroll()
@@ -2281,7 +2283,11 @@ fn scrolling_presents_new_rows_and_reuses_surrounding_draws() -> Result<()> {
     let back = scroll(&mut ui, 0.)?;
     ui.accept_pointer_frame(far.into_pointer_frame())?;
     assert_eq!(click(&mut ui)?, Some(82));
-    ui.accept_pointer_frame(back.into_pointer_frame())?;
+    ui.accept_pointer_frame(back.pointer_frame().clone())?;
     assert_eq!(click(&mut ui)?, Some(0));
+    ui.context().set(inert, true)?;
+    accept(&mut ui, view, 60.)?;
+    assert_eq!(click(&mut ui)?, None);
+    assert_eq!(ui.record_frame(view)?.draws(), back.draws());
     Ok(())
 }
