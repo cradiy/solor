@@ -2276,7 +2276,12 @@ fn scrolling_presents_new_rows_and_reuses_surrounding_draws() -> Result<()> {
     ui.accept_pointer_frame(after.into_pointer_frame())?;
     assert_eq!(click(&mut ui)?, Some(3));
     let far = scroll(&mut ui, 824.25)?;
+    assert_eq!(before.common_draw_edges(&far), (1, 1));
+    assert_eq!(far.draws().len(), 7);
+    let back = scroll(&mut ui, 0.)?;
     ui.accept_pointer_frame(far.into_pointer_frame())?;
     assert_eq!(click(&mut ui)?, Some(82));
+    ui.accept_pointer_frame(back.into_pointer_frame())?;
+    assert_eq!(click(&mut ui)?, Some(0));
     Ok(())
 }

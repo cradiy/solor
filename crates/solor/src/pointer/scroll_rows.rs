@@ -1,8 +1,12 @@
 //! Scroll-time culling for vertically ordered rows in an overflow viewport.
-use std::{collections::HashMap, collections::hash_map::Entry, ops::Range, sync::Arc};
+use std::{
+    cell::OnceCell, collections::HashMap, collections::hash_map::Entry, ops::Range, rc::Rc,
+    sync::Arc,
+};
 
 use anyhow::Context as _;
 
+use super::frame::LocalRecipients;
 use crate::{
     Instance, NodeId, Pixels, Result,
     element::{FramePaint, MountedNode},
@@ -60,6 +64,7 @@ pub(super) struct RowBounds {
     len: usize,
     nodes: usize,
     movable: bool,
+    batchable: bool,
     last_step: Pixels,
     extents: RowExtents,
 }
@@ -106,6 +111,7 @@ impl RowBounds {
     fn from_layout(instance: &Instance, owner: NodeId) -> Result<Option<Self>> {
         let mut rows = Self {
             movable: true,
+            batchable: true,
             ..Self::default()
         };
         let children = instance.scene.children(owner)?;
@@ -175,6 +181,21 @@ impl RowBounds {
             && node.handlers.as_deref().is_none_or(|h| {
                 h.touch_min_size.is_none() && h.touch_hit_slop == Default::default()
             });
+        // A batch shares one clip and inherits the viewport's event route.
+        self.batchable &= self.movable
+            && node.overflow_clip == Default::default()
+            && node.z_index == 0
+            && node.layer_pair_role == crate::element::LayerPairRole::Ordinary
+            && !node.selection_scope
+            && node.cursor.is_none()
+            && !node.inert
+            && node.handlers.as_deref().is_none_or(|h| {
+                h.hover.is_none()
+                    && h.hover_position.is_none()
+                    && h.scroll.is_none()
+                    && h.control.is_none()
+                    && h.hit_predicate.is_none()
+            });
         self.extents.max_height = self.extents.max_height.max(size.height);
         if node.frame_paint == FramePaint::FixedLabel {
             let label = instance.scene.body::<StyledBody<Text>>(node.id)?;
@@ -184,6 +205,10 @@ impl RowBounds {
             self.extents.max_height = self.extents.max_height.max(label.content_size(size).height);
         }
         Ok(())
+    }
+
+    pub(super) fn batchable(&self) -> bool {
+        self.batchable
     }
 
     pub(super) fn retain_neighbors(&self, viewport: Pixels) -> bool {
@@ -293,5 +318,137 @@ impl PlacedRowTargets {
             ..target.bounds
         };
         Some((bounds, target.padding))
+    }
+}
+
+// One slot in both paint and hit order, independent of the number of visible rows.
+// Queued frames share immutable entries until their viewport moves.
+#[derive(Clone)]
+pub(super) struct RowBatch {
+    pub(super) owner: NodeId,
+    origin: Origin,
+    root: usize,
+    clip: Range<Pixels>,
+    route: LocalRecipients,
+    visible: OnceCell<Rc<[RowEntry]>>,
+}
+
+struct RowEntry {
+    node: NodeId,
+    area: SurfaceRect,
+    route: Option<LocalRecipients>,
+    painted: bool,
+}
+
+impl RowBatch {
+    pub(super) fn new(
+        owner: NodeId,
+        origin: Origin,
+        root: usize,
+        clip: Range<Pixels>,
+        route: LocalRecipients,
+    ) -> Self {
+        Self {
+            owner,
+            origin,
+            root,
+            clip,
+            route,
+            visible: OnceCell::new(),
+        }
+    }
+
+    pub(super) fn move_to(&mut self, offset: Origin, boxes: &mut [SurfaceRect]) {
+        self.visible.take();
+        boxes[self.root].origin = Origin {
+            x: self.origin.x - offset.x,
+            y: self.origin.y - offset.y,
+        };
+    }
+
+    pub(super) fn prepare(&self, instance: &Instance, boxes: &[SurfaceRect]) -> Result<()> {
+        if self.visible.get().is_some() {
+            return Ok(());
+        }
+        let origin = boxes[self.root].origin;
+        let indices = instance.pointer.scroll_rows.borrow();
+        let rows = indices
+            .containers
+            .get(&self.owner)
+            .and_then(Option::as_ref)
+            .context("missing row index")?;
+        let (range, _) = rows.visible(instance, self.owner, origin.y, &self.clip, false)?;
+        let mut entries = Vec::with_capacity(range.len());
+        for row in instance
+            .scene
+            .children(self.owner)?
+            .skip(range.start)
+            .take(range.len())
+        {
+            let (offset, route) =
+                RowEntry::append(&mut entries, instance, row, origin, self.route)?;
+            for child in instance.scene.children(row)? {
+                RowEntry::append(&mut entries, instance, child, offset, route)?;
+            }
+        }
+        self.visible.get_or_init(|| entries.into());
+        Ok(())
+    }
+
+    fn entries(&self) -> &[RowEntry] {
+        self.visible.get().expect("prepared row batch")
+    }
+
+    pub(super) fn paint_order(&self) -> impl Iterator<Item = (NodeId, SurfaceRect)> + '_ {
+        self.entries()
+            .iter()
+            .filter(|e| e.painted)
+            .map(|e| (e.node, e.area))
+    }
+
+    pub(super) fn hit(&self, point: Origin) -> Option<(NodeId, LocalRecipients)> {
+        self.entries().iter().rev().find_map(|e| {
+            let route = e.route?;
+            e.area.contains(point).then_some((e.node, route))
+        })
+    }
+}
+
+impl RowEntry {
+    fn append(
+        entries: &mut Vec<Self>,
+        instance: &Instance,
+        node: NodeId,
+        parent: Origin,
+        mut route: LocalRecipients,
+    ) -> Result<(Origin, LocalRecipients)> {
+        let body = &instance.bodies[&node];
+        let layout = instance
+            .scene
+            .geometry(node)
+            .context("missing row layout")?;
+        let origin = parent
+            .checked_add(layout.origin)
+            .context("row outside layout range")?;
+        let area = SurfaceRect {
+            origin,
+            size: layout.metrics.size,
+        };
+        let hit = body.is_hit_enabled();
+        if hit {
+            if body.focusable {
+                route.focus = (!body.disabled).then_some(node.local_key());
+            }
+            if let Some(handlers) = body.handlers.as_deref() {
+                route.route_handlers(handlers, body.disabled, node.local_key());
+            }
+        }
+        entries.push(Self {
+            node,
+            area,
+            route: hit.then_some(route),
+            painted: body.frame_paint.is_fixed_draw(),
+        });
+        Ok((origin, route))
     }
 }

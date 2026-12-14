@@ -486,11 +486,37 @@ impl Instance {
         draws: &mut Vec<Draw>,
     ) -> Result<bool> {
         let (area, clips) = entry.placement();
-        if self.replay_commands(entry.node(), area.origin, clips, draws) {
+        if let Some(rows) = entry.rows() {
+            for (node, bounds) in rows {
+                self.paint_node(node, bounds, clips, true, state, draws)?;
+            }
             return Ok(false);
         }
-        let body = &self.bodies[&entry.node()];
-        if entry.has_dynamic_clip()
+        self.paint_node(
+            entry.node(),
+            area,
+            clips,
+            entry.has_dynamic_clip(),
+            state,
+            draws,
+        )
+    }
+
+    #[inline]
+    fn paint_node(
+        &self,
+        node: crate::NodeId,
+        area: crate::platform::SurfaceRect,
+        clips: &NodeClips,
+        dynamic_clip: bool,
+        state: &mut Runtime<()>,
+        draws: &mut Vec<Draw>,
+    ) -> Result<bool> {
+        if self.replay_commands(node, area.origin, clips, draws) {
+            return Ok(false);
+        }
+        let body = &self.bodies[&node];
+        if dynamic_clip
             && body.frame_paint.is_fixed_draw()
             && let Some(clip) = &clips.inherited
             && !body.intersects_clip(self, area, clip)?
