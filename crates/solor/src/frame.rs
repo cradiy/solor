@@ -40,8 +40,7 @@ struct LivePaint {
     slots: Vec<ReplaySlot>,
 }
 
-// Only the node cache owns its commands. Invalidation drops the owner even
-// when an older frame is still presented.
+// Replay slots must not keep retired resources alive.
 #[derive(Default, Clone)]
 struct ReplaySlot(Option<Weak<[Draw]>>);
 
@@ -573,7 +572,38 @@ pub(super) struct CachedPaint {
     clips: NodeClips,
     measures: usize,
     layouts: usize,
-    verified_epoch: Cell<u64>,
+    verified_epoch: Cell<Option<u64>>,
+}
+
+impl CachedPaint {
+    fn refill(&mut self, draws: &[Draw]) -> Option<Rc<[Draw]>> {
+        if self.draws.len() != draws.len() {
+            return None;
+        }
+        Rc::get_mut(&mut self.draws)?.clone_from_slice(draws);
+        Some(self.draws.clone())
+    }
+
+    pub(super) fn recycle(&mut self) -> bool {
+        // Keep only resource-free fills with no live replay slots.
+        if Rc::weak_count(&self.draws) != 0
+            || !self.draws.iter().all(|draw| {
+                matches!(
+                    draw,
+                    Draw::Fill {
+                        clip: None,
+                        fill: Fill::Solid(_),
+                        ..
+                    }
+                )
+            })
+        {
+            return false;
+        }
+        self.clips = NodeClips::default();
+        self.verified_epoch.set(None);
+        true
+    }
 }
 
 impl Instance {
@@ -589,7 +619,10 @@ impl Instance {
         let Some(saved) = paint.commands.get(&id) else {
             return false;
         };
-        if saved.verified_epoch.get() != paint.layout_epoch {
+        let Some(epoch) = saved.verified_epoch.get() else {
+            return false;
+        };
+        if epoch != paint.layout_epoch {
             // Custom elements may update paint data while measuring or placing, even at the same size.
             let Ok(counts) = self.scene.node_counts(id) else {
                 return false;
@@ -601,7 +634,7 @@ impl Instance {
             {
                 return false;
             }
-            saved.verified_epoch.set(paint.layout_epoch);
+            saved.verified_epoch.set(Some(paint.layout_epoch));
         }
         if let Some(slot) = slot {
             slot.0 = Some(Rc::downgrade(&saved.draws));
@@ -619,21 +652,24 @@ impl Instance {
     ) -> Result<()> {
         let counts = self.scene.node_counts(id)?;
         let mut paint = self.repaints.borrow_mut();
-        let verified_epoch = Cell::new(paint.layout_epoch);
-        paint.commands.insert(
-            id,
-            CachedPaint {
-                draws: match draws {
-                    [draw] => Rc::new([draw.clone()]),
-                    _ => draws.into(),
-                },
-                offset,
-                clips: clips.clone(),
-                measures: counts.measures,
-                layouts: counts.layouts,
-                verified_epoch,
-            },
-        );
+        let epoch = paint.layout_epoch;
+        let mut entry = paint.commands.entry(id);
+        let buffer = match &mut entry {
+            std::collections::hash_map::Entry::Occupied(saved) => saved.get_mut().refill(draws),
+            std::collections::hash_map::Entry::Vacant(_) => None,
+        };
+        let cached = CachedPaint {
+            draws: buffer.unwrap_or_else(|| match draws {
+                [draw] => Rc::new([draw.clone()]),
+                _ => draws.into(),
+            }),
+            offset,
+            clips: clips.clone(),
+            measures: counts.measures,
+            layouts: counts.layouts,
+            verified_epoch: Cell::new(Some(epoch)),
+        };
+        entry.insert_entry(cached);
         Ok(())
     }
     #[inline]

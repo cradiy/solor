@@ -508,7 +508,15 @@ impl PaintState {
     }
 
     fn invalidate(&mut self, node: NodeId) {
-        self.forget_commands(node);
+        if !self.commands.is_empty()
+            && let std::collections::hash_map::Entry::Occupied(mut entry) =
+                self.commands.entry(node)
+            && !entry.get_mut().recycle()
+        {
+            entry.remove();
+        }
+        #[cfg(any(feature = "gif", feature = "webp"))]
+        self.image_deadlines.remove(&node);
         self.dirty.insert(node);
     }
 
@@ -594,6 +602,8 @@ enum ContentUpdate {
 }
 type ContentUpdates = Rc<RefCell<HashMap<(ViewId, NodeId), ContentUpdate>>>;
 
+type MountedNodes = FxHashMap<NodeId, MountedNode>;
+
 struct Instance {
     focus_targets: HashMap<FocusHandle, NodeId>,
     anchor_targets: HashMap<AnchorHandle, NodeId>,
@@ -618,7 +628,7 @@ struct Instance {
     units: UnitResolver,
     repaints: Repaints,
     scene: Scene,
-    bodies: HashMap<NodeId, MountedNode>,
+    bodies: MountedNodes,
     visible_nodes: usize,
     nodes: BTreeMap<Path, NodeId>,
     branches: BTreeMap<Path, Branch>,
@@ -996,6 +1006,7 @@ impl Instance {
     }
 
     fn unobserve_paint(&mut self, node: NodeId, state: &mut Runtime<()>) {
+        self.repaints.borrow_mut().forget_commands(node);
         if let Some(bindings) = self.observers.get_mut().remove(&node) {
             for (_, binding) in bindings {
                 let _ = state.unbind(binding);
@@ -2137,7 +2148,7 @@ impl Ui {
             repaints: Repaints::default(),
             scene,
             visible_nodes: 1 + usize::from(root_node.visible),
-            bodies: HashMap::from([
+            bodies: MountedNodes::from_iter([
                 (host_root, MountedNode::host_root(host_root)),
                 (root, root_node),
             ]),

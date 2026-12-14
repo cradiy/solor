@@ -1573,7 +1573,7 @@ impl super::PointerRouter {
         true
     }
 
-    pub(crate) fn try_refresh_clips(&mut self, bodies: &HashMap<NodeId, MountedNode>) -> bool {
+    pub(crate) fn try_refresh_clips(&mut self, bodies: &crate::MountedNodes) -> bool {
         self.geometry
             .get_mut()
             .is_none_or(|cache| cache.refresh_clips(bodies).is_ok())
@@ -1683,7 +1683,7 @@ impl CachedGeometry {
 
     // Layout can publish a child before its parent. Resolve clips in paint order
     // once all boxes are final, including descendants whose own size stayed fixed.
-    fn refresh_clips(&mut self, bodies: &HashMap<NodeId, MountedNode>) -> Result<()> {
+    fn refresh_clips(&mut self, bodies: &crate::MountedNodes) -> Result<()> {
         let first = self.first_dirty_clip;
         if first == self.clip_owners.len() {
             return Ok(());
