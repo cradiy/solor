@@ -75,8 +75,8 @@ pub(super) fn sample_clamped_rgba(
     let max_y = (height - 1) as f32;
     let cx = sx.clamp(0.0, max_x);
     let cy = sy.clamp(0.0, max_y);
-    let x0 = cx.floor() as usize;
-    let y0 = cy.floor() as usize;
+    let x0 = cx as u32 as usize;
+    let y0 = cy as u32 as usize;
     let x1 = (x0 + 1).min(width - 1);
     let y1 = (y0 + 1).min(height - 1);
     let fx = cx - x0 as f32;
@@ -113,7 +113,7 @@ pub(super) fn sample_clamped_rgba(
     ]
 }
 
-#[inline]
+#[inline(always)]
 pub(super) fn sample_clamped_rgb_opaque(
     src: &[[u8; 4]],
     width: usize,
@@ -125,8 +125,8 @@ pub(super) fn sample_clamped_rgb_opaque(
     let max_y = (height - 1) as f32;
     let cx = sx.clamp(0.0, max_x);
     let cy = sy.clamp(0.0, max_y);
-    let x0 = cx.floor() as usize;
-    let y0 = cy.floor() as usize;
+    let x0 = cx as u32 as usize;
+    let y0 = cy as u32 as usize;
     let x1 = (x0 + 1).min(width - 1);
     let y1 = (y0 + 1).min(height - 1);
     let fx = cx - x0 as f32;

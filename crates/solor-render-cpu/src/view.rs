@@ -222,6 +222,7 @@ pub(super) struct ViewCaches {
     glyphs: GlyphMasks,
     svgs: crate::svg::SvgCache,
     snapshot: Option<SnapshotSurfaceCache>,
+    shadows: shadow_cache::ShadowCache,
     backdrop_cache: BackdropEffectCache,
     backdrop_scratch: Vec<[u8; 4]>,
 }
@@ -240,6 +241,7 @@ impl ViewCaches {
             glyphs: GlyphMasks::new(64, 32 * 1024),
             svgs: Default::default(),
             snapshot: None,
+            shadows: shadow_cache::ShadowCache::default(),
             backdrop_cache: BackdropEffectCache::new(pixel_budget),
             backdrop_scratch: Vec::new(),
         }
@@ -253,6 +255,7 @@ impl ViewCaches {
         if let Some(cached) = &mut self.snapshot {
             cached.used = false;
         }
+        self.shadows.begin_frame(self.pixel_budget);
         self.backdrop_cache.begin_frame();
     }
 
@@ -304,6 +307,7 @@ struct Replay<'a> {
     masks: Option<&'a mut GlyphMasks>,
     text: Option<TextRaster<'a>>,
     snapshot: &'a mut Option<SnapshotSurfaceCache>,
+    shadows: &'a mut shadow_cache::ShadowCache,
     backdrop_cache: &'a mut BackdropEffectCache,
     backdrop_scratch: &'a mut Vec<[u8; 4]>,
 }
@@ -317,6 +321,7 @@ impl ViewCaches {
             masks: Some(&mut self.glyphs),
             text: None,
             snapshot: &mut self.snapshot,
+            shadows: &mut self.shadows,
             backdrop_cache: &mut self.backdrop_cache,
             backdrop_scratch: &mut self.backdrop_scratch,
         }
@@ -350,6 +355,7 @@ mod repair;
 #[cfg(feature = "shader")]
 mod shader_damage;
 mod shadow;
+mod shadow_cache;
 mod underline;
 
 pub(super) use repair::{RepairIndex, RepairSeed};
@@ -1010,7 +1016,7 @@ impl Surface {
                 } => {
                     let geometry =
                         BoxShadowGeometry::new(*origin, *size, *corner_radii, *shadow, scale);
-                    shadow::draw(&geometry, self, bounds);
+                    replay.shadows.draw(&geometry, self, bounds);
                 }
                 Draw::Border {
                     origin,

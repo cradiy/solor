@@ -364,13 +364,9 @@ impl LiquidGlass {
                         .at_downsample(2)
                         .then(reduce)
                         .at_downsample(4)
-                        .then_with_params(blur, [1.0, 0.0, 1.35, 0.0])
+                        .then_with_params(blur, [1.35, 0.0, 0.0, 0.0])
                         .at_downsample(4)
-                        .then_with_params(blur, [0.0, 1.0, 1.35, 0.0])
-                        .at_downsample(4)
-                        .then_with_params(blur, [1.0, 0.0, 2.35, 0.0])
-                        .at_downsample(4)
-                        .then_with_params(blur, [0.0, 1.0, 2.35, 0.0])
+                        .then_with_params(blur, [2.35, 0.0, 0.0, 0.0])
                         .at_downsample(4)
                         .then(include_str!("liquid_glass/compose.wgsl"))
                 })
@@ -479,7 +475,11 @@ impl LiquidGlass {
 
     /// Returns the CPU software fallback filter matching [`Self::into_shader`].
     pub fn cpu_filter() -> CpuSubtreeFilter {
-        CpuSubtreeFilter::new(cpu::apply)
+        // Retained backdrop draws compare filters by identity. All optical state is in params.
+        thread_local! {
+            static FILTER: CpuSubtreeFilter = CpuSubtreeFilter::new(cpu::apply);
+        }
+        FILTER.with(Clone::clone)
     }
 
     /// Records the optical backdrop pass (GPU) and matching CPU software filter onto `cx`.
@@ -487,7 +487,7 @@ impl LiquidGlass {
         cx.backdrop_effect_with_cpu(
             self.into_shader(),
             pack_params(self, light),
-            CpuSubtreeFilter::new(cpu::apply),
+            Self::cpu_filter(),
         );
     }
 
@@ -528,7 +528,7 @@ impl LiquidGlass {
             },
             scaled_glass.into_shader(),
             pack_params(scaled_glass, light),
-            CpuSubtreeFilter::new(cpu::apply),
+            Self::cpu_filter(),
         )
     }
 
@@ -545,7 +545,7 @@ impl LiquidGlass {
     ) -> Div {
         let light = light.into();
         let shader = self.into_shader();
-        let cpu = CpuSubtreeFilter::new(cpu::apply);
+        let cpu = Self::cpu_filter();
         div()
             .w_full()
             .h_full()

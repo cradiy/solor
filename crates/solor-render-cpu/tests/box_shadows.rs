@@ -170,3 +170,53 @@ fn a_soft_shadow_along_the_top_edge_is_independent_of_distant_bottom_corners() -
     }
     Ok(())
 }
+
+#[test]
+fn scrolling_shadows_match_fresh_frames_across_clips_and_tints() -> Result<()> {
+    let scene = |initial: usize| {
+        component(move |cx| {
+            let step = cx.signal(initial);
+            div()
+                .w_full()
+                .h_full()
+                .overflow_hidden()
+                .paint(move |cx| {
+                    let i = *cx.read(step)?;
+                    let x = [32., 24., 8., 10., 10.5][i];
+                    let tint = if i < 2 { 0x18385380 } else { 0x85331380 };
+                    cx.fill(cx.size, rgb(if i < 2 { 0xffffff } else { 0xe0f0df }));
+                    cx.paint_shadow(
+                        Origin {
+                            x: px(x),
+                            y: px(28. - 8. * i as f32),
+                        },
+                        Size {
+                            width: px(64.),
+                            height: px(40.),
+                        },
+                        px(12.),
+                        BoxShadow::new(px(0.), px(2.), solor::rgba(tint)).blur(px(12.)),
+                    )
+                })
+                .on_frame(move |_, cx| cx.update(step, |i| *i += 1))
+        })
+    };
+    let size = Size {
+        width: px(136.),
+        height: px(100.),
+    };
+    let scale = RasterScale(1.5);
+    let mut window = CpuWindow::mount(Ui::new(), scene(0))?;
+    for step in 0..5 {
+        if step > 0 {
+            window.event(WindowEvent::FrameReady(Duration::from_millis(
+                step as u64 * 16,
+            )))?;
+        }
+        let mut fresh = CpuWindow::mount(Ui::new(), scene(step))?;
+        let frame = window.frame(size, scale)?;
+        assert!(frame.rgba == fresh.frame(size, scale)?.rgba, "frame {step}");
+        window.frame_submitted()?;
+    }
+    Ok(())
+}

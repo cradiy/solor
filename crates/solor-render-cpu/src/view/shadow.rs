@@ -1,5 +1,5 @@
 //! Scanline convolution of rounded boxes with a compact three-box blur kernel.
-use crate::pixels::{Clip, Surface, blend, blend_solid_span};
+use crate::pixels::Clip;
 use solor::raster::{BoxShadowGeometry, RoundedBox};
 
 type Span = (f64, f64);
@@ -9,10 +9,15 @@ fn overlap((a, b): Span, (c, d): Span) -> f64 {
     (b.min(d) - a.max(c)).max(0.)
 }
 
-pub(super) fn draw(geometry: &BoxShadowGeometry, surface: &mut Surface, clip: Clip) {
-    if geometry.color.alpha == 0 || clip.empty() {
-        return;
-    }
+pub(super) fn interpolates(geometry: &BoxShadowGeometry) -> bool {
+    geometry.blur >= 14.0 && !geometry.inset
+}
+
+pub(super) fn rasterize<F: FnMut(i64, i64, i64, u8)>(
+    geometry: &BoxShadowGeometry,
+    clip: Clip,
+    mut emit: F,
+) {
     // Every nonempty horizontal chord contains this interval. In the caster,
     // allow room for the entire blur kernel on both sides of a pixel.
     let chord = |shape: &RoundedBox| {
@@ -34,7 +39,7 @@ pub(super) fn draw(geometry: &BoxShadowGeometry, surface: &mut Surface, clip: Cl
         .max(geometry.base.corners[3][1])
         .max(1.0);
     let wide_blur = geometry.blur >= 2.;
-    let interpolate_skirt = geometry.blur >= 14.0 && !geometry.inset;
+    let interpolate_skirt = interpolates(geometry);
 
     for y in clip.top..clip.bottom {
         let row = y as f64;
@@ -128,10 +133,6 @@ pub(super) fn draw(geometry: &BoxShadowGeometry, surface: &mut Surface, clip: Cl
         };
         let interior = (solid_left, solid_right);
         let has_base_x = base_min_x < base_max_x;
-        let stride = surface.size.width as usize;
-        let row_start = 4 * (y as usize * stride + clip.left as usize);
-        let row_end = row_start + 4 * (clip.right - clip.left) as usize;
-        let pixels = surface.rgba[row_start..row_end].as_chunks_mut::<4>().0;
         let alpha_at = |x: i64| {
             let pixel = (x as f64, x as f64 + 1.);
             if let Some(soft) = whole {
@@ -151,15 +152,15 @@ pub(super) fn draw(geometry: &BoxShadowGeometry, surface: &mut Surface, clip: Cl
                 .sum();
             (coverage * 255.).round() as u8
         };
-        let run_exact = |pixels: &mut [[u8; 4]], rx0: i64, rx1: i64| {
+        let run_exact = |emit: &mut F, rx0: i64, rx1: i64| {
             for x in rx0..rx1 {
                 let alpha = alpha_at(x);
                 if alpha > 0 {
-                    blend(&mut pixels[(x - clip.left) as usize], geometry.color, alpha);
+                    emit(y, x, x + 1, alpha);
                 }
             }
         };
-        let run_interp = |pixels: &mut [[u8; 4]], rx0: i64, rx1: i64, soft: &BlurRow| {
+        let run_interp = |emit: &mut F, rx0: i64, rx1: i64, soft: &BlurRow| {
             if rx0 >= rx1 {
                 return;
             }
@@ -179,7 +180,7 @@ pub(super) fn draw(geometry: &BoxShadowGeometry, surface: &mut Surface, clip: Cl
                         let k = (x - gx) as i32;
                         let alpha = ((i32::from(a0) * (4 - k) + i32::from(a1) * k + 2) >> 2) as u8;
                         if alpha > 0 {
-                            blend(&mut pixels[(x - clip.left) as usize], geometry.color, alpha);
+                            emit(y, x, x + 1, alpha);
                         }
                     }
                 }
@@ -194,25 +195,24 @@ pub(super) fn draw(geometry: &BoxShadowGeometry, surface: &mut Surface, clip: Cl
             let from = uniform_left.clamp(start, end);
             let to = uniform_right.clamp(from, end);
             if from < to {
-                let span = &mut pixels[(from - clip.left) as usize..(to - clip.left) as usize];
-                blend_solid_span(span, geometry.color, alpha_at(from));
+                emit(y, from, to, alpha_at(from));
             }
             for (seg0, seg1) in [(start, from), (to, end)] {
                 if seg0 >= seg1 {
                     continue;
                 }
                 let Some(soft) = whole.filter(|_| interpolate_skirt) else {
-                    run_exact(pixels, seg0, seg1);
+                    run_exact(&mut emit, seg0, seg1);
                     continue;
                 };
                 if !has_base_x {
-                    run_interp(pixels, seg0, seg1, soft);
+                    run_interp(&mut emit, seg0, seg1, soft);
                 } else {
                     let exact_lo = (base_min_x.floor() as i64).clamp(seg0, seg1);
                     let exact_hi = (base_max_x.ceil() as i64).clamp(exact_lo, seg1);
-                    run_interp(pixels, seg0, exact_lo, soft);
-                    run_exact(pixels, exact_lo, exact_hi);
-                    run_interp(pixels, exact_hi, seg1, soft);
+                    run_interp(&mut emit, seg0, exact_lo, soft);
+                    run_exact(&mut emit, exact_lo, exact_hi);
+                    run_interp(&mut emit, exact_hi, seg1, soft);
                 }
             }
         };
