@@ -28,6 +28,7 @@ pub(super) struct FixedDraws {
 struct FixedCommands {
     runs: Vec<PaintRun>,
     primitives: Vec<FixedDraw>,
+    colors: Vec<ColorDraw>,
     fills: Vec<Fill>,
     edges: Option<Rc<FixedEdges>>,
     live: RefCell<LivePaint>,
@@ -76,6 +77,39 @@ impl ReplaySlot {
     }
 }
 
+struct ColorDraw {
+    color: Rc<crate::element::BoundColor>,
+    clip: Option<Arc<ContentClip>>,
+    origin: Origin,
+    size: Size,
+    corner_radii: Corners<Pixels>,
+}
+
+impl ColorDraw {
+    fn capture(body: &MountedNode, draws: &[Draw]) -> Option<Self> {
+        let color = body.bound_color()?;
+        let [
+            Draw::Fill {
+                clip,
+                origin,
+                size,
+                corner_radii,
+                ..
+            },
+        ] = draws
+        else {
+            return None;
+        };
+        Some(Self {
+            color: color.clone(),
+            clip: clip.clone(),
+            origin: *origin,
+            size: *size,
+            corner_radii: *corner_radii,
+        })
+    }
+}
+
 struct FixedEdges {
     prefix: usize,
     suffix: usize,
@@ -85,6 +119,7 @@ struct FixedEdges {
 enum PaintRun {
     Fixed(std::ops::Range<usize>),
     Live(std::ops::Range<usize>),
+    Colors(std::ops::Range<usize>),
 }
 
 impl FixedCommands {
@@ -92,6 +127,7 @@ impl FixedCommands {
         if !boundary {
             match (self.runs.last_mut(), &run) {
                 (Some(PaintRun::Fixed(prev)), PaintRun::Fixed(next))
+                | (Some(PaintRun::Colors(prev)), PaintRun::Colors(next))
                 | (Some(PaintRun::Live(prev)), PaintRun::Live(next)) => {
                     prev.end = next.end;
                     return;
@@ -646,7 +682,7 @@ impl Instance {
         {
             return Ok(false);
         }
-        body.record_at(area.origin, clips, self, state, draws)
+        body.record_at(area.origin, clips, dynamic_clip, self, state, draws)
     }
 }
 
@@ -655,6 +691,7 @@ impl MountedNode {
         &self,
         offset: Origin,
         clips: &NodeClips,
+        dynamic_clip: bool,
         instance: &Instance,
         state: &mut Runtime<()>,
         draws: &mut Vec<Draw>,
@@ -670,7 +707,7 @@ impl MountedNode {
         let observed = if self.frame_paint.is_fixed_draw() {
             Ok(())
         } else {
-            instance.observe_paint(self.id, state)
+            instance.observe_paint(self, state)
         };
         let next_frame = match (painted, observed) {
             (Ok(next_frame), Ok(())) => next_frame,
@@ -682,7 +719,8 @@ impl MountedNode {
                 return Ok(false);
             }
         };
-        if !self.frame_paint.is_fixed_draw() {
+        let retained_color = !dynamic_clip && !self.reflow_box && self.bound_color().is_some();
+        if !self.frame_paint.is_fixed_draw() && !retained_color {
             if next_frame {
                 instance.repaints.borrow_mut().commands.remove(&self.id);
             } else {
@@ -974,6 +1012,20 @@ impl Ui {
                         );
                         index += range.len();
                     }
+                    PaintRun::Colors(range) => {
+                        for command in &commands.colors[range.clone()] {
+                            if let Some(value) = command.color.sample(&state) {
+                                draws.push(Draw::Fill {
+                                    clip: command.clip.clone(),
+                                    origin: command.origin,
+                                    size: command.size,
+                                    fill: Fill::Solid(value),
+                                    corner_radii: command.corner_radii,
+                                });
+                            }
+                        }
+                        index += range.len();
+                    }
                     PaintRun::Live(range) => {
                         for (entry, slot) in pointer.paint_range(range.clone()).zip(&mut slots) {
                             let start = draws.len();
@@ -1015,8 +1067,14 @@ impl Ui {
                     fixed.primitives.push(command);
                     suffix += 1;
                 } else {
-                    fixed.push(PaintRun::Live(slot..slot + 1), boundary);
-                    fixed.live.get_mut().slots.push(replay);
+                    if stable && let Some(command) = ColorDraw::capture(body, &draws[start..]) {
+                        let i = fixed.colors.len();
+                        fixed.push(PaintRun::Colors(i..i + 1), boundary);
+                        fixed.colors.push(command);
+                    } else {
+                        fixed.push(PaintRun::Live(slot..slot + 1), boundary);
+                        fixed.live.get_mut().slots.push(replay);
+                    }
                     prefix.get_or_insert(index);
                     suffix = 0;
                 }

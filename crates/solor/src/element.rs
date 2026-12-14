@@ -18,7 +18,11 @@ use crate::{
     clip::{NodeClips, OverflowClip},
 };
 use anyhow::Context as _;
-use std::{cell::RefCell, rc::Rc, sync::Arc};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+    sync::Arc,
+};
 
 use crate::layout::{LayoutNode, Origin, Query, Scene, Size};
 use crate::state::{Runtime, Signal, SignalId};
@@ -1734,7 +1738,54 @@ impl<'paint> PaintContext<'paint> {
 
 pub(super) type EventHandler = Box<dyn Fn(&mut Context<'_>) -> Result<()>>;
 
+// The paint subscription and the retained box share only the sampled color.
+pub(super) struct BoundColor {
+    source: crate::style::Property<crate::Rgba>,
+    value: Cell<ColorValue>,
+}
+
+#[derive(Clone, Copy)]
+enum ColorValue {
+    Ready(crate::Rgba),
+    Dirty,
+    Retired,
+}
+
+impl BoundColor {
+    fn paint(&self, cx: &PaintContext<'_>, retained: bool) -> Result<crate::Rgba> {
+        if retained
+            && let ColorValue::Ready(value) = self.value.get()
+            && let Some(source) = self.source.source_id()
+        {
+            cx.track_read(source);
+            return Ok(value);
+        }
+        let value = cx.read_property(&self.source)?;
+        self.value.set(ColorValue::Ready(value));
+        Ok(value)
+    }
+
+    pub(super) fn sample(&self, state: &Runtime<()>) -> Option<crate::Rgba> {
+        match self.value.get() {
+            ColorValue::Ready(value) => Some(value),
+            ColorValue::Retired => None,
+            ColorValue::Dirty => match self.source.read(state) {
+                Ok(value) => {
+                    self.value.set(ColorValue::Ready(value));
+                    Some(value)
+                }
+                Err(error) => {
+                    self.value.set(ColorValue::Retired);
+                    log::warn!("sampling background color: {error:#}");
+                    None
+                }
+            },
+        }
+    }
+}
+
 struct MountedBackground {
+    color: Option<Rc<BoundColor>>,
     placement: crate::bitmap::Placement,
     source: Background,
 }
@@ -1764,6 +1815,7 @@ impl MountedBackground {
         };
         Ok(Some(Box::new(Self {
             source: source.clone(),
+            color: None,
             placement,
         })))
     }
@@ -2036,6 +2088,10 @@ impl MountedNode {
         false
     }
 
+    pub(super) fn bound_color(&self) -> Option<&Rc<BoundColor>> {
+        self.background.as_ref()?.color.as_ref()
+    }
+
     pub(super) fn alpha(&self) -> u8 {
         opacity_alpha(self.opacity)
     }
@@ -2089,7 +2145,7 @@ impl MountedNode {
         restore_focus: bool,
         semantics: Option<Box<crate::semantics::NodeSemantics>>,
         semantic_hook: Option<crate::semantics::ElementSemanticHook>,
-        mounted: style_binding::PreparedStyle,
+        mut mounted: style_binding::PreparedStyle,
         fixed_label: bool,
         paint_mode: RefreshPolicy,
         record: Option<Record>,
@@ -2111,6 +2167,15 @@ impl MountedNode {
                 None => FramePaint::Empty,
                 Some(Background::Fixed(_) | Background::GradientColor(_)) => {
                     FramePaint::FixedBackground
+                }
+                Some(Background::Color(source)) => {
+                    if let Some(paint) = mounted.background.as_mut() {
+                        paint.color = Some(Rc::new(BoundColor {
+                            source: source.clone(),
+                            value: Cell::new(ColorValue::Dirty),
+                        }));
+                    }
+                    FramePaint::Recorded
                 }
                 Some(_) => FramePaint::Recorded,
             }
@@ -2339,7 +2404,11 @@ impl MountedNode {
             );
         }
         if let Some(paint) = &self.background {
-            let mut fill = paint.source.sample(&cx)?;
+            let mut fill = if let Some(color) = &paint.color {
+                Fill::Solid(color.paint(&cx, frame_clips.is_some())?)
+            } else {
+                paint.source.sample(&cx)?
+            };
             if let Fill::Image(image) = &mut fill {
                 image.placement = paint.placement;
             }
@@ -2424,6 +2493,7 @@ pub(super) struct Installation {
 }
 
 pub(super) struct PaintSubscription {
+    color: Option<Rc<BoundColor>>,
     repaints: Repaints,
     node: NodeId,
 }
@@ -2433,23 +2503,30 @@ impl PaintSubscription {
         state: &mut Runtime<()>,
         source: SignalId,
         target: NodeId,
-        node: NodeId,
+        node: &MountedNode,
         repaints: &Repaints,
     ) -> Result<crate::state::BindingId> {
         let subscription = Self {
             repaints: repaints.clone(),
-            node,
+            node: node.id,
+            color: node.bound_color().cloned(),
         };
         Ok(state.observe(source, target, move || subscription.invalidate())?)
     }
 
     fn invalidate(&self) {
+        if let Some(color) = &self.color {
+            color.value.set(ColorValue::Dirty);
+        }
         self.repaints.borrow_mut().invalidate(self.node);
     }
 }
 
 impl Drop for PaintSubscription {
     fn drop(&mut self) {
+        if let Some(color) = &self.color {
+            color.value.set(ColorValue::Retired);
+        }
         // A retired source can no longer invalidate commands through its binding.
         self.repaints.borrow_mut().commands.remove(&self.node);
     }

@@ -959,7 +959,8 @@ impl Instance {
         Ok(false)
     }
 
-    fn observe_paint(&self, node: NodeId, runtime: &mut Runtime<()>) -> Result<()> {
+    fn observe_paint(&self, body: &MountedNode, runtime: &mut Runtime<()>) -> Result<()> {
+        let node = body.id;
         let reads = self.paint_reads.borrow();
         let mut observers = self.observers.borrow_mut();
         if reads.is_empty() && !observers.contains_key(&node) {
@@ -981,7 +982,7 @@ impl Instance {
                     runtime,
                     source,
                     self.scope,
-                    node,
+                    body,
                     &self.repaints,
                 )?;
                 bindings.push((source, binding));
@@ -2723,7 +2724,7 @@ impl Ui {
             None,
             None,
         );
-        instance.observe_paint(node, &mut state)?;
+        instance.observe_paint(body, &mut state)?;
         let mut repaints = instance.repaints.borrow_mut();
         repaints.commands.remove(&node);
         repaints.dirty.remove(&node);

@@ -361,6 +361,63 @@ fn a_failed_background_does_not_hide_children_or_siblings() -> Result<()> {
 }
 
 #[test]
+fn shared_background_colors_repair_rounded_boxes_and_retire_with_the_source() -> Result<()> {
+    use solor::platform::{ViewRenderer, WindowBackground};
+    use solor::style::Property;
+    use solor_render_cpu::CpuRenderer;
+
+    let mut ui = Ui::new();
+    let handle = Cell::new(None);
+    let owner = ui.mount(component(|cx| {
+        handle.set(Some(cx.signal(rgb(0xff0000))));
+        div()
+    }))?;
+    let color = handle.get().unwrap();
+    let mapped = Property::from_signal(
+        color,
+        |&c| if c == rgb(0xff0000) { rgb(0x0000ff) } else { c },
+    );
+    let view = ui.mount(component(move |_| {
+        div()
+            .flex_row()
+            .bg(rgb(0))
+            .child(div().size(px(8.)).rounded_full().bg(color))
+            .child(div().size(px(8.)).bg(mapped))
+            .child(div().size(px(8.)).bg(rgb(0xffffff)))
+    }))?;
+    let size = DeviceSize {
+        width: 24,
+        height: 8,
+    };
+    let logical = size.at_unit_scale();
+    let scale = RasterScale::ONE;
+    ui.flush()?;
+    ui.layout(view, logical)?;
+    let mut renderer = CpuRenderer::from(WindowBackground::Opaque);
+    for _ in 0..2 {
+        renderer.render(ui.record_frame(view)?, logical, scale, false)?;
+    }
+    let held = ui.record_frame(view)?;
+    ui.context().set(color, rgb(0x00ff00))?;
+    ui.flush()?;
+    let changed = renderer.render(ui.record_frame(view)?, logical, scale, false)?;
+    let at =
+        |pixels: &[u8], x: usize, y: usize| pixels.as_chunks::<4>().0[y * size.width as usize + x];
+    assert_eq!(at(changed.rgba, 0, 0), [0, 0, 0, 255]);
+    assert_eq!(at(changed.rgba, 4, 4), [0, 255, 0, 255]);
+    assert_eq!(at(changed.rgba, 12, 4), [0, 255, 0, 255]);
+    ui.unmount(owner)?;
+    let retired = renderer.render(ui.record_frame(view)?, logical, scale, false)?;
+    assert_eq!(at(retired.rgba, 4, 4), [0, 0, 0, 255]);
+    assert_eq!(at(retired.rgba, 12, 4), [0, 0, 0, 255]);
+    assert_eq!(at(retired.rgba, 20, 4), [255; 4]);
+    let old = Surface::draw_view(&held, size, scale)?;
+    assert_eq!(pixel(&old, 4, 4), [255, 0, 0, 255]);
+    assert_eq!(pixel(&old, 12, 4), [0, 0, 255, 255]);
+    Ok(())
+}
+
+#[test]
 fn fixed_label_recording_matches_live_text_across_edits_and_relayout() -> Result<()> {
     use solor::{SharedString, TextContent};
 
