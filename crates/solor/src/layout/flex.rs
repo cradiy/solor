@@ -1091,4 +1091,19 @@ impl LayoutNode for FlexLayout {
             self.layout_column_wrapped(cx, assigned)
         }
     }
+
+    fn inspect(&self, _inline_width: Option<Pixels>) -> Option<crate::inspect::LayoutInspectInfo> {
+        Some(crate::inspect::LayoutInspectInfo {
+            kind: crate::inspect::InspectorNodeKind::Div,
+            flex: Some(crate::inspect::InspectorFlexStyle {
+                direction: self.direction,
+                gap: self.gap,
+                cross_gap: self.cross_gap,
+                wrap: self.wrap,
+                justify_content: self.justify_content,
+                align_items: self.align_items,
+            }),
+            ..Default::default()
+        })
+    }
 }

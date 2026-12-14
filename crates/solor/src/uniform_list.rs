@@ -170,6 +170,16 @@ impl LayoutNode for RowLayout {
             baseline: None,
         })
     }
+
+    fn inspect(
+        &self,
+        _inline_width: Option<crate::Pixels>,
+    ) -> Option<crate::inspect::LayoutInspectInfo> {
+        Some(crate::inspect::LayoutInspectInfo {
+            kind: crate::inspect::InspectorNodeKind::VirtualList,
+            ..Default::default()
+        })
+    }
 }
 
 /// Creates a vertical list with a fixed row height in logical pixels. Give the list

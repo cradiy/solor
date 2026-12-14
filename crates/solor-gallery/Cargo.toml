@@ -29,6 +29,7 @@ solor-neutral.workspace = true
 solor-material3.workspace = true
 solor-liquid-glass.workspace = true
 solor-effects.workspace = true
+solor-inspector.workspace = true
 solor-io.workspace = true
 solor-platform.workspace = true
 solor-media = { workspace = true, optional = true }

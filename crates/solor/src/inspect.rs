@@ -1,0 +1,1024 @@
+//! Opt-in read-only scene inspection primitives for developer tools.
+//!
+//! When no inspector is attached to a view, inspection incurs zero per-frame work.
+//! When active, [`InspectorSnapshot`] captures the laid-out tree (excluding any
+//! subtrees marked with [`crate::Node::inspector_ignored`]), resolved box-model
+//! metrics, computed layout/appearance properties, semantics, and view-space
+//! hit-test picking in visual stacking order.
+use std::rc::Rc;
+
+use crate::{
+    Context, Edges, Fill, Instance, NodeId, Pixels, Rgba, SharedString, Signal,
+    element::MountedNode,
+    keyboard::KeyEvent,
+    layout::{FlexDirection, Origin, Size},
+    semantics::Role,
+    state::Runtime,
+    style::{Align, BoxSizing, Corners, Cursor, Distribution, FlexWrap, Property},
+    tree::TreeError,
+};
+use anyhow::Result;
+
+pub(crate) type InspectorKeyHandler = Rc<dyn Fn(&KeyEvent, &mut Context<'_>) -> Result<bool>>;
+
+/// Connects an in-view inspector UI to its host view's live inspection snapshot
+/// and optional view-level keyboard shortcut interceptor.
+#[derive(Clone)]
+pub struct InspectorBinding {
+    pub(crate) enabled: Property<bool>,
+    pub(crate) snapshot: Signal<Option<Rc<InspectorSnapshot>>>,
+    pub(crate) on_key: Option<InspectorKeyHandler>,
+}
+
+impl InspectorBinding {
+    /// Creates an inspector binding that writes snapshots to `snapshot` whenever `enabled` is true.
+    pub fn new(
+        enabled: impl Into<Property<bool>>,
+        snapshot: Signal<Option<Rc<InspectorSnapshot>>>,
+    ) -> Self {
+        Self {
+            enabled: enabled.into(),
+            snapshot,
+            on_key: None,
+        }
+    }
+
+    /// Registers a view-level key-down interceptor that runs before focus-path routing
+    /// (even when no node is focused or a modal overlay is active). Returning `Ok(true)`
+    /// consumes the key event.
+    pub fn on_key_down(
+        mut self,
+        handler: impl Fn(&KeyEvent, &mut Context<'_>) -> Result<bool> + 'static,
+    ) -> Self {
+        self.on_key = Some(Rc::new(handler));
+        self
+    }
+}
+
+pub(crate) struct InspectorRegistration {
+    pub(crate) owner: NodeId,
+    pub(crate) binding: InspectorBinding,
+}
+
+/// High-level element category reported for an inspected node.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum InspectorNodeKind {
+    /// Layout container (`div()`).
+    Div,
+    /// Read-only text node (`text(...)`).
+    Text,
+    /// Editable text input node.
+    TextInput,
+    /// Raster or vector image node.
+    Image,
+    /// Virtualized list container (`uniform_list` / `variable_list`).
+    VirtualList,
+    /// Viewport-level overlay slot.
+    Overlay,
+    /// Generic or custom `Element`.
+    #[default]
+    Element,
+}
+
+impl InspectorNodeKind {
+    /// Short lowercase tag name used in tree listings (for example `"div"` or `"text"`).
+    pub const fn tag(self) -> &'static str {
+        match self {
+            Self::Div => "div",
+            Self::Text => "text",
+            Self::TextInput => "input",
+            Self::Image => "image",
+            Self::VirtualList => "list",
+            Self::Overlay => "overlay",
+            Self::Element => "element",
+        }
+    }
+}
+
+/// Axis-aligned rectangle in view-space logical pixels.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct InspectorRect {
+    /// Left edge in view coordinates.
+    pub x: f32,
+    /// Top edge in view coordinates.
+    pub y: f32,
+    /// Horizontal extent.
+    pub width: f32,
+    /// Vertical extent.
+    pub height: f32,
+}
+
+impl InspectorRect {
+    /// Constructs a rectangle from view-space origin and size.
+    pub fn new(x: f32, y: f32, width: f32, height: f32) -> Self {
+        Self {
+            x,
+            y,
+            width: width.max(0.0),
+            height: height.max(0.0),
+        }
+    }
+
+    /// Right edge (`x + width`).
+    pub fn right(self) -> f32 {
+        self.x + self.width
+    }
+
+    /// Bottom edge (`y + height`).
+    pub fn bottom(self) -> f32 {
+        self.y + self.height
+    }
+
+    /// Returns `true` when `point` lies inside this rectangle (half-open on right/bottom).
+    pub fn contains(self, point: Origin) -> bool {
+        let px = point.x.get();
+        let py = point.y.get();
+        px >= self.x && px < self.right() && py >= self.y && py < self.bottom()
+    }
+
+    /// Returns the intersection of two rectangles, or `None` if disjoint or empty.
+    pub fn intersect(self, other: Self) -> Option<Self> {
+        let x0 = self.x.max(other.x);
+        let y0 = self.y.max(other.y);
+        let x1 = self.right().min(other.right());
+        let y1 = self.bottom().min(other.bottom());
+        if x1 > x0 && y1 > y0 {
+            Some(Self::new(x0, y0, x1 - x0, y1 - y0))
+        } else {
+            None
+        }
+    }
+
+    /// Expands this rectangle outward by `edges`.
+    pub fn expand(self, edges: Edges) -> Self {
+        let left = edges.left.get().max(0.0);
+        let top = edges.top.get().max(0.0);
+        let right = edges.right.get().max(0.0);
+        let bottom = edges.bottom.get().max(0.0);
+        Self::new(
+            self.x - left,
+            self.y - top,
+            self.width + left + right,
+            self.height + top + bottom,
+        )
+    }
+
+    /// Shrinks this rectangle inward by `edges`, clamping extents at `0.0`.
+    pub fn inset(self, edges: Edges) -> Self {
+        let left = edges.left.get().max(0.0);
+        let top = edges.top.get().max(0.0);
+        let right = edges.right.get().max(0.0);
+        let bottom = edges.bottom.get().max(0.0);
+        Self::new(
+            self.x + left,
+            self.y + top,
+            (self.width - left - right).max(0.0),
+            (self.height - top - bottom).max(0.0),
+        )
+    }
+}
+
+/// Resolved CSS-style box model geometry for an inspected node.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct InspectorBoxModel {
+    /// View-space border box of the node.
+    pub border_box: InspectorRect,
+    /// Resolved outer margins in logical pixels.
+    pub margin: Edges,
+    /// Border edge widths in logical pixels.
+    pub border: Edges,
+    /// Inner padding in logical pixels.
+    pub padding: Edges,
+    /// Inner content box dimensions after subtracting border and padding.
+    pub content_size: Size,
+}
+
+impl InspectorBoxModel {
+    /// Outer margin box in view coordinates.
+    pub fn margin_box(self) -> InspectorRect {
+        self.border_box.expand(self.margin)
+    }
+
+    /// Padding box (border box inset by border widths) in view coordinates.
+    pub fn padding_box(self) -> InspectorRect {
+        self.border_box.inset(self.border)
+    }
+
+    /// Inner content box (padding box inset by padding) in view coordinates.
+    pub fn content_box(self) -> InspectorRect {
+        self.padding_box().inset(self.padding)
+    }
+}
+
+/// Computed flex container properties for a `div()` node.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct InspectorFlexStyle {
+    /// Main axis direction.
+    pub direction: FlexDirection,
+    /// Main-axis gap between items.
+    pub gap: Pixels,
+    /// Cross-axis gap between wrapped lines.
+    pub cross_gap: Pixels,
+    /// Line wrapping mode.
+    pub wrap: FlexWrap,
+    /// Main-axis distribution.
+    pub justify_content: Distribution,
+    /// Cross-axis alignment.
+    pub align_items: Align,
+}
+
+/// Computed typography summary for a text or text-input node.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct InspectorTextStyle {
+    /// Font size in logical pixels.
+    pub font_size: Pixels,
+    /// Line height in logical pixels.
+    pub line_height: Pixels,
+    /// Solid foreground color, when resolved.
+    pub color: Option<Rgba>,
+    /// Whether read-only text selection is enabled.
+    pub selectable: bool,
+    /// Whether this node is bound to an editable `TextInputState`.
+    pub editable: bool,
+}
+
+/// Read-only computed layout and appearance summary for an inspected node.
+#[derive(Clone, Debug, PartialEq)]
+pub struct InspectorComputedStyle {
+    /// Flex container settings when this node is a flex container.
+    pub flex: Option<InspectorFlexStyle>,
+    /// Flex grow factor as a child item.
+    pub flex_grow: f32,
+    /// Flex shrink factor as a child item.
+    pub flex_shrink: f32,
+    /// Cross-axis self alignment.
+    pub align_self: Align,
+    /// Positioning mode (`"flow"`, `"relative"`, or `"absolute"`).
+    pub positioning: &'static str,
+    /// Box sizing mode.
+    pub box_sizing: BoxSizing,
+    /// Optional aspect ratio constraint.
+    pub aspect_ratio: Option<f32>,
+    /// Whether horizontal overflow is clipped.
+    pub overflow_x_clip: bool,
+    /// Whether vertical overflow is clipped.
+    pub overflow_y_clip: bool,
+    /// Whether horizontal scrolling is enabled.
+    pub scroll_x: bool,
+    /// Whether vertical scrolling is enabled.
+    pub scroll_y: bool,
+    /// Current scroll offset inside this container.
+    pub scroll_offset: Origin,
+    /// Full content extent reported by layout (including scrollable overflow).
+    pub content_extent: Size,
+    /// Stacking z-index.
+    pub z_index: i32,
+    /// Layer opacity (`0.0..=1.0`).
+    pub opacity: f32,
+    /// Short human-readable summary of the background fill.
+    pub background: Option<SharedString>,
+    /// Solid background color when the background is a solid fill.
+    pub background_color: Option<Rgba>,
+    /// Representative solid border color when a border is present.
+    pub border_color: Option<Rgba>,
+    /// Corner radii in logical pixels.
+    pub corner_radii: Corners<Pixels>,
+    /// Number of box shadows attached to this node.
+    pub shadow_count: usize,
+    /// Backdrop blur radius in logical pixels.
+    pub backdrop_blur: Pixels,
+    /// Explicit pointer cursor, if set.
+    pub cursor: Option<Cursor>,
+    /// Whether pointer events can hit this node.
+    pub hit_testable: bool,
+    /// Whether a 2D transform is attached.
+    pub has_transform: bool,
+    /// Text properties when this node is a text leaf.
+    pub text: Option<InspectorTextStyle>,
+}
+
+/// Semantic and interaction flags for an inspected node.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct InspectorSemantics {
+    /// Explicit semantic role, if declared.
+    pub role: Option<Role>,
+    /// Resolved accessible label, if any.
+    pub label: Option<SharedString>,
+    /// Resolved accessible value text, if any.
+    pub value: Option<SharedString>,
+    /// Whether the node can receive keyboard focus.
+    pub focusable: bool,
+    /// Whether the node currently holds keyboard focus.
+    pub focused: bool,
+    /// Whether the node is effectively disabled.
+    pub disabled: bool,
+    /// Whether the node is effectively inert.
+    pub inert: bool,
+}
+
+/// Complete read-only inspection record for one mounted node in a view.
+#[derive(Clone, Debug, PartialEq)]
+pub struct InspectorNode {
+    /// Live handle identifying this mounted node.
+    pub id: NodeId,
+    /// Compact numeric slot index for concise `#N` display and search.
+    pub display_id: u64,
+    /// Index of this node's parent inside [`InspectorSnapshot::nodes`], if any.
+    pub parent: Option<usize>,
+    /// Indices of this node's direct children inside [`InspectorSnapshot::nodes`].
+    pub children: Vec<usize>,
+    /// Nesting depth (`0` for root entries).
+    pub depth: usize,
+    /// Element category.
+    pub kind: InspectorNodeKind,
+    /// Lowercase tag label (`"div"`, `"text"`, `"input"`, `"image"`, `"list"`, `"overlay"`).
+    pub tag: &'static str,
+    /// Optional developer-assigned [`crate::Node::debug_name`].
+    pub debug_name: Option<SharedString>,
+    /// Single-line truncated text content preview for text nodes.
+    pub text_preview: Option<SharedString>,
+    /// Effective visibility of this node.
+    pub visible: bool,
+    /// Whether this node belongs to a viewport-level overlay layer.
+    pub is_overlay: bool,
+    /// View-space border box rectangle.
+    pub bounds: InspectorRect,
+    /// Effective view-space clip rectangle imposed by ancestor clipping containers.
+    pub clip: Option<InspectorRect>,
+    /// Resolved box-model geometry.
+    pub box_model: InspectorBoxModel,
+    /// Computed layout and appearance properties.
+    pub style: InspectorComputedStyle,
+    /// Accessibility and interaction state.
+    pub semantics: InspectorSemantics,
+}
+
+/// Immutable read-only snapshot of a laid-out view for developer inspection.
+#[derive(Clone, Debug, PartialEq)]
+pub struct InspectorSnapshot {
+    /// Viewport dimensions used for the layout pass.
+    pub viewport: Size,
+    /// Total number of inspected (non-ignored) nodes in [`Self::nodes`].
+    pub total_node_count: usize,
+    /// Currently focused node in the view, if any.
+    pub focused: Option<NodeId>,
+    /// Total live signals in the UI runtime.
+    pub signal_count: usize,
+    /// Total active bindings in the UI runtime.
+    pub binding_count: usize,
+    /// Top-level root indices (main content root followed by active non-ignored overlays).
+    pub roots: Vec<usize>,
+    /// Flat arena of all inspected nodes in pre-order traversal order.
+    pub nodes: Vec<InspectorNode>,
+    /// Indices into [`Self::nodes`] ordered back-to-front in visual stacking order.
+    pub paint_order: Vec<usize>,
+}
+
+impl InspectorSnapshot {
+    /// Looks up the index of `id` in [`Self::nodes`].
+    pub fn index_of(&self, id: NodeId) -> Option<usize> {
+        self.nodes.iter().position(|n| n.id == id)
+    }
+
+    /// Looks up an inspected node by its live [`NodeId`].
+    pub fn get(&self, id: NodeId) -> Option<&InspectorNode> {
+        self.index_of(id).map(|idx| &self.nodes[idx])
+    }
+
+    /// Returns the chain of ancestor node IDs from the root down to `id` (inclusive).
+    pub fn ancestors(&self, id: NodeId) -> Vec<NodeId> {
+        let Some(mut cur) = self.index_of(id) else {
+            return Vec::new();
+        };
+        let mut chain = Vec::new();
+        loop {
+            chain.push(self.nodes[cur].id);
+            match self.nodes[cur].parent {
+                Some(parent) => cur = parent,
+                None => break,
+            }
+        }
+        chain.reverse();
+        chain
+    }
+
+    /// Finds the topmost visible inspected node under view-space `point`.
+    ///
+    /// Respects visual stacking (`z_index` and active overlays) and ancestor overflow clips,
+    /// and skips nodes marked with [`crate::Node::inspector_ignored`].
+    pub fn pick(&self, point: Origin) -> Option<NodeId> {
+        for &idx in self.paint_order.iter().rev() {
+            let node = &self.nodes[idx];
+            if !node.visible || node.bounds.width <= 0.0 || node.bounds.height <= 0.0 {
+                continue;
+            }
+            if !node.bounds.contains(point) {
+                continue;
+            }
+            if let Some(clip) = node.clip
+                && !clip.contains(point)
+            {
+                continue;
+            }
+            return Some(node.id);
+        }
+        None
+    }
+
+    /// Returns indices of nodes whose tag, `#id`, debug name, text preview, role, or
+    /// accessible label matches `query` (case-insensitive substring match).
+    pub fn search(&self, query: &str) -> Vec<usize> {
+        let q = query.trim().to_ascii_lowercase();
+        if q.is_empty() {
+            return Vec::new();
+        }
+        let id_query = q.strip_prefix('#').and_then(|s| s.parse::<u64>().ok());
+        self.nodes
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, node)| {
+                if let Some(target_id) = id_query
+                    && node.display_id == target_id
+                {
+                    return Some(idx);
+                }
+                if node.tag.contains(&q)
+                    || node
+                        .debug_name
+                        .as_deref()
+                        .is_some_and(|s| s.to_ascii_lowercase().contains(&q))
+                    || node
+                        .text_preview
+                        .as_deref()
+                        .is_some_and(|s| s.to_ascii_lowercase().contains(&q))
+                    || node
+                        .semantics
+                        .label
+                        .as_deref()
+                        .is_some_and(|s| s.to_ascii_lowercase().contains(&q))
+                    || node
+                        .semantics
+                        .role
+                        .is_some_and(|r| format!("{r:?}").to_ascii_lowercase().contains(&q))
+                {
+                    Some(idx)
+                } else {
+                    None
+                }
+            })
+            .collect()
+    }
+
+    /// Formats the inspected tree as an indented multi-line text summary.
+    pub fn format_tree_text(&self) -> String {
+        let mut out = String::new();
+        for node in &self.nodes {
+            for _ in 0..node.depth {
+                out.push_str("  ");
+            }
+            out.push('<');
+            out.push_str(node.tag);
+            out.push_str(&format!(" #{}", node.display_id));
+            if let Some(name) = &node.debug_name {
+                out.push_str(&format!(" name=\"{name}\""));
+            }
+            if let Some(role) = node.semantics.role {
+                out.push_str(&format!(" role={role:?}"));
+            }
+            if let Some(text) = &node.text_preview {
+                out.push_str(&format!(" \"{text}\""));
+            }
+            out.push_str(&format!(
+                " {:.0}x{:.0}>\n",
+                node.bounds.width, node.bounds.height
+            ));
+        }
+        out
+    }
+}
+
+// ============================================================================
+// Internal scene -> snapshot extraction
+// ============================================================================
+
+/// Read-only layout body summary returned by [`crate::layout::LayoutNode::inspect`].
+#[derive(Clone, Debug)]
+pub struct LayoutInspectInfo {
+    /// High-level element category.
+    pub kind: InspectorNodeKind,
+    /// Computed flex container style, if this body is a flex container.
+    pub flex: Option<InspectorFlexStyle>,
+    /// Truncated single-line text preview for text leaves.
+    pub text_preview: Option<SharedString>,
+    /// Computed text properties for text leaves.
+    pub text_style: Option<InspectorTextStyle>,
+    /// Resolved inner padding in logical pixels.
+    pub padding: Edges,
+    /// Resolved border widths in logical pixels.
+    pub border: Edges,
+    /// Resolved outer margins in logical pixels.
+    pub margin: Edges,
+    /// Box sizing mode.
+    pub box_sizing: BoxSizing,
+    /// Optional aspect ratio constraint.
+    pub aspect_ratio: Option<f32>,
+}
+
+impl Default for LayoutInspectInfo {
+    fn default() -> Self {
+        Self {
+            kind: InspectorNodeKind::default(),
+            flex: None,
+            text_preview: None,
+            text_style: None,
+            padding: Edges::default(),
+            border: Edges::default(),
+            margin: Edges::default(),
+            box_sizing: BoxSizing::BorderBox,
+            aspect_ratio: None,
+        }
+    }
+}
+
+pub(crate) struct SceneInspectEntry {
+    pub(crate) geometry: Option<crate::layout::Geometry>,
+    pub(crate) flex_grow: f32,
+    pub(crate) flex_shrink: f32,
+    pub(crate) align_self: Align,
+    pub(crate) positioning: &'static str,
+    pub(crate) body: LayoutInspectInfo,
+}
+
+#[derive(Clone, Debug, Default)]
+pub(crate) struct MountedInspectAppearance {
+    pub(crate) background: Option<SharedString>,
+    pub(crate) background_color: Option<Rgba>,
+    pub(crate) border_color: Option<Rgba>,
+    pub(crate) shadow_count: usize,
+    pub(crate) backdrop_blur: Pixels,
+    pub(crate) text_color: Option<Rgba>,
+}
+
+pub(crate) fn format_rgba(color: Rgba) -> String {
+    if color.alpha == 255 {
+        format!("#{:02x}{:02x}{:02x}", color.red, color.green, color.blue)
+    } else {
+        format!(
+            "rgba({}, {}, {}, {:.2})",
+            color.red,
+            color.green,
+            color.blue,
+            f32::from(color.alpha) / 255.0
+        )
+    }
+}
+
+pub(crate) fn format_fill(fill: &Fill) -> (SharedString, Option<Rgba>) {
+    match fill {
+        Fill::Solid(color) => (SharedString::from(format_rgba(*color)), Some(*color)),
+        Fill::Gradient(_) => (SharedString::from_static("linear-gradient(...)"), None),
+        Fill::PointGradient(_) => (SharedString::from_static("point-gradient(...)"), None),
+        Fill::Checkerboard(_) => (SharedString::from_static("checkerboard(...)"), None),
+        Fill::DiagonalStripes(_) => (SharedString::from_static("diagonal-stripes(...)"), None),
+        Fill::Image(_) | Fill::CustomImage(_) => (SharedString::from_static("image(...)"), None),
+        #[cfg(feature = "image")]
+        Fill::ImageFile(_) => (SharedString::from_static("image-file(...)"), None),
+        #[cfg(feature = "shader")]
+        Fill::Shader(_) => (SharedString::from_static("shader(...)"), None),
+    }
+}
+
+pub(crate) fn truncate_preview(text: &str) -> Option<SharedString> {
+    let collapsed: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if collapsed.is_empty() {
+        return None;
+    }
+    let mut chars = collapsed.chars();
+    let head: String = chars.by_ref().take(64).collect();
+    if chars.next().is_some() {
+        Some(SharedString::from(format!("{head}...")))
+    } else {
+        Some(SharedString::from(head))
+    }
+}
+
+pub(crate) fn build_snapshot(
+    instance: &Instance,
+    state: &Runtime<()>,
+    viewport: Size,
+) -> Result<InspectorSnapshot> {
+    let mut nodes = Vec::new();
+    let mut roots = Vec::new();
+    let mut paint_order = Vec::new();
+
+    if let Some(root_idx) = visit_subtree(
+        instance,
+        state,
+        instance.content_root,
+        None,
+        0,
+        Origin::default(),
+        viewport.width,
+        None,
+        false,
+        &mut nodes,
+        &mut paint_order,
+    )? {
+        roots.push(root_idx);
+    }
+
+    for overlay in &instance.active_overlays {
+        let has_non_ignored_child =
+            instance
+                .scene
+                .children(overlay.slot_node)
+                .ok()
+                .is_some_and(|mut children| {
+                    children.any(|child| {
+                        instance
+                            .bodies
+                            .get(&child)
+                            .is_some_and(|b| !b.inspector_ignored)
+                    })
+                });
+        if !has_non_ignored_child {
+            continue;
+        }
+        if let Some(overlay_idx) = visit_subtree(
+            instance,
+            state,
+            overlay.slot_node,
+            None,
+            0,
+            Origin::default(),
+            viewport.width,
+            None,
+            true,
+            &mut nodes,
+            &mut paint_order,
+        )? {
+            roots.push(overlay_idx);
+        }
+    }
+
+    Ok(InspectorSnapshot {
+        viewport,
+        total_node_count: nodes.len(),
+        focused: instance.focused,
+        signal_count: state.signal_count(),
+        binding_count: state.binding_count(),
+        roots,
+        nodes,
+        paint_order,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn visit_subtree(
+    instance: &Instance,
+    state: &Runtime<()>,
+    id: NodeId,
+    parent: Option<usize>,
+    depth: usize,
+    parent_origin: Origin,
+    parent_basis_w: Pixels,
+    inherited_clip: Option<InspectorRect>,
+    is_overlay: bool,
+    nodes: &mut Vec<InspectorNode>,
+    paint_order: &mut Vec<usize>,
+) -> Result<Option<usize>> {
+    let Some(body) = instance.bodies.get(&id) else {
+        return Ok(None);
+    };
+    if body.inspector_ignored {
+        return Ok(None);
+    }
+
+    let scene_entry = instance.scene.inspect_entry(id, Some(parent_basis_w));
+    let (local_origin, size, content_extent) = scene_entry
+        .as_ref()
+        .and_then(|e| e.geometry)
+        .map(|g| (g.origin, g.metrics.size, g.content))
+        .unwrap_or((Origin::default(), Size::default(), Size::default()));
+
+    let abs_x = parent_origin.x.get() + local_origin.x.get();
+    let abs_y = parent_origin.y.get() + local_origin.y.get();
+    let border_box = InspectorRect::new(abs_x, abs_y, size.width.get(), size.height.get());
+
+    let (
+        padding,
+        border,
+        margin,
+        box_sizing,
+        aspect_ratio,
+        flex,
+        kind,
+        text_preview,
+        mut text_style,
+    ) = match scene_entry.as_ref() {
+        Some(entry) => {
+            let info = &entry.body;
+            (
+                info.padding,
+                info.border,
+                info.margin,
+                info.box_sizing,
+                info.aspect_ratio,
+                info.flex,
+                info.kind,
+                info.text_preview.clone(),
+                info.text_style,
+            )
+        }
+        None => (
+            Edges::default(),
+            Edges::default(),
+            Edges::default(),
+            BoxSizing::BorderBox,
+            None,
+            None,
+            InspectorNodeKind::Element,
+            None,
+            None,
+        ),
+    };
+
+    let appearance = body.inspect_appearance(state);
+    if let Some(ts) = &mut text_style {
+        ts.color = appearance.text_color;
+    }
+
+    let content_rect = border_box.inset(border).inset(padding);
+    let box_model = InspectorBoxModel {
+        border_box,
+        margin,
+        border,
+        padding,
+        content_size: Size {
+            width: crate::px(content_rect.width),
+            height: crate::px(content_rect.height),
+        },
+    };
+
+    let scroll_offset = instance
+        .pointer
+        .scroll_offsets
+        .get(&id)
+        .copied()
+        .unwrap_or_default();
+
+    let positioning = scene_entry.as_ref().map_or("flow", |e| e.positioning);
+
+    let style = InspectorComputedStyle {
+        flex,
+        flex_grow: scene_entry.as_ref().map_or(0.0, |e| e.flex_grow),
+        flex_shrink: scene_entry.as_ref().map_or(0.0, |e| e.flex_shrink),
+        align_self: scene_entry.as_ref().map_or(Align::Auto, |e| e.align_self),
+        positioning,
+        box_sizing,
+        aspect_ratio,
+        overflow_x_clip: body.overflow_clip.x,
+        overflow_y_clip: body.overflow_clip.y,
+        scroll_x: body.scroll_axes.x,
+        scroll_y: body.scroll_axes.y,
+        scroll_offset,
+        content_extent,
+        z_index: body.z_index,
+        opacity: body.opacity,
+        background: appearance.background,
+        background_color: appearance.background_color,
+        border_color: appearance.border_color,
+        corner_radii: body.corner_radii,
+        shadow_count: appearance.shadow_count,
+        backdrop_blur: appearance.backdrop_blur,
+        cursor: body.cursor,
+        hit_testable: body.hit_testable,
+        has_transform: body.transform.is_some(),
+        text: text_style,
+    };
+
+    let semantics = read_semantics(body, state, instance.focused == Some(id));
+    let debug_name = instance.debug_names.get(&id).cloned();
+
+    let my_idx = nodes.len();
+    nodes.push(InspectorNode {
+        id,
+        display_id: id.display_index(),
+        parent,
+        children: Vec::new(),
+        depth,
+        kind,
+        tag: kind.tag(),
+        debug_name,
+        text_preview,
+        visible: body.visible,
+        is_overlay,
+        bounds: border_box,
+        clip: inherited_clip,
+        box_model,
+        style,
+        semantics,
+    });
+    paint_order.push(my_idx);
+
+    let child_clip = if body.overflow_clip.x || body.overflow_clip.y {
+        let clip_rect = InspectorRect::new(
+            if body.overflow_clip.x {
+                border_box.x
+            } else {
+                -1e7
+            },
+            if body.overflow_clip.y {
+                border_box.y
+            } else {
+                -1e7
+            },
+            if body.overflow_clip.x {
+                border_box.width
+            } else {
+                2e7
+            },
+            if body.overflow_clip.y {
+                border_box.height
+            } else {
+                2e7
+            },
+        );
+        match inherited_clip {
+            Some(existing) => existing.intersect(clip_rect),
+            None => Some(clip_rect),
+        }
+    } else {
+        inherited_clip
+    };
+
+    let child_origin = Origin {
+        x: crate::px(abs_x - scroll_offset.x.get()),
+        y: crate::px(abs_y - scroll_offset.y.get()),
+    };
+    let child_basis_w = crate::px(content_rect.width);
+
+    let mut raw_children: Vec<(i32, usize, NodeId)> = instance
+        .scene
+        .children(id)?
+        .enumerate()
+        .filter_map(|(ord, child_id)| {
+            let child_body = instance.bodies.get(&child_id)?;
+            if child_body.inspector_ignored {
+                return None;
+            }
+            Some((child_body.z_index, ord, child_id))
+        })
+        .collect();
+
+    // Visit children in DOM order for `nodes`, while sorting sub-trees by z_index for `paint_order`.
+    let has_z_reordering = raw_children.iter().any(|(z, _, _)| *z != 0);
+    if !has_z_reordering {
+        let mut child_indices = Vec::with_capacity(raw_children.len());
+        for (_, _, child_id) in raw_children {
+            if let Some(child_idx) = visit_subtree(
+                instance,
+                state,
+                child_id,
+                Some(my_idx),
+                depth + 1,
+                child_origin,
+                child_basis_w,
+                child_clip,
+                is_overlay,
+                nodes,
+                paint_order,
+            )? {
+                child_indices.push(child_idx);
+            }
+        }
+        nodes[my_idx].children = child_indices;
+    } else {
+        let mut child_indices = Vec::with_capacity(raw_children.len());
+        let mut per_child_paint: Vec<(i32, usize, Vec<usize>)> =
+            Vec::with_capacity(raw_children.len());
+        for (z, ord, child_id) in raw_children.drain(..) {
+            let mut sub_paint = Vec::new();
+            if let Some(child_idx) = visit_subtree(
+                instance,
+                state,
+                child_id,
+                Some(my_idx),
+                depth + 1,
+                child_origin,
+                child_basis_w,
+                child_clip,
+                is_overlay,
+                nodes,
+                &mut sub_paint,
+            )? {
+                child_indices.push(child_idx);
+                per_child_paint.push((z, ord, sub_paint));
+            }
+        }
+        nodes[my_idx].children = child_indices;
+        per_child_paint.sort_by_key(|(z, ord, _)| (*z, *ord));
+        for (_, _, sub) in per_child_paint {
+            paint_order.extend(sub);
+        }
+    }
+
+    Ok(Some(my_idx))
+}
+
+fn read_semantics(body: &MountedNode, state: &Runtime<()>, focused: bool) -> InspectorSemantics {
+    let mut sem = InspectorSemantics {
+        focusable: body.focusable,
+        focused,
+        disabled: body.disabled,
+        inert: body.inert,
+        ..InspectorSemantics::default()
+    };
+    if let Some(node_sem) = body.semantics.as_deref() {
+        sem.role = node_sem.role;
+        sem.label = node_sem
+            .label
+            .as_ref()
+            .and_then(|prop| prop.read(state).ok());
+        sem.value = node_sem
+            .value
+            .as_ref()
+            .and_then(|prop| prop.read(state).ok());
+    }
+    sem
+}
+
+impl crate::Ui {
+    /// Captures a read-only inspection snapshot of the laid-out view.
+    ///
+    /// Nodes marked with [`crate::Node::inspector_ignored`] (and their subtrees) are omitted.
+    pub fn inspect_view(&self, view: crate::ViewId) -> Result<InspectorSnapshot> {
+        let instance = self
+            .instances
+            .get(&view)
+            .ok_or(TreeError::InvalidNode(view.0))?;
+        let state = self.state.try_borrow()?;
+        let viewport = instance
+            .scene
+            .geometry(instance.scene.root())
+            .map(|g| g.metrics.size)
+            .unwrap_or_default();
+        build_snapshot(instance, &state, viewport)
+    }
+
+    pub(crate) fn sync_inspector(&mut self, view: crate::ViewId, size: Size) -> Result<bool> {
+        let (enabled, snapshot_sig) = {
+            let Some(instance) = self.instances.get(&view) else {
+                return Ok(false);
+            };
+            let Some(reg) = instance.inspector.as_ref() else {
+                return Ok(false);
+            };
+            let state = self.state.try_borrow()?;
+            let enabled = reg.binding.enabled.read(&state).unwrap_or(false);
+            (enabled, reg.binding.snapshot)
+        };
+
+        if !enabled {
+            let had_snapshot = self
+                .state
+                .get_mut()
+                .read(snapshot_sig)
+                .ok()
+                .is_some_and(Option::is_some);
+            if had_snapshot {
+                let _ = self.state.get_mut().set(snapshot_sig, None);
+                self.flush()?;
+                return Ok(true);
+            }
+            return Ok(false);
+        }
+
+        let snapshot = {
+            let instance = self
+                .instances
+                .get(&view)
+                .ok_or(TreeError::InvalidNode(view.0))?;
+            let state = self.state.try_borrow()?;
+            build_snapshot(instance, &state, size)?
+        };
+
+        let unchanged = self
+            .state
+            .get_mut()
+            .read(snapshot_sig)
+            .ok()
+            .and_then(|opt| opt.as_deref())
+            .is_some_and(|prev| prev == &snapshot);
+        if unchanged {
+            return Ok(false);
+        }
+
+        let _ = self
+            .state
+            .get_mut()
+            .set(snapshot_sig, Some(Rc::new(snapshot)));
+        self.flush()?;
+        Ok(true)
+    }
+}

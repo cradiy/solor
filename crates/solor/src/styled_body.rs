@@ -368,6 +368,24 @@ impl<E: LayoutNode> LayoutNode for StyledBody<E> {
                 .filter(|&b| b <= assigned.height),
         })
     }
+    fn inspect(&self, inline_width: Option<Pixels>) -> Option<crate::inspect::LayoutInspectInfo> {
+        let mut info = self.content.inspect(inline_width).unwrap_or_default();
+        let margins = <Self as LayoutNode>::margins(self, inline_width)
+            .ok()
+            .map(|m| Edges {
+                top: m.top.fixed_or_zero(),
+                right: m.right.fixed_or_zero(),
+                bottom: m.bottom.fixed_or_zero(),
+                left: m.left.fixed_or_zero(),
+            })
+            .unwrap_or_default();
+        info.padding = self.bounds.padding;
+        info.border = self.bounds.border;
+        info.margin = margins;
+        info.box_sizing = self.bounds.box_sizing;
+        info.aspect_ratio = self.bounds.aspect_ratio;
+        Some(info)
+    }
 }
 
 pub(crate) type ApplyMargin =

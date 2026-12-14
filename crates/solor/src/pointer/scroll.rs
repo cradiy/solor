@@ -412,8 +412,8 @@ impl WheelPolicy {
 
 #[derive(Clone, Copy, Default, PartialEq)]
 pub(crate) struct ScrollAxes {
-    x: bool,
-    y: bool,
+    pub(crate) x: bool,
+    pub(crate) y: bool,
     pub(super) wheel: WheelPolicy,
     pub(crate) gutter: Size,
 }

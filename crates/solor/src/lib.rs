@@ -75,6 +75,11 @@ mod shader;
 pub use shader::{EffectShader, ShaderFill};
 mod frame;
 pub use frame::ViewFrame;
+pub mod inspect;
+pub use inspect::{
+    InspectorBinding, InspectorBoxModel, InspectorComputedStyle, InspectorNode, InspectorNodeKind,
+    InspectorRect, InspectorSnapshot,
+};
 pub mod keyboard;
 pub mod layout;
 mod length;
@@ -639,6 +644,8 @@ struct Instance {
     list_handles: HashMap<NodeId, uniform_list::ListScrollHandle>,
     tracked_scroll: HashMap<NodeId, pointer::TrackedScroll>,
     focused_caret_scroll: Option<pointer::CaretScrollKey>,
+    debug_names: FxHashMap<NodeId, SharedString>,
+    inspector: Option<inspect::InspectorRegistration>,
 }
 
 struct Attachment<'a> {
@@ -1698,6 +1705,8 @@ impl Instance {
             mut node,
             scroll_handle,
             on_frame,
+            debug_name,
+            inspector,
             children,
             watches,
         } = element.attach(
@@ -1724,6 +1733,12 @@ impl Instance {
         self.sync_focus_trap(id);
         if let Some(handler) = on_frame {
             self.frame_handlers.insert(id, handler);
+        }
+        if let Some(name) = debug_name {
+            self.debug_names.insert(id, name);
+        }
+        if let Some(binding) = inspector {
+            self.inspector = Some(inspect::InspectorRegistration { owner: id, binding });
         }
         self.nodes.insert(path.to_vec(), id);
         self.tab_order = None;
@@ -1793,6 +1808,7 @@ impl Instance {
         state::maybe_shrink_map(&mut self.frame_handlers);
         state::maybe_shrink_map(&mut self.list_handles);
         state::maybe_shrink_map(&mut self.tracked_scroll);
+        state::maybe_shrink_map(&mut self.debug_names);
         state::maybe_shrink_map(&mut self.pointer.scroll_offsets);
         state::maybe_shrink_map(&mut self.observers.borrow_mut());
         self.repaints.borrow_mut().shrink_if_sparse();
@@ -1824,6 +1840,10 @@ impl Instance {
             self.semantic_targets.remove(&handle);
         }
         self.list_handles.remove(&node);
+        self.debug_names.remove(&node);
+        if self.inspector.as_ref().is_some_and(|reg| reg.owner == node) {
+            self.inspector = None;
+        }
         if self.focused == Some(node) {
             self.set_focus(None, false, cx.state, cx.engine, cx.tasks);
         }
@@ -2112,6 +2132,8 @@ impl Ui {
             node: mut root_node,
             scroll_handle,
             on_frame,
+            debug_name,
+            inspector,
             children,
             watches,
         } = item.attach_root(&mut scene, host_root, &mut cx, (units, &self.assets))?;
@@ -2161,6 +2183,11 @@ impl Ui {
             list_handles: HashMap::new(),
             tracked_scroll: HashMap::new(),
             focused_caret_scroll: None,
+            debug_names: debug_name.into_iter().map(|name| (root, name)).collect(),
+            inspector: inspector.map(|binding| inspect::InspectorRegistration {
+                owner: root,
+                binding,
+            }),
         };
         let mut cx = Attachment {
             tasks: &self.tasks,
@@ -2705,6 +2732,47 @@ impl Ui {
             instance.update_tracked_scroll(self.state.get_mut())?;
         }
         instance.notify_list_ranges(self.state.get_mut(), &self.engine, &self.tasks)?;
+        if self.sync_inspector(view, size)? {
+            loop {
+                let instance = self
+                    .instances
+                    .get_mut(&view)
+                    .ok_or(crate::tree::TreeError::InvalidNode(view.0))?;
+                let (changed, layout_changed) = instance.layout_pass(size)?;
+                total += changed;
+                if instance.lists.is_empty() {
+                    break;
+                }
+                let mut cx = Attachment {
+                    tasks: &self.tasks,
+                    assets: &self.assets,
+                    scope: view.0,
+                    state: self.state.get_mut(),
+                    pending: &self.pending,
+                    overlay_pending: &self.overlay_pending,
+                    overlay_point_updates: &self.overlay_point_updates,
+                    styles: &self.styles,
+                    content_updates: &self.content_updates,
+                    visibility: &self.visibility,
+                    disabled_updates: &self.disabled_updates,
+                    inert_updates: &self.inert_updates,
+                    focus_trap_updates: &self.focus_trap_updates,
+                    semantic_updates: &self.semantic_updates,
+                    snapshot_pending: &self.snapshot_pending,
+                    engine: &self.engine,
+                };
+                instance.update_lists(&mut cx, layout_changed)?;
+                if !instance.scene.is_pending() {
+                    for list in instance.lists.values() {
+                        if let Some(handle) = &list.scroll {
+                            handle.publish(cx.state);
+                        }
+                    }
+                    break;
+                }
+                self.flush()?;
+            }
+        }
         Ok(total)
     }
 

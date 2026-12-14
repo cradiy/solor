@@ -438,6 +438,16 @@ impl LayoutNode for OverlaySlot {
             content: assigned,
         })
     }
+
+    fn inspect(
+        &self,
+        _inline_width: Option<crate::Pixels>,
+    ) -> Option<crate::inspect::LayoutInspectInfo> {
+        Some(crate::inspect::LayoutInspectInfo {
+            kind: crate::inspect::InspectorNodeKind::Overlay,
+            ..Default::default()
+        })
+    }
 }
 
 pub(crate) fn resolve_anchor_layout(

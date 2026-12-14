@@ -344,6 +344,10 @@ pub trait LayoutNode: Any {
     fn measure(&mut self, cx: &mut MeasureContext<'_, '_>, query: Query) -> Result<Metrics>;
     /// Assigns each direct child its size and parent-local position.
     fn layout(&mut self, cx: &mut LayoutContext<'_, '_>, assigned: Size) -> Result<LayoutOutput>;
+    /// Optional read-only inspection metadata for developer tools.
+    fn inspect(&self, _inline_width: Option<Pixels>) -> Option<crate::inspect::LayoutInspectInfo> {
+        None
+    }
 }
 
 // A trace is evidence for one result, not a history of all reads by a node.
@@ -2189,6 +2193,28 @@ impl Scene {
     /// Read local geometry, or return `None` for an unknown or unpublished node.
     pub fn geometry(&self, id: NodeId) -> Option<Geometry> {
         self.store.get(id).ok()?.geometry
+    }
+
+    pub(crate) fn inspect_entry(
+        &self,
+        id: NodeId,
+        inline_width: Option<Pixels>,
+    ) -> Option<crate::inspect::SceneInspectEntry> {
+        let entry = self.store.get(id).ok()?;
+        let positioning = match entry.item_sizing.as_deref().map(|s| &s.position) {
+            Some(Positioning::Relative(_)) => "relative",
+            Some(Positioning::Absolute(_)) => "absolute",
+            _ => "flow",
+        };
+        let body = entry.body.inspect(inline_width).unwrap_or_default();
+        Some(crate::inspect::SceneInspectEntry {
+            geometry: entry.geometry,
+            flex_grow: entry.item_style.grow,
+            flex_shrink: entry.item_style.shrink,
+            align_self: entry.item_style.align_self,
+            positioning,
+            body,
+        })
     }
 
     /// Reports whether layout publication is pending.

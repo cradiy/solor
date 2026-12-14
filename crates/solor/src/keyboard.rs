@@ -726,6 +726,34 @@ impl Ui {
         }
         let mut delivered = false;
         let mut request = None;
+        if event.state == KeyState::Down
+            && let Some((owner, handler)) = instance
+                .inspector
+                .as_ref()
+                .and_then(|reg| reg.binding.on_key.as_ref().map(|h| (reg.owner, h.clone())))
+            && let Some(owner_node) = instance.bodies.get_mut(&owner)
+        {
+            let mut context = Context {
+                focus: Some(
+                    instance
+                        .pointer
+                        .callback_focus(instance.focused, &mut request),
+                ),
+                tasks: &self.tasks,
+                state: self.state.get_mut(),
+                engine: &self.engine,
+                owned: Some(&mut owner_node.owned),
+            };
+            if handler(event, &mut context)? {
+                instance.apply_focus_request(
+                    request,
+                    self.state.get_mut(),
+                    &self.engine,
+                    &self.tasks,
+                );
+                return Ok(KeyDispatch::Consumed);
+            }
+        }
         if let Some(focused_id) = instance
             .focused
             .filter(|id| instance.bodies.get(id).is_some_and(|node| node.can_focus()))

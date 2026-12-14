@@ -423,6 +423,16 @@ impl LayoutNode for ImageBody {
             baseline: None,
         })
     }
+
+    fn inspect(
+        &self,
+        _inline_width: Option<crate::Pixels>,
+    ) -> Option<crate::inspect::LayoutInspectInfo> {
+        Some(crate::inspect::LayoutInspectInfo {
+            kind: crate::inspect::InspectorNodeKind::Image,
+            ..Default::default()
+        })
+    }
 }
 
 impl Element for ImageBody {

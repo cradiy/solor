@@ -1945,6 +1945,7 @@ pub(super) struct MountedNode {
     pub(super) z_index: i32,
     pub(crate) cursor: Option<crate::style::Cursor>,
     pub(crate) hit_testable: bool,
+    pub(crate) inspector_ignored: bool,
     pub(crate) overflow_clip: OverflowClip,
     pub(crate) scroll_axes: crate::pointer::ScrollAxes,
 }
@@ -2132,6 +2133,78 @@ impl MountedNode {
         self.focus_trap && self.visible && !self.inert
     }
 
+    pub(crate) fn inspect_appearance(
+        &self,
+        state: &Runtime<()>,
+    ) -> crate::inspect::MountedInspectAppearance {
+        let (background, background_color) = match self.background.as_deref().map(|b| &b.source) {
+            Some(Background::Fixed(fill)) => {
+                let (label, color) = crate::inspect::format_fill(fill);
+                (Some(label), color)
+            }
+            Some(Background::Color(prop)) => match prop.read(state) {
+                Ok(color) => (
+                    Some(SharedString::from(crate::inspect::format_rgba(color))),
+                    Some(color),
+                ),
+                Err(_) => (Some(SharedString::from_static("color(bound)")), None),
+            },
+            Some(Background::GradientColor(gc)) => match gc.palette.sample(gc.position) {
+                Ok(color) => (
+                    Some(SharedString::from(crate::inspect::format_rgba(color))),
+                    Some(color),
+                ),
+                Err(_) => (Some(SharedString::from_static("gradient-color")), None),
+            },
+            Some(Background::Bound(sig)) => match state.read(*sig) {
+                Ok(fill) => {
+                    let (label, color) = crate::inspect::format_fill(fill);
+                    (Some(label), color)
+                }
+                Err(_) => (Some(SharedString::from_static("fill(bound)")), None),
+            },
+            Some(Background::Gradient(_)) => (
+                Some(SharedString::from_static("linear-gradient(...)")),
+                None,
+            ),
+            Some(Background::PointGradient(_)) => {
+                (Some(SharedString::from_static("point-gradient(...)")), None)
+            }
+            Some(Background::Checkerboard(_)) => {
+                (Some(SharedString::from_static("checkerboard(...)")), None)
+            }
+            Some(Background::DiagonalStripes(_)) => (
+                Some(SharedString::from_static("diagonal-stripes(...)")),
+                None,
+            ),
+            Some(
+                Background::Image(_) | Background::ImageRegion(_) | Background::CustomImage(_),
+            ) => (Some(SharedString::from_static("image(...)")), None),
+            None => (None, None),
+        };
+        let border_color = self
+            .border
+            .as_deref()
+            .and_then(|b| (0..4).find_map(|side| b.solid_color(side)));
+        let text_color = match &self.text_color {
+            Foreground::Fixed(crate::Ink::Solid(color)) => Some(*color),
+            Foreground::Bound(prop) => prop.read(state).ok(),
+            Foreground::Ink(sig) => state.read(*sig).ok().and_then(|ink| match ink {
+                crate::Ink::Solid(color) => Some(*color),
+                _ => None,
+            }),
+            _ => None,
+        };
+        crate::inspect::MountedInspectAppearance {
+            background,
+            background_color,
+            border_color,
+            shadow_count: self.shadows.as_deref().map_or(0, |s| s.layers().len()),
+            backdrop_blur: self.backdrop_blur,
+            text_color,
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn new(
         id: NodeId,
@@ -2151,6 +2224,7 @@ impl MountedNode {
         fixed_label: bool,
         paint_mode: RefreshPolicy,
         record: Option<Record>,
+        inspector_ignored: bool,
     ) -> Self {
         let style = mounted.style;
         let frame_paint = if handlers
@@ -2243,6 +2317,7 @@ impl MountedNode {
             cursor: style.appearance.as_deref().and_then(|a| a.cursor),
             hit_testable: style.appearance.as_deref().and_then(|a| a.pointer_events)
                 != Some(PointerEvents::None),
+            inspector_ignored,
             text_style: mounted.text,
             text_color: style.text.color,
             corner_radii: style.corner_radii,
@@ -2318,6 +2393,7 @@ impl MountedNode {
             scroll_axes: crate::pointer::ScrollAxes::default(),
             cursor: None,
             hit_testable: false,
+            inspector_ignored: false,
             text_style: InheritedText::default(),
             text_color: Foreground::Fixed(crate::Rgba::new(0, 0, 0, 0).into()),
             corner_radii: Corners::default(),
@@ -2489,6 +2565,8 @@ impl FrameHandler {
 pub(super) struct Installation {
     pub scroll_handle: Option<crate::ScrollHandle>,
     pub on_frame: Option<FrameHandler>,
+    pub debug_name: Option<SharedString>,
+    pub inspector: Option<crate::inspect::InspectorBinding>,
     pub node: MountedNode,
     pub children: Vec<Child>,
     pub watches: Vec<Watch>,
@@ -2714,6 +2792,8 @@ impl AnyElement {
             Ok(Installation {
                 scroll_handle: node.scroll_handle,
                 on_frame: node.on_frame,
+                debug_name: node.debug_name,
+                inspector: node.inspector,
                 node: MountedNode::new(
                     id,
                     node.layer_pair_role,
@@ -2732,6 +2812,7 @@ impl AnyElement {
                     fixed_label,
                     node.paint_mode,
                     node.record,
+                    node.inspector_ignored,
                 ),
                 children: node.children.0,
                 watches: node.watches,
@@ -2856,6 +2937,9 @@ pub struct Node<E> {
     inert: Option<crate::style::Property<bool>>,
     focus_trap: Option<crate::style::Property<bool>>,
     restore_focus: bool,
+    inspector_ignored: bool,
+    debug_name: Option<SharedString>,
+    inspector: Option<crate::inspect::InspectorBinding>,
     pub(crate) semantics: Option<Box<crate::semantics::NodeSemantics>>,
     scroll_handle: Option<crate::ScrollHandle>,
     record: Option<Record>,
@@ -2884,6 +2968,9 @@ fn node<E>(body: E, record: Option<Record>) -> Node<E> {
         inert: None,
         focus_trap: None,
         restore_focus: false,
+        inspector_ignored: false,
+        debug_name: None,
+        inspector: None,
         semantics: None,
         scroll_handle: None,
         record,
@@ -2962,6 +3049,26 @@ impl<E: Element> Node<E> {
     /// Captures prior focus when shown or mounted and restores it when hidden, inert, or removed.
     pub fn restore_focus(mut self, enabled: bool) -> Self {
         self.restore_focus = enabled;
+        self
+    }
+
+    /// Assigns an optional developer-facing name displayed in [`crate::inspect::InspectorSnapshot`].
+    pub fn debug_name(mut self, name: impl Into<SharedString>) -> Self {
+        self.debug_name = Some(name.into());
+        self
+    }
+
+    /// Excludes this node and its descendants from [`crate::inspect::InspectorSnapshot`] and
+    /// inspector hit-test picking (used by developer-tool overlays and docked panels).
+    pub fn inspector_ignored(mut self) -> Self {
+        self.inspector_ignored = true;
+        self
+    }
+
+    /// Attaches an in-view [`crate::inspect::InspectorBinding`] to the host view for this node's
+    /// lifetime.
+    pub fn attach_inspector(mut self, binding: crate::inspect::InspectorBinding) -> Self {
+        self.inspector = Some(binding);
         self
     }
 
