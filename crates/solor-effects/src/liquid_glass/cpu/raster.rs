@@ -46,7 +46,7 @@ pub(super) struct GlassRasterParams {
     pub(super) sat_fp: i32,
     pub(super) inv_tint_fp: i32,
     pub(super) interior_x_range: Option<(usize, usize)>,
-    pub(super) blur_meta: Option<(f32, f32, usize, usize)>,
+    pub(super) blur_meta: Option<(usize, f32, usize, usize)>,
     pub(super) src_opaque: bool,
 }
 
@@ -57,7 +57,7 @@ impl GlassRasterParams {
         width: usize,
         height: usize,
         scale: f32,
-        blur_meta: Option<(f32, f32, usize, usize)>,
+        blur_meta: Option<(usize, f32, usize, usize)>,
         src_opaque: bool,
     ) -> Self {
         let size = [region.size.width.get(), region.size.height.get()];
@@ -301,7 +301,7 @@ fn render_fast_interior_span(
     } = span;
 
     if !p.has_mag {
-        if let (Some((_, inv_ds, bw, bh)), Some(blur_buf)) = (p.blur_meta, blurred) {
+        if let (Some((ds, inv_ds, bw, bh)), Some(blur_buf)) = (p.blur_meta, blurred) {
             let bsy = ((y as f32 + 0.5) * inv_ds - 0.5).clamp(0.0, (bh - 1) as f32);
             let by0 = bsy as u32 as usize;
             let by1 = (by0 + 1).min(bh - 1);
@@ -309,53 +309,49 @@ fn render_fast_interior_span(
             let inv_fy = 256 - fy;
             let br0 = &blur_buf[by0 * bw..];
             let br1 = &blur_buf[by1 * bw..];
-            let mut bsx_fp = (((ix_start as f32 + 0.5) * inv_ds - 0.5) * 65536.0).round() as i32;
-            let step_fp = (inv_ds * 65536.0).round() as i32;
-            let max_bx_fp = ((bw - 1) as i32) << 16;
-            for (dst, &orig) in dst_row.iter_mut().zip(src_row.iter()) {
-                let c_fp = bsx_fp.clamp(0, max_bx_fp) as u32;
-                bsx_fp += step_fp;
-                let bx0 = (c_fp >> 16) as usize;
-                let bx1 = (bx0 + 1).min(bw - 1);
-                let fx = (((c_fp & 0xffff) + 128) >> 8) as i32;
-                let inv_fx = 256 - fx;
-                let w00 = inv_fx * inv_fy;
-                let w10 = fx * inv_fy;
-                let w01 = inv_fx * fy;
-                let w11 = fx * fy;
-                let p00 = br0[bx0];
-                let p10 = br0[bx1];
-                let p01 = br1[bx0];
-                let p11 = br1[bx1];
-                let b0 = (i32::from(p00[0]) * w00
-                    + i32::from(p10[0]) * w10
-                    + i32::from(p01[0]) * w01
-                    + i32::from(p11[0]) * w11
-                    + 32768)
-                    >> 16;
-                let b1 = (i32::from(p00[1]) * w00
-                    + i32::from(p10[1]) * w10
-                    + i32::from(p01[1]) * w01
-                    + i32::from(p11[1]) * w11
-                    + 32768)
-                    >> 16;
-                let b2 = (i32::from(p00[2]) * w00
-                    + i32::from(p10[2]) * w10
-                    + i32::from(p01[2]) * w01
-                    + i32::from(p11[2]) * w11
-                    + 32768)
-                    >> 16;
-                let m0 = i32::from(orig[0]) + (((b0 - i32::from(orig[0])) * frost_fp + 128) >> 8);
-                let m1 = i32::from(orig[1]) + (((b1 - i32::from(orig[1])) * frost_fp + 128) >> 8);
-                let m2 = i32::from(orig[2]) + (((b2 - i32::from(orig[2])) * frost_fp + 128) >> 8);
-                let luma = (54 * m0 + 183 * m1 + 19 * m2 + 128) >> 8;
-                let s0 = (luma + (((m0 - luma) * sat_fp + 128) >> 8)).clamp(0, 255);
-                let s1 = (luma + (((m1 - luma) * sat_fp + 128) >> 8)).clamp(0, 255);
-                let s2 = (luma + (((m2 - luma) * sat_fp + 128) >> 8)).clamp(0, 255);
-                dst[0] = ((s0 * inv_tint_fp + bias_r_fp + 2048) >> 12).clamp(0, 255) as u8;
-                dst[1] = ((s1 * inv_tint_fp + bias_g_fp + 2048) >> 12).clamp(0, 255) as u8;
-                dst[2] = ((s2 * inv_tint_fp + bias_b_fp + 2048) >> 12).clamp(0, 255) as u8;
-                dst[3] = 255;
+            // A low-resolution column contributes to a whole group of output
+            // pixels. Keep the vertical interpolation unrounded until the final mix.
+            let column = |x: usize| -> [i32; 3] {
+                let x = x.min(bw - 1);
+                let a = br0[x];
+                let b = br1[x];
+                std::array::from_fn(|i| i32::from(a[i]) * inv_fy + i32::from(b[i]) * fy)
+            };
+            let step = 256 / ds as i32;
+            let mut start = 0;
+            let first = ix_start + ds / 2;
+            let mut bx = first / ds;
+            let mut phase = first % ds;
+            let mut left = column(bx.saturating_sub(1));
+            while start < dst_row.len() {
+                let right = column(bx);
+                let end = dst_row.len().min(start + ds - phase);
+                let mut fx = if ds == 1 {
+                    256
+                } else {
+                    (phase as i32 * 2 + 1) * (step / 2)
+                };
+                for (dst, &orig) in dst_row[start..end].iter_mut().zip(&src_row[start..end]) {
+                    let mix = |i: usize| {
+                        let base = i32::from(orig[i]);
+                        let blurred = (left[i] * 256 + (right[i] - left[i]) * fx + 32768) >> 16;
+                        base + (((blurred - base) * frost_fp + 128) >> 8)
+                    };
+                    let [m0, m1, m2] = [mix(0), mix(1), mix(2)];
+                    fx += step;
+                    let luma = (54 * m0 + 183 * m1 + 19 * m2 + 128) >> 8;
+                    let s0 = (luma + (((m0 - luma) * sat_fp + 128) >> 8)).clamp(0, 255);
+                    let s1 = (luma + (((m1 - luma) * sat_fp + 128) >> 8)).clamp(0, 255);
+                    let s2 = (luma + (((m2 - luma) * sat_fp + 128) >> 8)).clamp(0, 255);
+                    dst[0] = ((s0 * inv_tint_fp + bias_r_fp + 2048) >> 12).clamp(0, 255) as u8;
+                    dst[1] = ((s1 * inv_tint_fp + bias_g_fp + 2048) >> 12).clamp(0, 255) as u8;
+                    dst[2] = ((s2 * inv_tint_fp + bias_b_fp + 2048) >> 12).clamp(0, 255) as u8;
+                    dst[3] = 255;
+                }
+                left = right;
+                bx += 1;
+                phase = 0;
+                start = end;
             }
         } else {
             for (dst, &orig) in dst_row.iter_mut().zip(src_row.iter()) {

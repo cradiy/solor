@@ -5,7 +5,7 @@ mod sample;
 use solor::FilterRegion;
 
 use super::unpack_params;
-use blur::{bw_bh_len, prepare_blur, with_scratch};
+use blur::{prepare_blur, with_scratch};
 use raster::{GlassRasterParams, render_rows};
 
 pub(super) fn apply(pixels: &mut [[u8; 4]], region: FilterRegion, params: [f32; 4]) {
@@ -19,12 +19,12 @@ pub(super) fn apply(pixels: &mut [[u8; 4]], region: FilterRegion, params: [f32; 
     let scale = region.scale.0 as f32;
 
     with_scratch(|scratch| {
-        scratch.source.resize(pixels.len(), [0; 4]);
-        scratch.source.copy_from_slice(pixels);
+        scratch.source.clear();
+        scratch.source.extend_from_slice(pixels);
 
         let (blur_meta, src_opaque) = prepare_blur(scratch, width, height, scale, cfg.frost);
         let source = &scratch.source;
-        let blurred = blur_meta.map(|_| &scratch.blur_a[..bw_bh_len(blur_meta)]);
+        let blurred = blur_meta.map(|(_, _, w, h)| &scratch.blur_a[..w * h]);
         let raster_params =
             GlassRasterParams::new(cfg, region, width, height, scale, blur_meta, src_opaque);
 

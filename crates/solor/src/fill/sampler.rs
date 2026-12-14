@@ -93,6 +93,7 @@ impl LinearProjection {
         }
     }
 
+    #[inline]
     fn position(&self, centered_x: f32, row_offset: f32) -> f32 {
         0.5 + (self.dx * centered_x + row_offset) / self.length
     }
@@ -118,9 +119,12 @@ impl OpaqueSegment {
         }
     }
 
+    #[inline]
     fn color(&self, position: f32) -> Rgba {
         let t = (position - self.start) / self.width;
-        let channel = |i: usize| ((self.base[i] + t * self.delta[i]) * 255.0 + 0.5) as u8;
+        // Interpolation stays between byte-valued endpoints. A signed intermediate
+        // lets the span loop convert multiple channels with packed instructions.
+        let channel = |i: usize| ((self.base[i] + t * self.delta[i]) * 255.0 + 0.5) as i32 as u8;
         Rgba::new(channel(0), channel(1), channel(2), 255)
     }
 }
