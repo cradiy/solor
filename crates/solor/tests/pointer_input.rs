@@ -1620,6 +1620,10 @@ fn a_press_after_recording_keeps_capture_and_focus_on_the_scrolled_out_row() -> 
     let pointer = sample(1, 2.0, 12.0);
     ui.dispatch_pointer(view, Down(pointer, Primary))?;
     ui.accept_pointer_frame(queued)?;
+    scroll(&mut ui, 86.5)?;
+    let near = ui.prepare_pointer_frame(view)?;
+    scroll(&mut ui, 96.25)?;
+    let farther = ui.prepare_pointer_frame(view)?;
     scroll(&mut ui, 40.0)?;
     ui.layout(
         view,
@@ -1630,7 +1634,12 @@ fn a_press_after_recording_keeps_capture_and_focus_on_the_scrolled_out_row() -> 
     )?;
     let next = ui.prepare_pointer_frame(view)?;
 
-    for (frame, expected_y, width) in [(None, -72.5, 40.0), (Some(next), -30.0, 56.0)] {
+    for (frame, expected_y, width) in [
+        (None, -72.5, 40.0),
+        (Some(near), -76.5, 40.0),
+        (Some(farther), -86.25, 40.0),
+        (Some(next), -30.0, 56.0),
+    ] {
         if let Some(frame) = frame {
             ui.accept_pointer_frame(frame)?;
         }
@@ -2202,5 +2211,72 @@ fn wrapping_changes_the_presented_scroll_range_and_clamps_displaced_content() ->
     assert_eq!(*ui.context().read(clicks)?, 2);
     wheel(&mut ui)?;
     assert_eq!(*ui.context().read(parent)?, px(55.));
+    Ok(())
+}
+
+#[test]
+fn scrolling_presents_new_rows_and_reuses_surrounding_draws() -> Result<()> {
+    use solor::{Draw, rgb};
+    let mut ui = Ui::new();
+    let selected = ui.context().signal(None);
+    let view = ui.mount(component(move |_| {
+        div()
+            .flex_row()
+            .bg(rgb(0xffffff))
+            .child(
+                div()
+                    .w(px(40.))
+                    .h_full()
+                    .overflow_y_scroll()
+                    .children((0..100).map(|row| {
+                        div()
+                            .w_full()
+                            .min_h(px(10.))
+                            .bg(rgb(row))
+                            .on_click(move |cx| cx.set(selected, Some(row)))
+                    })),
+            )
+            .child(div().size(px(8.)).bg(rgb(0x772211)))
+    }))?;
+    accept(&mut ui, view, 60.)?;
+    let list = ui.children(view, ui.root(view)?)?.next().unwrap();
+    let scroll = |ui: &mut Ui, y| {
+        ui.set_scroll_offset(
+            view,
+            list,
+            Origin {
+                x: px(0.),
+                y: px(y),
+            },
+        )?;
+        ui.record_frame(view)
+    };
+    let click = |ui: &mut Ui| -> Result<_> {
+        let p = sample(1, 4., 4.);
+        ui.context().set(selected, None)?;
+        ui.dispatch_pointer(view, Down(p, Primary))?;
+        ui.dispatch_pointer(view, Up(p, Primary))?;
+        Ok(*ui.context().read(selected)?)
+    };
+    let first = scroll(&mut ui, 12.)?;
+    ui.accept_pointer_frame(first.into_pointer_frame())?;
+    let before = scroll(&mut ui, 14.5)?;
+    ui.accept_pointer_frame(before.pointer_frame().clone())?;
+    let after = scroll(&mut ui, 30.)?;
+    assert_eq!(before.common_draw_edges(&after), (1, 1));
+    let [_, rows @ .., _] = after.draws() else {
+        panic!("missing surrounding fills")
+    };
+    assert_eq!(rows.len(), 4);
+    for (index, draw) in rows.iter().enumerate() {
+        assert!(matches!(draw, Draw::Fill {origin, fill, ..}
+            if origin.y == px(index as f32 * 10.) && *fill == rgb(index as u32 + 3).into()));
+    }
+    assert_eq!(click(&mut ui)?, Some(1));
+    ui.accept_pointer_frame(after.into_pointer_frame())?;
+    assert_eq!(click(&mut ui)?, Some(3));
+    let far = scroll(&mut ui, 824.25)?;
+    ui.accept_pointer_frame(far.into_pointer_frame())?;
+    assert_eq!(click(&mut ui)?, Some(82));
     Ok(())
 }

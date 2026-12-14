@@ -5,7 +5,8 @@ use anyhow::{Context as _, ensure};
 use smallvec::SmallVec;
 
 use super::{
-    PointerButton, PointerEvent, PointerKind, PointerSample, scroll_rows::PlacedRowTargets,
+    PointerButton, PointerEvent, PointerKind, PointerSample,
+    scroll_rows::{PlacedRowTargets, RowWindow},
 };
 use crate::clip::{NodeClips, OverflowClip};
 use crate::{
@@ -306,6 +307,7 @@ struct ScrollContent {
     clip: usize,
     origin: Origin,
     root: usize,
+    rows: Option<RowWindow>,
     // Descendants occupy consecutive reflow slots in parent-first order.
     children: Vec<(usize, Origin)>,
 }
@@ -1235,7 +1237,7 @@ impl PointerFrame {
         if let Some(target) = geometry.interactive.get(&node) {
             return Some(self.entry_view_bounds(&self.geometry.entries[target.entry]));
         }
-        if let Some((bounds, _)) = geometry.row_targets.iter().find_map(|rows| rows.get(node)) {
+        if let Some((bounds, _)) = self.row_target(node) {
             return Some(bounds);
         }
         let index = geometry
@@ -1254,10 +1256,14 @@ impl PointerFrame {
                 Some(target.padding),
             ));
         }
+        self.row_target(node)
+    }
+
+    fn row_target(&self, node: NodeId) -> Option<(SurfaceRect, Option<ContentInsets>)> {
         self.geometry
             .row_targets
             .iter()
-            .find_map(|rows| rows.get(node))
+            .find_map(|rows| rows.get(node, &self.reflow_boxes))
     }
 
     pub(super) fn event(
@@ -1280,11 +1286,7 @@ impl PointerFrame {
                 padding: target.padding,
             });
         }
-        let (bounds, padding) = self
-            .geometry
-            .row_targets
-            .iter()
-            .find_map(|rows| rows.get(node))?;
+        let (bounds, padding) = self.row_target(node)?;
         Some(PointerEvent {
             sample,
             button,
@@ -1510,11 +1512,19 @@ impl CachedGeometry {
         if clip.blocked {
             return false;
         }
-        let boxes = Rc::make_mut(&mut self.reflow_boxes);
-        boxes[content.root].origin = Origin {
+        let origin = Origin {
             x: content.origin.x - offset.x,
             y: content.origin.y - offset.y,
         };
+        if content
+            .rows
+            .as_ref()
+            .is_some_and(|window| !window.covers(origin.y))
+        {
+            return false;
+        }
+        let boxes = Rc::make_mut(&mut self.reflow_boxes);
+        boxes[content.root].origin = origin;
         // Resolve from layout coordinates so repeated fractional scrolling cannot drift.
         for (i, &(parent, local)) in content.children.iter().enumerate() {
             let Some(origin) = boxes[parent].origin.checked_add(local) else {
@@ -1866,8 +1876,11 @@ impl HitGeometry {
                     rows = row_indices.layout(instance, id)?;
                 }
                 if let Some(offset) = instance.pointer.scroll_offsets.get(&id) {
-                    // Indexed rows rebuild their visible range as the viewport moves.
-                    scrolling = rows.is_none();
+                    scrolling = rows.is_none_or(|rows| {
+                        transform_idx == 0
+                            && local_transform.is_none()
+                            && rows.retain_neighbors(body.scroll_axes.viewport(area.size).height)
+                    });
                     child_origin.x = origin.x - offset.x.min(limit.width);
                     child_origin.y = origin.y - offset.y.min(limit.height);
                 }
@@ -2055,6 +2068,8 @@ impl HitGeometry {
             let mut previous_z = i32::MIN;
             let mut range = 0..children.len();
             let mut indexed_children = indexed_row;
+            let mut window = None;
+            let mut culled_rows = None;
             if let Some(rows) = rows
                 && let Some(clip) = clips
                     .get(child_clip)
@@ -2062,13 +2077,10 @@ impl HitGeometry {
                     .as_ref()
                     .and_then(|c| c.y.as_ref())
             {
-                // Offscreen row bounds and hit targets must change with the visible entries.
                 indexed_children = true;
-                range = rows.visible(instance, id, child_origin.y, clip)?;
-                if range.len() < children.len()
-                    && let Some(targets) = rows.targets_at(child_origin)
-                {
-                    frame.row_targets.push(targets);
+                (range, window) = rows.visible(instance, id, child_origin.y, clip, scrolling)?;
+                if range.len() < children.len() {
+                    culled_rows = Some(rows);
                 }
             }
             for child in children.skip(range.start).take(range.len()) {
@@ -2079,6 +2091,7 @@ impl HitGeometry {
                     pending.push(child);
                 }
             }
+            let mut row_slot = None;
             if pending.len() != start {
                 let siblings = &mut pending[start..];
                 if !sorted {
@@ -2087,12 +2100,14 @@ impl HitGeometry {
                 siblings.reverse();
                 if scrolling && let ClipSlot::Owner(clip) = entry_clip {
                     let root = reflow_boxes.len();
+                    row_slot = Some(root);
                     scroll_children = Some((scrolls.len(), root));
                     scrolls.push(ScrollContent {
                         owner: id,
                         clip,
                         origin,
                         root,
+                        rows: window,
                         children: Vec::new(),
                     });
                     reflow_boxes.push(SurfaceRect {
@@ -2112,6 +2127,11 @@ impl HitGeometry {
                 ));
             } else if group {
                 frame.group_events.push((paint_index, GroupEvent::Close));
+            }
+            if let Some(rows) = culled_rows
+                && let Some(targets) = rows.targets_at(child_origin, row_slot)
+            {
+                frame.row_targets.push(targets);
             }
         }
         if row_indices.indexed() > indexed {

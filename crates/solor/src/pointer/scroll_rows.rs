@@ -23,6 +23,14 @@ impl ScrollRows {
         matches!(self.containers.get(&owner), Some(Some(_)))
     }
 
+    pub(super) fn note_scroll(&mut self, owner: NodeId, delta: Pixels) -> bool {
+        let Some(Some(rows)) = self.containers.get_mut(&owner) else {
+            return false;
+        };
+        rows.last_step = delta;
+        true
+    }
+
     pub(super) fn indexed(&self) -> usize {
         self.indexed
     }
@@ -51,6 +59,13 @@ pub(super) struct RowBounds {
     targets: Option<Arc<[RowTarget]>>,
     len: usize,
     nodes: usize,
+    movable: bool,
+    last_step: Pixels,
+    extents: RowExtents,
+}
+
+#[derive(Clone, Copy, Default)]
+struct RowExtents {
     min_child_y: Pixels,
     max_child_y: Pixels,
     min_content_y: Pixels,
@@ -58,9 +73,41 @@ pub(super) struct RowBounds {
     max_height: Pixels,
 }
 
+// The nearest excluded rows bound how far this snapshot can travel.
+pub(super) struct RowWindow {
+    before: Option<Pixels>,
+    after: Option<Pixels>,
+    clip: Range<Pixels>,
+    extents: RowExtents,
+}
+
+impl RowWindow {
+    pub(super) fn covers(&self, origin: Pixels) -> bool {
+        self.before
+            .is_none_or(|y| self.extents.above(origin + y, self.clip.start))
+            && self
+                .after
+                .is_none_or(|y| !self.extents.starts_before(origin + y, self.clip.end))
+    }
+}
+
+impl RowExtents {
+    fn starts_before(self, top: Pixels, end: Pixels) -> bool {
+        top + self.min_child_y + self.min_content_y < end
+    }
+
+    fn above(self, top: Pixels, start: Pixels) -> bool {
+        f64::from(start) - f64::from(top + self.max_child_y + self.max_content_y)
+            >= f64::from(self.max_height)
+    }
+}
+
 impl RowBounds {
     fn from_layout(instance: &Instance, owner: NodeId) -> Result<Option<Self>> {
-        let mut rows = Self::default();
+        let mut rows = Self {
+            movable: true,
+            ..Self::default()
+        };
         let children = instance.scene.children(owner)?;
         rows.len = children.len();
         let mut previous = None;
@@ -109,8 +156,8 @@ impl RowBounds {
                 let Some(layout) = instance.scene.geometry(child) else {
                     return Ok(None);
                 };
-                rows.min_child_y = rows.min_child_y.min(layout.origin.y);
-                rows.max_child_y = rows.max_child_y.max(layout.origin.y);
+                rows.extents.min_child_y = rows.extents.min_child_y.min(layout.origin.y);
+                rows.extents.max_child_y = rows.extents.max_child_y.max(layout.origin.y);
                 rows.include_box(instance, leaf, layout.metrics.size)?;
             }
         }
@@ -123,20 +170,34 @@ impl RowBounds {
 
     fn include_box(&mut self, instance: &Instance, node: &MountedNode, size: Size) -> Result<()> {
         self.nodes += 1;
-        self.max_height = self.max_height.max(size.height);
+        self.movable &= !node.is_group()
+            && node.scroll_axes == Default::default()
+            && node.handlers.as_deref().is_none_or(|h| {
+                h.touch_min_size.is_none() && h.touch_hit_slop == Default::default()
+            });
+        self.extents.max_height = self.extents.max_height.max(size.height);
         if node.frame_paint == FramePaint::FixedLabel {
             let label = instance.scene.body::<StyledBody<Text>>(node.id)?;
             let y = label.origin().y;
-            self.min_content_y = self.min_content_y.min(y);
-            self.max_content_y = self.max_content_y.max(y);
-            self.max_height = self.max_height.max(label.content_size(size).height);
+            self.extents.min_content_y = self.extents.min_content_y.min(y);
+            self.extents.max_content_y = self.extents.max_content_y.max(y);
+            self.extents.max_height = self.extents.max_height.max(label.content_size(size).height);
         }
         Ok(())
     }
 
-    pub(super) fn targets_at(&self, origin: Origin) -> Option<PlacedRowTargets> {
+    pub(super) fn retain_neighbors(&self, viewport: Pixels) -> bool {
+        self.movable && self.last_step.get().abs() < viewport.get()
+    }
+
+    pub(super) fn targets_at(
+        &self,
+        origin: Origin,
+        slot: Option<usize>,
+    ) -> Option<PlacedRowTargets> {
         Some(PlacedRowTargets {
             origin,
+            slot,
             targets: self.targets.as_ref()?.clone(),
         })
     }
@@ -147,21 +208,26 @@ impl RowBounds {
         owner: NodeId,
         origin: Pixels,
         clip: &Range<Pixels>,
-    ) -> Result<Range<usize>> {
+        retain: bool,
+    ) -> Result<(Range<usize>, Option<RowWindow>)> {
+        let row_y = |index| -> Result<Pixels> {
+            let row = instance
+                .scene
+                .children(owner)?
+                .nth(index)
+                .context("missing scroll row")?;
+            Ok(instance
+                .scene
+                .geometry(row)
+                .context("missing scroll row geometry")?
+                .origin
+                .y)
+        };
         let partition = |mut end: usize, before: &dyn Fn(Pixels) -> bool| -> Result<usize> {
             let mut start = 0;
             while start < end {
                 let mid = start + (end - start) / 2;
-                let row = instance
-                    .scene
-                    .children(owner)?
-                    .nth(mid)
-                    .context("missing scroll row")?;
-                let layout = instance
-                    .scene
-                    .geometry(row)
-                    .context("missing scroll row geometry")?;
-                if before(origin + layout.origin.y) {
+                if before(origin + row_y(mid)?) {
                     start = mid + 1;
                 } else {
                     end = mid;
@@ -170,14 +236,22 @@ impl RowBounds {
             Ok(start)
         };
         // Use the same additions as painting for fractional origins and padded labels.
-        let end = partition(self.len, &|top| {
-            top + self.min_child_y + self.min_content_y < clip.end
-        })?;
-        let start = partition(end, &|top| {
-            f64::from(clip.start) - f64::from(top + self.max_child_y + self.max_content_y)
-                >= f64::from(self.max_height)
-        })?;
-        Ok(start..end)
+        let end = partition(self.len, &|top| self.extents.starts_before(top, clip.end))?;
+        let start = partition(end, &|top| self.extents.above(top, clip.start))?;
+        if !retain || start == end {
+            return Ok((start..end, None));
+        }
+        let margin = end - start;
+        let range = start.saturating_sub(margin)..end.saturating_add(margin).min(self.len);
+        let window = RowWindow {
+            before: range.start.checked_sub(1).map(row_y).transpose()?,
+            after: (range.end < self.len)
+                .then(|| row_y(range.end))
+                .transpose()?,
+            clip: clip.clone(),
+            extents: self.extents,
+        };
+        Ok((range, Some(window)))
     }
 }
 
@@ -196,18 +270,26 @@ struct RowTarget {
 // A submitted frame owns the translation; pure scrolling shares the local boxes.
 pub(super) struct PlacedRowTargets {
     origin: Origin,
+    slot: Option<usize>,
     targets: Arc<[RowTarget]>,
 }
 
 impl PlacedRowTargets {
-    pub(super) fn get(&self, node: NodeId) -> Option<(SurfaceRect, Option<ContentInsets>)> {
+    pub(super) fn get(
+        &self,
+        node: NodeId,
+        boxes: &[SurfaceRect],
+    ) -> Option<(SurfaceRect, Option<ContentInsets>)> {
         let index = self
             .targets
             .binary_search_by_key(&node.sort_key(), |target| target.node.sort_key())
             .ok()?;
         let target = &self.targets[index];
         let bounds = SurfaceRect {
-            origin: self.origin.checked_add(target.bounds.origin)?,
+            origin: self
+                .slot
+                .map_or(self.origin, |slot| boxes[slot].origin)
+                .checked_add(target.bounds.origin)?,
             ..target.bounds
         };
         Some((bounds, target.padding))

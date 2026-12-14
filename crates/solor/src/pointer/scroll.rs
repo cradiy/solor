@@ -854,8 +854,13 @@ impl Instance {
             self.fixed_draws = Default::default();
         }
         self.semantic_state.mark_structure_dirty();
-        // Retained draw commands include absolute origins and inherited clips.
-        {
+        let indexed = self
+            .pointer
+            .scroll_rows
+            .get_mut()
+            .note_scroll(owner, next.y - previous.y);
+        // Only unindexed content can contain recorded commands with absolute origins.
+        if !indexed {
             let mut paint = self.repaints.borrow_mut();
             if paint.has_cached_paint() {
                 let mut pending: Vec<_> = self.scene.children(owner)?.collect();
