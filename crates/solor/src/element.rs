@@ -2589,16 +2589,69 @@ impl MountedNode {
 
 type FrameCallback = Box<dyn FnMut(std::time::Duration, &mut Context<'_>) -> Result<()>>;
 
+enum FrameTiming {
+    Window,
+    While(Signal<bool>),
+    Active(Rc<ActiveFrames>),
+}
+
+struct ActiveFrames {
+    enabled: crate::style::Property<bool>,
+    last: Cell<Option<std::time::Duration>>,
+}
+
 pub(super) struct FrameHandler {
-    enabled: Option<Signal<bool>>,
+    timing: FrameTiming,
     pub callback: FrameCallback,
 }
 
 impl FrameHandler {
-    pub fn is_enabled(&self, state: &Runtime<()>) -> Result<bool> {
-        match self.enabled {
-            Some(source) => Ok(*state.read(source)?),
-            None => Ok(true),
+    pub fn is_enabled(&self, state: &Runtime<()>, focused: bool) -> Result<bool> {
+        match &self.timing {
+            FrameTiming::Window => Ok(true),
+            FrameTiming::While(signal) => Ok(*state.read(*signal)?),
+            FrameTiming::Active(active) => {
+                let enabled = focused && active.enabled.read(state)?;
+                if !enabled {
+                    active.last.set(None);
+                }
+                Ok(enabled)
+            }
+        }
+    }
+
+    pub fn suspend(&self) -> bool {
+        if let FrameTiming::Active(active) = &self.timing {
+            active.last.set(None);
+            return true;
+        }
+        false
+    }
+
+    fn watch(&self) -> Option<Watch> {
+        match &self.timing {
+            FrameTiming::While(signal) => {
+                let source = signal.id();
+                Some(Box::new(move |cx, target, _, _, _| {
+                    // Wake an idle host. Frame scheduling reads the live gate directly.
+                    cx.state.observe(source, target, || {})?;
+                    Ok(())
+                }))
+            }
+            FrameTiming::Active(active) if active.enabled.source_id().is_some() => {
+                let active = active.clone();
+                Some(Box::new(move |cx, target, _, _, _| {
+                    active
+                        .enabled
+                        .clone()
+                        .observe_value(cx.state, target, move |running| {
+                            if !running {
+                                active.last.set(None);
+                            }
+                        })
+                }))
+            }
+            _ => None,
         }
     }
 }
@@ -2736,12 +2789,8 @@ impl AnyElement {
                     Ok(())
                 }));
             }
-            if let Some(source) = node.on_frame.as_ref().and_then(|handler| handler.enabled) {
-                node.watches.push(Box::new(move |cx, target, _, _, _| {
-                    // Wake an idle host. Frame scheduling reads the live gate directly.
-                    cx.state.observe(source.id(), target, || {})?;
-                    Ok(())
-                }));
+            if let Some(watch) = node.on_frame.as_ref().and_then(FrameHandler::watch) {
+                node.watches.push(watch);
             }
             let local_disabled = match node.disabled.take() {
                 Some(prop) => {
@@ -3307,7 +3356,7 @@ impl<E: Element> Node<E> {
         handler: impl FnMut(std::time::Duration, &mut Context<'_>) -> Result<()> + 'static,
     ) -> Self {
         self.on_frame = Some(FrameHandler {
-            enabled: None,
+            timing: FrameTiming::Window,
             callback: Box::new(handler),
         });
         self
@@ -3321,8 +3370,30 @@ impl<E: Element> Node<E> {
         handler: impl FnMut(std::time::Duration, &mut Context<'_>) -> Result<()> + 'static,
     ) -> Self {
         self.on_frame = Some(FrameHandler {
-            enabled: Some(enabled),
+            timing: FrameTiming::While(enabled),
             callback: Box::new(handler),
+        });
+        self
+    }
+
+    /// Delivers elapsed time while visible, enabled and the window has keyboard focus.
+    /// The first callback after each interruption receives zero. Moving focus between
+    /// elements in the same window keeps time running.
+    pub fn on_active_frame(
+        mut self,
+        enabled: impl Into<crate::style::Property<bool>>,
+        mut handler: impl FnMut(std::time::Duration, &mut Context<'_>) -> Result<()> + 'static,
+    ) -> Self {
+        let active = Rc::new(ActiveFrames {
+            enabled: enabled.into(),
+            last: Cell::new(None),
+        });
+        self.on_frame = Some(FrameHandler {
+            timing: FrameTiming::Active(active.clone()),
+            callback: Box::new(move |now, cx| {
+                let previous = active.last.replace(Some(now)).unwrap_or(now);
+                handler(now.saturating_sub(previous), cx)
+            }),
         });
         self
     }

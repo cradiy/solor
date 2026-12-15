@@ -1091,6 +1091,9 @@ impl Instance {
                     self.sync_focus_trap(id);
                 } else {
                     self.visible_nodes -= 1;
+                    if let Some(handler) = self.frame_handlers.get(&id) {
+                        handler.suspend();
+                    }
                     if body.restore_focus
                         && let Some(saved) = body.saved_focus.take()
                     {

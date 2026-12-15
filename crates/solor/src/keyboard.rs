@@ -646,6 +646,13 @@ impl Ui {
             .instances
             .get_mut(&view)
             .ok_or(TreeError::InvalidNode(view.0))?;
+        if active != instance.keyboard_active {
+            for (&id, handler) in &instance.frame_handlers {
+                if handler.suspend() && instance.bodies[&id].visible {
+                    instance.repaints.borrow_mut().dirty.insert(id);
+                }
+            }
+        }
         instance.change_focus(
             instance.focused,
             active,

@@ -3491,6 +3491,7 @@ dependencies = [
  "log",
  "solor",
  "solor-effects",
+ "solor-game",
  "solor-inspector",
  "solor-io",
  "solor-liquid-glass",
@@ -3501,6 +3502,14 @@ dependencies = [
  "solor-platform",
  "solor-render-cpu",
  "solor-widgets",
+]
+
+[[package]]
+name = "solor-game"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "solor",
 ]
 
 [[package]]
