@@ -1713,7 +1713,7 @@ pub(super) fn draw_bounds(draws: &[Draw], scale: RasterScale) -> Clip {
 fn primitive_bounds(draw: &Draw, scale: RasterScale) -> Result<Clip> {
     match draw {
         Draw::ImageBatch { origin, batch, .. } => {
-            image_batch::bounds(batch.instances(*origin), scale)
+            image_batch::bounds(batch.instances(*origin, scale), scale)
         }
         Draw::ProgressiveBlur { origin, size, .. }
         | Draw::Pixelate { origin, size, .. }
@@ -1988,8 +1988,8 @@ fn include_fill_change(
     {
         let visible = clip_to_content(canvas, clip.as_deref(), scale);
         image_batch::include_changes(
-            a.instances(*origin),
-            b.instances(*at),
+            a.instances(*origin, scale),
+            b.instances(*at, scale),
             scale,
             visible,
             damage,

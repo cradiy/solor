@@ -2718,6 +2718,12 @@ fn compare_replaced_images(
         right: 4,
         bottom: 2,
     })?;
+    let translucent = first.region(Clip {
+        left: 2,
+        top: 0,
+        right: 3,
+        bottom: 1,
+    })?;
     let mut ui = Ui::new();
     let current = ui.context().signal(first.clone());
     let fit = ui.context().signal(ObjectFit::Contain);
@@ -2786,6 +2792,16 @@ fn compare_replaced_images(
                             },
                             &region,
                             ObjectFit::Fill,
+                        )?;
+                    }
+                    for x in [29.25, 35.75, 42.25] {
+                        cx.paint_tile(
+                            at(x, 9.25),
+                            Size {
+                                width: px(6.5),
+                                height: px(3.5),
+                            },
+                            &translucent,
                         )?;
                     }
                 }

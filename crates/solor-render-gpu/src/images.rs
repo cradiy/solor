@@ -49,7 +49,7 @@ pub(super) fn append_instances(
     scale: solor::raster::RasterScale,
 ) {
     let sampling = f32::from(batch.sampling() == solor::ImageSampling::Nearest);
-    for (at, extent, src) in batch.instances(origin) {
+    for (at, extent, src) in batch.instances(origin, scale) {
         let Some(bounds) = super::visible_bounds(at, extent, clip, size, scale) else {
             continue;
         };

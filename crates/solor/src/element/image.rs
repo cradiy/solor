@@ -8,7 +8,7 @@ use crate::{
     },
     length::UnitResolver,
     px,
-    raster::Clip,
+    raster::{Clip, RasterScale},
     style::{Corners, ObjectFit},
 };
 use anyhow::{Context as _, Result};
@@ -19,6 +19,7 @@ use std::rc::Rc;
 pub struct ImageBatch {
     image: ImageAsset,
     sampling: ImageSampling,
+    snap_edges: bool,
     items: Vec<ImageItem>,
 }
 
@@ -51,10 +52,12 @@ impl ImageBatch {
         self.sampling
     }
 
-    /// Translated destination origins, logical sizes and source pixel bounds in paint order.
+    /// Logical destinations and source pixel bounds in paint order. Tile edges
+    /// align to the device grid after translation at the target raster scale.
     pub fn instances(
         &self,
         offset: Origin,
+        scale: RasterScale,
     ) -> impl ExactSizeIterator<Item = (Origin, Size, Clip)> + DoubleEndedIterator + Clone + '_
     {
         self.items.iter().map(move |item| {
@@ -63,9 +66,19 @@ impl ImageBatch {
                 x: offset.x + item.origin.x,
                 y: offset.y + item.origin.y,
             };
+            let (origin, size) = if self.snap_edges {
+                let snap = |v| px((scale.edge(f64::from(v)) as f64 / scale.0) as f32);
+                let x = snap(origin.x);
+                let y = snap(origin.y);
+                let width = snap(offset.x + (item.origin.x + item.size.width)) - x;
+                let height = snap(offset.y + (item.origin.y + item.size.height)) - y;
+                (Origin { x, y }, Size { width, height })
+            } else {
+                (origin, item.size)
+            };
             (
                 origin,
-                item.size,
+                size,
                 Clip {
                     left,
                     top,
@@ -109,6 +122,26 @@ impl PaintContext<'_> {
         let DisplayImage::Bitmap(bitmap) = image.asset() else {
             return self.fill_rect(offset, size, image);
         };
+        self.record_bitmap(offset, size, bitmap, &image, false)
+    }
+
+    /// Stretches a bitmap region between device-aligned edges so adjacent
+    /// tiles share a pixel boundary even under fractional scaling.
+    pub fn paint_tile(&mut self, offset: Origin, size: Size, image: &ImageFill) -> Result<()> {
+        let DisplayImage::Bitmap(bitmap) = image.asset() else {
+            anyhow::bail!("tiles require a bitmap");
+        };
+        self.record_bitmap(offset, size, bitmap, image, true)
+    }
+
+    fn record_bitmap(
+        &mut self,
+        offset: Origin,
+        size: Size,
+        bitmap: &ImageAsset,
+        image: &ImageFill,
+        snap_edges: bool,
+    ) -> Result<()> {
         size.validate()?;
         let origin = self
             .origin
@@ -117,15 +150,30 @@ impl PaintContext<'_> {
         if size.width == px(0.) || size.height == px(0.) {
             return Ok(());
         }
+        // Tiles keep local edges until replay so a shared boundary receives
+        // the same translation before snapping on both sides.
+        let item = || ImageItem::new(if snap_edges { offset } else { origin }, size, image);
+        let make_batch = |origin, items| Draw::ImageBatch {
+            origin,
+            clip: self.clip.clone(),
+            batch: Rc::new(ImageBatch {
+                image: bitmap.clone(),
+                sampling: image.sampling(),
+                snap_edges,
+                items,
+            }),
+        };
         if self.image_run_end == self.commands.len()
             && let Some(last) = self.commands.last_mut()
         {
             match last {
                 Draw::ImageBatch { batch, .. }
-                    if batch.image == *bitmap && batch.sampling == image.sampling() =>
+                    if batch.snap_edges == snap_edges
+                        && batch.image == *bitmap
+                        && batch.sampling == image.sampling() =>
                 {
                     if let Some(batch) = Rc::get_mut(batch) {
-                        batch.items.push(ImageItem::new(origin, size, &image));
+                        batch.items.push(item());
                         return Ok(());
                     }
                 }
@@ -134,26 +182,24 @@ impl PaintContext<'_> {
                     size: extent,
                     fill: Fill::Image(first),
                     ..
-                } if first.asset() == image.asset() && first.sampling() == image.sampling() => {
-                    let items = vec![
-                        ImageItem::new(*at, *extent, first),
-                        ImageItem::new(origin, size, &image),
-                    ];
-                    *last = Draw::ImageBatch {
-                        origin: Origin::default(),
-                        clip: self.clip.clone(),
-                        batch: Rc::new(ImageBatch {
-                            image: bitmap.clone(),
-                            sampling: image.sampling(),
-                            items,
-                        }),
-                    };
+                } if !snap_edges
+                    && first.asset() == image.asset()
+                    && first.sampling() == image.sampling() =>
+                {
+                    *last = make_batch(
+                        Origin::default(),
+                        vec![ImageItem::new(*at, *extent, first), item()],
+                    );
                     return Ok(());
                 }
                 _ => {}
             }
         }
-        self.record_fill(origin, size, image.into(), Corners::default());
+        if snap_edges {
+            self.commands.push(make_batch(self.origin, vec![item()]));
+        } else {
+            self.record_fill(origin, size, image.clone().into(), Corners::default());
+        }
         self.image_run_end = self.commands.len();
         Ok(())
     }

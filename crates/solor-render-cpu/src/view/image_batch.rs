@@ -58,7 +58,7 @@ impl Surface {
         scale: RasterScale,
         bounds: Clip,
     ) -> Result<()> {
-        for (at, size, source) in batch.instances(origin) {
+        for (at, size, source) in batch.instances(origin, scale) {
             let area = box_bounds(at, size, Corners::default(), scale)?.intersect(bounds);
             if area.empty() {
                 continue;

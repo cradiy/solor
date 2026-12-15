@@ -1709,7 +1709,7 @@ fn logical_draw_bounds(draws: &[Draw], scale: RasterScale) -> Option<(Origin, Si
                 include(x0, y0, x1, y1);
             }
             Draw::ImageBatch { origin, batch, .. } => {
-                for (at, extent, _) in batch.instances(*origin) {
+                for (at, extent, _) in batch.instances(*origin, scale) {
                     include(
                         at.x.get(),
                         at.y.get(),

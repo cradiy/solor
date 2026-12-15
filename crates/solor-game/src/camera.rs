@@ -91,10 +91,10 @@ impl Camera2D {
 /// A camera resolved in content-local logical pixels for a single viewport size.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CameraView {
-    offset: Origin,
-    size: Size,
-    center: Origin,
-    scale: f32,
+    pub(crate) offset: Origin,
+    pub(crate) size: Size,
+    pub(crate) center: Origin,
+    pub(crate) scale: f32,
 }
 
 impl CameraView {
@@ -145,8 +145,8 @@ impl DrawContext<'_, '_> {
 
 /// Drawing scoped to one camera, with world-space positions and extents.
 pub struct WorldDrawContext<'a, 'paint> {
-    paint: &'a mut PaintContext<'paint>,
-    view: CameraView,
+    pub(crate) paint: &'a mut PaintContext<'paint>,
+    pub(crate) view: CameraView,
 }
 
 impl WorldDrawContext<'_, '_> {

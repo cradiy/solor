@@ -495,3 +495,49 @@ fn atlas_layers_preserve_clipping_and_order_during_local_repairs() -> Result<()>
     }
     Ok(())
 }
+
+#[test]
+fn adjacent_translucent_tiles_cover_each_device_pixel_once() -> Result<()> {
+    use solor::{ImageFill, layout::Origin};
+
+    let tile = ImageFill::from(ImageAsset::from_rgba8(1, 1, vec![255, 0, 0, 128])?);
+    let mut ui = Ui::new();
+    let view = ui.mount(component(move |_| {
+        div().bg(rgb(0x000000)).paint(move |cx| {
+            for y in 0..4 {
+                for x in 0..5 {
+                    cx.paint_tile(
+                        Origin {
+                            x: px(x as f32 * 3.75 - 0.5),
+                            y: px(y as f32 * 4.25 - 0.25),
+                        },
+                        size(3.75, 4.25),
+                        &tile,
+                    )?;
+                }
+            }
+            Ok(())
+        })
+    }))?;
+    let viewport = size(16., 16.);
+    ui.layout(view, viewport)?;
+    let frame = ui.record_frame(view)?;
+    for scale in [
+        RasterScale::ONE,
+        RasterScale(1.25),
+        RasterScale(1.5),
+        RasterScale(2.),
+    ] {
+        let surface = Surface::draw_view(&frame, scale.buffer_size(viewport)?, scale)?;
+        assert!(
+            surface
+                .rgba
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .all(|&p| p == [128, 0, 0, 255]),
+            "{scale:?}"
+        );
+    }
+    Ok(())
+}
