@@ -1,9 +1,11 @@
 //! Game simulations embedded in Solor's retained element tree.
 mod clock;
 mod input;
+mod sprite;
 
 pub use clock::{GameClock, GameFrame};
 pub use input::{Button, GameInput};
+pub use sprite::{SpriteAnimation, SpriteAtlas};
 
 use anyhow::Result;
 use solor::{
