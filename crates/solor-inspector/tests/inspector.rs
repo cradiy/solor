@@ -14,7 +14,10 @@ use solor::{
     semantics::Role,
     text,
 };
-use solor_inspector::{InspectorController, InspectorDock, InspectorHost};
+use solor_inspector::{
+    InspectorController, InspectorDock, InspectorHost, InspectorLogBuffer, InspectorLogLevel,
+    InspectorTab,
+};
 
 fn mouse(x: f32, y: f32) -> PointerSample {
     PointerSample {
@@ -235,6 +238,274 @@ fn live_styles_and_flash_overlays_apply_and_restore_on_close() -> Result<()> {
     let restored = after_close.get(card_id).expect("SampleCard after close");
     assert!((restored.bounds.width - 120.0).abs() < 0.2);
     assert_eq!(restored.style.background_color, Some(rgb(0x1d4ed8)));
+
+    Ok(())
+}
+
+fn collect_draws(
+    draws: &[solor::Draw],
+    texts: &mut Vec<(solor::layout::Origin, solor::layout::Size, String)>,
+    fills: &mut Vec<(solor::layout::Origin, solor::layout::Size)>,
+) {
+    for d in draws {
+        match d {
+            solor::Draw::Text {
+                origin,
+                size,
+                paragraph,
+                ..
+            } => {
+                texts.push((*origin, *size, paragraph.text.to_string()));
+            }
+            solor::Draw::Fill { origin, size, .. } => {
+                fills.push((*origin, *size));
+            }
+            solor::Draw::Group { draws, .. } => collect_draws(draws, texts, fills),
+            _ => {}
+        }
+    }
+}
+
+#[test]
+fn inspector_panel_stretches_full_width_and_renders_elements_tree_rows() -> Result<()> {
+    let mut ui = Ui::new();
+    let ctrl_sig = ui.context().signal(None::<InspectorController>);
+
+    let view = ui.mount(component(move |_| {
+        InspectorHost::new(
+            div()
+                .w_full()
+                .h_full()
+                .p(px(16.0))
+                .debug_name("LayoutRoot")
+                .child(
+                    div()
+                        .debug_name("HeroCard")
+                        .w(px(180.0))
+                        .h(px(44.0))
+                        .bg(rgb(0x1d4ed8))
+                        .child(text("Hero")),
+                ),
+        )
+        .default_open(true)
+        .on_controller(move |ctrl, cx| cx.set(ctrl_sig, Some(ctrl)))
+    }))?;
+
+    let rendered = frame(&mut ui, view, 960.0, 680.0)?;
+    let ctrl = ui
+        .context()
+        .read(ctrl_sig)?
+        .clone()
+        .expect("controller registered");
+    let snap = ui
+        .context()
+        .read(ctrl.snapshot_signal())?
+        .clone()
+        .expect("snapshot");
+    let hero_id = snap
+        .nodes
+        .iter()
+        .find(|n| n.debug_name.as_deref() == Some("HeroCard"))
+        .expect("HeroCard node")
+        .id;
+
+    // Select HeroCard so breadcrumb and Details panel populate.
+    {
+        let mut cx = ui.context();
+        ctrl.select(&mut cx, Some(hero_id))?;
+    }
+    let rendered_selected = frame(&mut ui, view, 960.0, 680.0)?;
+    drop(rendered);
+
+    let mut texts = Vec::new();
+    let mut fills = Vec::new();
+    collect_draws(rendered_selected.draws(), &mut texts, &mut fills);
+
+    // Panel is docked right at 490px -> starts at x = 960 - 490 = 470px.
+    // 1. Elements tree rows MUST actually materialize and render inside the panel with non-zero width!
+    let hero_tree_row = texts.iter().find(|(o, s, t)| {
+        o.x.get() >= 470.0
+            && o.y.get() >= 60.0
+            && o.y.get() < 340.0
+            && s.width.get() > 1.0
+            && t.contains("\"HeroCard\"")
+    });
+    assert!(
+        hero_tree_row.is_some(),
+        "Elements tree must render visible HeroCard row inside the panel, got panel texts: {:?}",
+        texts
+            .iter()
+            .filter(|(o, _, _)| o.x.get() >= 470.0)
+            .map(|(o, s, t)| (o.x.get(), o.y.get(), s.width.get(), t.as_str()))
+            .collect::<Vec<_>>()
+    );
+
+    // 2. Breadcrumb bar, Details tab bar, and bottom Status footer bar must span full 490px width
+    //    (not collapse to ~260px intrinsic width) and remain inside viewport height 680px.
+    let full_width_bars: Vec<_> = fills
+        .iter()
+        .filter(|(o, s)| {
+            (o.x.get() - 470.0).abs() < 1.0
+                && (s.width.get() - 490.0).abs() < 1.0
+                && (s.height.get() - 24.0).abs() < 4.0
+        })
+        .collect();
+    assert!(
+        full_width_bars.len() >= 3,
+        "Expected full-width 490px breadcrumb, details tab bar, and status footer, found: {full_width_bars:?}"
+    );
+    let footer_bar = fills.iter().find(|(o, s)| {
+        (o.x.get() - 470.0).abs() < 1.0
+            && (s.width.get() - 490.0).abs() < 1.0
+            && (o.y.get() - (680.0 - 23.0)).abs() < 1.5
+    });
+    assert!(
+        footer_bar.is_some(),
+        "Status footer must be pinned at bottom of 680px viewport with full 490px width"
+    );
+
+    // 3. Rich Styles editor (default tab) renders collapsible groups like Box & Size.
+    assert!(
+        texts
+            .iter()
+            .any(|(o, _, t)| o.x.get() >= 470.0 && t == "Box & Size"),
+        "Rich Styles editor must render Box & Size section"
+    );
+
+    // 4. Switch to Bottom dock and verify status footer spans full 960px width.
+    {
+        let mut cx = ui.context();
+        ctrl.set_dock(&mut cx, InspectorDock::Bottom)?;
+    }
+    let bottom_frame = frame(&mut ui, view, 960.0, 680.0)?;
+    texts.clear();
+    fills.clear();
+    collect_draws(bottom_frame.draws(), &mut texts, &mut fills);
+    let bottom_footer = fills.iter().find(|(o, s)| {
+        o.x.get().abs() < 1.0
+            && (s.width.get() - 960.0).abs() < 1.0
+            && (o.y.get() - (680.0 - 23.0)).abs() < 1.5
+    });
+    assert!(
+        bottom_footer.is_some(),
+        "Bottom-docked status footer must span full 960px viewport width"
+    );
+
+    Ok(())
+}
+
+#[test]
+fn signals_and_console_tabs_render_diagnostics_and_enforce_bounded_logs() -> Result<()> {
+    let mut ui = Ui::new();
+    let ctrl_sig = ui.context().signal(None::<InspectorController>);
+    let counter = ui.context().signal(0_u32);
+    let action_hits = ui.context().signal(0_u32);
+    let log_buf = InspectorLogBuffer::with_capacity(4);
+
+    let view = ui.mount(component(move |cx| {
+        let count_text = cx
+            .derived(move |r| {
+                Ok(solor::SharedString::from(format!(
+                    "Count: {}",
+                    r.read(counter)?
+                )))
+            })
+            .expect("count text");
+        let buf = log_buf.clone();
+        InspectorHost::new(
+            div()
+                .w_full()
+                .h_full()
+                .p(px(16.0))
+                .debug_name("CounterApp")
+                .child(text(count_text)),
+        )
+        .default_open(true)
+        .log_buffer(buf)
+        .quick_action("Bump", move |cx| {
+            let next = *cx.read(action_hits)? + 1;
+            cx.set(action_hits, next)
+        })
+        .on_controller(move |ctrl, cx| cx.set(ctrl_sig, Some(ctrl)))
+    }))?;
+
+    frame(&mut ui, view, 960.0, 640.0)?;
+    let ctrl = ui
+        .context()
+        .read(ctrl_sig)?
+        .clone()
+        .expect("controller registered");
+
+    // Mutate app signal and switch to Signals tab.
+    {
+        let mut cx = ui.context();
+        cx.set(counter, 7)?;
+        ctrl.set_tab(&mut cx, InspectorTab::Signals)?;
+    }
+    let sig_frame = frame(&mut ui, view, 960.0, 640.0)?;
+    let mut texts = Vec::new();
+    let mut fills = Vec::new();
+    collect_draws(sig_frame.draws(), &mut texts, &mut fills);
+
+    // Signals tab must render the u32 counter signal inside the right-docked panel (x >= 470).
+    let has_u32_row = texts.iter().any(|(o, s, t)| {
+        o.x.get() >= 470.0 && o.y.get() >= 70.0 && s.width.get() > 1.0 && t == "u32"
+    });
+    assert!(
+        has_u32_row,
+        "Signals tab must render u32 counter signal row, got panel texts: {:?}",
+        texts
+            .iter()
+            .filter(|(o, _, _)| o.x.get() >= 470.0)
+            .map(|(_, _, t)| t.as_str())
+            .collect::<Vec<_>>()
+    );
+
+    // Push 6 logs into capacity-4 buffer -> oldest 2 evicted, newest 4 retained.
+    {
+        let mut cx = ui.context();
+        for i in 1..=6 {
+            ctrl.log(
+                &mut cx,
+                if i == 6 {
+                    InspectorLogLevel::Error
+                } else {
+                    InspectorLogLevel::Info
+                },
+                "app::test",
+                format!("LogEntry-{i}"),
+            )?;
+        }
+        ctrl.set_tab(&mut cx, InspectorTab::Console)?;
+    }
+    let entries = ctrl.log_buffer().entries();
+    assert_eq!(entries.len(), 4);
+    assert_eq!(entries[0].message.as_ref(), "LogEntry-3");
+    assert_eq!(entries[3].message.as_ref(), "LogEntry-6");
+
+    let console_frame = frame(&mut ui, view, 960.0, 640.0)?;
+    texts.clear();
+    fills.clear();
+    collect_draws(console_frame.draws(), &mut texts, &mut fills);
+    assert!(
+        texts
+            .iter()
+            .any(|(o, s, t)| o.x.get() >= 470.0 && s.width.get() > 1.0 && t == "LogEntry-6"),
+        "Console tab must render recent log entries"
+    );
+    assert!(
+        texts
+            .iter()
+            .any(|(o, s, t)| o.x.get() >= 470.0 && s.width.get() > 1.0 && t == "Bump"),
+        "Console tab must render app-registered quick action buttons"
+    );
+
+    // Clear logs empties buffer cleanly.
+    {
+        let mut cx = ui.context();
+        ctrl.clear_logs(&mut cx)?;
+    }
+    assert!(ctrl.log_buffer().is_empty());
 
     Ok(())
 }

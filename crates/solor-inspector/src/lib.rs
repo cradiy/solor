@@ -3,10 +3,14 @@
 //! Wrap any Solor root view in [`InspectorHost::new`] to add zero-overhead-when-closed
 //! inspection triggered by `F12` / `Ctrl+Shift+I` (toggle panel) and `Ctrl+Shift+C`
 //! (interactive Pick Element mode with Chrome-style 4-color box model highlight).
+mod console;
+mod console_panel;
 mod details;
 mod overlay;
 mod palette;
+mod signals_panel;
 mod state;
+mod styles_editor;
 mod tree_view;
 
 use std::{cell::RefCell, rc::Rc};
@@ -26,8 +30,12 @@ use solor::{
 };
 use solor_widgets::TextInput;
 
+pub use console::{
+    DEFAULT_LOG_CAPACITY, InspectorLogBuffer, InspectorLogEntry, InspectorLogLevel,
+    InspectorLogSink,
+};
 pub use palette::InspectorPalette;
-pub use state::{InspectorController, InspectorDock};
+pub use state::{InspectorController, InspectorDock, InspectorTab};
 
 type OnControllerFn = Box<dyn FnOnce(InspectorController, &mut Context<'_>) -> Result<()>>;
 
@@ -41,6 +49,8 @@ pub struct InspectorHost {
     default_dock: InspectorDock,
     default_dark: bool,
     custom_palette: Option<InspectorPalette>,
+    log_buffer: Option<InspectorLogBuffer>,
+    quick_actions: Vec<console::QuickAction>,
     on_controller: Option<OnControllerFn>,
 }
 
@@ -53,6 +63,8 @@ impl InspectorHost {
             default_dock: InspectorDock::Right,
             default_dark: true,
             custom_palette: None,
+            log_buffer: None,
+            quick_actions: Vec::new(),
             on_controller: None,
         }
     }
@@ -78,6 +90,25 @@ impl InspectorHost {
     /// Overrides the built-in dark/light DevTools chrome palette with a custom palette.
     pub fn palette(mut self, palette: InspectorPalette) -> Self {
         self.custom_palette = Some(palette);
+        self
+    }
+
+    /// Attaches a shared [`InspectorLogBuffer`] displayed in the inspector Console tab.
+    pub fn log_buffer(mut self, buffer: InspectorLogBuffer) -> Self {
+        self.log_buffer = Some(buffer);
+        self
+    }
+
+    /// Registers a custom quick-action button rendered in the Console action bar.
+    pub fn quick_action(
+        mut self,
+        label: impl Into<SharedString>,
+        callback: impl Fn(&mut Context<'_>) -> Result<()> + 'static,
+    ) -> Self {
+        self.quick_actions.push(console::QuickAction {
+            label: label.into(),
+            callback: Rc::new(callback),
+        });
         self
     }
 
@@ -176,10 +207,12 @@ impl Render for InspectorHost {
             self.default_dock,
             self.default_dark,
             self.custom_palette,
+            self.log_buffer.unwrap_or_default(),
         );
         if let Some(cb) = self.on_controller {
             let _ = cb(ctrl.clone(), cx);
         }
+        let quick_actions = Rc::new(self.quick_actions);
 
         let key_ctrl = ctrl.clone();
         let binding = InspectorBinding::new(ctrl.open, ctrl.snapshot)
@@ -234,7 +267,9 @@ impl Render for InspectorHost {
                     .child(self.content),
             )
             .child_when(open_sig, move || resize_handle(splitter_ctrl.clone()))
-            .child_when(open_sig, move || inspector_panel(panel_ctrl.clone()))
+            .child_when(open_sig, move || {
+                inspector_panel(panel_ctrl.clone(), Rc::clone(&quick_actions))
+            })
             .overlay(overlay::highlight_overlay(ctrl.clone()))
             .overlay(overlay::pick_capture_overlay(ctrl))
     }
@@ -353,7 +388,115 @@ fn resize_handle(ctrl: InspectorController) -> impl IntoElement {
     })
 }
 
-fn inspector_panel(ctrl: InspectorController) -> impl IntoElement {
+fn inner_resize_handle(ctrl: InspectorController) -> impl IntoElement {
+    component(move |cx: &mut Context<'_>| {
+        let palette = cx
+            .derived({
+                let ctrl = ctrl.clone();
+                move |r| ctrl.palette_in(r)
+            })
+            .expect("inner splitter palette");
+        let hovered = cx.signal(false);
+        let drag: Rc<RefCell<Option<DragResize>>> = Rc::new(RefCell::new(None));
+
+        let bar_bg = cx
+            .derived(move |r| {
+                let p = *r.read(palette)?;
+                Ok(if *r.read(hovered)? {
+                    p.accent
+                } else {
+                    p.border
+                })
+            })
+            .expect("inner splitter bg");
+
+        let dock = ctrl.dock;
+        let down_drag = Rc::clone(&drag);
+        let move_drag = Rc::clone(&drag);
+        let up_drag = Rc::clone(&drag);
+        let cancel_drag = Rc::clone(&drag);
+        let down_ctrl = ctrl.clone();
+        let move_ctrl = ctrl.clone();
+
+        div()
+            .inspector_ignored()
+            .flex_shrink(0.0)
+            .bind_style(dock, true, |d, s| match d {
+                InspectorDock::Right => s.w_full().h(px(4.0)).cursor(Cursor::NsResize),
+                InspectorDock::Bottom => s.w(px(4.0)).h_full().cursor(Cursor::EwResize),
+            })
+            .bg(bar_bg)
+            .on_hover(move |entered, cx| cx.set(hovered, entered))
+            .on_pointer_down(move |event, cx| {
+                if !event.is_primary_action() {
+                    return Ok(());
+                }
+                cx.capture_pointer();
+                let cur_dock = *cx.read(down_ctrl.dock)?;
+                let start_pos = match cur_dock {
+                    InspectorDock::Right => event.sample.position.y.get(),
+                    InspectorDock::Bottom => event.sample.position.x.get(),
+                };
+                *down_drag.borrow_mut() = Some(DragResize {
+                    pointer: event.pointer_id(),
+                    start_pos,
+                    start_extent: *cx.read(down_ctrl.details_extent)?,
+                    dock: cur_dock,
+                });
+                Ok(())
+            })
+            .on_pointer_move(move |event, cx| {
+                let Some(state) = *move_drag.borrow() else {
+                    return Ok(());
+                };
+                if state.pointer != event.pointer_id() {
+                    return Ok(());
+                }
+                let (cur_pos, max_extent) = match state.dock {
+                    InspectorDock::Right => {
+                        let vp = cx
+                            .read(move_ctrl.snapshot)?
+                            .as_ref()
+                            .map_or(700.0, |s| s.viewport.height.get());
+                        (event.sample.position.y.get(), (vp - 180.0).max(200.0))
+                    }
+                    InspectorDock::Bottom => {
+                        let vp = cx
+                            .read(move_ctrl.snapshot)?
+                            .as_ref()
+                            .map_or(1000.0, |s| s.viewport.width.get());
+                        (event.sample.position.x.get(), (vp * 0.72).max(240.0))
+                    }
+                };
+                let delta = state.start_pos - cur_pos;
+                let min_extent = match state.dock {
+                    InspectorDock::Right => 160.0,
+                    InspectorDock::Bottom => 220.0,
+                };
+                let next = (state.start_extent + delta).clamp(min_extent, max_extent);
+                cx.set(move_ctrl.details_extent, next)
+            })
+            .on_pointer_up(move |event, _| {
+                let mut guard = up_drag.borrow_mut();
+                if guard.is_some_and(|d| d.pointer == event.pointer_id()) {
+                    *guard = None;
+                }
+                Ok(())
+            })
+            .on_pointer_cancel(move |pointer_id, _| {
+                let mut guard = cancel_drag.borrow_mut();
+                if guard.is_some_and(|d| d.pointer == pointer_id) {
+                    *guard = None;
+                }
+                Ok(())
+            })
+    })
+}
+
+fn inspector_panel(
+    ctrl: InspectorController,
+    quick_actions: Rc<Vec<console::QuickAction>>,
+) -> impl IntoElement {
     component(move |cx: &mut Context<'_>| {
         let palette = cx
             .derived({
@@ -370,6 +513,14 @@ fn inspector_panel(ctrl: InspectorController) -> impl IntoElement {
             })
             .expect("inspector panel dims");
 
+        let details_dims = cx
+            .derived({
+                let dock = ctrl.dock;
+                let extent = ctrl.details_extent;
+                move |r| Ok((*r.read(dock)?, *r.read(extent)?))
+            })
+            .expect("inspector details dims");
+
         let body_direction = cx
             .derived({
                 let dock = ctrl.dock;
@@ -382,43 +533,135 @@ fn inspector_panel(ctrl: InspectorController) -> impl IntoElement {
             })
             .expect("inspector body direction");
 
-        let toolbar = inspector_toolbar(ctrl.clone(), palette, cx);
-        let elements = tree_view::elements_pane(ctrl.clone(), palette, cx);
-        let details_view = details::details_pane(ctrl.clone(), palette, cx);
-
-        let details_box = div()
-            .inspector_ignored()
-            .flex_shrink(0.0)
-            .bind_style(panel_dims, true, |(dock, _), s| match dock {
-                InspectorDock::Right => s.w_full().h(px(270.0)).border_t(px(1.0)),
-                InspectorDock::Bottom => s.w(px(300.0)).h_full().border_l(px(1.0)),
+        let is_elements = cx
+            .derived({
+                let tab = ctrl.active_tab;
+                move |r| Ok(*r.read(tab)? == InspectorTab::Elements)
             })
-            .bind_style(palette, false, |p, s| s.border_color(p.border))
-            .child(details_view);
+            .expect("inspector elements tab");
+        let is_signals = cx
+            .derived({
+                let tab = ctrl.active_tab;
+                move |r| Ok(*r.read(tab)? == InspectorTab::Signals)
+            })
+            .expect("inspector signals tab");
+        let is_console = cx
+            .derived({
+                let tab = ctrl.active_tab;
+                move |r| Ok(*r.read(tab)? == InspectorTab::Console)
+            })
+            .expect("inspector console tab");
+
+        let top_bar = inspector_top_bar(
+            ctrl.clone(),
+            palette,
+            is_elements,
+            is_signals,
+            is_console,
+            cx,
+        );
+        let status_bar = details::status_footer_bar(ctrl.clone(), palette, cx);
+
+        let elements_ctrl = ctrl.clone();
+        let signals_ctrl = ctrl.clone();
+        let console_ctrl = ctrl.clone();
+        let console_actions = Rc::clone(&quick_actions);
 
         div()
             .inspector_ignored()
             .flex_shrink(0.0)
             .flex()
             .flex_col()
+            .items_stretch()
             .overflow_hidden()
             .bind_style(panel_dims, true, |(dock, extent), s| match dock {
                 InspectorDock::Right => s.w(px(*extent)).h_full(),
                 InspectorDock::Bottom => s.w_full().h(px(*extent)),
             })
             .bind_style(palette, false, |p, s| s.bg(p.surface))
-            .child(toolbar)
-            .child(
-                div()
-                    .inspector_ignored()
-                    .flex_1()
-                    .min_w(px(0.0))
-                    .min_h(px(0.0))
-                    .flex()
-                    .flex_direction(Property::from_signal(body_direction, |d| *d))
-                    .child(elements)
-                    .child(details_box),
-            )
+            .child(top_bar)
+            .child_when(is_elements, move || {
+                let ctrl = elements_ctrl.clone();
+                component(move |cx: &mut Context<'_>| {
+                    let search_bar = elements_search_bar(ctrl.clone(), palette, cx);
+                    let elements = tree_view::elements_pane(ctrl.clone(), palette, cx);
+                    let details_view = details::details_pane(ctrl.clone(), palette, cx);
+                    let details_box = div()
+                        .inspector_ignored()
+                        .flex_shrink(0.0)
+                        .flex()
+                        .flex_col()
+                        .items_stretch()
+                        .overflow_hidden()
+                        .bind_style(details_dims, true, |(dock, extent), s| match dock {
+                            InspectorDock::Right => s.w_full().h(px(*extent)),
+                            InspectorDock::Bottom => s.w(px(*extent)).h_full(),
+                        })
+                        .child(details_view);
+
+                    div()
+                        .inspector_ignored()
+                        .w_full()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .min_h(px(0.0))
+                        .flex()
+                        .flex_col()
+                        .items_stretch()
+                        .overflow_hidden()
+                        .child(search_bar)
+                        .child(
+                            div()
+                                .inspector_ignored()
+                                .w_full()
+                                .flex_1()
+                                .min_w(px(0.0))
+                                .min_h(px(0.0))
+                                .flex()
+                                .items_stretch()
+                                .overflow_hidden()
+                                .flex_direction(Property::from_signal(body_direction, |d| *d))
+                                .child(elements)
+                                .child(inner_resize_handle(ctrl))
+                                .child(details_box),
+                        )
+                })
+            })
+            .child_when(is_signals, move || {
+                let ctrl = signals_ctrl.clone();
+                component(move |cx: &mut Context<'_>| {
+                    signals_panel::signals_pane(ctrl.clone(), palette, cx)
+                })
+            })
+            .child_when(is_console, move || {
+                let ctrl = console_ctrl.clone();
+                let actions = (*console_actions).clone();
+                component(move |cx: &mut Context<'_>| {
+                    console_panel::console_pane(ctrl.clone(), palette, actions.clone(), cx)
+                })
+            })
+            .child(status_bar)
+    })
+}
+
+pub(crate) fn styled_scrollbar(
+    handle: &solor::ListScrollHandle,
+    palette: Signal<InspectorPalette>,
+) -> impl IntoElement + 'static {
+    let handle = handle.clone();
+    component(move |cx: &mut Context<'_>| {
+        let p = cx.read(palette).ok().copied().unwrap_or_default();
+        solor_widgets::scrollbar(&handle)
+            .w(px(7.0))
+            .p(px(2.0))
+            .thumb_style(solor_widgets::ScrollbarThumbStyle {
+                fill: p.scrollbar_thumb().into(),
+                hover_fill: p.scrollbar_thumb_hover().into(),
+                drag_fill: p.scrollbar_thumb_drag().into(),
+                idle_width: px(3.0),
+                radius: px(99.0),
+                min_length: px(24.0),
+            })
     })
 }
 
@@ -435,21 +678,33 @@ fn toolbar_button(
             .derived(move |r| {
                 let p = *r.read(palette)?;
                 if active.is_some_and(|sig| r.read(sig).ok().copied().unwrap_or(false)) {
-                    Ok(p.accent)
+                    Ok(p.accent_soft())
                 } else if *r.read(hovered)? {
-                    Ok(p.surface_elevated)
+                    Ok(p.hovered_row)
                 } else {
                     Ok(solor::Rgba::new(0, 0, 0, 0))
                 }
             })
             .expect("toolbar button bg");
+        let border = cx
+            .derived(move |r| {
+                let p = *r.read(palette)?;
+                if active.is_some_and(|sig| r.read(sig).ok().copied().unwrap_or(false)) {
+                    Ok(p.accent_border())
+                } else {
+                    Ok(solor::Rgba::new(0, 0, 0, 0))
+                }
+            })
+            .expect("toolbar button border");
         let fg = cx
             .derived(move |r| {
                 let p = *r.read(palette)?;
                 if active.is_some_and(|sig| r.read(sig).ok().copied().unwrap_or(false)) {
-                    Ok(p.on_accent)
-                } else {
+                    Ok(p.accent)
+                } else if *r.read(hovered)? {
                     Ok(p.text)
+                } else {
+                    Ok(p.muted)
                 }
             })
             .expect("toolbar button fg");
@@ -457,14 +712,16 @@ fn toolbar_button(
         div()
             .inspector_ignored()
             .h(px(22.0))
-            .px(px(7.0))
+            .px(px(6.0))
             .rounded(px(4.0))
+            .border(px(1.0))
             .flex()
             .items_center()
             .justify_center()
             .flex_shrink(0.0)
             .cursor(Cursor::Pointer)
             .bg(bg)
+            .border_color(border)
             .on_hover(move |entered, cx| cx.set(hovered, entered))
             .on_pointer_down(move |event, cx| {
                 if event.is_primary_action() {
@@ -482,9 +739,183 @@ fn toolbar_button(
     })
 }
 
-fn inspector_toolbar(
+fn top_tab_button(
+    label: &'static str,
+    active: Signal<bool>,
+    palette: Signal<InspectorPalette>,
+    on_click: impl Fn(&mut Context<'_>) -> Result<()> + 'static,
+) -> impl IntoElement {
+    component(move |cx: &mut Context<'_>| {
+        let hovered = cx.signal(false);
+        let bg = cx
+            .derived(move |r| {
+                let p = *r.read(palette)?;
+                Ok(if !*r.read(active)? && *r.read(hovered)? {
+                    p.hovered_row
+                } else {
+                    solor::Rgba::new(0, 0, 0, 0)
+                })
+            })
+            .expect("top tab bg");
+        let fg = cx
+            .derived(move |r| {
+                let p = *r.read(palette)?;
+                Ok(if *r.read(active)? || *r.read(hovered)? {
+                    p.text
+                } else {
+                    p.muted
+                })
+            })
+            .expect("top tab fg");
+        let underline = cx
+            .derived(move |r| {
+                let p = *r.read(palette)?;
+                Ok(if *r.read(active)? {
+                    p.accent
+                } else {
+                    solor::Rgba::new(0, 0, 0, 0)
+                })
+            })
+            .expect("top tab underline");
+
+        div()
+            .inspector_ignored()
+            .h(px(30.0))
+            .px(px(8.0))
+            .border_b(px(2.0))
+            .border_color(underline)
+            .bg(bg)
+            .flex()
+            .items_center()
+            .justify_center()
+            .flex_shrink(0.0)
+            .cursor(Cursor::Pointer)
+            .on_hover(move |entered, cx| cx.set(hovered, entered))
+            .on_pointer_down(move |event, cx| {
+                if event.is_primary_action() {
+                    on_click(cx)?;
+                }
+                Ok(())
+            })
+            .child(
+                text(label)
+                    .text_size(px(11.0))
+                    .font_weight(600)
+                    .line_height(px(14.0))
+                    .whitespace_nowrap()
+                    .text_color(fg),
+            )
+    })
+}
+
+fn flash_toggle_button(
+    label: &'static str,
+    active: Signal<bool>,
+    dot_color: fn(&InspectorPalette) -> solor::Rgba,
+    palette: Signal<InspectorPalette>,
+    on_click: impl Fn(&mut Context<'_>) -> Result<()> + 'static,
+) -> impl IntoElement {
+    component(move |cx: &mut Context<'_>| {
+        let hovered = cx.signal(false);
+        let bg = cx
+            .derived(move |r| {
+                let p = *r.read(palette)?;
+                if *r.read(active)? {
+                    Ok(p.surface_elevated)
+                } else if *r.read(hovered)? {
+                    Ok(p.hovered_row)
+                } else {
+                    Ok(solor::Rgba::new(0, 0, 0, 0))
+                }
+            })
+            .expect("flash toggle bg");
+        let border = cx
+            .derived(move |r| {
+                let p = *r.read(palette)?;
+                if *r.read(active)? {
+                    Ok(p.border)
+                } else {
+                    Ok(solor::Rgba::new(0, 0, 0, 0))
+                }
+            })
+            .expect("flash toggle border");
+        let fg = cx
+            .derived(move |r| {
+                let p = *r.read(palette)?;
+                Ok(if *r.read(active)? || *r.read(hovered)? {
+                    p.text
+                } else {
+                    p.muted
+                })
+            })
+            .expect("flash toggle fg");
+        let dot = cx
+            .derived(move |r| {
+                let p = *r.read(palette)?;
+                let c = dot_color(&p);
+                Ok(if *r.read(active)? {
+                    solor::Rgba::new(c.red, c.green, c.blue, 255)
+                } else {
+                    solor::Rgba::new(p.muted.red, p.muted.green, p.muted.blue, 96)
+                })
+            })
+            .expect("flash toggle dot");
+
+        div()
+            .inspector_ignored()
+            .h(px(21.0))
+            .px(px(6.0))
+            .rounded(px(4.0))
+            .border(px(1.0))
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(4.0))
+            .flex_shrink(0.0)
+            .cursor(Cursor::Pointer)
+            .bg(bg)
+            .border_color(border)
+            .on_hover(move |entered, cx| cx.set(hovered, entered))
+            .on_pointer_down(move |event, cx| {
+                if event.is_primary_action() {
+                    on_click(cx)?;
+                }
+                Ok(())
+            })
+            .child(
+                div()
+                    .inspector_ignored()
+                    .w(px(6.0))
+                    .h(px(6.0))
+                    .rounded(px(99.0))
+                    .bg(dot),
+            )
+            .child(
+                text(label)
+                    .text_size(px(10.5))
+                    .line_height(px(13.0))
+                    .whitespace_nowrap()
+                    .text_color(fg),
+            )
+    })
+}
+
+fn toolbar_divider(palette: Signal<InspectorPalette>) -> impl IntoElement {
+    div()
+        .inspector_ignored()
+        .w(px(1.0))
+        .h(px(14.0))
+        .mx(px(2.0))
+        .flex_shrink(0.0)
+        .bind_style(palette, false, |p, s| s.bg(p.border))
+}
+
+fn inspector_top_bar(
     ctrl: InspectorController,
     palette: Signal<InspectorPalette>,
+    is_elements: Signal<bool>,
+    is_signals: Signal<bool>,
+    is_console: Signal<bool>,
     cx: &mut Context<'_>,
 ) -> impl IntoElement + 'static {
     let dock_label = cx
@@ -512,6 +943,120 @@ fn inspector_toolbar(
         })
         .expect("theme button label");
 
+    let pick_ctrl = ctrl.clone();
+    let tab_elem = ctrl.clone();
+    let tab_sig = ctrl.clone();
+    let tab_con = ctrl.clone();
+    let layout_flash_ctrl = ctrl.clone();
+    let paint_flash_ctrl = ctrl.clone();
+    let dock_ctrl = ctrl.clone();
+    let theme_ctrl = ctrl.clone();
+    let close_ctrl = ctrl.clone();
+
+    div()
+        .inspector_ignored()
+        .w_full()
+        .h(px(30.0))
+        .flex_shrink(0.0)
+        .px(px(6.0))
+        .flex()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .gap(px(4.0))
+        .overflow_hidden()
+        .border_b(px(1.0))
+        .bind_style(palette, false, |p, s| s.bg(p.chrome).border_color(p.border))
+        .child(
+            div()
+                .inspector_ignored()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(2.0))
+                .child(toolbar_button(
+                    "⌖ Pick",
+                    Some(ctrl.picking),
+                    palette,
+                    move |cx| {
+                        let next = !*cx.read(pick_ctrl.picking)?;
+                        pick_ctrl.set_picking(cx, next)
+                    },
+                ))
+                .child(toolbar_divider(palette))
+                .child(top_tab_button(
+                    "Elements",
+                    is_elements,
+                    palette,
+                    move |cx| tab_elem.set_tab(cx, InspectorTab::Elements),
+                ))
+                .child(top_tab_button("Signals", is_signals, palette, move |cx| {
+                    tab_sig.set_tab(cx, InspectorTab::Signals)
+                }))
+                .child(top_tab_button("Console", is_console, palette, move |cx| {
+                    tab_con.set_tab(cx, InspectorTab::Console)
+                })),
+        )
+        .child(
+            div()
+                .inspector_ignored()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(2.0))
+                .child(flash_toggle_button(
+                    "Layout",
+                    ctrl.flash_layout,
+                    |p| p.flash_layout,
+                    palette,
+                    move |cx| {
+                        let next = !*cx.read(layout_flash_ctrl.flash_layout)?;
+                        layout_flash_ctrl.set_flash_layout(cx, next)
+                    },
+                ))
+                .child(flash_toggle_button(
+                    "Paint",
+                    ctrl.flash_paint,
+                    |p| p.flash_paint,
+                    palette,
+                    move |cx| {
+                        let next = !*cx.read(paint_flash_ctrl.flash_paint)?;
+                        paint_flash_ctrl.set_flash_paint(cx, next)
+                    },
+                ))
+                .child(toolbar_divider(palette))
+                .child(toolbar_button(
+                    Property::from_signal(dock_label, Clone::clone),
+                    None,
+                    palette,
+                    move |cx| {
+                        let next = match *cx.read(dock_ctrl.dock)? {
+                            InspectorDock::Right => InspectorDock::Bottom,
+                            InspectorDock::Bottom => InspectorDock::Right,
+                        };
+                        dock_ctrl.set_dock(cx, next)
+                    },
+                ))
+                .child(toolbar_button(
+                    Property::from_signal(theme_label, Clone::clone),
+                    None,
+                    palette,
+                    move |cx| {
+                        let next = !*cx.read(theme_ctrl.dark)?;
+                        cx.set(theme_ctrl.dark, next)
+                    },
+                ))
+                .child(toolbar_button("×", None, palette, move |cx| {
+                    close_ctrl.close(cx)
+                })),
+        )
+}
+
+fn elements_search_bar(
+    ctrl: InspectorController,
+    palette: Signal<InspectorPalette>,
+    cx: &mut Context<'_>,
+) -> impl IntoElement + 'static {
     let match_summary = cx
         .derived({
             let ctrl = ctrl.clone();
@@ -541,110 +1086,10 @@ fn inspector_toolbar(
         })
         .expect("has search query");
 
-    let pick_ctrl = ctrl.clone();
-    let layout_flash_ctrl = ctrl.clone();
-    let paint_flash_ctrl = ctrl.clone();
     let expand_ctrl = ctrl.clone();
     let collapse_ctrl = ctrl.clone();
-    let dock_ctrl = ctrl.clone();
-    let theme_ctrl = ctrl.clone();
-    let close_ctrl = ctrl.clone();
     let prev_ctrl = ctrl.clone();
     let next_ctrl = ctrl.clone();
-
-    let top_row = div()
-        .inspector_ignored()
-        .w_full()
-        .h(px(30.0))
-        .px(px(6.0))
-        .flex()
-        .flex_row()
-        .items_center()
-        .justify_between()
-        .gap(px(4.0))
-        .border_b(px(1.0))
-        .bind_style(palette, false, |p, s| s.bg(p.chrome).border_color(p.border))
-        .child(
-            div()
-                .inspector_ignored()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(4.0))
-                .child(toolbar_button(
-                    "Pick",
-                    Some(ctrl.picking),
-                    palette,
-                    move |cx| {
-                        let next = !*cx.read(pick_ctrl.picking)?;
-                        pick_ctrl.set_picking(cx, next)
-                    },
-                ))
-                .child(
-                    text("Elements")
-                        .text_size(px(11.5))
-                        .font_weight(600)
-                        .line_height(px(15.0))
-                        .whitespace_nowrap()
-                        .bind_style(palette, false, |p, s| s.text_color(p.text)),
-                )
-                .child(toolbar_button(
-                    "Layout",
-                    Some(ctrl.flash_layout),
-                    palette,
-                    move |cx| {
-                        let next = !*cx.read(layout_flash_ctrl.flash_layout)?;
-                        layout_flash_ctrl.set_flash_layout(cx, next)
-                    },
-                ))
-                .child(toolbar_button(
-                    "Paint",
-                    Some(ctrl.flash_paint),
-                    palette,
-                    move |cx| {
-                        let next = !*cx.read(paint_flash_ctrl.flash_paint)?;
-                        paint_flash_ctrl.set_flash_paint(cx, next)
-                    },
-                )),
-        )
-        .child(
-            div()
-                .inspector_ignored()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(2.0))
-                .child(toolbar_button("+", None, palette, move |cx| {
-                    expand_ctrl.expand_all(cx)
-                }))
-                .child(toolbar_button("-", None, palette, move |cx| {
-                    collapse_ctrl.collapse_all(cx)
-                }))
-                .child(toolbar_button(
-                    Property::from_signal(dock_label, Clone::clone),
-                    None,
-                    palette,
-                    move |cx| {
-                        let next = match *cx.read(dock_ctrl.dock)? {
-                            InspectorDock::Right => InspectorDock::Bottom,
-                            InspectorDock::Bottom => InspectorDock::Right,
-                        };
-                        dock_ctrl.set_dock(cx, next)
-                    },
-                ))
-                .child(toolbar_button(
-                    Property::from_signal(theme_label, Clone::clone),
-                    None,
-                    palette,
-                    move |cx| {
-                        let next = !*cx.read(theme_ctrl.dark)?;
-                        cx.set(theme_ctrl.dark, next)
-                    },
-                ))
-                .child(toolbar_button("×", None, palette, move |cx| {
-                    close_ctrl.close(cx)
-                })),
-        );
 
     let search_input = TextInput::new(ctrl.search_input)
         .placeholder("Filter by tag, #id, role, name, or text…")
@@ -672,10 +1117,11 @@ fn inspector_toolbar(
             Ok(())
         });
 
-    let search_row = div()
+    div()
         .inspector_ignored()
         .w_full()
         .h(px(30.0))
+        .flex_shrink(0.0)
         .px(px(6.0))
         .flex()
         .flex_row()
@@ -712,14 +1158,11 @@ fn inspector_toolbar(
                 .child(toolbar_button("↓", None, palette, move |cx| {
                     next_ctrl.step_search_match(cx, 1)
                 }))
-        });
-
-    div()
-        .inspector_ignored()
-        .w_full()
-        .flex_shrink(0.0)
-        .flex()
-        .flex_col()
-        .child(top_row)
-        .child(search_row)
+        })
+        .child(toolbar_button("+", None, palette, move |cx| {
+            expand_ctrl.expand_all(cx)
+        }))
+        .child(toolbar_button("-", None, palette, move |cx| {
+            collapse_ctrl.collapse_all(cx)
+        }))
 }

@@ -1115,10 +1115,22 @@ impl LayoutNode for FlexLayout {
             self.direction = dir;
             changed = true;
         }
+        if let Some(wrap) = edit.flex_wrap
+            && self.wrap != wrap
+        {
+            self.wrap = wrap;
+            changed = true;
+        }
         if let Some(gap) = edit.gap
             && self.gap != gap
         {
             self.gap = gap;
+            changed = true;
+        }
+        if let Some(cross_gap) = edit.cross_gap
+            && self.cross_gap != cross_gap
+        {
+            self.cross_gap = cross_gap;
             changed = true;
         }
         if let Some(align) = edit.align_items

@@ -394,6 +394,12 @@ impl<E: LayoutNode> LayoutNode for StyledBody<E> {
             self.bounds.padding = padding;
             changed = true;
         }
+        if let Some(border) = edit.border
+            && self.bounds.border != border
+        {
+            self.bounds.border = border;
+            changed = true;
+        }
         if let Some(margin) = edit.margin {
             let next = Edges {
                 top: Some(ComputedLength::Pixels(margin.top)),

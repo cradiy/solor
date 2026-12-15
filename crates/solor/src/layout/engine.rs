@@ -475,7 +475,7 @@ impl FlexFactor {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub(crate) struct FlexItemStyle {
     pub(crate) flex_container: bool,
     pub(crate) display_none: bool,
@@ -1824,18 +1824,52 @@ impl Scene {
         Ok(())
     }
 
-    pub(crate) fn preferred_size(&self, node: NodeId) -> Result<PreferredSize> {
-        Ok(self.store.get(node)?.item_style.preferred)
+    pub(crate) fn inspect_item_state(
+        &self,
+        node: NodeId,
+    ) -> Result<(
+        FlexItemStyle,
+        Option<crate::layout::AxisLimits>,
+        Option<crate::layout::AxisLimits>,
+    )> {
+        let entry = self.store.get(node)?;
+        let (w_lim, h_lim) = entry
+            .item_sizing
+            .as_deref()
+            .map(|s| (s.width, s.height))
+            .unwrap_or((None, None));
+        Ok((entry.item_style, w_lim, h_lim))
     }
 
-    pub(crate) fn set_preferred_size(
+    pub(crate) fn set_inspect_item_state(
         &mut self,
         node: NodeId,
-        preferred: PreferredSize,
+        style: FlexItemStyle,
+        width_limits: Option<crate::layout::AxisLimits>,
+        height_limits: Option<crate::layout::AxisLimits>,
     ) -> Result<()> {
-        if self.store.get(node)?.item_style.preferred != preferred {
-            self.invalidate_input(node)?;
-            self.store.get_mut(node)?.item_style.preferred = preferred;
+        let (cur_style, cur_w, cur_h) = self.inspect_item_state(node)?;
+        if cur_style == style && cur_w == width_limits && cur_h == height_limits {
+            return Ok(());
+        }
+        self.invalidate_input(node)?;
+        let entry = self.store.get_mut(node)?;
+        entry.item_style = style;
+        if width_limits.is_some() || height_limits.is_some() {
+            let sizing = entry.item_sizing.get_or_insert_with(|| {
+                Box::new(crate::layout::ItemSizing {
+                    position: crate::layout::Positioning::Flow,
+                    shrink_inset: Size::default(),
+                    basis: None,
+                    width: None,
+                    height: None,
+                })
+            });
+            sizing.width = width_limits;
+            sizing.height = height_limits;
+        } else if let Some(sizing) = entry.item_sizing.as_deref_mut() {
+            sizing.width = None;
+            sizing.height = None;
         }
         Ok(())
     }

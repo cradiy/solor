@@ -2166,6 +2166,14 @@ impl MountedNode {
         self.frame_paint = saved.frame_paint;
     }
 
+    pub(crate) fn inspect_save_border(&self) -> Option<Rc<crate::style::BorderPaint>> {
+        self.border.clone()
+    }
+
+    pub(crate) fn inspect_set_border(&mut self, paint: Option<Rc<crate::style::BorderPaint>>) {
+        self.border = paint;
+    }
+
     pub(crate) fn inspect_appearance(
         &self,
         state: &Runtime<()>,

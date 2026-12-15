@@ -5,18 +5,33 @@ use std::rc::Rc;
 use anyhow::Result;
 use solor::{
     Context, InspectorOverrides, InspectorSnapshot, InspectorStyleOverride, ListScrollHandle,
-    NodeId, ReadContext, ScrollAlignment, Signal, text::TextInputState,
+    NodeId, ReadContext, ScrollAlignment, SharedString, Signal, text::TextInputState,
 };
 
-use crate::palette::InspectorPalette;
+use crate::{
+    console::{InspectorLogBuffer, InspectorLogLevel},
+    palette::InspectorPalette,
+};
+
+/// Active top-level tool panel in the inspector.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum InspectorTab {
+    /// Virtualized UI tree, box model, computed properties, and Live Styles editor.
+    #[default]
+    Elements,
+    /// Active signals list with subscriber counts, write counts, and refresh-source tracking.
+    Signals,
+    /// Bounded console log stream with level filters and quick debug actions.
+    Console,
+}
 
 /// Active sub-tab in the inspector's Details sidebar.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum DetailsTab {
     /// Interactive Live Styles editor.
+    #[default]
     Styles,
     /// Read-only nested Box Model and Computed properties.
-    #[default]
     Computed,
 }
 
@@ -49,6 +64,7 @@ pub struct InspectorController {
     pub(crate) dock: Signal<InspectorDock>,
     pub(crate) dark: Signal<bool>,
     pub(crate) panel_extent: Signal<f32>,
+    pub(crate) details_extent: Signal<f32>,
     pub(crate) snapshot: Signal<Option<Rc<InspectorSnapshot>>>,
     pub(crate) selected: Signal<Option<NodeId>>,
     pub(crate) hovered: Signal<Option<NodeId>>,
@@ -60,6 +76,20 @@ pub struct InspectorController {
     pub(crate) flash_layout: Signal<bool>,
     pub(crate) flash_paint: Signal<bool>,
     pub(crate) details_tab: Signal<DetailsTab>,
+    pub(crate) active_tab: Signal<InspectorTab>,
+    pub(crate) signals_filter: Signal<TextInputState>,
+    pub(crate) signals_only_changed: Signal<bool>,
+    pub(crate) signals_only_derived: Signal<bool>,
+    pub(crate) signals_sort_writes: Signal<bool>,
+    pub(crate) signals_scroll: ListScrollHandle,
+    pub(crate) console_filter: Signal<TextInputState>,
+    pub(crate) console_show_error: Signal<bool>,
+    pub(crate) console_show_warn: Signal<bool>,
+    pub(crate) console_show_info: Signal<bool>,
+    pub(crate) console_show_debug: Signal<bool>,
+    pub(crate) console_rev: Signal<u64>,
+    pub(crate) console_scroll: ListScrollHandle,
+    pub(crate) log_buffer: InspectorLogBuffer,
     pub(crate) custom_palette: Option<InspectorPalette>,
     pub(crate) tree_scroll: ListScrollHandle,
 }
@@ -79,13 +109,22 @@ impl InspectorController {
         default_dock: InspectorDock,
         default_dark: bool,
         custom_palette: Option<InspectorPalette>,
+        log_buffer: InspectorLogBuffer,
     ) -> Self {
+        let initial_log_rev = log_buffer.version();
         Self {
             open: cx.signal(default_open),
             picking: cx.signal(false),
             dock: cx.signal(default_dock),
             dark: cx.signal(default_dark),
-            panel_extent: cx.signal(460.0_f32),
+            panel_extent: cx.signal(match default_dock {
+                InspectorDock::Right => 490.0_f32,
+                InspectorDock::Bottom => 340.0_f32,
+            }),
+            details_extent: cx.signal(match default_dock {
+                InspectorDock::Right => 340.0_f32,
+                InspectorDock::Bottom => 360.0_f32,
+            }),
             snapshot: cx.signal(None),
             selected: cx.signal(None),
             hovered: cx.signal(None),
@@ -96,10 +135,65 @@ impl InspectorController {
             overrides: cx.signal(Vec::new()),
             flash_layout: cx.signal(false),
             flash_paint: cx.signal(false),
-            details_tab: cx.signal(DetailsTab::Computed),
+            details_tab: cx.signal(DetailsTab::Styles),
+            active_tab: cx.signal(InspectorTab::Elements),
+            signals_filter: cx.signal(TextInputState::new("")),
+            signals_only_changed: cx.signal(false),
+            signals_only_derived: cx.signal(false),
+            signals_sort_writes: cx.signal(true),
+            signals_scroll: ListScrollHandle::new(),
+            console_filter: cx.signal(TextInputState::new("")),
+            console_show_error: cx.signal(true),
+            console_show_warn: cx.signal(true),
+            console_show_info: cx.signal(true),
+            console_show_debug: cx.signal(true),
+            console_rev: cx.signal(initial_log_rev),
+            console_scroll: ListScrollHandle::new(),
+            log_buffer,
             custom_palette,
             tree_scroll: ListScrollHandle::new(),
         }
+    }
+
+    /// Returns the signal tracking the active top-level inspector tab.
+    pub fn active_tab_signal(&self) -> Signal<InspectorTab> {
+        self.active_tab
+    }
+
+    /// Switches the active top-level inspector tab (`Elements`, `Signals`, or `Console`).
+    pub fn set_tab(&self, cx: &mut Context<'_>, tab: InspectorTab) -> Result<()> {
+        if tab == InspectorTab::Console {
+            cx.set(self.console_rev, self.log_buffer.version())?;
+        }
+        cx.set(self.active_tab, tab)
+    }
+
+    /// Returns the shared bounded console log buffer attached to this inspector.
+    pub fn log_buffer(&self) -> &InspectorLogBuffer {
+        &self.log_buffer
+    }
+
+    /// Appends a log message directly to the inspector Console and refreshes the Console view.
+    pub fn log(
+        &self,
+        cx: &mut Context<'_>,
+        level: InspectorLogLevel,
+        target: impl Into<SharedString>,
+        message: impl Into<SharedString>,
+    ) -> Result<()> {
+        self.log_buffer.push(level, target, message);
+        cx.set(self.console_rev, self.log_buffer.version())
+    }
+
+    /// Clears all entries in the inspector Console buffer and refreshes the Console view.
+    pub fn clear_logs(&self, cx: &mut Context<'_>) -> Result<()> {
+        self.log_buffer.clear();
+        cx.set(self.console_rev, self.log_buffer.version())
+    }
+
+    /// Synchronizes external log pushes from [`Self::log_buffer`] into the Console UI.
+    pub fn sync_logs(&self, cx: &mut Context<'_>) -> Result<()> {
+        cx.set(self.console_rev, self.log_buffer.version())
     }
 
     /// Returns the signal holding active live style overrides.
@@ -227,11 +321,12 @@ impl InspectorController {
         let prev = *cx.read(self.dock)?;
         if prev != dock {
             cx.set(self.dock, dock)?;
-            let next_extent = match dock {
-                InspectorDock::Right => 460.0,
-                InspectorDock::Bottom => 300.0,
+            let (next_panel, next_details) = match dock {
+                InspectorDock::Right => (490.0, 340.0),
+                InspectorDock::Bottom => (340.0, 360.0),
             };
-            cx.set(self.panel_extent, next_extent)?;
+            cx.set(self.panel_extent, next_panel)?;
+            cx.set(self.details_extent, next_details)?;
         }
         Ok(())
     }

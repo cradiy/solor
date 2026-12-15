@@ -286,6 +286,32 @@ impl DerivedStore {
         }
     }
 
+    pub(super) fn is_derived(&self, output: SignalKey) -> bool {
+        self.by_output.contains_key(&output)
+    }
+
+    pub(super) fn owner_of(&self, output: SignalKey) -> Option<NodeId> {
+        self.by_output
+            .get(&output)
+            .and_then(|&dkey| self.entries.get(dkey))
+            .and_then(|entry| entry.owner)
+    }
+
+    pub(super) fn subscriber_count(&self, source: SignalKey) -> usize {
+        self.by_source.get(&source).map_or(0, Vec::len)
+    }
+
+    pub(super) fn subscriber_outputs(
+        &self,
+        source: SignalKey,
+    ) -> impl Iterator<Item = SignalKey> + '_ {
+        self.by_source
+            .get(&source)
+            .into_iter()
+            .flatten()
+            .filter_map(|&dkey| self.entries.get(dkey).map(|entry| entry.output))
+    }
+
     pub(super) fn shrink_if_sparse(&mut self) {
         maybe_shrink_map(&mut self.by_output);
         maybe_shrink_map(&mut self.by_source);

@@ -5,10 +5,10 @@
 //! subtrees marked with [`crate::Node::inspector_ignored`]), resolved box-model
 //! metrics, computed layout/appearance properties, semantics, and view-space
 //! hit-test picking in visual stacking order.
-use std::{cell::RefCell, rc::Rc};
+use std::{cell::RefCell, collections::HashSet, rc::Rc};
 
 use crate::{
-    Context, Edges, Fill, Instance, Length, NodeId, Pixels, Rgba, SharedString, Signal,
+    Context, Edges, Fill, Instance, Length, NodeId, Pixels, Rgba, SharedString, Signal, SignalId,
     element::MountedNode,
     keyboard::KeyEvent,
     layout::{FlexDirection, Origin, Size},
@@ -37,18 +37,44 @@ pub struct InspectorStyleOverride {
     pub width: Option<Length>,
     /// Overrides preferred height (`Some(Length::Auto)` clears fixed height).
     pub height: Option<Length>,
+    /// Overrides minimum width constraint (`Some(Length::Auto)` clears min width).
+    pub min_width: Option<Length>,
+    /// Overrides maximum width constraint (`Some(Length::Auto)` clears max width).
+    pub max_width: Option<Length>,
+    /// Overrides minimum height constraint (`Some(Length::Auto)` clears min height).
+    pub min_height: Option<Length>,
+    /// Overrides maximum height constraint (`Some(Length::Auto)` clears max height).
+    pub max_height: Option<Length>,
     /// Overrides inner padding edges.
     pub padding: Option<Edges>,
     /// Overrides outer margin edges.
     pub margin: Option<Edges>,
+    /// Overrides border edge widths.
+    pub border_width: Option<Edges>,
+    /// Overrides border stroke color (`Some(Some(color))` sets solid border fill, `Some(None)` clears).
+    pub border_color: Option<Option<Rgba>>,
+    /// Overrides corner radii in logical pixels.
+    pub border_radius: Option<Corners<Pixels>>,
+    /// Overrides overflow clipping along `(x, y)` axes.
+    pub overflow_clip: Option<(bool, bool)>,
     /// Overrides flex main-axis direction (for flex containers).
     pub flex_direction: Option<FlexDirection>,
+    /// Overrides flex wrap mode (for flex containers).
+    pub flex_wrap: Option<FlexWrap>,
     /// Overrides flex main-axis gap (for flex containers).
     pub gap: Option<Pixels>,
+    /// Overrides flex cross-axis gap (for flex containers).
+    pub cross_gap: Option<Pixels>,
     /// Overrides flex cross-axis alignment (for flex containers).
     pub align_items: Option<Align>,
     /// Overrides flex main-axis distribution (for flex containers).
     pub justify_content: Option<Distribution>,
+    /// Overrides flex item grow factor.
+    pub flex_grow: Option<f32>,
+    /// Overrides flex item shrink factor.
+    pub flex_shrink: Option<f32>,
+    /// Overrides flex item cross-axis `align_self`.
+    pub align_self: Option<Align>,
     /// Overrides background fill (`Some(Some(color))` sets solid fill, `Some(None)` clears fill).
     pub background: Option<Option<Rgba>>,
     /// Overrides stacking `z_index`.
@@ -62,12 +88,25 @@ impl InspectorStyleOverride {
             && self.opacity.is_none()
             && self.width.is_none()
             && self.height.is_none()
+            && self.min_width.is_none()
+            && self.max_width.is_none()
+            && self.min_height.is_none()
+            && self.max_height.is_none()
             && self.padding.is_none()
             && self.margin.is_none()
+            && self.border_width.is_none()
+            && self.border_color.is_none()
+            && self.border_radius.is_none()
+            && self.overflow_clip.is_none()
             && self.flex_direction.is_none()
+            && self.flex_wrap.is_none()
             && self.gap.is_none()
+            && self.cross_gap.is_none()
             && self.align_items.is_none()
             && self.justify_content.is_none()
+            && self.flex_grow.is_none()
+            && self.flex_shrink.is_none()
+            && self.align_self.is_none()
             && self.background.is_none()
             && self.z_index.is_none()
     }
@@ -78,16 +117,43 @@ impl InspectorStyleOverride {
 pub struct LayoutInspectEdit {
     /// Replacement padding edges, if overridden.
     pub padding: Option<Edges>,
+    /// Replacement border edge widths, if overridden.
+    pub border: Option<Edges>,
     /// Replacement margin edges, if overridden.
     pub margin: Option<Edges>,
     /// Replacement flex direction, if overridden.
     pub flex_direction: Option<FlexDirection>,
+    /// Replacement flex wrap mode, if overridden.
+    pub flex_wrap: Option<FlexWrap>,
     /// Replacement main-axis gap, if overridden.
     pub gap: Option<Pixels>,
+    /// Replacement cross-axis gap, if overridden.
+    pub cross_gap: Option<Pixels>,
     /// Replacement cross-axis alignment, if overridden.
     pub align_items: Option<Align>,
     /// Replacement main-axis distribution, if overridden.
     pub justify_content: Option<Distribution>,
+}
+
+/// Diagnostic summary of a live reactive signal captured in an [`InspectorSnapshot`].
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct InspectorSignalInfo {
+    /// Runtime-local signal identity.
+    pub id: SignalId,
+    /// Compact numeric display identifier derived from the signal slot key.
+    pub display_id: u32,
+    /// Rust type name of the stored signal value (`std::any::type_name::<S>()`).
+    pub type_name: &'static str,
+    /// Whether this signal is a derived computation (`cx.derived(...)`).
+    pub is_derived: bool,
+    /// Number of live node bindings observing this signal.
+    pub binding_count: usize,
+    /// Number of live derived signals depending on this signal.
+    pub derived_subscriber_count: usize,
+    /// Cumulative number of value changes / notifications since creation.
+    pub write_count: u64,
+    /// Whether this signal changed since the previous inspector snapshot epoch.
+    pub changed_last_frame: bool,
 }
 
 /// Per-frame layout and paint telemetry captured while an inspector is active.
@@ -122,8 +188,14 @@ pub(crate) struct SavedInspectorNode {
     pub(crate) opacity: f32,
     pub(crate) z_index: i32,
     pub(crate) background: crate::element::SavedBackground,
-    pub(crate) preferred: crate::layout::PreferredSize,
+    pub(crate) border_paint: Option<Rc<crate::style::BorderPaint>>,
+    pub(crate) corner_radii: Corners<Pixels>,
+    pub(crate) overflow_clip: crate::layout::OverflowClip,
+    pub(crate) item_style: crate::layout::FlexItemStyle,
+    pub(crate) width_limits: Option<crate::layout::AxisLimits>,
+    pub(crate) height_limits: Option<crate::layout::AxisLimits>,
     pub(crate) padding: Edges,
+    pub(crate) border: Edges,
     pub(crate) margin: Edges,
     pub(crate) flex: Option<InspectorFlexStyle>,
 }
@@ -496,6 +568,8 @@ pub struct InspectorSnapshot {
     pub flashed_layout: Vec<InspectorRect>,
     /// View-space rectangles of non-ignored nodes that repainted on the latest recorded frame.
     pub flashed_paint: Vec<InspectorRect>,
+    /// Live application signals (excluding inspector-internal signals) with write/subscriber telemetry.
+    pub signals: Vec<InspectorSignalInfo>,
 }
 
 impl InspectorSnapshot {
@@ -739,6 +813,18 @@ pub(crate) fn build_snapshot(
     let mut roots = Vec::new();
     let mut paint_order = Vec::new();
 
+    let mut ignored_targets: HashSet<NodeId> = HashSet::new();
+    let mut ignored_signals: HashSet<SignalId> = HashSet::new();
+    if let Some(reg) = instance.inspector.as_ref() {
+        ignored_signals.insert(reg.binding.snapshot.id());
+        if let Some(ov) = reg.binding.overrides {
+            ignored_signals.insert(ov.id());
+        }
+        if let Some(en) = reg.binding.enabled.source_id() {
+            ignored_signals.insert(en);
+        }
+    }
+
     if let Some(root_idx) = visit_subtree(
         instance,
         state,
@@ -751,6 +837,7 @@ pub(crate) fn build_snapshot(
         false,
         &mut nodes,
         &mut paint_order,
+        &mut ignored_targets,
     )? {
         roots.push(root_idx);
     }
@@ -770,6 +857,7 @@ pub(crate) fn build_snapshot(
                     })
                 });
         if !has_non_ignored_child {
+            collect_ignored_targets(instance, overlay.slot_node, &mut ignored_targets);
             continue;
         }
         if let Some(overlay_idx) = visit_subtree(
@@ -784,10 +872,13 @@ pub(crate) fn build_snapshot(
             true,
             &mut nodes,
             &mut paint_order,
+            &mut ignored_targets,
         )? {
             roots.push(overlay_idx);
         }
     }
+
+    let signals = state.inspect_signals(&ignored_signals, &ignored_targets);
 
     let (frame_stats, flashed_layout, flashed_paint) =
         if let Some(reg) = instance.inspector.as_ref() {
@@ -821,7 +912,7 @@ pub(crate) fn build_snapshot(
         viewport,
         total_node_count: nodes.len(),
         focused: instance.focused,
-        signal_count: state.signal_count(),
+        signal_count: signals.len(),
         binding_count: state.binding_count(),
         roots,
         nodes,
@@ -829,7 +920,21 @@ pub(crate) fn build_snapshot(
         frame_stats,
         flashed_layout,
         flashed_paint,
+        signals,
     })
+}
+
+fn collect_ignored_targets(instance: &Instance, id: NodeId, ignored_targets: &mut HashSet<NodeId>) {
+    if let Some(body) = instance.bodies.get(&id)
+        && let Some(target) = body.binding_target
+    {
+        ignored_targets.insert(target);
+    }
+    if let Ok(children) = instance.scene.children(id) {
+        for child in children {
+            collect_ignored_targets(instance, child, ignored_targets);
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -845,11 +950,13 @@ fn visit_subtree(
     is_overlay: bool,
     nodes: &mut Vec<InspectorNode>,
     paint_order: &mut Vec<usize>,
+    ignored_targets: &mut HashSet<NodeId>,
 ) -> Result<Option<usize>> {
     let Some(body) = instance.bodies.get(&id) else {
         return Ok(None);
     };
     if body.inspector_ignored {
+        collect_ignored_targets(instance, id, ignored_targets);
         return Ok(None);
     }
 
@@ -1028,18 +1135,17 @@ fn visit_subtree(
     };
     let child_basis_w = crate::px(content_rect.width);
 
-    let mut raw_children: Vec<(i32, usize, NodeId)> = instance
-        .scene
-        .children(id)?
-        .enumerate()
-        .filter_map(|(ord, child_id)| {
-            let child_body = instance.bodies.get(&child_id)?;
-            if child_body.inspector_ignored {
-                return None;
-            }
-            Some((child_body.z_index, ord, child_id))
-        })
-        .collect();
+    let mut raw_children: Vec<(i32, usize, NodeId)> = Vec::new();
+    for (ord, child_id) in instance.scene.children(id)?.enumerate() {
+        let Some(child_body) = instance.bodies.get(&child_id) else {
+            continue;
+        };
+        if child_body.inspector_ignored {
+            collect_ignored_targets(instance, child_id, ignored_targets);
+            continue;
+        }
+        raw_children.push((child_body.z_index, ord, child_id));
+    }
 
     // Visit children in DOM order for `nodes`, while sorting sub-trees by z_index for `paint_order`.
     let has_z_reordering = raw_children.iter().any(|(z, _, _)| *z != 0);
@@ -1058,6 +1164,7 @@ fn visit_subtree(
                 is_overlay,
                 nodes,
                 paint_order,
+                ignored_targets,
             )? {
                 child_indices.push(child_idx);
             }
@@ -1081,6 +1188,7 @@ fn visit_subtree(
                 is_overlay,
                 nodes,
                 &mut sub_paint,
+                ignored_targets,
             )? {
                 child_indices.push(child_idx);
                 per_child_paint.push((z, ord, sub_paint));
@@ -1302,6 +1410,7 @@ fn snapshots_equivalent(a: &InspectorSnapshot, b: &InspectorSnapshot) -> bool {
         && a.paint_order == b.paint_order
         && a.flashed_layout == b.flashed_layout
         && a.flashed_paint == b.flashed_paint
+        && a.signals == b.signals
         && a.frame_stats.requests_animation_frame == b.frame_stats.requests_animation_frame
         && a.frame_stats.draw_count == b.frame_stats.draw_count
 }
@@ -1331,19 +1440,25 @@ impl Instance {
         let Some(body) = self.bodies.get(&id) else {
             return Ok(false);
         };
-        let preferred = self.scene.preferred_size(id)?;
+        let (item_style, width_limits, height_limits) = self.scene.inspect_item_state(id)?;
         let entry = self.scene.inspect_entry(id, None);
-        let (padding, margin, flex) = entry
+        let (padding, border, margin, flex) = entry
             .as_ref()
-            .map(|e| (e.body.padding, e.body.margin, e.body.flex))
-            .unwrap_or((Edges::default(), Edges::default(), None));
+            .map(|e| (e.body.padding, e.body.border, e.body.margin, e.body.flex))
+            .unwrap_or((Edges::default(), Edges::default(), Edges::default(), None));
         let saved = SavedInspectorNode {
             local_visible: body.local_visible,
             opacity: body.opacity,
             z_index: body.z_index,
             background: body.inspect_save_background(),
-            preferred,
+            border_paint: body.inspect_save_border(),
+            corner_radii: body.corner_radii,
+            overflow_clip: body.overflow_clip,
+            item_style,
+            width_limits,
+            height_limits,
             padding,
+            border,
             margin,
             flex,
         };
@@ -1360,22 +1475,75 @@ impl Instance {
             return Ok(());
         }
         let saved = &self.inspector_saved[&id];
-        let mut preferred = saved.preferred;
+        let mut item_style = saved.item_style;
         if let Some(w) = ov.width {
-            preferred.width = self.units.dimension(w)?;
+            item_style.preferred.width = self.units.dimension(w)?;
         }
         if let Some(h) = ov.height {
-            preferred.height = self.units.dimension(h)?;
+            item_style.preferred.height = self.units.dimension(h)?;
         }
-        self.scene.set_preferred_size(id, preferred)?;
+        if let Some(grow) = ov.flex_grow {
+            item_style.grow = grow.max(0.0);
+        }
+        if let Some(shrink) = ov.flex_shrink {
+            item_style.shrink = shrink.max(0.0);
+        }
+        if let Some(align_self) = ov.align_self {
+            item_style.align_self = align_self;
+        }
+        let target_clip = match ov.overflow_clip {
+            Some((x, y)) => crate::layout::OverflowClip { x, y },
+            None => saved.overflow_clip,
+        };
+        item_style.overflow_clip = target_clip;
 
+        let mut width_limits = saved.width_limits;
+        if ov.min_width.is_some() || ov.max_width.is_some() {
+            let mut lim = width_limits.unwrap_or(crate::layout::AxisLimits {
+                min: None,
+                max: None,
+                extra: Pixels::default(),
+            });
+            if let Some(min_w) = ov.min_width {
+                lim.min = self.units.dimension(min_w)?;
+            }
+            if let Some(max_w) = ov.max_width {
+                lim.max = self.units.dimension(max_w)?;
+            }
+            width_limits = (lim.min.is_some() || lim.max.is_some()).then_some(lim);
+        }
+
+        let mut height_limits = saved.height_limits;
+        if ov.min_height.is_some() || ov.max_height.is_some() {
+            let mut lim = height_limits.unwrap_or(crate::layout::AxisLimits {
+                min: None,
+                max: None,
+                extra: Pixels::default(),
+            });
+            if let Some(min_h) = ov.min_height {
+                lim.min = self.units.dimension(min_h)?;
+            }
+            if let Some(max_h) = ov.max_height {
+                lim.max = self.units.dimension(max_h)?;
+            }
+            height_limits = (lim.min.is_some() || lim.max.is_some()).then_some(lim);
+        }
+
+        self.scene
+            .set_inspect_item_state(id, item_style, width_limits, height_limits)?;
+
+        let target_border_widths = ov.border_width.unwrap_or(saved.border);
+        let target_radii = ov.border_radius.unwrap_or(saved.corner_radii);
         let edit = LayoutInspectEdit {
             padding: Some(ov.padding.unwrap_or(saved.padding)),
+            border: Some(target_border_widths),
             margin: Some(ov.margin.unwrap_or(saved.margin)),
             flex_direction: ov
                 .flex_direction
                 .or_else(|| saved.flex.map(|f| f.direction)),
+            flex_wrap: ov.flex_wrap.or_else(|| saved.flex.map(|f| f.wrap)),
             gap: ov.gap.or_else(|| saved.flex.map(|f| f.gap)),
+            cross_gap: ov.cross_gap.or_else(|| saved.flex.map(|f| f.cross_gap)),
             align_items: ov.align_items.or_else(|| saved.flex.map(|f| f.align_items)),
             justify_content: ov
                 .justify_content
@@ -1387,6 +1555,53 @@ impl Instance {
         let target_opacity = ov.opacity.unwrap_or(saved.opacity).clamp(0.0, 1.0);
         let target_z = ov.z_index.unwrap_or(saved.z_index);
         let saved_bg = saved.background.clone();
+        let saved_border = saved.border_paint.clone();
+
+        let next_border = if ov.border_width.is_some()
+            || ov.border_color.is_some()
+            || ov.border_radius.is_some()
+        {
+            let has_any_width = target_border_widths.top.get() > 0.0
+                || target_border_widths.right.get() > 0.0
+                || target_border_widths.bottom.get() > 0.0
+                || target_border_widths.left.get() > 0.0;
+            match ov.border_color {
+                Some(None) => None,
+                Some(Some(color)) => {
+                    let widths = if has_any_width {
+                        target_border_widths
+                    } else {
+                        Edges::all(crate::px(1.0))
+                    };
+                    let mut bp = crate::style::BorderPaint::solid(crate::px(1.0), color);
+                    bp.widths = widths;
+                    bp.radii = target_radii;
+                    Some(Rc::new(bp))
+                }
+                None => {
+                    if let Some(existing) = saved_border.as_deref() {
+                        if has_any_width {
+                            let mut bp = existing.clone();
+                            bp.widths = target_border_widths;
+                            bp.radii = target_radii;
+                            Some(Rc::new(bp))
+                        } else {
+                            None
+                        }
+                    } else if has_any_width {
+                        let mut bp =
+                            crate::style::BorderPaint::solid(crate::px(1.0), crate::rgb(0x64748b));
+                        bp.widths = target_border_widths;
+                        bp.radii = target_radii;
+                        Some(Rc::new(bp))
+                    } else {
+                        None
+                    }
+                }
+            }
+        } else {
+            saved_border
+        };
 
         let mut needs_pointer_invalidation = false;
         let mut visibility_changed = false;
@@ -1399,6 +1614,12 @@ impl Instance {
                 body.z_index = target_z;
                 needs_pointer_invalidation = true;
             }
+            if body.overflow_clip != target_clip {
+                body.overflow_clip = target_clip;
+                needs_pointer_invalidation = true;
+            }
+            body.corner_radii = target_radii;
+            body.inspect_set_border(next_border);
             if body.is_group() != was_group {
                 needs_pointer_invalidation = true;
             }
@@ -1430,12 +1651,20 @@ impl Instance {
         if !self.bodies.contains_key(&id) {
             return Ok(());
         }
-        self.scene.set_preferred_size(id, saved.preferred)?;
+        self.scene.set_inspect_item_state(
+            id,
+            saved.item_style,
+            saved.width_limits,
+            saved.height_limits,
+        )?;
         let edit = LayoutInspectEdit {
             padding: Some(saved.padding),
+            border: Some(saved.border),
             margin: Some(saved.margin),
             flex_direction: saved.flex.map(|f| f.direction),
+            flex_wrap: saved.flex.map(|f| f.wrap),
             gap: saved.flex.map(|f| f.gap),
+            cross_gap: saved.flex.map(|f| f.cross_gap),
             align_items: saved.flex.map(|f| f.align_items),
             justify_content: saved.flex.map(|f| f.justify_content),
         };
@@ -1445,6 +1674,9 @@ impl Instance {
         if let Some(body) = self.bodies.get_mut(&id) {
             body.opacity = saved.opacity;
             body.z_index = saved.z_index;
+            body.corner_radii = saved.corner_radii;
+            body.overflow_clip = saved.overflow_clip;
+            body.inspect_set_border(saved.border_paint);
             body.inspect_restore_background(saved.background);
             if body.local_visible != saved.local_visible {
                 body.local_visible = saved.local_visible;

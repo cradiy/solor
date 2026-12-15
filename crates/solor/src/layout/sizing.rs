@@ -246,7 +246,7 @@ pub(crate) struct ItemSizing {
     pub(crate) height: Option<AxisLimits>,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub(crate) struct AxisLimits {
     pub(crate) min: Option<ComputedLength>,
     pub(crate) max: Option<ComputedLength>,

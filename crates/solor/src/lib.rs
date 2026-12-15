@@ -78,8 +78,8 @@ pub use frame::ViewFrame;
 pub mod inspect;
 pub use inspect::{
     InspectorBinding, InspectorBoxModel, InspectorComputedStyle, InspectorFrameStats,
-    InspectorNode, InspectorNodeKind, InspectorOverrides, InspectorRect, InspectorSnapshot,
-    InspectorStyleOverride,
+    InspectorNode, InspectorNodeKind, InspectorOverrides, InspectorRect, InspectorSignalInfo,
+    InspectorSnapshot, InspectorStyleOverride,
 };
 pub mod keyboard;
 pub mod layout;
@@ -2845,6 +2845,9 @@ impl Ui {
                 }
                 self.flush()?;
             }
+        }
+        if track_timing {
+            self.state.get_mut().advance_signal_epoch();
         }
         Ok(total)
     }

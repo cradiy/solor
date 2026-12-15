@@ -60,17 +60,17 @@ impl InspectorPalette {
     /// Neutral dark DevTools palette (default).
     pub const fn dark() -> Self {
         Self {
-            surface: rgb(0x1e1f24),
-            chrome: rgb(0x26282f),
-            surface_elevated: rgb(0x2e313a),
-            border: rgb(0x3a3d47),
-            text: rgb(0xe6e8ee),
-            muted: rgb(0x9aa0ae),
-            accent: rgb(0x5ea1ff),
-            on_accent: rgb(0x0f172a),
-            selected_row: rgba(0x3b82f648),
-            hovered_row: rgba(0xffffff12),
-            match_row: rgba(0xf59e0b36),
+            surface: rgb(0x181a1f),
+            chrome: rgb(0x1f2229),
+            surface_elevated: rgb(0x272b34),
+            border: rgb(0x323642),
+            text: rgb(0xe5e7eb),
+            muted: rgb(0x8b92a2),
+            accent: rgb(0x60a5fa),
+            on_accent: rgb(0x0b1120),
+            selected_row: rgba(0x3b82f636),
+            hovered_row: rgba(0xffffff0d),
+            match_row: rgba(0xf59e0b2e),
             tag_color: rgb(0x7cc4ff),
             role_color: rgb(0xc4a7ff),
             name_color: rgb(0xfbbf24),
@@ -80,10 +80,10 @@ impl InspectorPalette {
             box_padding: rgba(0x93c47d73),
             box_content: rgba(0x6fa8dc80),
             box_outline: rgba(0x3b82f6d9),
-            badge_bg: rgba(0x16181ee8),
+            badge_bg: rgba(0x14161ce8),
             badge_fg: rgb(0xf8fafc),
-            flash_layout: rgba(0x06b6d4cc),
-            flash_paint: rgba(0x22c55ecc),
+            flash_layout: rgba(0x22d3eecc),
+            flash_paint: rgba(0x4ade80cc),
             flash_paint_fill: rgba(0x22c55e1c),
         }
     }
@@ -92,16 +92,16 @@ impl InspectorPalette {
     pub const fn light() -> Self {
         Self {
             surface: rgb(0xffffff),
-            chrome: rgb(0xf3f4f6),
-            surface_elevated: rgb(0xe5e7eb),
-            border: rgb(0xd1d5db),
+            chrome: rgb(0xf4f5f7),
+            surface_elevated: rgb(0xe9ecf1),
+            border: rgb(0xd4d8e1),
             text: rgb(0x111827),
             muted: rgb(0x6b7280),
             accent: rgb(0x2563eb),
             on_accent: rgb(0xffffff),
-            selected_row: rgba(0x2563eb26),
-            hovered_row: rgba(0x0000000c),
-            match_row: rgba(0xf59e0b30),
+            selected_row: rgba(0x2563eb22),
+            hovered_row: rgba(0x0000000a),
+            match_row: rgba(0xf59e0b2c),
             tag_color: rgb(0x1d4ed8),
             role_color: rgb(0x7c3aed),
             name_color: rgb(0xb45309),
@@ -117,6 +117,36 @@ impl InspectorPalette {
             flash_paint: rgba(0x16a34ad9),
             flash_paint_fill: rgba(0x16a34a1c),
         }
+    }
+
+    /// Translucent accent tint used for subtle active pills and segmented toggles.
+    pub const fn accent_soft(self) -> Rgba {
+        Rgba::new(self.accent.red, self.accent.green, self.accent.blue, 40)
+    }
+
+    /// Subtle accent hairline border for active pills and focused inputs.
+    pub const fn accent_border(self) -> Rgba {
+        Rgba::new(self.accent.red, self.accent.green, self.accent.blue, 145)
+    }
+
+    /// Subtle translucent hairline for row dividers and tree indent guides.
+    pub const fn border_subtle(self) -> Rgba {
+        Rgba::new(self.border.red, self.border.green, self.border.blue, 120)
+    }
+
+    /// Subtle translucent scrollbar thumb color at rest.
+    pub const fn scrollbar_thumb(self) -> Rgba {
+        Rgba::new(self.muted.red, self.muted.green, self.muted.blue, 72)
+    }
+
+    /// Subtle translucent scrollbar thumb color while hovered.
+    pub const fn scrollbar_thumb_hover(self) -> Rgba {
+        Rgba::new(self.muted.red, self.muted.green, self.muted.blue, 136)
+    }
+
+    /// Subtle translucent scrollbar thumb color while dragged.
+    pub const fn scrollbar_thumb_drag(self) -> Rgba {
+        Rgba::new(self.muted.red, self.muted.green, self.muted.blue, 190)
     }
 }
 

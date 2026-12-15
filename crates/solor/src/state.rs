@@ -125,6 +125,9 @@ struct SignalEntry {
     // True only while every live subscriber is already pending.
     all_queued: bool,
     retire_after_unbind: bool,
+    type_name: &'static str,
+    write_count: u64,
+    last_write_epoch: u64,
     value: Box<dyn Any>,
     bindings: Vec<BindingKey>,
 }
@@ -226,6 +229,7 @@ pub struct Runtime<N> {
     bindings: Bindings<N>,
     derived: derived::DerivedStore,
     vector_disposers: HashMap<SignalKey, DisposeItems<N>>,
+    signal_epoch: u64,
 }
 
 impl<N> Runtime<N> {
@@ -237,6 +241,7 @@ impl<N> Runtime<N> {
             bindings: Bindings::new(),
             derived: derived::DerivedStore::default(),
             vector_disposers: HashMap::new(),
+            signal_epoch: 1,
         }
     }
 
@@ -282,6 +287,9 @@ impl<N> Runtime<N> {
         let key = self.signals.insert(SignalEntry {
             all_queued: true,
             retire_after_unbind: false,
+            type_name: std::any::type_name::<S>(),
+            write_count: 0,
+            last_write_epoch: 0,
             value: Box::new(value),
             bindings: Vec::new(),
         });
@@ -389,7 +397,10 @@ impl<N> Runtime<N> {
 
     fn queue_subscribers(&mut self, key: SignalKey) {
         self.derived.mark_signal_dirty(key);
+        let epoch = self.signal_epoch;
         let entry = &mut self.signals[key];
+        entry.write_count = entry.write_count.saturating_add(1);
+        entry.last_write_epoch = epoch;
         if !entry.all_queued {
             for &key in &entry.bindings {
                 self.bindings.queue(key);
@@ -586,6 +597,84 @@ impl<N> Runtime<N> {
     /// Returns the number of live signals across all value types.
     pub fn signal_count(&self) -> usize {
         self.signals.len()
+    }
+
+    pub(crate) fn advance_signal_epoch(&mut self) {
+        self.signal_epoch = self.signal_epoch.saturating_add(1);
+    }
+
+    pub(crate) fn inspect_signals(
+        &self,
+        ignored_signals: &std::collections::HashSet<SignalId>,
+        ignored_targets: &std::collections::HashSet<NodeId>,
+    ) -> Vec<crate::inspect::InspectorSignalInfo> {
+        use slotmap::Key;
+        use std::collections::HashSet;
+
+        let root = self.tree.root();
+        let mut ignored: HashSet<SignalKey> = HashSet::new();
+        for (key, _) in &self.signals {
+            let id = SignalId { owner: root, key };
+            if ignored_signals.contains(&id)
+                || self
+                    .derived
+                    .owner_of(key)
+                    .is_some_and(|owner| ignored_targets.contains(&owner))
+            {
+                ignored.insert(key);
+            }
+        }
+
+        // Exclude signals that exclusively feed inspector-ignored bindings/derivations.
+        if !ignored.is_empty() || !ignored_targets.is_empty() {
+            loop {
+                let mut added = false;
+                for (key, entry) in &self.signals {
+                    if ignored.contains(&key) {
+                        continue;
+                    }
+                    let derived_sub_count = self.derived.subscriber_count(key);
+                    if entry.bindings.is_empty() && derived_sub_count == 0 {
+                        continue;
+                    }
+                    let all_bindings_ignored = entry.bindings.iter().all(|&bkey| {
+                        self.bindings
+                            .entries
+                            .get(bkey)
+                            .is_some_and(|b| ignored_targets.contains(&b.node))
+                    });
+                    let all_derived_ignored = self
+                        .derived
+                        .subscriber_outputs(key)
+                        .all(|out| ignored.contains(&out));
+                    if all_bindings_ignored && all_derived_ignored {
+                        ignored.insert(key);
+                        added = true;
+                    }
+                }
+                if !added {
+                    break;
+                }
+            }
+        }
+
+        let mut out: Vec<crate::inspect::InspectorSignalInfo> = self
+            .signals
+            .iter()
+            .filter(|(key, _)| !ignored.contains(key))
+            .map(|(key, entry)| crate::inspect::InspectorSignalInfo {
+                id: SignalId { owner: root, key },
+                display_id: (key.data().as_ffi() & 0xffff_ffff) as u32,
+                type_name: entry.type_name,
+                is_derived: self.derived.is_derived(key),
+                binding_count: entry.bindings.len(),
+                derived_subscriber_count: self.derived.subscriber_count(key),
+                write_count: entry.write_count,
+                changed_last_frame: entry.last_write_epoch == self.signal_epoch,
+            })
+            .collect();
+        out.sort_by_key(|info| info.display_id);
+        out
     }
 
     fn signal(&self, id: SignalId) -> Result<&SignalEntry, StateError> {

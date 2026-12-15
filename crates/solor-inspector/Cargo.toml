@@ -11,6 +11,7 @@ workspace = true
 
 [dependencies]
 anyhow.workspace = true
+log.workspace = true
 solor.workspace = true
 solor-widgets.workspace = true
 

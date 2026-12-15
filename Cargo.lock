@@ -3505,6 +3505,7 @@ name = "solor-inspector"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "log",
  "solor",
  "solor-neutral",
  "solor-widgets",

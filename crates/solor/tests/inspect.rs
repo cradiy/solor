@@ -287,6 +287,11 @@ fn inspect_live_style_overrides_restore_cleanly_and_capture_source_and_telemetry
         InspectorStyleOverride {
             width: Some(px(180.0).into()),
             padding: Some(Edges::all(px(12.0))),
+            border_width: Some(Edges::all(px(2.0))),
+            border_color: Some(Some(rgb(0x22c55e))),
+            border_radius: Some(solor::style::Corners::all(px(10.0))),
+            overflow_clip: Some((true, true)),
+            flex_shrink: Some(1.0),
             opacity: Some(0.5),
             background: Some(Some(rgb(0xef4444))),
             ..Default::default()
@@ -303,6 +308,11 @@ fn inspect_live_style_overrides_restore_cleanly_and_capture_source_and_telemetry
     );
     assert!((box_edited.bounds.width - 180.0).abs() < 0.2);
     assert_eq!(box_edited.box_model.padding.top, px(12.0));
+    assert_eq!(box_edited.box_model.border.top, px(2.0));
+    assert_eq!(box_edited.style.border_color, Some(rgb(0x22c55e)));
+    assert_eq!(box_edited.style.corner_radii.top_left, px(10.0));
+    assert!(box_edited.style.overflow_x_clip && box_edited.style.overflow_y_clip);
+    assert!((box_edited.style.flex_shrink - 1.0).abs() < 1e-3);
     assert!((box_edited.style.opacity - 0.5).abs() < 1e-3);
     assert_eq!(box_edited.style.background_color, Some(rgb(0xef4444)));
 
@@ -330,9 +340,107 @@ fn inspect_live_style_overrides_restore_cleanly_and_capture_source_and_telemetry
     );
     assert!((box_restored.bounds.width - 100.0).abs() < 0.2);
     assert_eq!(box_restored.box_model.padding.top, px(4.0));
+    assert_eq!(box_restored.box_model.border.top, px(0.0));
+    assert_eq!(box_restored.style.border_color, None);
+    assert_eq!(box_restored.style.corner_radii.top_left, px(0.0));
+    assert!(!box_restored.style.overflow_x_clip && !box_restored.style.overflow_y_clip);
+    assert!((box_restored.style.flex_shrink - 0.0).abs() < 1e-3);
     assert!((box_restored.style.opacity - 1.0).abs() < 1e-3);
     assert_eq!(box_restored.style.background_color, Some(rgb(0x112233)));
     assert!(box_restored.visible);
+
+    Ok(())
+}
+
+#[test]
+fn inspect_tracks_signals_writes_subscribers_and_filters_ignored() -> Result<()> {
+    let mut ui = Ui::new();
+    let enabled = ui.context().signal(true);
+    let snapshot_sig = ui.context().signal(None::<Rc<InspectorSnapshot>>);
+    let counter = ui.context().signal(0_u32);
+    let inspector_only = ui.context().signal(0_u64);
+
+    let view = ui.mount(component(move |cx| {
+        let label = cx
+            .derived(move |r| Ok(solor::SharedString::from(format!("n={}", r.read(counter)?))))
+            .expect("derived label");
+        div()
+            .w(px(300.0))
+            .h(px(200.0))
+            .attach_inspector(InspectorBinding::new(enabled, snapshot_sig))
+            .child(text(label))
+            .child(
+                div()
+                    .inspector_ignored()
+                    .child(text(solor::style::Property::from_signal(
+                        inspector_only,
+                        |v| solor::SharedString::from(v.to_string()),
+                    ))),
+            )
+    }))?;
+
+    // Initial layout: counter & label appear, inspector_only + enabled + snapshot_sig are filtered out.
+    layout_view(&mut ui, view, 300.0, 200.0)?;
+    let snap1 = ui
+        .context()
+        .read(snapshot_sig)?
+        .clone()
+        .expect("initial snapshot");
+    let counter_info = snap1
+        .signals
+        .iter()
+        .find(|s| s.id == counter.id())
+        .expect("counter signal tracked");
+    assert!(!counter_info.is_derived);
+    assert_eq!(counter_info.derived_subscriber_count, 1);
+    assert_eq!(counter_info.write_count, 0);
+    assert!(!counter_info.changed_last_frame);
+    assert!(
+        snap1.signals.iter().all(|s| s.id != inspector_only.id()),
+        "signals bound exclusively to inspector_ignored subtrees must be excluded"
+    );
+    assert!(
+        snap1.signals.iter().all(|s| s.id != snapshot_sig.id()),
+        "InspectorBinding snapshot signal must be excluded"
+    );
+
+    // Mutate counter -> next layout captures changed_last_frame = true and write_count = 1.
+    ui.context().set(counter, 42)?;
+    layout_view(&mut ui, view, 300.0, 200.0)?;
+    let snap2 = ui
+        .context()
+        .read(snapshot_sig)?
+        .clone()
+        .expect("updated snapshot");
+    let counter_after = snap2
+        .signals
+        .iter()
+        .find(|s| s.id == counter.id())
+        .expect("counter signal after write");
+    assert_eq!(counter_after.write_count, 1);
+    assert!(counter_after.changed_last_frame);
+    assert!(
+        snap2
+            .signals
+            .iter()
+            .any(|s| s.is_derived && s.changed_last_frame && s.write_count == 1),
+        "derived label signal must also be marked changed_last_frame"
+    );
+
+    // Idle layout with no app writes -> changed_last_frame clears to false.
+    layout_view(&mut ui, view, 300.0, 200.0)?;
+    let snap3 = ui
+        .context()
+        .read(snapshot_sig)?
+        .clone()
+        .expect("idle snapshot");
+    let counter_idle = snap3
+        .signals
+        .iter()
+        .find(|s| s.id == counter.id())
+        .expect("counter signal idle");
+    assert!(!counter_idle.changed_last_frame);
+    assert_eq!(counter_idle.write_count, 1);
 
     Ok(())
 }

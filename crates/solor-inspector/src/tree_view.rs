@@ -8,6 +8,7 @@ use solor::{
 use crate::{
     palette::InspectorPalette,
     state::{InspectorController, VisibleTreeRow, build_visible_rows},
+    styled_scrollbar,
 };
 
 const ROW_HEIGHT: f32 = 22.0;
@@ -37,35 +38,44 @@ pub(crate) fn elements_pane(
         tree_row(row, list_ctrl.clone(), palette)
     })
     .scroll_handle(&ctrl.tree_scroll)
-    .w_full()
     .flex_1()
+    .min_w(px(0.0))
     .min_h(px(0.0));
+
+    let vbar = styled_scrollbar(&ctrl.tree_scroll, palette);
 
     let leave_ctrl = ctrl.clone();
     let tree_container = div()
         .inspector_ignored()
+        .w_full()
         .flex_1()
         .min_w(px(0.0))
         .min_h(px(0.0))
         .flex()
-        .flex_col()
+        .flex_row()
+        .items_stretch()
+        .overflow_hidden()
         .on_hover(move |entered, cx| {
             if !entered && !*cx.read(leave_ctrl.picking)? {
                 cx.set(leave_ctrl.hovered, None)?;
             }
             Ok(())
         })
-        .child(list);
+        .child(list)
+        .child(vbar);
 
     let breadcrumb = breadcrumb_bar(ctrl, palette, cx);
 
     div()
         .inspector_ignored()
+        .w_full()
         .flex_1()
         .min_w(px(0.0))
         .min_h(px(0.0))
         .flex()
         .flex_col()
+        .items_stretch()
+        .overflow_hidden()
         .child(tree_container)
         .child(breadcrumb)
 }
@@ -168,7 +178,7 @@ fn tree_row(
             })
             .child(
                 text(arrow_label)
-                    .text_size(px(10.5))
+                    .text_size(px(11.5))
                     .line_height(px(14.0))
                     .bind_style(palette, false, |p, s| s.text_color(p.muted)),
             );
@@ -181,7 +191,7 @@ fn tree_row(
             .flex()
             .flex_row()
             .items_center()
-            .gap(px(4.0))
+            .gap(px(0.0))
             .overflow_hidden()
             .child(
                 text(format!("<{tag}"))
@@ -192,7 +202,7 @@ fn tree_row(
             )
             .child(
                 text(format!("#{display_id}"))
-                    .text_size(px(11.0))
+                    .text_size(px(10.5))
                     .line_height(px(16.0))
                     .whitespace_nowrap()
                     .bind_style(palette, false, |p, s| s.text_color(p.muted)),
@@ -202,6 +212,7 @@ fn tree_row(
             content = content.child(
                 div()
                     .inspector_ignored()
+                    .ml(px(5.0))
                     .px(px(4.0))
                     .rounded(px(3.0))
                     .bind_style(palette, false, |p, s| s.bg(p.surface_elevated))
@@ -217,7 +228,7 @@ fn tree_row(
 
         if let Some(name) = debug_name {
             content = content.child(
-                text(format!("\"{name}\""))
+                text(format!(" \"{name}\""))
                     .text_size(px(11.0))
                     .line_height(px(16.0))
                     .whitespace_nowrap()
@@ -227,8 +238,8 @@ fn tree_row(
 
         if let Some(role) = role_text {
             content = content.child(
-                text(role)
-                    .text_size(px(11.0))
+                text(format!(" {role}"))
+                    .text_size(px(10.5))
                     .line_height(px(16.0))
                     .whitespace_nowrap()
                     .bind_style(palette, false, |p, s| s.text_color(p.role_color)),
@@ -237,7 +248,7 @@ fn tree_row(
 
         if let Some(preview) = text_preview {
             content = content.child(
-                text(format!("\"{preview}\""))
+                text(format!(" \"{preview}\""))
                     .text_size(px(11.0))
                     .line_height(px(16.0))
                     .whitespace_nowrap()
@@ -265,6 +276,7 @@ fn tree_row(
             .flex_row()
             .items_center()
             .gap(px(2.0))
+            .overflow_hidden()
             .opacity(if visible { 1.0 } else { 0.45 })
             .cursor(Cursor::Pointer)
             .bg(row_bg)
