@@ -13,6 +13,8 @@ use crate::{
     palette::InspectorPalette,
 };
 
+pub(crate) type DetachTriggerFn = Rc<dyn Fn(&mut Context<'_>) -> Result<()>>;
+
 /// Active top-level tool panel in the inspector.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum InspectorTab {
@@ -60,6 +62,7 @@ pub(crate) struct VisibleTreeRow {
 #[derive(Clone)]
 pub struct InspectorController {
     pub(crate) open: Signal<bool>,
+    pub(crate) detached: Signal<bool>,
     pub(crate) picking: Signal<bool>,
     pub(crate) dock: Signal<InspectorDock>,
     pub(crate) dark: Signal<bool>,
@@ -92,6 +95,7 @@ pub struct InspectorController {
     pub(crate) log_buffer: InspectorLogBuffer,
     pub(crate) custom_palette: Option<InspectorPalette>,
     pub(crate) tree_scroll: ListScrollHandle,
+    pub(crate) detach_trigger: Option<DetachTriggerFn>,
 }
 
 impl PartialEq for InspectorController {
@@ -114,11 +118,12 @@ impl InspectorController {
         let initial_log_rev = log_buffer.version();
         Self {
             open: cx.signal(default_open),
+            detached: cx.signal(false),
             picking: cx.signal(false),
             dock: cx.signal(default_dock),
             dark: cx.signal(default_dark),
             panel_extent: cx.signal(match default_dock {
-                InspectorDock::Right => 490.0_f32,
+                InspectorDock::Right => 540.0_f32,
                 InspectorDock::Bottom => 340.0_f32,
             }),
             details_extent: cx.signal(match default_dock {
@@ -152,7 +157,33 @@ impl InspectorController {
             log_buffer,
             custom_palette,
             tree_scroll: ListScrollHandle::new(),
+            detach_trigger: None,
         }
+    }
+
+    /// Returns the signal tracking whether the inspector is currently popped out into a detached window.
+    pub fn detached_signal(&self) -> Signal<bool> {
+        self.detached
+    }
+
+    /// Pops the inspector out into a detached window when [`crate::InspectorHost::on_detach`] is configured.
+    ///
+    /// Returns `Ok(true)` if a detached window session was launched, or `Ok(false)` if no detach
+    /// handler is configured or the inspector is already detached.
+    pub fn detach(&self, cx: &mut Context<'_>) -> Result<bool> {
+        if *cx.read(self.detached)? {
+            return Ok(false);
+        }
+        if let Some(trigger) = &self.detach_trigger {
+            trigger(cx)?;
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    /// Docks a detached inspector back into its host view while preserving current selection and overrides.
+    pub fn redock(&self, cx: &mut Context<'_>) -> Result<()> {
+        cx.set(self.detached, false)
     }
 
     /// Returns the signal tracking the active top-level inspector tab.
@@ -293,6 +324,7 @@ impl InspectorController {
         cx.set(self.picking, false)?;
         cx.set(self.hovered, None)?;
         self.reset_all_overrides(cx)?;
+        cx.set(self.detached, false)?;
         cx.set(self.open, false)
     }
 
@@ -322,7 +354,7 @@ impl InspectorController {
         if prev != dock {
             cx.set(self.dock, dock)?;
             let (next_panel, next_details) = match dock {
-                InspectorDock::Right => (490.0, 340.0),
+                InspectorDock::Right => (540.0, 340.0),
                 InspectorDock::Bottom => (340.0, 360.0),
             };
             cx.set(self.panel_extent, next_panel)?;

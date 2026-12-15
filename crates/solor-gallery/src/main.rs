@@ -2,14 +2,14 @@
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use clap::{Arg, Command};
 use solor::px;
+use solor_platform::WindowOptions;
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+use solor_platform::run_window_with;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use solor_platform::{GpuMemoryPolicy, current_platform};
-use solor_platform::{WindowOptions, run_window_with};
 
 #[solor_platform::main]
 fn main() -> anyhow::Result<()> {
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    let memory_policy = gpu_memory_policy();
     let window = WindowOptions::new("Solor Gallery")
         .without_decorations()
         .app_id("solor.gallery")
@@ -17,14 +17,36 @@ fn main() -> anyhow::Result<()> {
     #[cfg(target_os = "android")]
     let window = window.inset_handling(solor::platform::InsetHandling::Application);
     let (ui, gallery) = solor_gallery::Gallery::prepare(solor::Ui::new())?;
-    let root = |handle| gallery.into_root(Some(handle));
+
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    if let Some(policy) = memory_policy {
-        return current_platform()?
-            .with_gpu_memory_policy(policy)
-            .run_window_with(window, ui, root);
+    {
+        let mut platform = current_platform()?;
+        if let Some(policy) = gpu_memory_policy() {
+            platform = platform.with_gpu_memory_policy(policy);
+        }
+        platform.run(move |app| {
+            let popout_app = app.clone();
+            app.open_window_with(window, ui, move |handle| {
+                gallery
+                    .into_root(Some(handle))
+                    .on_detach(move |session, _| {
+                        let inspector_window = WindowOptions::new("Solor Inspector")
+                            .app_id("solor.gallery.inspector")
+                            .size(px(560.0), px(740.0));
+                        popout_app.open_window_with(
+                            inspector_window,
+                            solor::Ui::new(),
+                            move |win| session.into_view().with_window(win),
+                        )?;
+                        Ok(())
+                    })
+            })
+            .map(drop)
+        })
     }
-    run_window_with(window, ui, root)
+
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    run_window_with(window, ui, |handle| gallery.into_root(Some(handle)))
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]

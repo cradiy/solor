@@ -15,8 +15,8 @@ use solor::{
     text,
 };
 use solor_inspector::{
-    InspectorController, InspectorDock, InspectorHost, InspectorLogBuffer, InspectorLogLevel,
-    InspectorTab,
+    DetachedInspectorSession, InspectorController, InspectorDock, InspectorHost,
+    InspectorLogBuffer, InspectorLogLevel, InspectorTab,
 };
 
 fn mouse(x: f32, y: f32) -> PointerSample {
@@ -321,10 +321,10 @@ fn inspector_panel_stretches_full_width_and_renders_elements_tree_rows() -> Resu
     let mut fills = Vec::new();
     collect_draws(rendered_selected.draws(), &mut texts, &mut fills);
 
-    // Panel is docked right at 490px -> starts at x = 960 - 490 = 470px.
+    // Panel is docked right at 540px -> starts at x = 960 - 540 = 420px.
     // 1. Elements tree rows MUST actually materialize and render inside the panel with non-zero width!
     let hero_tree_row = texts.iter().find(|(o, s, t)| {
-        o.x.get() >= 470.0
+        o.x.get() >= 420.0
             && o.y.get() >= 60.0
             && o.y.get() < 340.0
             && s.width.get() > 1.0
@@ -335,40 +335,40 @@ fn inspector_panel_stretches_full_width_and_renders_elements_tree_rows() -> Resu
         "Elements tree must render visible HeroCard row inside the panel, got panel texts: {:?}",
         texts
             .iter()
-            .filter(|(o, _, _)| o.x.get() >= 470.0)
+            .filter(|(o, _, _)| o.x.get() >= 420.0)
             .map(|(o, s, t)| (o.x.get(), o.y.get(), s.width.get(), t.as_str()))
             .collect::<Vec<_>>()
     );
 
-    // 2. Breadcrumb bar, Details tab bar, and bottom Status footer bar must span full 490px width
+    // 2. Breadcrumb bar, Details tab bar, and bottom Status footer bar must span full 540px width
     //    (not collapse to ~260px intrinsic width) and remain inside viewport height 680px.
     let full_width_bars: Vec<_> = fills
         .iter()
         .filter(|(o, s)| {
-            (o.x.get() - 470.0).abs() < 1.0
-                && (s.width.get() - 490.0).abs() < 1.0
+            (o.x.get() - 420.0).abs() < 1.0
+                && (s.width.get() - 540.0).abs() < 1.0
                 && (s.height.get() - 24.0).abs() < 4.0
         })
         .collect();
     assert!(
         full_width_bars.len() >= 3,
-        "Expected full-width 490px breadcrumb, details tab bar, and status footer, found: {full_width_bars:?}"
+        "Expected full-width 540px breadcrumb, details tab bar, and status footer, found: {full_width_bars:?}"
     );
     let footer_bar = fills.iter().find(|(o, s)| {
-        (o.x.get() - 470.0).abs() < 1.0
-            && (s.width.get() - 490.0).abs() < 1.0
+        (o.x.get() - 420.0).abs() < 1.0
+            && (s.width.get() - 540.0).abs() < 1.0
             && (o.y.get() - (680.0 - 23.0)).abs() < 1.5
     });
     assert!(
         footer_bar.is_some(),
-        "Status footer must be pinned at bottom of 680px viewport with full 490px width"
+        "Status footer must be pinned at bottom of 680px viewport with full 540px width"
     );
 
     // 3. Rich Styles editor (default tab) renders collapsible groups like Box & Size.
     assert!(
         texts
             .iter()
-            .any(|(o, _, t)| o.x.get() >= 470.0 && t == "Box & Size"),
+            .any(|(o, _, t)| o.x.get() >= 420.0 && t == "Box & Size"),
         "Rich Styles editor must render Box & Size section"
     );
 
@@ -447,16 +447,16 @@ fn signals_and_console_tabs_render_diagnostics_and_enforce_bounded_logs() -> Res
     let mut fills = Vec::new();
     collect_draws(sig_frame.draws(), &mut texts, &mut fills);
 
-    // Signals tab must render the u32 counter signal inside the right-docked panel (x >= 470).
+    // Signals tab must render the u32 counter signal inside the right-docked panel (x >= 420).
     let has_u32_row = texts.iter().any(|(o, s, t)| {
-        o.x.get() >= 470.0 && o.y.get() >= 70.0 && s.width.get() > 1.0 && t == "u32"
+        o.x.get() >= 420.0 && o.y.get() >= 70.0 && s.width.get() > 1.0 && t == "u32"
     });
     assert!(
         has_u32_row,
         "Signals tab must render u32 counter signal row, got panel texts: {:?}",
         texts
             .iter()
-            .filter(|(o, _, _)| o.x.get() >= 470.0)
+            .filter(|(o, _, _)| o.x.get() >= 420.0)
             .map(|(_, _, t)| t.as_str())
             .collect::<Vec<_>>()
     );
@@ -490,13 +490,13 @@ fn signals_and_console_tabs_render_diagnostics_and_enforce_bounded_logs() -> Res
     assert!(
         texts
             .iter()
-            .any(|(o, s, t)| o.x.get() >= 470.0 && s.width.get() > 1.0 && t == "LogEntry-6"),
+            .any(|(o, s, t)| o.x.get() >= 420.0 && s.width.get() > 1.0 && t == "LogEntry-6"),
         "Console tab must render recent log entries"
     );
     assert!(
         texts
             .iter()
-            .any(|(o, s, t)| o.x.get() >= 470.0 && s.width.get() > 1.0 && t == "Bump"),
+            .any(|(o, s, t)| o.x.get() >= 420.0 && s.width.get() > 1.0 && t == "Bump"),
         "Console tab must render app-registered quick action buttons"
     );
 
@@ -506,6 +506,165 @@ fn signals_and_console_tabs_render_diagnostics_and_enforce_bounded_logs() -> Res
         ctrl.clear_logs(&mut cx)?;
     }
     assert!(ctrl.log_buffer().is_empty());
+
+    Ok(())
+}
+
+#[test]
+fn detached_window_syncs_selection_overrides_and_redock_across_two_uis() -> Result<()> {
+    let mut host_ui = Ui::new();
+    let host_ctrl_sig = host_ui.context().signal(None::<InspectorController>);
+    let session_slot: std::rc::Rc<std::cell::RefCell<Option<DetachedInspectorSession>>> =
+        std::rc::Rc::new(std::cell::RefCell::new(None));
+    let capture_slot = std::rc::Rc::clone(&session_slot);
+
+    let host_view = host_ui.mount(component(move |_| {
+        let capture = std::rc::Rc::clone(&capture_slot);
+        InspectorHost::new(
+            div()
+                .w_full()
+                .h_full()
+                .p(px(16.0))
+                .debug_name("DetachedHostApp")
+                .child(
+                    div()
+                        .debug_name("TargetCard")
+                        .w(px(140.0))
+                        .h(px(40.0))
+                        .bg(rgb(0x2563eb))
+                        .child(text("Card")),
+                ),
+        )
+        .default_open(true)
+        .on_detach(move |session, _| {
+            *capture.borrow_mut() = Some(session);
+            Ok(())
+        })
+        .on_controller(move |ctrl, cx| cx.set(host_ctrl_sig, Some(ctrl)))
+    }))?;
+
+    let waker = std::task::Waker::noop();
+
+    // Initially docked right at 540px -> app viewport width is 960 - 540 - 4 = 416px.
+    frame(&mut host_ui, host_view, 960.0, 640.0)?;
+    let host_ctrl = host_ui
+        .context()
+        .read(host_ctrl_sig)?
+        .clone()
+        .expect("host controller");
+    let docked_snap = host_ui
+        .context()
+        .read(host_ctrl.snapshot_signal())?
+        .clone()
+        .expect("docked snapshot");
+    let app_docked = docked_snap
+        .nodes
+        .iter()
+        .find(|n| n.debug_name.as_deref() == Some("DetachedHostApp"))
+        .expect("DetachedHostApp");
+    assert!(app_docked.bounds.width < 500.0);
+    let card_id = docked_snap
+        .nodes
+        .iter()
+        .find(|n| n.debug_name.as_deref() == Some("TargetCard"))
+        .expect("TargetCard")
+        .id;
+
+    // Trigger detach -> host releases full 960px viewport width while keeping inspector active!
+    {
+        let mut cx = host_ui.context();
+        assert!(host_ctrl.detach(&mut cx)?);
+    }
+    frame(&mut host_ui, host_view, 960.0, 640.0)?;
+    host_ui.poll_tasks(waker)?;
+    assert!(*host_ui.context().read(host_ctrl.detached_signal())?);
+
+    let detached_host_snap = host_ui
+        .context()
+        .read(host_ctrl.snapshot_signal())?
+        .clone()
+        .expect("snapshot still updates while detached");
+    let app_full = detached_host_snap
+        .nodes
+        .iter()
+        .find(|n| n.debug_name.as_deref() == Some("DetachedHostApp"))
+        .expect("DetachedHostApp");
+    assert!((app_full.bounds.width - 960.0).abs() < 1.0);
+
+    // Mount DetachedInspectorView in a completely separate second Ui (simulating second OS window).
+    let session = session_slot
+        .borrow_mut()
+        .take()
+        .expect("detach session captured");
+    let mut detached_ui = Ui::new();
+    let detached_ctrl_sig = detached_ui.context().signal(None::<InspectorController>);
+    let detached_view = detached_ui.mount(
+        session
+            .clone()
+            .into_view()
+            .on_controller(move |ctrl, cx| cx.set(detached_ctrl_sig, Some(ctrl))),
+    )?;
+
+    let det_frame = frame(&mut detached_ui, detached_view, 560.0, 720.0)?;
+    detached_ui.poll_tasks(waker)?;
+    let mut texts = Vec::new();
+    let mut fills = Vec::new();
+    collect_draws(det_frame.draws(), &mut texts, &mut fills);
+    assert!(
+        texts.iter().any(|(_, _, t)| t.contains("\"TargetCard\"")),
+        "Detached inspector window must render synced Elements tree from host"
+    );
+    assert!(
+        texts.iter().any(|(_, _, t)| t == "Dock"),
+        "Detached inspector window must show Dock button in top bar"
+    );
+
+    // Edit selection & live width override inside the detached window -> syncs back to host!
+    let detached_ctrl = detached_ui
+        .context()
+        .read(detached_ctrl_sig)?
+        .clone()
+        .expect("detached controller");
+    {
+        let mut cx = detached_ui.context();
+        detached_ctrl.select(&mut cx, Some(card_id))?;
+        detached_ctrl.edit_override(&mut cx, card_id, |ov| {
+            ov.width = Some(px(260.0).into());
+        })?;
+    }
+    frame(&mut detached_ui, detached_view, 560.0, 720.0)?;
+    detached_ui.poll_tasks(waker)?;
+
+    // Host polls inbound task and applies the override!
+    host_ui.poll_tasks(waker)?;
+    frame(&mut host_ui, host_view, 960.0, 640.0)?;
+    assert_eq!(
+        *host_ui.context().read(host_ctrl.selected_signal())?,
+        Some(card_id)
+    );
+    let host_after_edit = host_ui
+        .context()
+        .read(host_ctrl.snapshot_signal())?
+        .clone()
+        .expect("host snapshot after detached edit");
+    let card_after = host_after_edit.get(card_id).expect("TargetCard");
+    assert!((card_after.bounds.width - 260.0).abs() < 0.5);
+
+    // Click Dock (redock) from detached window -> host re-docks panel and preserves selection + override!
+    {
+        let mut cx = detached_ui.context();
+        detached_ctrl.redock(&mut cx)?;
+    }
+    frame(&mut detached_ui, detached_view, 560.0, 720.0)?;
+    host_ui.poll_tasks(waker)?;
+    frame(&mut host_ui, host_view, 960.0, 640.0)?;
+    assert!(*host_ui.context().read(host_ctrl.open_signal())?);
+    assert!(!*host_ui.context().read(host_ctrl.detached_signal())?);
+    assert_eq!(
+        *host_ui.context().read(host_ctrl.selected_signal())?,
+        Some(card_id)
+    );
+    assert!(!session.is_active());
 
     Ok(())
 }

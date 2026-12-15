@@ -5,6 +5,7 @@
 //! (interactive Pick Element mode with Chrome-style 4-color box model highlight).
 mod console;
 mod console_panel;
+mod detached;
 mod details;
 mod overlay;
 mod palette;
@@ -34,10 +35,12 @@ pub use console::{
     DEFAULT_LOG_CAPACITY, InspectorLogBuffer, InspectorLogEntry, InspectorLogLevel,
     InspectorLogSink,
 };
+pub use detached::{DetachedInspectorSession, DetachedInspectorView};
 pub use palette::InspectorPalette;
 pub use state::{InspectorController, InspectorDock, InspectorTab};
 
 type OnControllerFn = Box<dyn FnOnce(InspectorController, &mut Context<'_>) -> Result<()>>;
+type OnDetachFn = Rc<dyn Fn(DetachedInspectorSession, &mut Context<'_>) -> Result<()>>;
 
 /// Wraps an application root element with a docked Web-DevTools-style inspector.
 ///
@@ -51,6 +54,7 @@ pub struct InspectorHost {
     custom_palette: Option<InspectorPalette>,
     log_buffer: Option<InspectorLogBuffer>,
     quick_actions: Vec<console::QuickAction>,
+    on_detach: Option<OnDetachFn>,
     on_controller: Option<OnControllerFn>,
 }
 
@@ -65,6 +69,7 @@ impl InspectorHost {
             custom_palette: None,
             log_buffer: None,
             quick_actions: Vec::new(),
+            on_detach: None,
             on_controller: None,
         }
     }
@@ -109,6 +114,19 @@ impl InspectorHost {
             label: label.into(),
             callback: Rc::new(callback),
         });
+        self
+    }
+
+    /// Registers a desktop pop-out handler invoked when the user clicks `Pop Out` or calls
+    /// [`InspectorController::detach`].
+    ///
+    /// Pass `session.into_view().with_window(win)` to `solor_platform::Application::open_window_with`
+    /// to run the inspector in a synchronized standalone desktop window.
+    pub fn on_detach(
+        mut self,
+        handler: impl Fn(DetachedInspectorSession, &mut Context<'_>) -> Result<()> + 'static,
+    ) -> Self {
+        self.on_detach = Some(Rc::new(handler));
         self
     }
 
@@ -201,7 +219,7 @@ impl Element for ViewportSlot {}
 
 impl Render for InspectorHost {
     fn render(self, cx: &mut Context<'_>) -> impl IntoElement {
-        let ctrl = InspectorController::new(
+        let mut ctrl = InspectorController::new(
             cx,
             self.default_open,
             self.default_dock,
@@ -209,10 +227,119 @@ impl Render for InspectorHost {
             self.custom_palette,
             self.log_buffer.unwrap_or_default(),
         );
+        let quick_actions = Rc::new(self.quick_actions);
+        let active_session: Rc<RefCell<Option<DetachedInspectorSession>>> =
+            Rc::new(RefCell::new(None));
+        let can_detach = self.on_detach.is_some();
+
+        if let Some(detach_handler) = self.on_detach {
+            let trigger_ctrl = ctrl.clone();
+            let trigger_actions = Rc::clone(&quick_actions);
+            let trigger_slot = Rc::clone(&active_session);
+            let trigger: state::DetachTriggerFn = Rc::new(move |cx: &mut Context<'_>| {
+                if *cx.read(trigger_ctrl.detached)? {
+                    return Ok(());
+                }
+                cx.set(trigger_ctrl.open, true)?;
+                cx.set(trigger_ctrl.detached, true)?;
+
+                let initial = detached::SyncedInspectorState {
+                    open: *cx.read(trigger_ctrl.open)?,
+                    detached: true,
+                    picking: *cx.read(trigger_ctrl.picking)?,
+                    dark: *cx.read(trigger_ctrl.dark)?,
+                    flash_layout: *cx.read(trigger_ctrl.flash_layout)?,
+                    flash_paint: *cx.read(trigger_ctrl.flash_paint)?,
+                    active_tab: *cx.read(trigger_ctrl.active_tab)?,
+                    selected: *cx.read(trigger_ctrl.selected)?,
+                    hovered: *cx.read(trigger_ctrl.hovered)?,
+                    overrides: cx.read(trigger_ctrl.overrides)?.clone(),
+                    snapshot: cx.read(trigger_ctrl.snapshot)?.clone(),
+                    console_rev: *cx.read(trigger_ctrl.console_rev)?,
+                };
+                let session = DetachedInspectorSession::new(
+                    initial,
+                    trigger_ctrl.log_buffer.clone(),
+                    trigger_ctrl.custom_palette,
+                    Rc::clone(&trigger_actions),
+                );
+                if let Some(prev) = trigger_slot.borrow_mut().replace(session.clone()) {
+                    prev.mark_host_dropped();
+                }
+
+                // Spawn inbound sync task on host UI to receive edits from the detached window.
+                let poll_session = session.clone();
+                let poll_ctrl = trigger_ctrl.clone();
+                let poll_slot = Rc::clone(&trigger_slot);
+                let host_drop_guard = detached::HostBridgeDropGuard {
+                    slot: Rc::clone(&trigger_slot),
+                };
+                cx.spawn(move |async_cx| async move {
+                    let _guard = host_drop_guard;
+                    let mut seen_rev = poll_session.inner.borrow().detached_rev;
+                    loop {
+                        let next = std::future::poll_fn(|task_cx| {
+                            let mut g = poll_session.inner.borrow_mut();
+                            if g.detached_rev != seen_rev {
+                                seen_rev = g.detached_rev;
+                                return std::task::Poll::Ready(Some(g.synced.clone()));
+                            }
+                            if !g.detached_alive || !g.synced.detached || !g.synced.open {
+                                return std::task::Poll::Ready(None);
+                            }
+                            g.host_waker = Some(task_cx.waker().clone());
+                            std::task::Poll::Pending
+                        })
+                        .await;
+
+                        match next {
+                            Some(st) => {
+                                let _ = async_cx.set(poll_ctrl.picking, st.picking);
+                                let _ = async_cx.set(poll_ctrl.dark, st.dark);
+                                let _ = async_cx.set(poll_ctrl.flash_layout, st.flash_layout);
+                                let _ = async_cx.set(poll_ctrl.flash_paint, st.flash_paint);
+                                let _ = async_cx.set(poll_ctrl.active_tab, st.active_tab);
+                                let _ = async_cx.set(poll_ctrl.selected, st.selected);
+                                let _ = async_cx.set(poll_ctrl.hovered, st.hovered);
+                                let _ = async_cx.set(poll_ctrl.overrides, st.overrides);
+                                let _ = async_cx.set(poll_ctrl.console_rev, st.console_rev);
+                                let _ = async_cx.set(poll_ctrl.detached, st.detached);
+                                let _ = async_cx.set(poll_ctrl.open, st.open);
+                                if !st.detached || !st.open {
+                                    break;
+                                }
+                            }
+                            None => {
+                                let _ = async_cx.set(poll_ctrl.detached, false);
+                                break;
+                            }
+                        }
+                    }
+                    let mut slot = poll_slot.borrow_mut();
+                    if slot
+                        .as_ref()
+                        .is_some_and(|s| Rc::ptr_eq(&s.inner, &poll_session.inner))
+                    {
+                        *slot = None;
+                    }
+                    Ok(())
+                });
+
+                if let Err(err) = detach_handler(session, cx) {
+                    if let Some(prev) = trigger_slot.borrow_mut().take() {
+                        prev.mark_host_dropped();
+                    }
+                    cx.set(trigger_ctrl.detached, false)?;
+                    return Err(err);
+                }
+                Ok(())
+            });
+            ctrl.detach_trigger = Some(trigger);
+        }
+
         if let Some(cb) = self.on_controller {
             let _ = cb(ctrl.clone(), cx);
         }
-        let quick_actions = Rc::new(self.quick_actions);
 
         let key_ctrl = ctrl.clone();
         let binding = InspectorBinding::new(ctrl.open, ctrl.snapshot)
@@ -246,9 +373,45 @@ impl Render for InspectorHost {
             })
             .expect("inspector host flex direction");
 
+        let docked_open = cx
+            .derived({
+                let open = ctrl.open;
+                let detached = ctrl.detached;
+                move |r| Ok(*r.read(open)? && !*r.read(detached)?)
+            })
+            .expect("inspector docked open");
+
+        let host_sync_state = cx
+            .derived({
+                let ctrl = ctrl.clone();
+                move |r| detached::SyncedInspectorState::from_controller(&ctrl, r)
+            })
+            .expect("inspector host sync state");
+
+        let host_sync_slot = Rc::clone(&active_session);
+        let host_sync_node = div().inspector_ignored().w(px(0.0)).h(px(0.0)).bind_style(
+            host_sync_state,
+            false,
+            move |st, s| {
+                let maybe_session = host_sync_slot.borrow().clone();
+                if let Some(session) = maybe_session {
+                    session.push_from_host(st.clone());
+                    if !st.open || !st.detached {
+                        let mut slot = host_sync_slot.borrow_mut();
+                        if slot
+                            .as_ref()
+                            .is_some_and(|cur| Rc::ptr_eq(&cur.inner, &session.inner))
+                        {
+                            *slot = None;
+                        }
+                    }
+                }
+                s
+            },
+        );
+
         let panel_ctrl = ctrl.clone();
         let splitter_ctrl = ctrl.clone();
-        let open_sig = ctrl.open;
 
         div()
             .w_full()
@@ -257,6 +420,7 @@ impl Render for InspectorHost {
             .items_stretch()
             .flex_direction(Property::from_signal(root_direction, |d| *d))
             .attach_inspector(binding)
+            .child(host_sync_node)
             .child(
                 element(ViewportSlot)
                     .debug_name("Viewport")
@@ -266,9 +430,15 @@ impl Render for InspectorHost {
                     .overflow_hidden()
                     .child(self.content),
             )
-            .child_when(open_sig, move || resize_handle(splitter_ctrl.clone()))
-            .child_when(open_sig, move || {
-                inspector_panel(panel_ctrl.clone(), Rc::clone(&quick_actions))
+            .child_when(docked_open, move || resize_handle(splitter_ctrl.clone()))
+            .child_when(docked_open, move || {
+                inspector_panel(
+                    panel_ctrl.clone(),
+                    Rc::clone(&quick_actions),
+                    false,
+                    can_detach,
+                    panel_ctrl.detach_trigger.clone(),
+                )
             })
             .overlay(overlay::highlight_overlay(ctrl.clone()))
             .overlay(overlay::pick_capture_overlay(ctrl))
@@ -493,9 +663,12 @@ fn inner_resize_handle(ctrl: InspectorController) -> impl IntoElement {
     })
 }
 
-fn inspector_panel(
+pub(crate) fn inspector_panel(
     ctrl: InspectorController,
     quick_actions: Rc<Vec<console::QuickAction>>,
+    is_detached_window: bool,
+    can_detach: bool,
+    on_pop_out: Option<state::DetachTriggerFn>,
 ) -> impl IntoElement {
     component(move |cx: &mut Context<'_>| {
         let palette = cx
@@ -525,9 +698,13 @@ fn inspector_panel(
             .derived({
                 let dock = ctrl.dock;
                 move |r| {
-                    Ok(match *r.read(dock)? {
-                        InspectorDock::Right => FlexDirection::Column,
-                        InspectorDock::Bottom => FlexDirection::Row,
+                    Ok(if is_detached_window {
+                        FlexDirection::Column
+                    } else {
+                        match *r.read(dock)? {
+                            InspectorDock::Right => FlexDirection::Column,
+                            InspectorDock::Bottom => FlexDirection::Row,
+                        }
                     })
                 }
             })
@@ -558,6 +735,9 @@ fn inspector_panel(
             is_elements,
             is_signals,
             is_console,
+            is_detached_window,
+            can_detach,
+            on_pop_out.clone(),
             cx,
         );
         let status_bar = details::status_footer_bar(ctrl.clone(), palette, cx);
@@ -567,18 +747,25 @@ fn inspector_panel(
         let console_ctrl = ctrl.clone();
         let console_actions = Rc::clone(&quick_actions);
 
-        div()
+        let mut outer = div()
             .inspector_ignored()
-            .flex_shrink(0.0)
             .flex()
             .flex_col()
             .items_stretch()
             .overflow_hidden()
-            .bind_style(panel_dims, true, |(dock, extent), s| match dock {
-                InspectorDock::Right => s.w(px(*extent)).h_full(),
-                InspectorDock::Bottom => s.w_full().h(px(*extent)),
-            })
-            .bind_style(palette, false, |p, s| s.bg(p.surface))
+            .bind_style(palette, false, |p, s| s.bg(p.surface));
+        if is_detached_window {
+            outer = outer.w_full().h_full().flex_1();
+        } else {
+            outer = outer
+                .flex_shrink(0.0)
+                .bind_style(panel_dims, true, |(dock, extent), s| match dock {
+                    InspectorDock::Right => s.w(px(*extent)).h_full(),
+                    InspectorDock::Bottom => s.w_full().h(px(*extent)),
+                });
+        }
+
+        outer
             .child(top_bar)
             .child_when(is_elements, move || {
                 let ctrl = elements_ctrl.clone();
@@ -593,9 +780,12 @@ fn inspector_panel(
                         .flex_col()
                         .items_stretch()
                         .overflow_hidden()
-                        .bind_style(details_dims, true, |(dock, extent), s| match dock {
-                            InspectorDock::Right => s.w_full().h(px(*extent)),
-                            InspectorDock::Bottom => s.w(px(*extent)).h_full(),
+                        .bind_style(details_dims, true, move |(dock, extent), s| {
+                            if is_detached_window || *dock == InspectorDock::Right {
+                                s.w_full().h(px(*extent))
+                            } else {
+                                s.w(px(*extent)).h_full()
+                            }
                         })
                         .child(details_view);
 
@@ -910,12 +1100,16 @@ fn toolbar_divider(palette: Signal<InspectorPalette>) -> impl IntoElement {
         .bind_style(palette, false, |p, s| s.bg(p.border))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn inspector_top_bar(
     ctrl: InspectorController,
     palette: Signal<InspectorPalette>,
     is_elements: Signal<bool>,
     is_signals: Signal<bool>,
     is_console: Signal<bool>,
+    is_detached_window: bool,
+    can_detach: bool,
+    on_pop_out: Option<state::DetachTriggerFn>,
     cx: &mut Context<'_>,
 ) -> impl IntoElement + 'static {
     let dock_label = cx
@@ -950,8 +1144,75 @@ fn inspector_top_bar(
     let layout_flash_ctrl = ctrl.clone();
     let paint_flash_ctrl = ctrl.clone();
     let dock_ctrl = ctrl.clone();
+    let redock_ctrl = ctrl.clone();
     let theme_ctrl = ctrl.clone();
     let close_ctrl = ctrl.clone();
+
+    let mut right_tools = div()
+        .inspector_ignored()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(2.0))
+        .child(flash_toggle_button(
+            "Layout",
+            ctrl.flash_layout,
+            |p| p.flash_layout,
+            palette,
+            move |cx| {
+                let next = !*cx.read(layout_flash_ctrl.flash_layout)?;
+                layout_flash_ctrl.set_flash_layout(cx, next)
+            },
+        ))
+        .child(flash_toggle_button(
+            "Paint",
+            ctrl.flash_paint,
+            |p| p.flash_paint,
+            palette,
+            move |cx| {
+                let next = !*cx.read(paint_flash_ctrl.flash_paint)?;
+                paint_flash_ctrl.set_flash_paint(cx, next)
+            },
+        ))
+        .child(toolbar_divider(palette));
+
+    if is_detached_window {
+        right_tools = right_tools.child(toolbar_button("Dock", None, palette, move |cx| {
+            redock_ctrl.redock(cx)
+        }));
+    } else {
+        right_tools = right_tools.child(toolbar_button(
+            Property::from_signal(dock_label, Clone::clone),
+            None,
+            palette,
+            move |cx| {
+                let next = match *cx.read(dock_ctrl.dock)? {
+                    InspectorDock::Right => InspectorDock::Bottom,
+                    InspectorDock::Bottom => InspectorDock::Right,
+                };
+                dock_ctrl.set_dock(cx, next)
+            },
+        ));
+        if can_detach && let Some(pop_out) = on_pop_out {
+            right_tools = right_tools.child(toolbar_button("Pop Out", None, palette, move |cx| {
+                pop_out(cx)
+            }));
+        }
+    }
+
+    right_tools = right_tools
+        .child(toolbar_button(
+            Property::from_signal(theme_label, Clone::clone),
+            None,
+            palette,
+            move |cx| {
+                let next = !*cx.read(theme_ctrl.dark)?;
+                cx.set(theme_ctrl.dark, next)
+            },
+        ))
+        .child(toolbar_button("×", None, palette, move |cx| {
+            close_ctrl.close(cx)
+        }));
 
     div()
         .inspector_ignored()
@@ -997,59 +1258,7 @@ fn inspector_top_bar(
                     tab_con.set_tab(cx, InspectorTab::Console)
                 })),
         )
-        .child(
-            div()
-                .inspector_ignored()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(2.0))
-                .child(flash_toggle_button(
-                    "Layout",
-                    ctrl.flash_layout,
-                    |p| p.flash_layout,
-                    palette,
-                    move |cx| {
-                        let next = !*cx.read(layout_flash_ctrl.flash_layout)?;
-                        layout_flash_ctrl.set_flash_layout(cx, next)
-                    },
-                ))
-                .child(flash_toggle_button(
-                    "Paint",
-                    ctrl.flash_paint,
-                    |p| p.flash_paint,
-                    palette,
-                    move |cx| {
-                        let next = !*cx.read(paint_flash_ctrl.flash_paint)?;
-                        paint_flash_ctrl.set_flash_paint(cx, next)
-                    },
-                ))
-                .child(toolbar_divider(palette))
-                .child(toolbar_button(
-                    Property::from_signal(dock_label, Clone::clone),
-                    None,
-                    palette,
-                    move |cx| {
-                        let next = match *cx.read(dock_ctrl.dock)? {
-                            InspectorDock::Right => InspectorDock::Bottom,
-                            InspectorDock::Bottom => InspectorDock::Right,
-                        };
-                        dock_ctrl.set_dock(cx, next)
-                    },
-                ))
-                .child(toolbar_button(
-                    Property::from_signal(theme_label, Clone::clone),
-                    None,
-                    palette,
-                    move |cx| {
-                        let next = !*cx.read(theme_ctrl.dark)?;
-                        cx.set(theme_ctrl.dark, next)
-                    },
-                ))
-                .child(toolbar_button("×", None, palette, move |cx| {
-                    close_ctrl.close(cx)
-                })),
-        )
+        .child(right_tools)
 }
 
 fn elements_search_bar(
