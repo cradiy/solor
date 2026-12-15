@@ -42,6 +42,15 @@ struct Drag {
     offset: [f32; 2],
 }
 
+#[derive(PartialEq, Eq)]
+pub enum Control {
+    Left,
+    Right,
+    Up,
+    Down,
+    Reverse,
+}
+
 pub struct Table {
     balls: [Ball; 6],
     drag: Option<Drag>,
@@ -116,14 +125,29 @@ impl Table {
 }
 
 impl Game for Table {
+    type Action = Control;
     type Event = u32;
 
-    fn update(&mut self, cx: &mut UpdateContext<u32>) {
+    fn update(&mut self, cx: &mut UpdateContext<Self>) {
         let (extent, r) = geometry(cx.size);
         if r <= 0. {
             return;
         }
         let held = self.drag.map(|drag| drag.index);
+        if held != Some(0) {
+            let v = &mut self.balls[0].velocity;
+            if cx.input.pressed(Control::Reverse) {
+                *v = [-v[0], -v[1]];
+            }
+            let axis = |negative, positive| {
+                f32::from(cx.input.held(positive)) - f32::from(cx.input.held(negative))
+            };
+            let acceleration = 640. * cx.delta_seconds();
+            v[0] += axis(Control::Left, Control::Right) * acceleration;
+            v[1] += axis(Control::Up, Control::Down) * acceleration;
+            let limit = (v[0].hypot(v[1]) / 440.).max(1.);
+            *v = [v[0] / limit, v[1] / limit];
+        }
         let mut hits = 0;
         for (i, ball) in self.balls.iter_mut().enumerate() {
             ball.previous = ball.position;

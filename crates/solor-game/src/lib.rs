@@ -1,47 +1,54 @@
 //! Game simulations embedded in Solor's retained element tree.
 mod clock;
+mod input;
 
 pub use clock::{GameClock, GameFrame};
+pub use input::{Button, GameInput};
 
 use anyhow::Result;
 use solor::{
-    Context, Div, IntoElement, PaintContext, Render, Signal, StyleRefinement, Styled, div,
-    layout::Size, style::Property,
+    Context, Div, FocusHandle, IntoElement, PaintContext, Render, Signal, StyleRefinement, Styled,
+    div, layout::Size, style::Property,
 };
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
     ops::{Deref, DerefMut},
     rc::Rc,
 };
 
 /// A world advanced in place by one mounted viewport.
-pub trait Game: 'static {
+pub trait Game: Sized + 'static {
+    /// Actions bound to keys or pointer buttons. Use `()` for a passive scene.
+    type Action: Eq + 'static;
+
     /// Messages sent to the surrounding UI after the frame's updates.
     type Event: 'static;
 
     /// Advances the simulation by one step.
-    fn update(&mut self, cx: &mut UpdateContext<Self::Event>);
+    fn update(&mut self, cx: &mut UpdateContext<Self>);
 
     /// Records the current pose in content-local logical pixels.
     fn draw(&self, cx: &mut DrawContext) -> Result<()>;
 }
 
 /// Time and viewport dimensions for one simulation step.
-pub struct UpdateContext<'a, E> {
+pub struct UpdateContext<'a, G: Game> {
+    /// Viewport-local actions for this step.
+    pub input: &'a GameInput<G::Action>,
     delta: f32,
     /// Content size from the last draw.
     pub size: Size,
-    events: Option<&'a mut Vec<E>>,
+    events: Option<&'a mut Vec<G::Event>>,
 }
 
-impl<E> UpdateContext<'_, E> {
+impl<G: Game> UpdateContext<'_, G> {
     /// Elapsed simulation seconds for this step.
     pub fn delta_seconds(&self) -> f32 {
         self.delta
     }
 
     /// Queues a message for delivery once the mutable world borrow ends.
-    pub fn emit(&mut self, event: E) {
+    pub fn emit(&mut self, event: G::Event) {
         if let Some(events) = &mut self.events {
             events.push(event);
         }
@@ -100,6 +107,7 @@ type EventHandler<E> = Box<dyn FnMut(E, &mut Context<'_>) -> Result<()>>;
 
 /// A styled game surface with its own clock and frame subscription.
 pub struct GameView<G: Game> {
+    input: GameInput<G::Action>,
     node: Div,
     source: GameSource<G>,
     clock: GameClock,
@@ -110,6 +118,7 @@ pub struct GameView<G: Game> {
 /// Mounts a game value or signal. Each viewport drives its world at 60 Hz by default.
 pub fn game<G: Game>(world: impl Into<GameSource<G>>) -> GameView<G> {
     GameView {
+        input: GameInput::new(),
         node: div().overflow_hidden(),
         source: world.into(),
         clock: GameClock::fixed(60),
@@ -119,6 +128,26 @@ pub fn game<G: Game>(world: impl Into<GameSource<G>>) -> GameView<G> {
 }
 
 impl<G: Game> GameView<G> {
+    /// Binds a logical key or pointer button to an action in this viewport.
+    /// Bound inputs share an action until the last one is released. Keyboard
+    /// bindings take effect on focus and leave Ctrl, Alt and Meta shortcuts to the UI.
+    pub fn bind(mut self, button: impl Into<Button>, action: G::Action) -> Self {
+        self.input.bind(button.into(), action);
+        self
+    }
+
+    /// Requests focus when the view mounts without another focused element.
+    pub fn auto_focus(mut self) -> Self {
+        self.node = self.node.auto_focus();
+        self
+    }
+
+    /// Associates the viewport with a focus target for external UI controls.
+    pub fn track_focus(mut self, handle: FocusHandle) -> Self {
+        self.node = self.node.track_focus(handle);
+        self
+    }
+
     /// Sets the simulation frequency independently of the display refresh rate.
     pub fn tick_rate(self, hz: u32) -> Self {
         self.clock(GameClock::fixed(hz))
@@ -131,7 +160,7 @@ impl<G: Game> GameView<G> {
     }
 
     /// Requests frames while running, visible and in a window with keyboard focus.
-    /// External world edits still repaint the viewport while paused.
+    /// Pausing clears bound inputs. External world edits still repaint the viewport.
     pub fn running(mut self, enabled: impl Into<Property<bool>>) -> Self {
         self.running = enabled.into();
         self
@@ -156,12 +185,15 @@ impl<G: Game> Styled for GameView<G> {
 impl<G: Game> Render for GameView<G> {
     fn render(self, cx: &mut Context<'_>) -> impl IntoElement {
         let Self {
+            input,
             node,
             source,
             mut clock,
             running,
             handler,
         } = self;
+        let input = Rc::new(RefCell::new(input));
+        let node = input::attach(node, &input, &running);
         let world = match source {
             GameSource::Owned(value) => cx.signal(value),
             GameSource::Shared(signal) => signal,
@@ -185,13 +217,16 @@ impl<G: Game> Render for GameView<G> {
             cx.set(interpolation, frame.interpolation)?;
             if frame.steps > 0 {
                 cx.update_in_place(world, |world| {
-                    let mut tick = UpdateContext {
-                        delta: frame.delta_seconds,
-                        size: viewport.get(),
-                        events: listener.as_mut().map(|(_, events)| events),
-                    };
+                    let mut input = input.borrow_mut();
                     for _ in 0..frame.steps {
+                        let mut tick = UpdateContext {
+                            input: &input,
+                            delta: frame.delta_seconds,
+                            size: viewport.get(),
+                            events: listener.as_mut().map(|(_, events)| events),
+                        };
                         world.update(&mut tick);
+                        input.finish_step();
                     }
                 })?;
                 if let Some((handler, events)) = &mut listener {

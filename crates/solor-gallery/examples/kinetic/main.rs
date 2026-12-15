@@ -3,12 +3,12 @@ mod table;
 
 use anyhow::Result;
 use solor::{
-    Div, Render, SharedString, Styled, Ui, color_stop, component, div, layout::Origin,
-    linear_gradient, px, rgb, rgba, style::Property, text,
+    Div, FocusHandle, Render, SharedString, Styled, Ui, color_stop, component, div, keyboard::Key,
+    layout::Origin, linear_gradient, px, rgb, rgba, style::Property, text,
 };
 use solor_game::game;
 use solor_platform::{WindowOptions, run_window};
-use table::Table;
+use table::{Control, Table};
 
 fn main() -> Result<()> {
     run_window(
@@ -41,11 +41,17 @@ fn view() -> Result<impl Render> {
         let world = cx.signal(table);
         let impacts = cx.signal(0u32);
         let running = cx.signal(true);
+        let focus = FocusHandle::new();
+        let refocus = cx.signal(false);
         let action = Property::<SharedString>::from_signal(running, |playing| {
             if *playing { "Pause" } else { "Resume" }.into()
         });
         let count = Property::<SharedString>::from_signal(impacts, |n| format!("{n:04}").into());
         let header = div()
+            .on_frame_when(refocus, move |_, cx| {
+                cx.set(refocus, false)?;
+                cx.focus(focus)
+            })
             .w_full()
             .flex_row()
             .items_center()
@@ -58,6 +64,7 @@ fn view() -> Result<impl Render> {
                     .on_click(move |cx| {
                         let reset = Table::new()?;
                         cx.update_in_place(world, |game| *game = reset)?;
+                        cx.focus(focus)?;
                         cx.set(impacts, 0)
                     }),
             )
@@ -66,7 +73,11 @@ fn view() -> Result<impl Render> {
                     .bg(rgb(0xbcf5cd))
                     .text_color(rgb(0x102528))
                     .child(text(action))
-                    .on_click(move |cx| cx.update(running, |v| *v = !*v)),
+                    .on_click(move |cx| {
+                        let resume = !*cx.read(running)?;
+                        cx.set(running, resume)?;
+                        cx.set(refocus, resume)
+                    }),
             );
 
         let field = div()
@@ -106,6 +117,13 @@ fn view() -> Result<impl Render> {
                     .h_full()
                     .tick_rate(120)
                     .running(running)
+                    .auto_focus()
+                    .track_focus(focus)
+                    .bind(Key::ArrowLeft, Control::Left)
+                    .bind(Key::ArrowRight, Control::Right)
+                    .bind(Key::ArrowUp, Control::Up)
+                    .bind(Key::ArrowDown, Control::Down)
+                    .bind(Key::Space, Control::Reverse)
                     .on_event(move |hits, cx| cx.set(impacts, hits)),
             )
             .on_pointer_down(move |event, cx| {
@@ -143,7 +161,10 @@ fn view() -> Result<impl Render> {
             .gap(px(10.))
             .text_size(px(14.))
             .text_color(rgb(0xa1b9bb))
-            .child(text("Drag a ball to redirect the others").flex_1())
+            .child(
+                text("Drag any ball   ·   Arrow keys steer the white ball   ·   Space reverses it")
+                    .flex_1(),
+            )
             .child(text("Impacts"))
             .child(
                 text(count)

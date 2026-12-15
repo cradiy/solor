@@ -1,0 +1,223 @@
+//! Input across display frames, simulation steps and focus transitions.
+use anyhow::Result;
+use solor::{
+    Signal, Styled, Ui, ViewId, component, div,
+    keyboard::{Key, KeyEvent, KeyState},
+    layout::{Origin, Size},
+    pointer::{PointerButton, PointerId, PointerInput, PointerKind, PointerSample},
+    px,
+};
+use solor_game::{DrawContext, Game, UpdateContext, game};
+use std::time::Duration;
+
+#[derive(PartialEq, Eq)]
+enum Action {
+    Jump,
+}
+
+#[derive(Default)]
+struct Log(Vec<(bool, bool, bool)>);
+
+impl Game for Log {
+    type Action = Action;
+    type Event = ();
+
+    fn update(&mut self, cx: &mut UpdateContext<Self>) {
+        self.0.push((
+            cx.input.pressed(Action::Jump),
+            cx.input.held(Action::Jump),
+            cx.input.released(Action::Jump),
+        ));
+    }
+
+    fn draw(&self, _: &mut DrawContext) -> Result<()> {
+        Ok(())
+    }
+}
+
+fn player(log: Signal<Log>) -> solor_game::GameView<Log> {
+    game(log)
+        .tick_rate(100)
+        .bind(Key::W, Action::Jump)
+        .bind(Key::ArrowUp, Action::Jump)
+        .bind(PointerButton::Primary, Action::Jump)
+}
+
+fn submit(ui: &mut Ui, view: ViewId) -> Result<()> {
+    ui.flush()?;
+    ui.layout(
+        view,
+        Size {
+            width: px(240.),
+            height: px(160.),
+        },
+    )?;
+    let frame = ui.record_frame(view)?;
+    ui.accept_pointer_frame(frame.into_pointer_frame())
+}
+
+fn key(key: Key, state: KeyState) -> KeyEvent {
+    KeyEvent {
+        key,
+        state,
+        repeat: false,
+        modifiers: Default::default(),
+    }
+}
+
+#[test]
+fn taps_wait_for_a_tick_and_edges_are_consumed_by_only_one_step() -> Result<()> {
+    let mut ui = Ui::new();
+    let log = ui.context().signal(Log::default());
+    let view = ui.mount(player(log).auto_focus())?;
+    submit(&mut ui, view)?;
+    ui.dispatch_frame(view, Duration::ZERO)?;
+    ui.dispatch_key(view, &key(Key::W, KeyState::Down))?;
+    ui.dispatch_frame(view, Duration::from_millis(5))?;
+    ui.dispatch_key(view, &key('W'.into(), KeyState::Up))?;
+    ui.dispatch_frame(view, Duration::from_millis(30))?;
+    assert_eq!(
+        ui.context().read(log)?.0,
+        [
+            (true, false, true),
+            (false, false, false),
+            (false, false, false)
+        ]
+    );
+    Ok(())
+}
+
+#[test]
+fn held_action_spans_keys_and_captured_contacts_until_the_last_release() -> Result<()> {
+    let mut ui = Ui::new();
+    let log = ui.context().signal(Log::default());
+    let view = ui.mount(player(log).auto_focus())?;
+    submit(&mut ui, view)?;
+    ui.dispatch_frame(view, Duration::ZERO)?;
+    ui.dispatch_key(view, &key(Key::W, KeyState::Down))?;
+    ui.dispatch_frame(view, Duration::from_millis(10))?;
+    let contact = |id, x| PointerSample {
+        id: PointerId(id),
+        kind: PointerKind::Touch,
+        position: Origin {
+            x: px(x),
+            y: px(40.),
+        },
+        modifiers: Default::default(),
+    };
+    for id in [1, 2] {
+        ui.dispatch_pointer(
+            view,
+            PointerInput::Down(contact(id, 20.), PointerButton::Primary),
+        )?;
+    }
+    ui.dispatch_key(view, &key(Key::ArrowUp, KeyState::Down))?;
+    ui.dispatch_key(view, &key(Key::W, KeyState::Up))?;
+    ui.dispatch_frame(view, Duration::from_millis(20))?;
+    ui.dispatch_key(view, &key(Key::ArrowUp, KeyState::Up))?;
+    ui.dispatch_pointer(view, PointerInput::Cancel(PointerId(1)))?;
+    ui.dispatch_frame(view, Duration::from_millis(30))?;
+    ui.dispatch_pointer(
+        view,
+        PointerInput::Up(contact(2, 300.), PointerButton::Primary),
+    )?;
+    ui.dispatch_frame(view, Duration::from_millis(40))?;
+    assert_eq!(
+        ui.context().read(log)?.0,
+        [
+            (true, true, false),
+            (false, true, false),
+            (false, true, false),
+            (false, false, true)
+        ]
+    );
+    Ok(())
+}
+
+#[test]
+fn focus_transfer_and_pause_cancel_held_input_without_replaying_repeats() -> Result<()> {
+    let mut ui = Ui::new();
+    let first = ui.context().signal(Log::default());
+    let second = ui.context().signal(Log::default());
+    let playing = ui.context().signal(true);
+    let view = ui.mount(component(move |_| {
+        div()
+            .flex_row()
+            .child(player(first).auto_focus().flex_1().h_full())
+            .child(player(second).running(playing).flex_1().h_full())
+    }))?;
+    submit(&mut ui, view)?;
+    ui.dispatch_frame(view, Duration::ZERO)?;
+    let press = key(Key::W, KeyState::Down);
+    ui.dispatch_key(view, &press)?;
+    ui.dispatch_frame(view, Duration::from_millis(10))?;
+    ui.dispatch_key(view, &key(Key::Tab, KeyState::Down))?;
+    ui.dispatch_key(
+        view,
+        &KeyEvent {
+            repeat: true,
+            ..press.clone()
+        },
+    )?;
+    ui.dispatch_frame(view, Duration::from_millis(20))?;
+    ui.dispatch_key(view, &press)?;
+    ui.dispatch_frame(view, Duration::from_millis(30))?;
+    ui.context().set(playing, false)?;
+    submit(&mut ui, view)?;
+    ui.context().set(playing, true)?;
+    submit(&mut ui, view)?;
+    ui.dispatch_frame(view, Duration::from_millis(200))?;
+    ui.dispatch_frame(view, Duration::from_millis(210))?;
+    assert_eq!(ui.context().read(first)?.0[0], (true, true, false));
+    assert!(
+        ui.context().read(first)?.0[1..]
+            .iter()
+            .all(|s| *s == (false, false, false))
+    );
+    assert_eq!(
+        ui.context().read(second)?.0,
+        [
+            (false, false, false),
+            (false, false, false),
+            (true, true, false),
+            (false, false, false)
+        ]
+    );
+    Ok(())
+}
+
+#[test]
+fn window_blur_drops_pending_taps_and_held_keys_before_resume() -> Result<()> {
+    let mut ui = Ui::new();
+    let log = ui.context().signal(Log::default());
+    let view = ui.mount(player(log).auto_focus())?;
+    submit(&mut ui, view)?;
+    ui.dispatch_frame(view, Duration::ZERO)?;
+    let press = key(Key::W, KeyState::Down);
+    ui.dispatch_key(view, &press)?;
+    ui.dispatch_key(view, &key(Key::W, KeyState::Up))?;
+    ui.dispatch_key(view, &press)?;
+    ui.set_window_keyboard_focus(view, false)?;
+    ui.set_window_keyboard_focus(view, true)?;
+    ui.dispatch_frame(view, Duration::from_secs(5))?;
+    ui.dispatch_frame(view, Duration::from_millis(5010))?;
+    ui.dispatch_key(view, &press)?;
+    ui.dispatch_frame(view, Duration::from_millis(5020))?;
+    ui.dispatch_key(
+        view,
+        &KeyEvent {
+            repeat: true,
+            ..press
+        },
+    )?;
+    ui.dispatch_frame(view, Duration::from_millis(5030))?;
+    assert_eq!(
+        ui.context().read(log)?.0,
+        [
+            (false, false, false),
+            (true, true, false),
+            (false, true, false),
+        ]
+    );
+    Ok(())
+}

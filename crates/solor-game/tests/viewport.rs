@@ -11,9 +11,10 @@ use std::{cell::Cell, rc::Rc, time::Duration};
 struct Counter(u32);
 
 impl Game for Counter {
+    type Action = ();
     type Event = u32;
 
-    fn update(&mut self, cx: &mut UpdateContext<u32>) {
+    fn update(&mut self, cx: &mut UpdateContext<Self>) {
         self.0 += 1;
         cx.emit(self.0);
     }
