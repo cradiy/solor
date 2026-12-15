@@ -1,7 +1,9 @@
+use crate::Camera2D;
 use solor::{
     Div,
     keyboard::Key,
-    pointer::{PointerButton, PointerId},
+    layout::{Origin, Size},
+    pointer::{PointerButton, PointerEvent, PointerId},
     style::Property,
 };
 use std::{cell::RefCell, rc::Rc};
@@ -34,10 +36,15 @@ fn normalized(key: &Key) -> Key {
     }
 }
 
+enum Press {
+    Key,
+    Pointer { position: Origin, size: Size },
+}
+
 struct Action<A> {
     id: A,
     held: usize,
-    pressed: bool,
+    press: Option<Press>,
     released: bool,
 }
 
@@ -65,7 +72,24 @@ impl<A: Eq> GameInput<A> {
 
     /// Whether the first input for this action went down since the previous step.
     pub fn pressed(&self, action: A) -> bool {
-        self.actions.iter().any(|a| a.id == action && a.pressed)
+        self.actions
+            .iter()
+            .any(|a| a.id == action && a.press.is_some())
+    }
+
+    /// World position of the pointer that pressed this action, using the content
+    /// size at press time. Keyboard presses and points outside the camera return None.
+    pub fn pressed_at(&self, action: A, camera: Camera2D) -> Option<Origin> {
+        let press = self
+            .actions
+            .iter()
+            .find(|a| a.id == action)?
+            .press
+            .as_ref()?;
+        match press {
+            Press::Key => None,
+            Press::Pointer { position, size } => camera.view(*size)?.screen_to_world(*position),
+        }
     }
 
     /// Whether the last input for this action went up since the previous step.
@@ -86,7 +110,7 @@ impl<A: Eq> GameInput<A> {
                 self.actions.push(Action {
                     id: action,
                     held: 0,
-                    pressed: false,
+                    press: None,
                     released: false,
                 });
                 self.actions.len() - 1
@@ -96,7 +120,8 @@ impl<A: Eq> GameInput<A> {
         }
     }
 
-    fn down(&mut self, source: Button, pointer: Option<PointerId>, repeat: bool) -> bool {
+    fn down(&mut self, source: Button, event: Option<&PointerEvent>, repeat: bool) -> bool {
+        let pointer = event.map(PointerEvent::pointer_id);
         let mut matched = false;
         for (binding, (button, index)) in self.bindings.iter().enumerate() {
             if *button != source {
@@ -108,7 +133,15 @@ impl<A: Eq> GameInput<A> {
             }
             self.active.push((binding, pointer));
             let action = &mut self.actions[*index];
-            action.pressed |= action.held == 0;
+            if action.held == 0 && action.press.is_none() {
+                action.press = Some(match event {
+                    Some(event) => Press::Pointer {
+                        position: event.content_position(),
+                        size: event.content_size(),
+                    },
+                    None => Press::Key,
+                });
+            }
             action.held += 1;
         }
         matched
@@ -125,7 +158,7 @@ impl<A: Eq> GameInput<A> {
             if action.held == 0 {
                 action.released = source.is_some();
                 if source.is_none() {
-                    action.pressed = false;
+                    action.press = None;
                 }
             }
             false
@@ -134,7 +167,7 @@ impl<A: Eq> GameInput<A> {
 
     pub(crate) fn finish_step(&mut self) {
         for action in &mut self.actions {
-            action.pressed = false;
+            action.press = None;
             action.released = false;
         }
     }
@@ -206,9 +239,7 @@ pub(crate) fn attach<A: Eq + 'static>(
         node = node
             .on_pointer_down(move |event, cx| {
                 if let Some(button) = event.button
-                    && down
-                        .borrow_mut()
-                        .down(button.into(), Some(event.pointer_id()), false)
+                    && down.borrow_mut().down(button.into(), Some(event), false)
                 {
                     cx.capture_pointer();
                 }

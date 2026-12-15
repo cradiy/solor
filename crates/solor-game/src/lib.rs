@@ -1,8 +1,10 @@
 //! Game simulations embedded in Solor's retained element tree.
+mod camera;
 mod clock;
 mod input;
 mod sprite;
 
+pub use camera::{Camera2D, CameraView, WorldDrawContext};
 pub use clock::{GameClock, GameFrame};
 pub use input::{Button, GameInput};
 pub use sprite::{SpriteAnimation, SpriteAtlas};

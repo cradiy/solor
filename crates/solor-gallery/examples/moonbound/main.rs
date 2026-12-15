@@ -9,11 +9,12 @@ use solor::{
     style::PointerEvents,
     text,
 };
-use solor_game::{DrawContext, Game, SpriteAnimation, SpriteAtlas, UpdateContext, game};
+use solor_game::{Camera2D, DrawContext, Game, SpriteAnimation, SpriteAtlas, UpdateContext, game};
 use solor_platform::{WindowOptions, run_window};
 
 const WIDTH: f32 = 320.;
 const HEIGHT: f32 = 180.;
+const CAMERA: Camera2D = Camera2D::fit(px(WIDTH), px(HEIGHT));
 const RUNNER_X: f32 = 68.;
 const RUNNER_Y: f32 = 132.;
 const STAR_Y: f32 = 91.;
@@ -46,8 +47,8 @@ fn view() -> Result<impl Render> {
                     .h_full()
                     .tick_rate(120)
                     .auto_focus()
-                    .bind(Key::Space, Jump)
-                    .bind(PointerButton::Primary, Jump)
+                    .bind(Key::Space, Action::Jump)
+                    .bind(PointerButton::Primary, Action::Tap)
                     .on_event(move |stars, cx| cx.set(score, format!("{stars:03}").into())),
             )
             .child(
@@ -82,7 +83,10 @@ fn view() -> Result<impl Render> {
 }
 
 #[derive(PartialEq, Eq)]
-struct Jump;
+enum Action {
+    Jump,
+    Tap,
+}
 
 struct Runner {
     sky: ImageFill,
@@ -132,13 +136,15 @@ impl Runner {
 }
 
 impl Game for Runner {
-    type Action = Jump;
+    type Action = Action;
     type Event = u32;
 
     fn update(&mut self, cx: &mut UpdateContext<Self>) {
         let dt = cx.delta_seconds();
         self.previous_y = self.y();
-        if cx.input.pressed(Jump) && self.air >= JUMP_TIME {
+        let jump =
+            cx.input.pressed(Action::Jump) || cx.input.pressed_at(Action::Tap, CAMERA).is_some();
+        if jump && self.air >= JUMP_TIME {
             self.air = 0.;
             self.jump.restart();
         }
@@ -172,60 +178,36 @@ impl Game for Runner {
         let remaining = self.stride * (1. - t);
         let distance = self.distance - remaining;
         let y = self.previous_y + (self.y() - self.previous_y) * t;
-        let w = cx.size.width.get();
-        let h = cx.size.height.get();
-        let scale = (w / WIDTH).min(h / HEIGHT);
-        let left = (w - WIDTH * scale) * 0.5;
-        let top = (h - HEIGHT * scale) * 0.5;
-        let point = |x, y| Origin {
-            x: px(left + x * scale),
-            y: px(top + y * scale),
+        let point = |x, y| Origin { x: px(x), y: px(y) };
+        let size = |w, h| Size {
+            width: px(w),
+            height: px(h),
         };
-        let size = |width, height| Size {
-            width: px(width * scale),
-            height: px(height * scale),
-        };
-
-        cx.sprite(point(0., 0.), size(WIDTH, HEIGHT), &self.sky)?;
-        for (layer, top, height, travel) in [
-            (&self.pines, 84., 64., distance * 0.25),
-            (&self.road, 136., 44., distance),
-        ] {
-            let shift = travel.rem_euclid(WIDTH);
-            for x in [-shift, WIDTH - shift] {
-                cx.sprite(point(x, top), size(WIDTH, height), layer)?;
+        cx.with_camera(CAMERA, |world| {
+            world.sprite(point(0., 0.), size(WIDTH, HEIGHT), &self.sky)?;
+            for (layer, top, height, travel) in [
+                (&self.pines, 84., 64., distance * 0.25),
+                (&self.road, 136., 44., distance),
+            ] {
+                let shift = travel.rem_euclid(WIDTH);
+                for x in [-shift, WIDTH - shift] {
+                    world.sprite(point(x, top), size(WIDTH, height), layer)?;
+                }
             }
-        }
-        if !self.picked || !self.burst.is_finished() {
-            let pickup = if self.picked { &self.burst } else { &self.star };
-            cx.sprite(
-                point(self.star_x + remaining - 16., STAR_Y - 16.),
-                size(32., 32.),
-                pickup.frame(),
-            )?;
-        }
-        let pose = if self.air < JUMP_TIME {
-            &self.jump
-        } else {
-            &self.run
-        };
-        cx.sprite(point(RUNNER_X - 16., y - 16.), size(32., 32.), pose.frame())?;
-
-        if left > 0. {
-            for x in [0., w - left] {
-                cx.fill_rect(
-                    Origin {
-                        x: px(x),
-                        y: px(0.),
-                    },
-                    Size {
-                        width: px(left),
-                        height: px(h),
-                    },
-                    rgb(0x171734),
+            if !self.picked || !self.burst.is_finished() {
+                let pickup = if self.picked { &self.burst } else { &self.star };
+                world.sprite(
+                    point(self.star_x + remaining - 16., STAR_Y - 16.),
+                    size(32., 32.),
+                    pickup.frame(),
                 )?;
             }
-        }
-        Ok(())
+            let pose = if self.air < JUMP_TIME {
+                &self.jump
+            } else {
+                &self.run
+            };
+            world.sprite(point(RUNNER_X - 16., y - 16.), size(32., 32.), pose.frame())
+        })
     }
 }
