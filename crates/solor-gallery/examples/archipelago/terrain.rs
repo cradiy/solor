@@ -4,6 +4,17 @@ use solor_game::SpriteAtlas;
 
 use super::SIDE;
 
+pub(super) const BOAT: usize = 257;
+pub(super) const SUBDIVISIONS: u32 = 8;
+const BEACH: f32 = 1.62;
+
+// Sample the same coast as the artwork at two-world-pixel intervals.
+pub(super) fn land(x: u32, y: u32) -> bool {
+    let tile = cell(x / SUBDIVISIONS, y / SUBDIVISIONS);
+    let local = |n| ((n % SUBDIVISIONS) as f32 + 0.5) / SUBDIVISIONS as f32;
+    elevation(tile as u32, local(x), local(y)) >= BEACH
+}
+
 // Two bits of elevation at each corner select one of 256 matching coast tiles.
 pub(super) fn cell(col: u32, row: u32) -> usize {
     let x = col as f32 - (SIDE / 2) as f32;
@@ -39,15 +50,17 @@ pub(super) fn atlas() -> Result<SpriteAtlas> {
     )
 }
 
-fn texel(tile: u32, x: u32, y: u32) -> u32 {
-    let smooth = |v: u32| {
-        let t = (v as f32 + 0.5) / 16.;
-        t * t * (3. - 2. * t)
-    };
+fn elevation(tile: u32, x: f32, y: f32) -> f32 {
+    let smooth = |t: f32| t * t * (3. - 2. * t);
     let u = smooth(x);
     let v = smooth(y);
     let row = |bits: u32| (bits & 3) as f32 * (1. - u) + (bits >> 2 & 3) as f32 * u;
-    let h = row(tile) * (1. - v) + row(tile >> 4) * v;
+    row(tile) * (1. - v) + row(tile >> 4) * v
+}
+
+fn texel(tile: u32, x: u32, y: u32) -> u32 {
+    let local = |n| (n as f32 + 0.5) / 16.;
+    let h = elevation(tile, local(x), local(y));
     let grain = (x * 53 + y * 137 + x * y * 17 + tile * 23) % 101;
     match h {
         ..0.45 => 0x195c83,
@@ -55,7 +68,7 @@ fn texel(tile: u32, x: u32, y: u32) -> u32 {
         ..1.15 => 0x20a4b1,
         ..1.37 => 0x48c7bf,
         ..1.52 => 0x88e2cc,
-        ..1.62 => 0xe0fff1,
+        ..BEACH => 0xe0fff1,
         ..1.79 => 0xffecac,
         ..1.91 => 0xe9b96d,
         ..2.12 => 0xb9d867,
@@ -73,7 +86,7 @@ pub(super) fn details(x: u32, y: u32) -> Option<usize> {
     let roll = (seed ^ (seed >> 16)) % 100;
     match cell(x, y) {
         255 if roll < 60 => Some(256),
-        0 | 85 if roll < 3 => Some(257),
+        0 | 85 if roll < 3 => Some(BOAT),
         0 | 85 if roll < 38 => Some(258 + (roll % 2) as usize),
         _ => None,
     }

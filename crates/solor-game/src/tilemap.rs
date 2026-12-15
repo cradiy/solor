@@ -1,3 +1,7 @@
+mod collision;
+
+pub use collision::TileMotion;
+
 use anyhow::{Result, ensure};
 use solor::{
     Pixels,

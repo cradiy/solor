@@ -9,7 +9,7 @@ pub use camera::{Camera2D, CameraView, WorldDrawContext};
 pub use clock::{GameClock, GameFrame};
 pub use input::{Button, GameInput};
 pub use sprite::{SpriteAnimation, SpriteAtlas};
-pub use tilemap::Tilemap;
+pub use tilemap::{TileMotion, Tilemap};
 
 use anyhow::Result;
 use solor::{
