@@ -136,8 +136,9 @@ pub use element::{
     AnyElement, BlendMode, Bloom, BlurEdge, Children, CpuLayerEffect, CpuLayerPair,
     CpuSubtreeFilter, Div, Draw, Element, FillRule, FilterRegion, IntoElement, Label, LayerShader,
     LineCap, LineJoin, Node, PaintContext, ParentElement, Pixelate, ProgressiveBlur, RefreshMode,
-    RefreshPolicy, Render, Stroke, StrokeSide, TextContent, alpha_mask, bloom, div, element,
-    layer_pair, pixelate, progressive_blur, subtree_filter, subtree_filter_with_params, text,
+    RefreshPolicy, Render, Stroke, StrokeDash, StrokeSide, TextContent, alpha_mask, bloom, div,
+    element, layer_pair, pixelate, progressive_blur, subtree_filter, subtree_filter_with_params,
+    text,
 };
 pub use fill::{
     Checkerboard, ColorSpace, ColorStop, DiagonalStripes, Fill, Gradient, GradientColor,

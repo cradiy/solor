@@ -11,33 +11,33 @@ use solor_widgets::{
     BadgeStyle, BottomSheetSpec, BottomSheetStyle, BreadcrumbItemState, BreadcrumbItemStyle,
     BreadcrumbSpec, BreadcrumbStyle, ButtonGroupChrome, ButtonGroupItemStyle, ButtonGroupSlot,
     ButtonGroupSpec, ButtonGroupState, ButtonSpec, ButtonState, ButtonStyle, CalendarSpec,
-    CalendarStyle, CardSpec, CardState, CardStyle, CheckboxSpec, CheckboxState, CheckboxStyle,
-    Checked, ColorPickerSpec, ColorPickerStyle, ColorPickerTriggerState, ColorPickerTriggerStyle,
-    ComboboxOptionState, ComboboxOptionStyle, ComboboxSpec, ComboboxStyle, CommandItemState,
-    CommandItemStyle, CommandPaletteSpec, CommandPaletteStyle, ControlSize, DatePickerSpec,
-    DatePickerState, DatePickerStyle, DialogSpec, DialogStyle, DisclosureSpec, DisclosureState,
-    DisclosureStyle, DividerSpec, DividerStyle, DrawerSide, DrawerSpec, DrawerStyle,
-    EmptyStateSpec, EmptyStateStyle, FeedbackSpec, FieldChrome, FloatingToolbarItemStyle,
-    FloatingToolbarStyle, FocusRingStyle, InputSpec, InputState, InputStyle, LabelPlacement,
-    ListItemSpec, ListItemState, ListItemStyle, MenuItemState, MenuItemStyle, MenuOpeningMode,
-    MenuSpec, MenuStyle, NavigationBarItemStyle, NavigationBarStyle, NavigationItemState,
-    NavigationRailItemStyle, NavigationRailStyle, NumberInputSpec, NumberInputState,
-    NumberInputStyle, PaginationItemKind, PaginationItemState, PaginationItemStyle, PaginationSpec,
-    PaginationStyle, PopoverSpec, PopoverStyle, ProgressShape, ProgressSpec, ProgressState,
-    ProgressStyle, RadioSpec, RadioState, RadioStyle, ReorderRowState, ReorderableListSpec,
-    ReorderableListStyle, RippleMode, ScrollAreaSpec, ScrollAreaStyle, SegmentItemStyle,
-    SegmentState, SegmentedSpec, SegmentedStyle, SelectOptionState, SelectOptionStyle,
-    SelectPopupStyle, SelectSpec, SelectTriggerState, SelectTriggerStyle, SkeletonSpec,
-    SkeletonStyle, SliderSpec, SliderState, SliderStyle, SplitPaneSpec, SplitPaneStyle, SwitchSpec,
-    SwitchState, SwitchStyle, TabItemState, TabItemStyle, TabStripButtonPaint, TabStripSpec,
-    TabStripStyle, TabStripTabPaint, TableCheckboxState, TableCheckboxStyle, TableHeaderCellStyle,
-    TableHeaderState, TableRowState, TableRowStyle, TableSpec, TableStyle, TabsSpec, TabsStyle,
-    TagChipState, TagChipStyle, TagSpec, TagState, TagStyle, TagSuggestionState,
-    TagSuggestionStyle, TagsInputFrameState, TagsInputSpec, TagsInputStyle, ThemeMode,
-    ThemePalette, TitleBarButtonStyle, TitleBarPlatform, TitleBarSpec, TitleBarStyle, ToastKind,
-    ToastSpec, ToastStyle, TooltipSpec, TooltipStyle, TreeCheckboxState, TreeCheckboxStyle,
-    TreeRowState, TreeRowStyle, TreeViewSpec, TreeViewStyle, WidgetTheme, YearCalendarSpec,
-    YearCalendarStyle, ZoomViewSpec, ZoomViewStyle, color_mix, color_with_alpha,
+    CalendarStyle, CardSpec, CardState, CardStyle, ChartSpec, ChartStyle, CheckboxSpec,
+    CheckboxState, CheckboxStyle, Checked, ColorPickerSpec, ColorPickerStyle,
+    ColorPickerTriggerState, ColorPickerTriggerStyle, ComboboxOptionState, ComboboxOptionStyle,
+    ComboboxSpec, ComboboxStyle, CommandItemState, CommandItemStyle, CommandPaletteSpec,
+    CommandPaletteStyle, ControlSize, DatePickerSpec, DatePickerState, DatePickerStyle, DialogSpec,
+    DialogStyle, DisclosureSpec, DisclosureState, DisclosureStyle, DividerSpec, DividerStyle,
+    DrawerSide, DrawerSpec, DrawerStyle, EmptyStateSpec, EmptyStateStyle, FeedbackSpec,
+    FieldChrome, FloatingToolbarItemStyle, FloatingToolbarStyle, FocusRingStyle, InputSpec,
+    InputState, InputStyle, LabelPlacement, ListItemSpec, ListItemState, ListItemStyle,
+    MenuItemState, MenuItemStyle, MenuOpeningMode, MenuSpec, MenuStyle, NavigationBarItemStyle,
+    NavigationBarStyle, NavigationItemState, NavigationRailItemStyle, NavigationRailStyle,
+    NumberInputSpec, NumberInputState, NumberInputStyle, PaginationItemKind, PaginationItemState,
+    PaginationItemStyle, PaginationSpec, PaginationStyle, PopoverSpec, PopoverStyle, ProgressShape,
+    ProgressSpec, ProgressState, ProgressStyle, RadioSpec, RadioState, RadioStyle, ReorderRowState,
+    ReorderableListSpec, ReorderableListStyle, RippleMode, ScrollAreaSpec, ScrollAreaStyle,
+    SegmentItemStyle, SegmentState, SegmentedSpec, SegmentedStyle, SelectOptionState,
+    SelectOptionStyle, SelectPopupStyle, SelectSpec, SelectTriggerState, SelectTriggerStyle,
+    SkeletonSpec, SkeletonStyle, SliderSpec, SliderState, SliderStyle, SplitPaneSpec,
+    SplitPaneStyle, SwitchSpec, SwitchState, SwitchStyle, TabItemState, TabItemStyle,
+    TabStripButtonPaint, TabStripSpec, TabStripStyle, TabStripTabPaint, TableCheckboxState,
+    TableCheckboxStyle, TableHeaderCellStyle, TableHeaderState, TableRowState, TableRowStyle,
+    TableSpec, TableStyle, TabsSpec, TabsStyle, TagChipState, TagChipStyle, TagSpec, TagState,
+    TagStyle, TagSuggestionState, TagSuggestionStyle, TagsInputFrameState, TagsInputSpec,
+    TagsInputStyle, ThemeMode, ThemePalette, TitleBarButtonStyle, TitleBarPlatform, TitleBarSpec,
+    TitleBarStyle, ToastKind, ToastSpec, ToastStyle, TooltipSpec, TooltipStyle, TreeCheckboxState,
+    TreeCheckboxStyle, TreeRowState, TreeRowStyle, TreeViewSpec, TreeViewStyle, WidgetTheme,
+    YearCalendarSpec, YearCalendarStyle, ZoomViewSpec, ZoomViewStyle, color_mix, color_with_alpha,
 };
 
 use crate::{
@@ -5557,5 +5557,36 @@ impl WidgetTheme for Material3Theme {
             fg,
             opacity: 1.0,
         }
+    }
+
+    fn chart_style(&self, spec: ChartSpec<'_>) -> ChartStyle {
+        let r = &self.roles;
+        let mut style = ChartStyle::from_palette(self.palette(), self.mode(), spec);
+        if spec.variant != Some("plain") {
+            style.bg = Fill::Solid(if spec.variant == Some("card") {
+                r.surface_container_low
+            } else {
+                r.surface_container_lowest
+            });
+            style.border_color = r.outline_variant;
+            style.radius = ShapeScale::Large.radius();
+        }
+        style.series_colors = [
+            r.primary,
+            r.tertiary,
+            r.success,
+            r.warning,
+            r.info,
+            r.secondary,
+            r.error,
+            color_mix(r.primary, r.tertiary, 0.5),
+        ];
+        style.focus_ring = self.focus_ring(true, false);
+        style.tooltip_bg = Fill::Solid(r.surface_container_high);
+        style.tooltip_border = r.outline_variant;
+        style.tooltip_shadows = self.shadows(Elevation::Level2);
+        style.grid_color = color_with_alpha(r.outline_variant, 0.65);
+        style.axis_color = r.outline_variant;
+        style
     }
 }

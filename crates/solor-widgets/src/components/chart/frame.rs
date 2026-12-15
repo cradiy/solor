@@ -1,0 +1,799 @@
+//! Shared chart chrome: axes, dashed gridlines, reference lines, interactive legend,
+//! hover crosshair, floating tooltip card, and geometry helpers.
+use std::{rc::Rc, sync::Arc};
+
+use anyhow::Result;
+use solor::{
+    AbsoluteLength, AnyElement, Context, Div, IntoElement, Length, LineCap, PaintContext, Pixels,
+    ReadContext, Rgba, SharedString, Signal, Stroke, StrokeDash, StyleRefinement, Styled, div,
+    layout::{Origin, Size},
+    percent, px,
+    semantics::Role,
+    style::{Background, BorderStyle, Cursor, Display, PointerEvents, Property},
+    text,
+};
+
+use super::data::{ChartReferenceLine, ReferenceAxis};
+use super::scale::LinearScale;
+use crate::appearance::{ChartStyle, FocusRingStyle};
+
+pub(crate) type AxisFormatter = Rc<dyn Fn(f64) -> SharedString>;
+pub(crate) type ChartHoverCallback = Rc<dyn Fn(Option<&ChartHit>, &mut Context<'_>) -> Result<()>>;
+pub(crate) type ChartStyleHook = Rc<dyn Fn(&mut ChartStyle, &ReadContext<'_>) -> Result<()>>;
+pub(crate) type ChartDecorator = Box<dyn FnOnce(Div, &mut Context<'_>) -> Result<AnyElement>>;
+
+/// Axis visibility, scale bounds, tick density, and label formatting options.
+#[derive(Clone)]
+pub struct ChartAxisConfig {
+    /// Whether this axis strip and its tick labels are shown.
+    pub visible: bool,
+    /// Optional axis title rendered alongside the axis.
+    pub label: Option<SharedString>,
+    /// Target number of ticks generated automatically along the axis.
+    pub tick_count: usize,
+    /// Forces `0.0` inside automatically derived numeric domains.
+    pub include_zero: bool,
+    /// Optional explicit lower domain override.
+    pub min: Option<f64>,
+    /// Optional explicit upper domain override.
+    pub max: Option<f64>,
+    /// Optional custom formatter converting numeric tick values into labels.
+    pub formatter: Option<AxisFormatter>,
+}
+
+impl Default for ChartAxisConfig {
+    fn default() -> Self {
+        Self {
+            visible: true,
+            label: None,
+            tick_count: 5,
+            include_zero: false,
+            min: None,
+            max: None,
+            formatter: None,
+        }
+    }
+}
+
+impl ChartAxisConfig {
+    /// Creates an axis configuration with default visibility and 5 target ticks.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Shows or hides this axis strip and its tick labels.
+    pub fn visible(mut self, visible: bool) -> Self {
+        self.visible = visible;
+        self
+    }
+
+    /// Sets an optional axis title label.
+    pub fn label(mut self, label: impl Into<SharedString>) -> Self {
+        self.label = Some(label.into());
+        self
+    }
+
+    /// Sets the target number of ticks (`>= 2`).
+    pub fn tick_count(mut self, count: usize) -> Self {
+        self.tick_count = count.max(2);
+        self
+    }
+
+    /// Forces zero (`0.0`) inside automatically derived domains.
+    pub fn include_zero(mut self, include: bool) -> Self {
+        self.include_zero = include;
+        self
+    }
+
+    /// Pins explicit `(min, max)` bounds on this axis.
+    pub fn domain(mut self, min: f64, max: f64) -> Self {
+        self.min = Some(min);
+        self.max = Some(max);
+        self
+    }
+
+    /// Sets a custom numeric tick formatter for axis labels and tooltip readouts.
+    pub fn formatter(mut self, f: impl Fn(f64) -> SharedString + 'static) -> Self {
+        self.formatter = Some(Rc::new(f));
+        self
+    }
+}
+
+/// Interior gridline visibility and stroke style for a chart plot area.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ChartGridConfig {
+    /// Draws horizontal gridlines aligned with Y-axis ticks.
+    pub horizontal: bool,
+    /// Draws vertical gridlines aligned with X-axis ticks or categories.
+    pub vertical: bool,
+    /// Uses the theme's dashed stroke pattern when `true`, or crisp solid hairlines when `false`.
+    pub dashed: bool,
+}
+
+impl Default for ChartGridConfig {
+    fn default() -> Self {
+        Self {
+            horizontal: true,
+            vertical: false,
+            dashed: true,
+        }
+    }
+}
+
+impl ChartGridConfig {
+    /// Configures gridlines with horizontal ticks enabled by default.
+    pub const fn new() -> Self {
+        Self {
+            horizontal: true,
+            vertical: false,
+            dashed: true,
+        }
+    }
+
+    /// Enables or disables horizontal gridlines.
+    pub const fn horizontal(mut self, enabled: bool) -> Self {
+        self.horizontal = enabled;
+        self
+    }
+
+    /// Enables or disables vertical gridlines.
+    pub const fn vertical(mut self, enabled: bool) -> Self {
+        self.vertical = enabled;
+        self
+    }
+
+    /// Draws gridlines with dashes (`true`) or solid hairlines (`false`).
+    pub const fn dashed(mut self, dashed: bool) -> Self {
+        self.dashed = dashed;
+        self
+    }
+}
+
+/// Placement of the interactive series legend around a chart plot area.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ChartLegendPosition {
+    /// Places interactive series pills above the plot area.
+    #[default]
+    Top,
+    /// Places interactive series pills below the X axis.
+    Bottom,
+    /// Hides the legend bar.
+    None,
+}
+
+/// One series value entry captured in an active [`ChartHit`] inspection.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ChartHitEntry {
+    /// Zero-based index of the series in the chart.
+    pub series_index: usize,
+    /// Series display name.
+    pub name: SharedString,
+    /// Resolved series color.
+    pub color: Rgba,
+    /// Numeric sample value at the inspected coordinate.
+    pub value: f64,
+    /// Formatted display string for `value`.
+    pub formatted_value: SharedString,
+    /// Plot-local Y coordinate in logical pixels (`0.0` = top of plot area).
+    pub y_px: f32,
+}
+
+/// Active pointer, touch-scrub, or keyboard inspection state across a chart's series.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ChartHit {
+    /// Domain X value (or category index as `f64`) at the inspected point.
+    pub x: f64,
+    /// Formatted X coordinate or category label shown as the tooltip header.
+    pub x_label: SharedString,
+    /// Normalized horizontal position inside the plot viewport (`0.0..=1.0`).
+    pub x_fraction: f32,
+    /// Normalized vertical position inside the plot viewport (`0.0..=1.0`).
+    pub y_fraction: f32,
+    /// Local pixel X position inside the plot viewport.
+    pub x_px: f32,
+    /// Local pixel Y position inside the plot viewport (for tooltip anchor height).
+    pub y_px: f32,
+    /// Visible series readouts aligned at this X coordinate.
+    pub entries: Vec<ChartHitEntry>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct AxisTickLabel {
+    pub id: usize,
+    pub label: SharedString,
+    pub fraction_bits: u32,
+}
+
+impl AxisTickLabel {
+    pub(crate) fn new(id: usize, label: SharedString, fraction: f32) -> Self {
+        Self {
+            id,
+            label,
+            fraction_bits: fraction.clamp(0.0, 1.0).to_bits(),
+        }
+    }
+
+    fn fraction(&self) -> f32 {
+        f32::from_bits(self.fraction_bits)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct LegendItemSpec {
+    pub index: usize,
+    pub name: SharedString,
+    pub color: Rgba,
+    pub is_bar: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct TooltipRenderModel {
+    pub visible: bool,
+    pub left_px: f32,
+    pub top_px: f32,
+    pub header: SharedString,
+    pub entries: Arc<[ChartHitEntry]>,
+}
+
+impl Default for TooltipRenderModel {
+    fn default() -> Self {
+        Self {
+            visible: false,
+            left_px: 0.0,
+            top_px: 0.0,
+            header: SharedString::from_static(""),
+            entries: Arc::from([]),
+        }
+    }
+}
+
+pub(crate) fn compute_tooltip_model(hit: Option<&ChartHit>, plot_size: Size) -> TooltipRenderModel {
+    let Some(hit) = hit else {
+        return TooltipRenderModel::default();
+    };
+    if hit.entries.is_empty() {
+        return TooltipRenderModel::default();
+    }
+    let w = plot_size.width.get().max(1.0);
+    let h = plot_size.height.get().max(1.0);
+    let est_w = 164.0_f32.min(w * 0.65).max(112.0);
+    let est_h = (32.0 + hit.entries.len() as f32 * 20.0).min((h - 8.0).max(24.0));
+    let left_px = if hit.x_fraction > 0.62 {
+        (hit.x_px - est_w - 12.0).max(6.0)
+    } else {
+        (hit.x_px + 12.0).min((w - est_w - 6.0).max(6.0))
+    };
+    let top_px = (hit.y_px - est_h * 0.5).clamp(6.0, (h - est_h - 6.0).max(6.0));
+    TooltipRenderModel {
+        visible: true,
+        left_px,
+        top_px,
+        header: hit.x_label.clone(),
+        entries: Arc::from(hit.entries.as_slice()),
+    }
+}
+
+pub(crate) fn build_legend_bar(
+    items: Vec<LegendItemSpec>,
+    hidden_mask: Signal<u64>,
+    style: Signal<ChartStyle>,
+) -> Div {
+    let mut row = div().flex_row().flex_wrap().items_center().gap(px(14.0));
+    for item in items {
+        let idx = item.index;
+        let bit = if idx < 64 { 1_u64 << idx } else { 0 };
+        let color = item.color;
+        let swatch = if item.is_bar {
+            div().w(px(10.0)).h(px(10.0)).rounded(px(3.0)).bg(color)
+        } else {
+            div().w(px(12.0)).h(px(3.0)).rounded(px(1.5)).bg(color)
+        };
+        let label_color = Property::from_signal(style, |s| s.legend_text);
+        let item_opacity = Property::from_signal(hidden_mask, move |&mask| {
+            if bit != 0 && (mask & bit) != 0 {
+                0.42
+            } else {
+                1.0
+            }
+        });
+        let pill = div()
+            .flex_row()
+            .items_center()
+            .gap(px(6.0))
+            .py(px(2.0))
+            .cursor(Cursor::Pointer)
+            .opacity(item_opacity)
+            .child(swatch)
+            .child(
+                text(item.name)
+                    .text_size(Property::from_signal(style, |s| {
+                        AbsoluteLength::from(s.legend_font_size)
+                    }))
+                    .text_color(label_color)
+                    .whitespace_nowrap(),
+            )
+            .on_click(move |cx| {
+                if bit == 0 {
+                    return Ok(());
+                }
+                let mask = *cx.read(hidden_mask)?;
+                cx.set(hidden_mask, mask ^ bit)
+            });
+        row = row.child(pill);
+    }
+    row
+}
+
+pub(crate) fn build_y_axis_strip(
+    ticks: Signal<Vec<AxisTickLabel>>,
+    style: Signal<ChartStyle>,
+) -> Div {
+    div()
+        .w(px(50.0))
+        .h_full()
+        .relative()
+        .overflow_hidden()
+        .keyed_children(ticks, move |tick: AxisTickLabel| {
+            let frac = tick.fraction();
+            let mt = if frac > 0.94 {
+                px(-1.0)
+            } else if frac < 0.06 {
+                px(-13.0)
+            } else {
+                px(-7.0)
+            };
+            let top_pct = ((1.0 - frac.clamp(0.0, 1.0)) * 100.0).clamp(0.0, 100.0);
+            div()
+                .absolute()
+                .right(px(6.0))
+                .top(percent(top_pct))
+                .mt(mt)
+                .child(
+                    text(tick.label)
+                        .text_size(Property::from_signal(style, |s| {
+                            AbsoluteLength::from(s.tick_font_size)
+                        }))
+                        .text_color(Property::from_signal(style, |s| s.tick_color))
+                        .whitespace_nowrap(),
+                )
+        })
+}
+
+pub(crate) fn build_x_axis_strip(
+    ticks: Signal<Vec<AxisTickLabel>>,
+    style: Signal<ChartStyle>,
+    left_offset_visible: bool,
+) -> Div {
+    let mut strip = div()
+        .h(px(22.0))
+        .w_full()
+        .relative()
+        .overflow_hidden()
+        .keyed_children(ticks, move |tick: AxisTickLabel| {
+            let frac = tick.fraction();
+            let est_half = (tick.label.len() as f32 * 3.1).min(42.0);
+            let mut node = div().absolute().top(px(5.0)).child(
+                text(tick.label)
+                    .text_size(Property::from_signal(style, |s| {
+                        AbsoluteLength::from(s.tick_font_size)
+                    }))
+                    .text_color(Property::from_signal(style, |s| s.tick_color))
+                    .whitespace_nowrap(),
+            );
+            if frac < 0.06 {
+                node = node.left(percent(frac * 100.0));
+            } else if frac > 0.94 {
+                node = node.right(percent((1.0 - frac) * 100.0));
+            } else {
+                node = node.left(percent(frac * 100.0)).ml(px(-est_half));
+            }
+            node
+        });
+    if left_offset_visible {
+        strip = strip.ml(px(50.0));
+    }
+    strip
+}
+
+pub(crate) fn build_tooltip_card(
+    cx: &mut Context<'_>,
+    series_meta: &[(SharedString, Rgba)],
+    tooltip_model: Signal<TooltipRenderModel>,
+    style: Signal<ChartStyle>,
+) -> Div {
+    let visible_sig = cx
+        .derived(move |r| Ok(r.read(tooltip_model)?.visible))
+        .expect("chart tooltip visible");
+    let header_sig = cx
+        .derived(move |r| Ok(r.read(tooltip_model)?.header.clone()))
+        .expect("chart tooltip header");
+
+    let mut rows = div().gap(px(4.0));
+    for (idx, (name, color)) in series_meta.iter().enumerate() {
+        let value_sig = cx
+            .derived(move |r| {
+                let model = r.read(tooltip_model)?;
+                Ok(model
+                    .entries
+                    .iter()
+                    .find(|e| e.series_index == idx)
+                    .map_or_else(
+                        || SharedString::from_static(""),
+                        |e| e.formatted_value.clone(),
+                    ))
+            })
+            .expect("chart tooltip entry");
+        let row_display = Property::from_signal(tooltip_model, move |m| {
+            if m.entries.iter().any(|e| e.series_index == idx) {
+                Display::Flex
+            } else {
+                Display::None
+            }
+        });
+        rows = rows.child(
+            div()
+                .display(row_display)
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap(px(12.0))
+                .child(
+                    div()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(6.0))
+                        .child(div().w(px(7.0)).h(px(7.0)).rounded(px(2.0)).bg(*color))
+                        .child(
+                            text(name.clone())
+                                .text_size(px(11.5))
+                                .text_color(Property::from_signal(style, |s| s.tooltip_text))
+                                .whitespace_nowrap(),
+                        ),
+                )
+                .child(
+                    text(value_sig)
+                        .text_size(px(11.5))
+                        .text_color(Property::from_signal(style, |s| s.tooltip_text))
+                        .whitespace_nowrap(),
+                ),
+        );
+    }
+
+    div()
+        .absolute()
+        .pointer_events(PointerEvents::None)
+        .z_index(10)
+        .visible_when(visible_sig)
+        .left(Property::from_signal(tooltip_model, |m| {
+            Length::from(px(m.left_px))
+        }))
+        .top(Property::from_signal(tooltip_model, |m| {
+            Length::from(px(m.top_px))
+        }))
+        .min_w(px(116.0))
+        .px(px(10.0))
+        .py(px(8.0))
+        .gap(px(5.0))
+        .rounded(Property::from_signal(style, |s| {
+            AbsoluteLength::from(s.tooltip_radius)
+        }))
+        .border(px(1.0))
+        .border_style(BorderStyle::Solid)
+        .border_color(Property::from_signal(style, |s| s.tooltip_border))
+        .bg(Property::from_signal(style, |s| {
+            Background::Fixed(s.tooltip_bg.clone())
+        }))
+        .shadow(Property::from_signal(style, |s| {
+            Rc::clone(&s.tooltip_shadows)
+        }))
+        .child(
+            text(header_sig)
+                .text_size(px(11.0))
+                .text_color(Property::from_signal(style, |s| s.tooltip_muted))
+                .whitespace_nowrap(),
+        )
+        .child(rows)
+}
+
+pub(crate) fn paint_grid_and_axes(
+    cx: &mut PaintContext<'_>,
+    style: &ChartStyle,
+    grid: ChartGridConfig,
+    x_ticks: &[f32],
+    y_ticks: &[f32],
+    draw_x_baseline: bool,
+    draw_y_baseline: bool,
+) -> Result<()> {
+    let w = cx.size.width.get();
+    let h = cx.size.height.get();
+    if w < 1.0 || h < 1.0 {
+        return Ok(());
+    }
+    if grid.horizontal {
+        let dash = if grid.dashed { style.grid_dash } else { None };
+        for &y in y_ticks {
+            let yy = y.clamp(0.0, h);
+            draw_rule_line(
+                cx,
+                Origin {
+                    x: px(0.0),
+                    y: px(yy),
+                },
+                Origin {
+                    x: px(w),
+                    y: px(yy),
+                },
+                style.grid_color,
+                px(1.0),
+                dash,
+            )?;
+        }
+    }
+    if grid.vertical {
+        let dash = if grid.dashed { style.grid_dash } else { None };
+        for &x in x_ticks {
+            let xx = x.clamp(0.0, w);
+            draw_rule_line(
+                cx,
+                Origin {
+                    x: px(xx),
+                    y: px(0.0),
+                },
+                Origin {
+                    x: px(xx),
+                    y: px(h),
+                },
+                style.grid_color,
+                px(1.0),
+                dash,
+            )?;
+        }
+    }
+    if draw_x_baseline {
+        cx.fill_rect(
+            Origin {
+                x: px(0.0),
+                y: px((h - 1.0).max(0.0)),
+            },
+            Size {
+                width: px(w),
+                height: px(1.0),
+            },
+            style.axis_color,
+        )?;
+    }
+    if draw_y_baseline {
+        cx.fill_rect(
+            Origin::default(),
+            Size {
+                width: px(1.0),
+                height: px(h),
+            },
+            style.axis_color,
+        )?;
+    }
+    Ok(())
+}
+
+pub(crate) fn paint_reference_lines(
+    cx: &mut PaintContext<'_>,
+    style: &ChartStyle,
+    lines: &[ChartReferenceLine],
+    x_scale: Option<LinearScale>,
+    y_scale: LinearScale,
+) -> Result<()> {
+    let w = cx.size.width.get();
+    let h = cx.size.height.get();
+    if w < 1.0 || h < 1.0 {
+        return Ok(());
+    }
+    for line in lines {
+        if !line.value.is_finite() {
+            continue;
+        }
+        let color = line.color.unwrap_or(style.reference_line_color);
+        let dash = line.dash.or(Some(StrokeDash::new(px(5.0), px(4.0))));
+        match line.axis {
+            ReferenceAxis::Y => {
+                let y = y_scale.value_to_px(line.value);
+                if y >= -1.0 && y <= h + 1.0 {
+                    draw_rule_line(
+                        cx,
+                        Origin {
+                            x: px(0.0),
+                            y: px(y),
+                        },
+                        Origin { x: px(w), y: px(y) },
+                        color,
+                        px(1.25),
+                        dash,
+                    )?;
+                }
+            }
+            ReferenceAxis::X => {
+                if let Some(xs) = x_scale {
+                    let x = xs.value_to_px(line.value);
+                    if x >= -1.0 && x <= w + 1.0 {
+                        draw_rule_line(
+                            cx,
+                            Origin {
+                                x: px(x),
+                                y: px(0.0),
+                            },
+                            Origin { x: px(x), y: px(h) },
+                            color,
+                            px(1.25),
+                            dash,
+                        )?;
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn paint_crosshair(
+    cx: &mut PaintContext<'_>,
+    style: &ChartStyle,
+    hit: &ChartHit,
+    draw_markers: bool,
+) -> Result<()> {
+    let h = cx.size.height.get();
+    let x = hit.x_px.clamp(0.0, cx.size.width.get());
+    draw_rule_line(
+        cx,
+        Origin {
+            x: px(x),
+            y: px(0.0),
+        },
+        Origin { x: px(x), y: px(h) },
+        style.crosshair_color,
+        px(1.0),
+        style.crosshair_dash,
+    )?;
+    if draw_markers {
+        for entry in &hit.entries {
+            let center = Origin {
+                x: px(x),
+                y: px(entry.y_px),
+            };
+            cx.fill_circle(center, px(5.0), style.dot_stroke_color)?;
+            cx.fill_circle(center, px(3.25), entry.color)?;
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn draw_rule_line(
+    cx: &mut PaintContext<'_>,
+    a: Origin,
+    b: Origin,
+    color: Rgba,
+    width: Pixels,
+    dash: Option<StrokeDash>,
+) -> Result<()> {
+    if let Some(dash) = dash {
+        let stroke = Stroke::new(width).with_cap(LineCap::Butt).with_dash(dash);
+        cx.stroke_polyline([a, b], stroke, color)
+    } else if (a.y.get() - b.y.get()).abs() < 0.01 {
+        let min_x = a.x.get().min(b.x.get());
+        let len = (a.x.get() - b.x.get()).abs();
+        cx.fill_rect(
+            Origin {
+                x: px(min_x),
+                y: px(a.y.get() - width.get() * 0.5),
+            },
+            Size {
+                width: px(len),
+                height: width,
+            },
+            color,
+        )
+    } else if (a.x.get() - b.x.get()).abs() < 0.01 {
+        let min_y = a.y.get().min(b.y.get());
+        let len = (a.y.get() - b.y.get()).abs();
+        cx.fill_rect(
+            Origin {
+                x: px(a.x.get() - width.get() * 0.5),
+                y: px(min_y),
+            },
+            Size {
+                width,
+                height: px(len),
+            },
+            color,
+        )
+    } else {
+        cx.stroke_polyline([a, b], Stroke::new(width).with_cap(LineCap::Butt), color)
+    }
+}
+
+pub(crate) fn bind_focus_outline(plot: Div, active_ring: Signal<FocusRingStyle>) -> Div {
+    plot.outline_style(Property::from_signal(active_ring, |r| r.style))
+        .outline_width(Property::from_signal(active_ring, |r| {
+            AbsoluteLength::from(r.width)
+        }))
+        .outline_offset(Property::from_signal(active_ring, |r| {
+            AbsoluteLength::from(r.offset)
+        }))
+        .outline_color(Property::from_signal(active_ring, |r| r.color))
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn assemble_chart_shell(
+    height: Length,
+    style: Signal<ChartStyle>,
+    legend_bar: Option<Div>,
+    legend_pos: ChartLegendPosition,
+    y_strip: Option<Div>,
+    plot_area: Div,
+    x_strip: Option<Div>,
+    accessible_label: SharedString,
+    user_style: StyleRefinement,
+    decorator: Option<ChartDecorator>,
+    cx: &mut Context<'_>,
+) -> AnyElement {
+    let mut middle = div()
+        .flex_1()
+        .w_full()
+        .min_h(px(0.0))
+        .flex_row()
+        .items_stretch();
+    if let Some(y) = y_strip {
+        middle = middle.child(y);
+    }
+    middle = middle.child(plot_area.flex_1().h_full());
+
+    let mut body = div().w_full().h_full().flex_1().gap(px(8.0));
+    match legend_pos {
+        ChartLegendPosition::Top => {
+            if let Some(bar) = legend_bar {
+                body = body.child(bar);
+            }
+            body = body.child(middle);
+            if let Some(x) = x_strip {
+                body = body.child(x);
+            }
+        }
+        ChartLegendPosition::Bottom => {
+            body = body.child(middle);
+            if let Some(x) = x_strip {
+                body = body.child(x);
+            }
+            if let Some(bar) = legend_bar {
+                body = body.child(bar);
+            }
+        }
+        ChartLegendPosition::None => {
+            body = body.child(middle);
+            if let Some(x) = x_strip {
+                body = body.child(x);
+            }
+        }
+    }
+
+    let mut root = div()
+        .h(height)
+        .w_full()
+        .role(Role::Region)
+        .label(accessible_label)
+        .bind_base_style(style, true, |s, st| {
+            st.rounded(s.radius)
+                .border(s.border_width)
+                .border_style(BorderStyle::Solid)
+                .border_color(s.border_color)
+                .bg(Background::Fixed(s.bg.clone()))
+                .pt(s.padding.top)
+                .pr(s.padding.right)
+                .pb(s.padding.bottom)
+                .pl(s.padding.left)
+        })
+        .child(body);
+
+    root.style().refine(&user_style);
+    if let Some(decorator) = decorator {
+        return decorator(root, cx).unwrap_or_else(|_| div().w(px(0.0)).into_element());
+    }
+    root.into_element()
+}

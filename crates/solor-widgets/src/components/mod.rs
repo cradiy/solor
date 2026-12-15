@@ -12,6 +12,7 @@ pub mod button;
 pub mod button_group;
 pub mod calendar;
 pub mod card;
+pub mod chart;
 pub mod checkbox;
 pub mod color_picker;
 pub mod combobox;
@@ -78,6 +79,14 @@ pub use calendar::{
     CalendarSelectionMode, CalendarState, DatePicker, DateRange, Weekday, YearCalendar, YearMonth,
 };
 pub use card::Card;
+pub use chart::{
+    AreaChart, AreaStackMode, BandScale, BarCategories, BarChart, BarLayout, BarOrientation,
+    BarSeries, BarValues, ChartAxisConfig, ChartDataSource, ChartGridConfig, ChartHit,
+    ChartHitEntry, ChartLegendPosition, ChartPoint, ChartReadContext, ChartReferenceLine,
+    ChartSeries, ChartStream, ChartViewport, ChartViewportState, CurveMode, LineChart, LinearScale,
+    NumericDomain, PointScale, ReferenceAxis, build_polyline_points, format_tick_value,
+    lttb_downsample, nice_ticks, split_finite_runs, visible_slice_indices,
+};
 pub use checkbox::{Checkbox, CheckedBinding, IntoCheckedProperty};
 pub use color_picker::{
     AlphaSlider, ColorPicker, ColorPickerEvent, ColorPickerState, ColorPickerTrigger, Hsva,

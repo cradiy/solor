@@ -21,25 +21,25 @@ use solor_widgets::{
     AvatarStyle, BadgeSpec, BadgeStyle, BottomSheetSpec, BottomSheetStyle, BreadcrumbItemState,
     BreadcrumbItemStyle, BreadcrumbSpec, BreadcrumbStyle, ButtonGroupChrome, ButtonGroupItemStyle,
     ButtonGroupSpec, ButtonGroupState, ButtonSpec, ButtonState, ButtonStyle, CalendarSpec,
-    CalendarStyle, CardSpec, CardState, CardStyle, CheckboxSpec, CheckboxState, CheckboxStyle,
-    ColorPickerSpec, ColorPickerStyle, ColorPickerTriggerState, ColorPickerTriggerStyle,
-    ComboboxOptionState, ComboboxOptionStyle, ComboboxSpec, ComboboxStyle, CommandItemState,
-    CommandItemStyle, CommandPaletteSpec, CommandPaletteStyle, CounterSpec, CounterStyle,
-    DatePickerSpec, DatePickerState, DatePickerStyle, DateReelSpec, DateReelStyle, DialogSpec,
-    DialogStyle, DisclosureSpec, DisclosureState, DisclosureStyle, DividerSpec, DividerStyle,
-    DrawerSpec, DrawerStyle, EmptyStateSpec, EmptyStateStyle, FloatingToolbarItemStyle,
-    FloatingToolbarStyle, InputSpec, InputState, InputStyle, ListItemSpec, ListItemState,
-    ListItemStyle, MenuItemState, MenuItemStyle, MenuSpec, MenuStyle, NavigationBarItemStyle,
-    NavigationBarStyle, NavigationItemState, NavigationRailItemStyle, NavigationRailStyle,
-    NumberInputSpec, NumberInputState, NumberInputStyle, PaginationItemKind, PaginationItemState,
-    PaginationItemStyle, PaginationSpec, PaginationStyle, PopoverSpec, PopoverStyle, ProgressSpec,
-    ProgressState, ProgressStyle, RadioSpec, RadioState, RadioStyle, ReorderRowState,
-    ReorderableListSpec, ReorderableListStyle, ScrollAreaSpec, ScrollAreaStyle, SegmentItemStyle,
-    SegmentState, SegmentedSpec, SegmentedStyle, SelectOptionState, SelectOptionStyle,
-    SelectPopupStyle, SelectSpec, SelectTriggerState, SelectTriggerStyle, SkeletonSpec,
-    SkeletonStyle, SlideToConfirmSpec, SlideToConfirmState, SlideToConfirmStyle, SliderSpec,
-    SliderState, SliderStyle, SplitPaneSpec, SplitPaneStyle, SwitchSpec, SwitchState, SwitchStyle,
-    TabItemState, TabItemStyle, TabStripSpec, TabStripStyle, TableCheckboxState,
+    CalendarStyle, CardSpec, CardState, CardStyle, ChartSpec, ChartStyle, CheckboxSpec,
+    CheckboxState, CheckboxStyle, ColorPickerSpec, ColorPickerStyle, ColorPickerTriggerState,
+    ColorPickerTriggerStyle, ComboboxOptionState, ComboboxOptionStyle, ComboboxSpec, ComboboxStyle,
+    CommandItemState, CommandItemStyle, CommandPaletteSpec, CommandPaletteStyle, CounterSpec,
+    CounterStyle, DatePickerSpec, DatePickerState, DatePickerStyle, DateReelSpec, DateReelStyle,
+    DialogSpec, DialogStyle, DisclosureSpec, DisclosureState, DisclosureStyle, DividerSpec,
+    DividerStyle, DrawerSpec, DrawerStyle, EmptyStateSpec, EmptyStateStyle,
+    FloatingToolbarItemStyle, FloatingToolbarStyle, InputSpec, InputState, InputStyle,
+    ListItemSpec, ListItemState, ListItemStyle, MenuItemState, MenuItemStyle, MenuSpec, MenuStyle,
+    NavigationBarItemStyle, NavigationBarStyle, NavigationItemState, NavigationRailItemStyle,
+    NavigationRailStyle, NumberInputSpec, NumberInputState, NumberInputStyle, PaginationItemKind,
+    PaginationItemState, PaginationItemStyle, PaginationSpec, PaginationStyle, PopoverSpec,
+    PopoverStyle, ProgressSpec, ProgressState, ProgressStyle, RadioSpec, RadioState, RadioStyle,
+    ReorderRowState, ReorderableListSpec, ReorderableListStyle, ScrollAreaSpec, ScrollAreaStyle,
+    SegmentItemStyle, SegmentState, SegmentedSpec, SegmentedStyle, SelectOptionState,
+    SelectOptionStyle, SelectPopupStyle, SelectSpec, SelectTriggerState, SelectTriggerStyle,
+    SkeletonSpec, SkeletonStyle, SlideToConfirmSpec, SlideToConfirmState, SlideToConfirmStyle,
+    SliderSpec, SliderState, SliderStyle, SplitPaneSpec, SplitPaneStyle, SwitchSpec, SwitchState,
+    SwitchStyle, TabItemState, TabItemStyle, TabStripSpec, TabStripStyle, TableCheckboxState,
     TableCheckboxStyle, TableHeaderCellStyle, TableHeaderState, TableRowState, TableRowStyle,
     TableSpec, TableStyle, TabsSpec, TabsStyle, TagChipState, TagChipStyle, TagSpec, TagState,
     TagStyle, TagSuggestionState, TagSuggestionStyle, TagsInputFrameState, TagsInputSpec,
@@ -642,5 +642,14 @@ impl WidgetTheme for LiquidGlassTheme {
         state: TreeCheckboxState,
     ) -> TreeCheckboxStyle {
         self.base.tree_checkbox_style(spec, state)
+    }
+
+    fn chart_style(&self, spec: ChartSpec<'_>) -> ChartStyle {
+        let mut style = self.base.chart_style(spec);
+        if spec.variant != Some("plain") {
+            style.radius = px(16.0);
+        }
+        style.tooltip_radius = px(12.0);
+        style
     }
 }

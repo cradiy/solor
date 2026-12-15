@@ -24,17 +24,19 @@ use solor_material3::{
 };
 use solor_neutral::NeutralTheme;
 use solor_widgets::{
-    Alert, AlertKind, AlphaSlider, AppBar, Badge, BadgeContent, BottomSheet, BuiltinIcon, Button,
-    ButtonGroup, ButtonGroupItem, Calendar, CalendarDate, CalendarSelection, CalendarSelectionMode,
-    CalendarState, Card, Checkbox, ColorPicker, ColorPickerState, ColorPickerTrigger, Combobox,
-    ComboboxOption, CommandItem, CommandPalette, ControlSize, DatePicker, Drawer, DrawerSide,
-    FloatingToolbar, IconSource, ListItem, NavigationBar, NavigationBarItem, NavigationRail,
-    NavigationRailItem, NumberInput, Progress, ProgressShape, RadioGroup, RadioOption,
-    ReorderState, ReorderableList, SearchBar, Segment, Segmented, Select, SelectOption, Slider,
-    SplitButton, Switch, Tab, TabItem, TabStrip, Table, TableAlign, TableColumn, TableRow,
-    TableSort, Tabs, Tag, TagsInput, TagsInputState, TextInput, TextSelectionHandle, TextView,
-    ThemeMode, ThemePalette, ToolbarItem, TreeCheckMode, TreeNode, TreeView, WidgetTheme,
-    WidgetThemeRuntime, YearMonth, apply_reorder,
+    Alert, AlertKind, AlphaSlider, AppBar, AreaChart, AreaStackMode, Badge, BadgeContent, BarChart,
+    BarLayout, BarOrientation, BarSeries, BottomSheet, BuiltinIcon, Button, ButtonGroup,
+    ButtonGroupItem, Calendar, CalendarDate, CalendarSelection, CalendarSelectionMode,
+    CalendarState, Card, ChartAxisConfig, ChartGridConfig, ChartLegendPosition, ChartPoint,
+    ChartReferenceLine, ChartSeries, ChartStream, ChartViewportState, Checkbox, ColorPicker,
+    ColorPickerState, ColorPickerTrigger, Combobox, ComboboxOption, CommandItem, CommandPalette,
+    ControlSize, CurveMode, DatePicker, Drawer, DrawerSide, FloatingToolbar, IconSource, LineChart,
+    ListItem, NavigationBar, NavigationBarItem, NavigationRail, NavigationRailItem, NumberInput,
+    Progress, ProgressShape, RadioGroup, RadioOption, ReorderState, ReorderableList, SearchBar,
+    Segment, Segmented, Select, SelectOption, Slider, SplitButton, Switch, Tab, TabItem, TabStrip,
+    Table, TableAlign, TableColumn, TableRow, TableSort, Tabs, Tag, TagsInput, TagsInputState,
+    TextInput, TextSelectionHandle, TextView, ThemeMode, ThemePalette, ToolbarItem, TreeCheckMode,
+    TreeNode, TreeView, WidgetTheme, WidgetThemeRuntime, YearMonth, apply_reorder,
 };
 
 use crate::label;
@@ -1875,6 +1877,8 @@ fn data_workbench(cx: &mut Context<'_>, theme: WidgetThemeRuntime, compact: bool
         )
     };
 
+    let row_charts = charts_showcase(cx, compact, muted_fg, border_fg);
+
     div()
         .items_stretch()
         .gap(px(14.))
@@ -1886,6 +1890,213 @@ fn data_workbench(cx: &mut Context<'_>, theme: WidgetThemeRuntime, compact: bool
         .child(row_inputs)
         .child(row_pickers)
         .child(row_data)
+        .child(row_charts)
+}
+
+fn charts_showcase(
+    cx: &mut Context<'_>,
+    compact: bool,
+    muted_fg: Signal<Rgba>,
+    border_color: Signal<Rgba>,
+) -> Div {
+    let latency_p95: Vec<ChartPoint> = (0..18)
+        .map(|i| {
+            let x = i as f64;
+            let y = 32.0 + (x * 0.65).sin() * 14.0 + (x * 0.25).cos() * 6.0;
+            ChartPoint::new(x, y)
+        })
+        .collect();
+    let latency_avg: Vec<ChartPoint> = (0..18)
+        .map(|i| {
+            let x = i as f64;
+            let y = 18.0 + (x * 0.45).sin() * 6.0;
+            ChartPoint::new(x, y)
+        })
+        .collect();
+
+    let line_chart = LineChart::new([
+        ChartSeries::new("P95 (ms)", latency_p95).show_dots(true),
+        ChartSeries::new("Mean (ms)", latency_avg).dashed(px(5.0), px(4.0)),
+    ])
+    .curve(CurveMode::Smooth)
+    .grid(
+        ChartGridConfig::new()
+            .horizontal(true)
+            .vertical(true)
+            .dashed(true),
+    )
+    .reference_line(ChartReferenceLine::y(42.0).label("SLA"))
+    .height(px(210.));
+
+    let rev_a: Vec<ChartPoint> = (0..12)
+        .map(|i| {
+            ChartPoint::new(
+                i as f64,
+                420.0 + (i as f64 * 0.5).sin() * 90.0 + i as f64 * 18.0,
+            )
+        })
+        .collect();
+    let rev_b: Vec<ChartPoint> = (0..12)
+        .map(|i| {
+            ChartPoint::new(
+                i as f64,
+                240.0 + (i as f64 * 0.7).cos() * 60.0 + i as f64 * 12.0,
+            )
+        })
+        .collect();
+
+    let area_chart = AreaChart::new([
+        ChartSeries::new("Core UI", rev_a),
+        ChartSeries::new("Effects", rev_b),
+    ])
+    .stack_mode(AreaStackMode::Stacked)
+    .curve(CurveMode::Smooth)
+    .height(px(210.));
+
+    let bar_cats = vec!["Q1", "Q2", "Q3", "Q4", "Q5", "Q6"];
+    let bar_chart = BarChart::new(
+        bar_cats,
+        [
+            BarSeries::new("Throughput", vec![64.0, 82.0, 75.0, 96.0, 88.0, 104.0]),
+            BarSeries::new("Delta", vec![12.0, 18.0, -9.0, 21.0, -6.0, 16.0]),
+        ],
+    )
+    .orientation(BarOrientation::Vertical)
+    .layout(BarLayout::Grouped)
+    .reference_line(ChartReferenceLine::y(0.0))
+    .height(px(210.));
+
+    let initial_stream: Vec<ChartPoint> = (0..20_000)
+        .map(|i| {
+            let x = i as f64;
+            let y = 50.0 + (x * 0.013).sin() * 24.0 + (x * 0.09).cos() * 8.0;
+            ChartPoint::new(x, y)
+        })
+        .collect();
+    let stream = ChartStream::with_points(cx, 25_000, initial_stream);
+    let stream_vp = ChartViewportState::new(cx);
+    let next_x = cx.signal(20_000_usize);
+    let count_label = cx
+        .derived(move |r| {
+            let len = stream.len(r)?;
+            Ok(SharedString::from(format!(
+                "{len} samples (LTTB 512 pts) — wheel to zoom, drag to pan, double-click to reset"
+            )))
+        })
+        .expect("stream count label");
+
+    let stream_chart = LineChart::new([ChartSeries::new("Telemetry", stream)])
+        .viewport(stream_vp.clone())
+        .zoomable(true)
+        .pannable(true)
+        .legend(ChartLegendPosition::None)
+        .x_axis(ChartAxisConfig::new().tick_count(6))
+        .y_axis(ChartAxisConfig::new().include_zero(false))
+        .height(px(210.));
+
+    let panel = |title: &'static str, body: Div| {
+        div()
+            .flex_col()
+            .items_stretch()
+            .gap(px(8.))
+            .p(px(12.))
+            .rounded(px(12.))
+            .border(px(1.))
+            .border_color(border_color)
+            .child(label(title, 12.0, 16.0).text_color(muted_fg))
+            .child(body)
+    };
+
+    let line_panel = panel(
+        "LineChart (Smooth + Dashed Reference)",
+        div().child(line_chart),
+    );
+    let area_panel = panel("AreaChart (Stacked + Gradient)", div().child(area_chart));
+    let bar_panel = panel(
+        "BarChart (Grouped + Positive/Negative)",
+        div().child(bar_chart),
+    );
+    let stream_panel = panel(
+        "Streaming LineChart (20,000+ pts + LTTB + Zoom/Pan)",
+        div()
+            .flex_col()
+            .items_stretch()
+            .gap(px(8.))
+            .child(
+                div()
+                    .flex_row()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(
+                        Button::new("Stream +250 pts")
+                            .variant("secondary")
+                            .size(ControlSize::Sm)
+                            .on_press(move |cx| {
+                                let start = *cx.read(next_x)?;
+                                let batch: Vec<ChartPoint> = (0..250)
+                                    .map(|offset| {
+                                        let x = (start + offset) as f64;
+                                        let y = 50.0
+                                            + (x * 0.013).sin() * 24.0
+                                            + (x * 0.09).cos() * 8.0;
+                                        ChartPoint::new(x, y)
+                                    })
+                                    .collect();
+                                stream.extend(cx, batch)?;
+                                cx.set(next_x, start + 250)
+                            }),
+                    )
+                    .child(
+                        Button::new("Reset Zoom")
+                            .variant("text")
+                            .size(ControlSize::Sm)
+                            .on_press(move |cx| {
+                                stream_vp.reset(cx)?;
+                                Ok(())
+                            }),
+                    )
+                    .child(
+                        text(count_label)
+                            .text_size(px(11.5))
+                            .line_height(px(16.))
+                            .text_color(muted_fg),
+                    ),
+            )
+            .child(stream_chart),
+    );
+
+    if compact {
+        div()
+            .flex_col()
+            .items_stretch()
+            .gap(px(12.))
+            .child(line_panel)
+            .child(area_panel)
+            .child(bar_panel)
+            .child(stream_panel)
+    } else {
+        div()
+            .flex_col()
+            .items_stretch()
+            .gap(px(12.))
+            .child(
+                div()
+                    .flex_row()
+                    .items_stretch()
+                    .gap(px(12.))
+                    .child(line_panel.flex_1().min_w(px(280.)))
+                    .child(area_panel.flex_1().min_w(px(280.))),
+            )
+            .child(
+                div()
+                    .flex_row()
+                    .items_stretch()
+                    .gap(px(12.))
+                    .child(bar_panel.flex_1().min_w(px(280.)))
+                    .child(stream_panel.flex_1().min_w(px(280.))),
+            )
+    }
 }
 
 const SEMANTIC: [(&str, &str); 12] = [
