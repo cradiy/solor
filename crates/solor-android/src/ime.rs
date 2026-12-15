@@ -526,7 +526,7 @@ extern "system" fn select_at(
         }
         SESSION.with_borrow_mut(|session| {
             let Some(session) = session.as_mut().filter(|session| {
-                session.life.is_active() && session.life.open.get() && session.surface.is_some()
+                session.life.is_active() && session.life.open.get() && session.has_surface()
             }) else {
                 return Ok(JNI_FALSE);
             };

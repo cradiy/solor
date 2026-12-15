@@ -16,6 +16,11 @@ const RGBA_8888: i32 = 1;
 pub(crate) struct Surface(NonNull<ANativeWindow>);
 
 impl Surface {
+    #[cfg(feature = "gpu")]
+    pub(crate) fn as_ptr(&self) -> NonNull<ANativeWindow> {
+        self.0
+    }
+
     pub(crate) fn new(env: &JNIEnv<'_>, surface: &JObject<'_>) -> Result<Self> {
         // SAFETY: JNI owns both references for this callback and the object is an Android Surface.
         let window = unsafe { ANativeWindow_fromSurface(env.get_raw(), surface.as_raw()) };

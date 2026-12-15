@@ -55,6 +55,126 @@ pub enum TouchPanResponse {
 
 type TouchPanHandler = Box<dyn Fn(&TouchPanEvent, &mut Context<'_>) -> Result<TouchPanResponse>>;
 
+/// Touch-fling deceleration and velocity thresholds for built-in touch scrolling.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TouchFlingConfig {
+    /// Whether releasing an active touch scroll starts fling momentum.
+    pub enabled: bool,
+    /// Exponential velocity damping constant in `1 / s`. Higher values stop sooner.
+    pub friction_per_sec: f32,
+    /// Minimum release speed in logical pixels per second required to start a fling.
+    pub min_velocity: f32,
+    /// Speed in logical pixels per second below which an active fling settles and stops.
+    pub stop_velocity: f32,
+    /// Maximum initial fling velocity magnitude along each axis in logical pixels per second.
+    pub max_velocity: f32,
+}
+
+impl TouchFlingConfig {
+    /// Default exponential velocity damping constant in `1 / s`.
+    pub const DEFAULT_FRICTION_PER_SEC: f32 = 2.2;
+    /// Default minimum release velocity in logical pixels per second to trigger fling momentum.
+    pub const DEFAULT_MIN_VELOCITY: f32 = 60.0;
+    /// Default velocity threshold in logical pixels per second at which fling settles.
+    pub const DEFAULT_STOP_VELOCITY: f32 = 12.0;
+    /// Default maximum clamped initial fling velocity per axis in logical pixels per second.
+    pub const DEFAULT_MAX_VELOCITY: f32 = 6000.0;
+
+    /// Returns a configuration with touch fling momentum disabled while keeping direct touch scrolling active.
+    pub const fn disabled() -> Self {
+        Self {
+            enabled: false,
+            friction_per_sec: Self::DEFAULT_FRICTION_PER_SEC,
+            min_velocity: Self::DEFAULT_MIN_VELOCITY,
+            stop_velocity: Self::DEFAULT_STOP_VELOCITY,
+            max_velocity: Self::DEFAULT_MAX_VELOCITY,
+        }
+    }
+
+    /// Sets [`Self::friction_per_sec`] in `1 / s` (must be finite and strictly positive).
+    pub const fn with_friction(mut self, friction_per_sec: f32) -> Self {
+        self.friction_per_sec = friction_per_sec;
+        self
+    }
+
+    /// Sets [`Self::min_velocity`] in logical pixels per second.
+    pub const fn with_min_velocity(mut self, min_velocity: f32) -> Self {
+        self.min_velocity = min_velocity;
+        self
+    }
+
+    /// Sets [`Self::stop_velocity`] in logical pixels per second.
+    pub const fn with_stop_velocity(mut self, stop_velocity: f32) -> Self {
+        self.stop_velocity = stop_velocity;
+        self
+    }
+
+    /// Sets [`Self::max_velocity`] in logical pixels per second.
+    pub const fn with_max_velocity(mut self, max_velocity: f32) -> Self {
+        self.max_velocity = max_velocity;
+        self
+    }
+
+    /// Validates that damping and velocity bounds are finite and consistent.
+    pub fn validate(&self) -> Result<()> {
+        anyhow::ensure!(
+            self.friction_per_sec.is_finite() && self.friction_per_sec > 0.0,
+            "touch fling friction must be finite and greater than zero"
+        );
+        anyhow::ensure!(
+            self.min_velocity.is_finite() && self.min_velocity >= 0.0,
+            "touch fling minimum velocity must be finite and non-negative"
+        );
+        anyhow::ensure!(
+            self.stop_velocity.is_finite() && self.stop_velocity > 0.0,
+            "touch fling stop velocity must be finite and greater than zero"
+        );
+        anyhow::ensure!(
+            self.max_velocity.is_finite() && self.max_velocity >= self.min_velocity,
+            "touch fling maximum velocity must be finite and at least minimum velocity"
+        );
+        anyhow::ensure!(
+            self.stop_velocity <= self.max_velocity,
+            "touch fling stop velocity must not exceed maximum velocity"
+        );
+        Ok(())
+    }
+}
+
+impl Default for TouchFlingConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            friction_per_sec: Self::DEFAULT_FRICTION_PER_SEC,
+            min_velocity: Self::DEFAULT_MIN_VELOCITY,
+            stop_velocity: Self::DEFAULT_STOP_VELOCITY,
+            max_velocity: Self::DEFAULT_MAX_VELOCITY,
+        }
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct TouchFlingOverride {
+    pub(crate) config: Option<crate::style::Property<TouchFlingConfig>>,
+    pub(crate) friction: Option<crate::style::Property<f32>>,
+}
+
+impl TouchFlingOverride {
+    pub(crate) fn validate(&self, state: &crate::state::Runtime<()>) -> Result<()> {
+        if let Some(config) = &self.config {
+            config.read(state)?.validate()?;
+        }
+        if let Some(friction) = &self.friction {
+            let value = friction.read(state)?;
+            anyhow::ensure!(
+                value.is_finite() && value > 0.0,
+                "touch fling friction must be finite and greater than zero"
+            );
+        }
+        Ok(())
+    }
+}
+
 /// Identity supplied by the host, unique among simultaneous pointers in a view.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct PointerId(pub u64);
@@ -328,6 +448,7 @@ pub(crate) struct Handlers {
     scroll: Option<ScrollHandler>,
     pub(crate) touch_pan: Option<TouchPanHandler>,
     pub(crate) touch_pan_exclude: bool,
+    pub(crate) touch_fling: Option<TouchFlingOverride>,
     file_drop: Option<FileDropHandler>,
     file_handle_drop: Option<FileHandleDropHandler>,
     file_drop_hover: Option<HoverHandler>,
@@ -433,6 +554,40 @@ impl<E: crate::Element> crate::Node<E> {
         self.handlers
             .get_or_insert_with(Default::default)
             .touch_pan_exclude = excluded;
+        self
+    }
+
+    /// Overrides touch-fling momentum configuration for touch scrolls owned by this subtree.
+    ///
+    /// Accepts a fixed [`TouchFlingConfig`] or a reactive [`Signal<TouchFlingConfig>`](crate::Signal).
+    /// Unconfigured descendants inherit this override until another ancestor or [`Ui`](crate::Ui)
+    /// default applies.
+    pub fn touch_fling(
+        mut self,
+        config: impl Into<crate::style::Property<TouchFlingConfig>>,
+    ) -> Self {
+        self.handlers
+            .get_or_insert_with(Default::default)
+            .touch_fling = Some(TouchFlingOverride {
+            config: Some(config.into()),
+            friction: None,
+        });
+        self
+    }
+
+    /// Overrides the touch-fling damping constant (`1 / s`) for touch scrolls owned by this subtree.
+    ///
+    /// Accepts a finite positive `f32` or a reactive [`Signal<f32>`](crate::Signal), preserving any
+    /// inherited or attached [`TouchFlingConfig`] velocity bounds and enabled flag.
+    pub fn touch_fling_friction(
+        mut self,
+        friction_per_sec: impl Into<crate::style::Property<f32>>,
+    ) -> Self {
+        self.handlers
+            .get_or_insert_with(Default::default)
+            .touch_fling
+            .get_or_insert_with(Default::default)
+            .friction = Some(friction_per_sec.into());
         self
     }
 

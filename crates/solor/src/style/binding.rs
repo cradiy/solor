@@ -113,6 +113,7 @@ exact!(
     crate::Pixelate,
     crate::Pixels,
     crate::ProgressiveBlur,
+    crate::pointer::TouchFlingConfig,
     Display,
     Position,
     BoxSizing,

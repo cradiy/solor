@@ -2812,6 +2812,9 @@ impl AnyElement {
             let body = StyledBody::new(node.body, style, units, mounted.scroll_axes.gutter)?;
             let mut item_sizing = body.bounds.item_sizing(style, units, false)?;
             if let Some(handlers) = node.handlers.as_mut() {
+                if let Some(fling) = handlers.touch_fling.as_ref() {
+                    fling.validate(cx.state)?;
+                }
                 handlers.padding = body.bounds.content_insets();
             }
             let id = match target {

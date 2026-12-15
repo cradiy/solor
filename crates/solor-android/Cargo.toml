@@ -10,6 +10,7 @@ description = "Android Activity and Surface hosting for Solor"
 workspace = true
 
 [features]
+gpu = ["dep:solor-render-gpu", "dep:wgpu", "dep:pollster"]
 audio = ["dep:solor-media-core", "solor-media-core/audio"]
 audio-routing = []
 bluetooth-le = []
@@ -50,10 +51,13 @@ futures = "0.3"
 jni = { version = "0.21.1", default-features = false }
 log = { workspace = true, features = ["std"] }
 ndk-sys = "0.6"
+pollster = { workspace = true, optional = true }
 solor.workspace = true
 solor-io.workspace = true
 solor-media-core = { workspace = true, optional = true }
 solor-render-cpu.workspace = true
+solor-render-gpu = { workspace = true, optional = true }
+wgpu = { workspace = true, features = ["vulkan"], optional = true }
 
 [dev-dependencies]
 anyhow.workspace = true

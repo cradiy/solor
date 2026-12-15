@@ -498,3 +498,84 @@ fn scrollable_overlay_widgets_render_scrollbar_thumbs_when_overflowing() -> Resu
 
     Ok(())
 }
+
+#[test]
+fn scroll_area_forwards_touch_fling_overrides() -> Result<()> {
+    let touch = |id, x, y| PointerSample {
+        id: PointerId(id),
+        kind: PointerKind::Touch,
+        position: Origin { x: px(x), y: px(y) },
+        modifiers: Default::default(),
+    };
+    let viewport = Size {
+        width: px(160.0),
+        height: px(160.0),
+    };
+
+    let run_area = |friction: Option<f32>, disabled: bool| -> Result<(bool, f32)> {
+        let mut ui = Ui::new();
+        let handle = ScrollHandle::new();
+        let view = ui.mount(component({
+            let handle = handle.clone();
+            move |_| {
+                let area = ScrollArea::new(div().w_full().h(px(4000.0)).flex_shrink(0.0))
+                    .scroll_handle(&handle)
+                    .visibility(ScrollbarVisibility::Hidden)
+                    .w(px(160.0))
+                    .h(px(160.0));
+                if disabled {
+                    area.touch_fling(solor::TouchFlingConfig::disabled())
+                } else if let Some(k) = friction {
+                    area.touch_fling_friction(k)
+                } else {
+                    area
+                }
+            }
+        }))?;
+        submit(&mut ui, view, 160.0, 160.0)?;
+
+        ui.dispatch_pointer(
+            view,
+            PointerInput::Down(touch(1, 80.0, 140.0), PointerButton::Primary),
+        )?;
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        ui.dispatch_pointer(view, PointerInput::Move(touch(1, 80.0, 110.0)))?;
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        ui.dispatch_pointer(view, PointerInput::Move(touch(1, 80.0, 60.0)))?;
+        ui.dispatch_pointer(
+            view,
+            PointerInput::Up(touch(1, 80.0, 60.0), PointerButton::Primary),
+        )?;
+
+        ui.flush()?;
+        ui.layout(view, viewport)?;
+        let release = ui.record_frame(view)?;
+        let started = release.requests_animation_frame();
+        ui.accept_pointer_frame(release.into_pointer_frame())?;
+        if started {
+            for step in 1..=250 {
+                ui.dispatch_frame(view, std::time::Duration::from_millis(step * 16))?;
+                ui.flush()?;
+                ui.layout(view, viewport)?;
+                let frame = ui.record_frame(view)?;
+                let active = frame.requests_animation_frame();
+                ui.accept_pointer_frame(frame.into_pointer_frame())?;
+                if !active {
+                    break;
+                }
+            }
+        }
+        Ok((started, handle.metrics().expect("metrics").offset.y.get()))
+    };
+
+    let (started_low, y_low) = run_area(Some(1.2), false)?;
+    let (started_high, y_high) = run_area(Some(9.0), false)?;
+    let (started_disabled, y_disabled) = run_area(None, true)?;
+    assert!(started_low && started_high && !started_disabled);
+    assert!(
+        y_low > y_high + 150.0,
+        "ScrollArea should forward touch_fling_friction (low={y_low}, high={y_high})"
+    );
+    assert!((y_disabled - 80.0).abs() <= 1.0);
+    Ok(())
+}

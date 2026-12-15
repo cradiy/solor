@@ -362,6 +362,8 @@ pub struct ScrollArea {
     visibility: ScrollbarVisibility,
     mode: ScrollbarMode,
     handle: Option<ScrollHandle>,
+    touch_fling: Option<Property<solor::TouchFlingConfig>>,
+    touch_fling_friction: Option<Property<f32>>,
     outer_style: StyleRefinement,
     theme: Option<WidgetThemeRuntime>,
     variant: Option<String>,
@@ -379,6 +381,8 @@ impl ScrollArea {
             visibility: ScrollbarVisibility::Always,
             mode: ScrollbarMode::Gutter,
             handle: None,
+            touch_fling: None,
+            touch_fling_friction: None,
             outer_style: StyleRefinement::default(),
             theme: None,
             variant: None,
@@ -424,6 +428,19 @@ impl ScrollArea {
     /// Binds an external [`ScrollHandle`] for programmatic scrolling and offset observation.
     pub fn scroll_handle(mut self, handle: &ScrollHandle) -> Self {
         self.handle = Some(handle.clone());
+        self
+    }
+
+    /// Overrides touch-fling momentum configuration for this scroll area.
+    pub fn touch_fling(mut self, config: impl Into<Property<solor::TouchFlingConfig>>) -> Self {
+        self.touch_fling = Some(config.into());
+        self.touch_fling_friction = None;
+        self
+    }
+
+    /// Overrides the touch-fling damping constant (`1 / s`) for this scroll area.
+    pub fn touch_fling_friction(mut self, friction_per_sec: impl Into<Property<f32>>) -> Self {
+        self.touch_fling_friction = Some(friction_per_sec.into());
         self
     }
 
@@ -508,6 +525,8 @@ impl Render for ScrollArea {
         };
 
         let handle = self.handle.unwrap_or_default();
+        let touch_fling = self.touch_fling;
+        let touch_fling_friction = self.touch_fling_friction;
         let axis = self.axis;
         let visibility = self.visibility;
         let mode = self.mode;
@@ -552,6 +571,12 @@ impl Render for ScrollArea {
                 ScrollAreaAxis::Horizontal => viewport.overflow_x_scroll(),
                 ScrollAreaAxis::Both => viewport.overflow_scroll(),
             };
+            if let Some(config) = touch_fling {
+                viewport = viewport.touch_fling(config);
+            }
+            if let Some(friction) = touch_fling_friction {
+                viewport = viewport.touch_fling_friction(friction);
+            }
             if let Some(child) = cell.take() {
                 viewport = viewport.child(child);
             }

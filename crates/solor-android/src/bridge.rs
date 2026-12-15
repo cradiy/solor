@@ -466,8 +466,7 @@ extern "system" fn attach(
                             view: env.new_global_ref(&view)?,
                         }),
                     }),
-                    surface: None,
-                    needs_present: true,
+                    pending_surface: None,
                     ime_geometry_ready: false,
                     size: Default::default(),
                     scale: RasterScale::ONE,
@@ -661,8 +660,7 @@ fn load_system_fonts(env: &mut JNIEnv<'_>, view: &JObject<'_>) -> Result<()> {
 extern "system" fn detach_surface(_: JNIEnv<'_>, _: JClass<'_>) {
     SESSION.with_borrow_mut(|session| {
         if let Some(session) = session {
-            session.surface = None;
-            session.ime_geometry_ready = false;
+            session.detach_surface();
         }
     });
 }
@@ -768,9 +766,12 @@ extern "system" fn draw(mut env: JNIEnv<'_>, _: JClass<'_>, timestamp: jlong) ->
                 return Ok(-1);
             };
             session.ime_geometry_ready = false;
-            let (Some(ui), Some(surface)) = (&mut session.ui, &session.surface) else {
+            let Some(ui) = &mut session.ui else {
                 return Ok(-1);
             };
+            if !ui.renderer().has_surface() {
+                return Ok(-1);
+            }
             if !session.life.open.get() {
                 return Ok(-1);
             }
@@ -778,13 +779,22 @@ extern "system" fn draw(mut env: JNIEnv<'_>, _: JClass<'_>, timestamp: jlong) ->
                 &mut session.animation_origin,
                 timestamp,
             )))?;
-            let frame = ui.frame(session.size, session.scale)?;
-            let animate = frame.request_callback;
-            if (session.needs_present || !frame.damage.is_empty()) && !surface.submit(&frame)? {
-                return Ok(0);
-            }
-            session.needs_present = false;
-            ui.frame_submitted()?;
+            let animate = match ui.frame(session.size, session.scale)? {
+                super::AndroidFrame::Presented { animate } => {
+                    ui.frame_submitted()?;
+                    animate
+                }
+                super::AndroidFrame::Retry => return Ok(0),
+                super::AndroidFrame::Skipped { animate } => {
+                    if animate {
+                        return Ok(0);
+                    }
+                    return Ok(ui.next_redraw().map_or(-1, |deadline| {
+                        let delay = deadline.saturating_duration_since(solor::Instant::now());
+                        i64::try_from(delay.as_millis()).unwrap_or(i64::MAX)
+                    }));
+                }
+            };
             if let Some(title) = session.life.pending_a11y_title.borrow_mut().take() {
                 session
                     .accessibility
@@ -827,7 +837,7 @@ extern "system" fn touch(
     call(&mut env, |_| {
         SESSION.with_borrow_mut(|session| {
             if let Some(session) = session
-                && session.surface.is_some()
+                && session.has_surface()
                 && let Some(ui) = &mut session.ui
             {
                 let pointer = PointerSample {

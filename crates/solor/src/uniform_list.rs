@@ -207,6 +207,8 @@ where
         row,
         style: StyleRefinement::default(),
         semantics: None,
+        touch_fling: None,
+        touch_fling_friction: None,
     }
     .overflow_hidden()
 }
@@ -235,6 +237,8 @@ where
         measured: true,
         style: StyleRefinement::default(),
         semantics: None,
+        touch_fling: None,
+        touch_fling_friction: None,
     }
     .overflow_hidden()
 }
@@ -251,6 +255,8 @@ pub struct VirtualList<K, F> {
     row: F,
     style: StyleRefinement,
     semantics: Option<Box<crate::semantics::NodeSemantics>>,
+    touch_fling: Option<crate::style::Property<crate::TouchFlingConfig>>,
+    touch_fling_friction: Option<crate::style::Property<f32>>,
 }
 
 impl<K, F> VirtualList<K, F> {
@@ -386,6 +392,25 @@ impl<K, F> VirtualList<K, F> {
         self.scroll = Some(handle.clone());
         self
     }
+
+    /// Overrides touch-fling momentum configuration for this virtual list.
+    pub fn touch_fling(
+        mut self,
+        config: impl Into<crate::style::Property<crate::TouchFlingConfig>>,
+    ) -> Self {
+        self.touch_fling = Some(config.into());
+        self.touch_fling_friction = None;
+        self
+    }
+
+    /// Overrides the touch-fling damping constant (`1 / s`) for this virtual list.
+    pub fn touch_fling_friction(
+        mut self,
+        friction_per_sec: impl Into<crate::style::Property<f32>>,
+    ) -> Self {
+        self.touch_fling_friction = Some(friction_per_sec.into());
+        self
+    }
 }
 
 impl<K, F> Styled for VirtualList<K, F> {
@@ -465,6 +490,12 @@ where
             });
             *node.style() = self.style;
             node.semantics = self.semantics;
+            if let Some(config) = self.touch_fling {
+                node = node.touch_fling(config);
+            }
+            if let Some(friction) = self.touch_fling_friction {
+                node = node.touch_fling_friction(friction);
+            }
             let dirty = Rc::new(Cell::new(true));
             let viewport_dirty = dirty.clone();
             let keys_changed = Rc::new(Cell::new(true));

@@ -150,7 +150,7 @@ use length::UnitResolver;
 pub use length::{AbsoluteLength, Length, percent, rem};
 pub use pixels::{Pixels, px};
 pub use platform::{ResizeEdge, WindowControl};
-pub use pointer::{ScrollHandle, ScrollMetrics};
+pub use pointer::{ScrollHandle, ScrollMetrics, TouchFlingConfig};
 pub use scroll_position::{ListScrollPosition, ScrollAxis, ScrollPosition};
 pub use shared_string::SharedString;
 pub use snapshot_transition::{
@@ -2077,6 +2077,7 @@ pub struct ViewId(NodeId);
 pub struct Ui {
     tasks: Tasks,
     assets: assets::Resources,
+    touch_fling: pointer::TouchFlingConfig,
     keymap: HashMap<keyboard::Shortcut, Vec<keyboard::BoundAction>>,
     binding_sequence: u64,
     state: tasks::UiState,
@@ -2142,6 +2143,27 @@ impl Ui {
     /// Isolated font collections continue to use the supplied bytes throughout.
     pub fn set_default_platform_text(&mut self, text: Rc<dyn text::PlatformText>) {
         self.engine.set_platform_text(text);
+    }
+
+    /// Returns the default touch-fling momentum configuration used by views without an override.
+    pub fn touch_fling(&self) -> TouchFlingConfig {
+        self.touch_fling
+    }
+
+    /// Configures the default touch-fling momentum parameters for views without a container override.
+    pub fn set_touch_fling(&mut self, config: TouchFlingConfig) -> Result<()> {
+        config.validate()?;
+        self.touch_fling = config;
+        Ok(())
+    }
+
+    /// Sets the default touch-fling damping constant (`1 / s`) while preserving velocity bounds and
+    /// enabled state.
+    pub fn set_touch_fling_friction(&mut self, friction_per_sec: f32) -> Result<()> {
+        let next = self.touch_fling.with_friction(friction_per_sec);
+        next.validate()?;
+        self.touch_fling = next;
+        Ok(())
     }
 
     /// Renders once and attaches the declaration. Flush to initialize conditional children.

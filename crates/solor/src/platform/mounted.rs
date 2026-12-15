@@ -51,6 +51,11 @@ impl<R: ViewRenderer> UiWindow<R> {
         })
     }
 
+    /// Accesses the renderer for read-only presentation status checks.
+    pub fn renderer(&self) -> &R {
+        &self.renderer
+    }
+
     /// Accesses the renderer to manage host presentation resources.
     pub fn renderer_mut(&mut self) -> &mut R {
         &mut self.renderer

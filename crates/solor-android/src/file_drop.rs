@@ -77,10 +77,11 @@ pub(super) extern "system" fn hover(
             let Some(session) = session.as_mut().filter(|session| session.life.open.get()) else {
                 return Ok(JNI_FALSE);
             };
+            let has_surface = session.has_surface();
             let Some(ui) = &mut session.ui else {
                 return Ok(JNI_FALSE);
             };
-            let position = (inside != JNI_FALSE && session.surface.is_some()).then(|| {
+            let position = (inside != JNI_FALSE && has_surface).then(|| {
                 let density = session.scale.0 as f32;
                 Origin {
                     x: px(x / density),
@@ -107,7 +108,7 @@ pub(super) extern "system" fn drop_files(
         SESSION.with_borrow_mut(|session| {
             let Some(session) = session
                 .as_mut()
-                .filter(|session| session.life.open.get() && session.surface.is_some())
+                .filter(|session| session.life.open.get() && session.has_surface())
             else {
                 return Ok(JNI_FALSE);
             };

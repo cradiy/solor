@@ -30,10 +30,6 @@ struct Press {
 const MULTI_CLICK_INTERVAL: std::time::Duration = std::time::Duration::from_millis(450);
 const MULTI_CLICK_SLOP_PX: f32 = 4.0;
 const TOUCH_SCROLL_SLOP_PX: f32 = 8.0;
-const TOUCH_FLING_MIN_VELOCITY_PX_PER_SEC: f32 = 60.0;
-const TOUCH_FLING_STOP_VELOCITY_PX_PER_SEC: f32 = 12.0;
-const TOUCH_FLING_MAX_VELOCITY_PX_PER_SEC: f32 = 6000.0;
-const TOUCH_FLING_FRICTION_PER_SEC: f32 = 4.2;
 const TOUCH_VELOCITY_STALE: std::time::Duration = std::time::Duration::from_millis(100);
 const TOUCH_VELOCITY_WINDOW: std::time::Duration = std::time::Duration::from_millis(120);
 
@@ -45,6 +41,7 @@ struct TouchScroll {
     samples: [(crate::layout::Origin, Instant); 4],
     sample_len: usize,
     active: bool,
+    last_consumer: Option<NodeId>,
 }
 
 impl TouchScroll {
@@ -56,6 +53,7 @@ impl TouchScroll {
             samples: [(start, now); 4],
             sample_len: 1,
             active: false,
+            last_consumer: None,
         }
     }
 
@@ -69,8 +67,12 @@ impl TouchScroll {
         }
     }
 
-    fn release_velocity(&self, now: Instant) -> Option<(f32, f32)> {
-        if self.sample_len < 2 {
+    fn release_velocity(
+        &self,
+        now: Instant,
+        config: super::TouchFlingConfig,
+    ) -> Option<(f32, f32)> {
+        if !config.enabled || self.sample_len < 2 {
             return None;
         }
         let (newest_pos, newest_at) = self.samples[self.sample_len - 1];
@@ -89,24 +91,21 @@ impl TouchScroll {
         if dt < 0.002 {
             return None;
         }
-        let vx = ((oldest_pos.x - newest_pos.x).get() / dt).clamp(
-            -TOUCH_FLING_MAX_VELOCITY_PX_PER_SEC,
-            TOUCH_FLING_MAX_VELOCITY_PX_PER_SEC,
-        );
-        let vy = ((oldest_pos.y - newest_pos.y).get() / dt).clamp(
-            -TOUCH_FLING_MAX_VELOCITY_PX_PER_SEC,
-            TOUCH_FLING_MAX_VELOCITY_PX_PER_SEC,
-        );
-        (vx.hypot(vy) >= TOUCH_FLING_MIN_VELOCITY_PX_PER_SEC).then_some((vx, vy))
+        let vx = ((oldest_pos.x - newest_pos.x).get() / dt)
+            .clamp(-config.max_velocity, config.max_velocity);
+        let vy = ((oldest_pos.y - newest_pos.y).get() / dt)
+            .clamp(-config.max_velocity, config.max_velocity);
+        (vx.hypot(vy) >= config.min_velocity).then_some((vx, vy))
     }
 }
 
 #[derive(Clone, Copy)]
-struct TouchFling {
+struct ActiveTouchFling {
     sample: PointerSample,
     vx: f32,
     vy: f32,
     last_frame: Option<std::time::Duration>,
+    config: super::TouchFlingConfig,
 }
 
 #[derive(Clone, Copy)]
@@ -164,7 +163,7 @@ pub(crate) struct PointerRouter {
     pub(crate) scope_anchor: Option<(NodeId, NodeId, usize)>,
     touch_pan: Option<ActiveTouchPan>,
     touch_scroll: Option<TouchScroll>,
-    touch_fling: Option<TouchFling>,
+    touch_fling: Option<ActiveTouchFling>,
     pub(super) hover: super::hover::Hover,
 }
 
@@ -220,6 +219,11 @@ impl PointerRouter {
         {
             self.scope_anchor = None;
         }
+        if let Some(ts) = &mut self.touch_scroll
+            && ts.last_consumer == Some(node)
+        {
+            ts.last_consumer = None;
+        }
     }
 
     fn has_text_drag(&self, id: PointerId) -> bool {
@@ -248,6 +252,7 @@ impl PointerRouter {
 // The callback can change signals, but structural reconciliation occurs only at flush.
 struct Delivery<'a> {
     focus_request: Option<crate::FocusHandle>,
+    touch_fling: super::TouchFlingConfig,
     tasks: &'a crate::Tasks,
     instance: &'a mut Instance,
     state: &'a mut Runtime<()>,
@@ -1096,6 +1101,7 @@ impl Delivery<'_> {
     fn scroll(&mut self, sample: PointerSample, delta: ScrollDelta) -> Result<ScrollDelta> {
         let vertical_input = delta.x == crate::px(0.0);
         self.scroll_inner(sample, delta, vertical_input)
+            .map(|(remaining, _)| remaining)
     }
 
     fn scroll_inner(
@@ -1103,14 +1109,16 @@ impl Delivery<'_> {
         sample: PointerSample,
         mut delta: ScrollDelta,
         vertical_input: bool,
-    ) -> Result<ScrollDelta> {
+    ) -> Result<(ScrollDelta, Option<NodeId>)> {
         let Some(mut owner) = self.instance.hit_scroll(sample.position).filter(|id| {
             self.instance.bodies.get(id).is_some_and(|b| !b.inert)
                 && !self.instance.blocked_by_modal(*id)
         }) else {
-            return Ok(delta);
+            return Ok((delta, None));
         };
+        let mut consumer = None;
         loop {
+            let before = delta;
             let frame = self
                 .instance
                 .pointer
@@ -1148,6 +1156,9 @@ impl Delivery<'_> {
                     self.state,
                 )?;
             }
+            if consumer.is_none() && delta != before {
+                consumer = Some(owner);
+            }
             if delta == ScrollDelta::default() {
                 break;
             }
@@ -1156,7 +1167,51 @@ impl Delivery<'_> {
             };
             owner = parent;
         }
-        Ok(delta)
+        Ok((delta, consumer))
+    }
+
+    fn record_touch_scroll_consumer(&mut self, id: PointerId, consumer: Option<NodeId>) {
+        if let Some(consumer) = consumer
+            && let Some(active) = self.instance.pointer.touch_scroll.as_mut()
+            && active.id == id
+        {
+            active.last_consumer = Some(consumer);
+        }
+    }
+
+    fn resolve_touch_fling_config(
+        &self,
+        target: Option<NodeId>,
+    ) -> Result<super::TouchFlingConfig> {
+        let mut friction_override = None;
+        let mut base_config = None;
+        let mut current = target;
+        while let Some(id) = current {
+            if let Some(ov) = self
+                .instance
+                .bodies
+                .get(&id)
+                .and_then(|body| body.handlers.as_deref())
+                .and_then(|handlers| handlers.touch_fling.as_ref())
+            {
+                if friction_override.is_none()
+                    && let Some(friction) = &ov.friction
+                {
+                    friction_override = Some(friction.read(self.state)?);
+                }
+                if let Some(config) = &ov.config {
+                    base_config = Some(config.read(self.state)?);
+                    break;
+                }
+            }
+            current = self.instance.scene.parent(id).ok().flatten();
+        }
+        let mut config = base_config.unwrap_or(self.touch_fling);
+        if let Some(friction) = friction_override {
+            config.friction_per_sec = friction;
+        }
+        config.validate()?;
+        Ok(config)
     }
 
     fn moved(&mut self, sample: PointerSample) -> Result<()> {
@@ -1219,7 +1274,8 @@ impl Delivery<'_> {
                             position: ts.start,
                             ..sample
                         };
-                        let _ = self.scroll_inner(anchor, delta, false)?;
+                        let (_, consumer) = self.scroll_inner(anchor, delta, false)?;
+                        self.record_touch_scroll_consumer(sample.id, consumer);
                     }
                     return Ok(());
                 }
@@ -1239,7 +1295,8 @@ impl Delivery<'_> {
                         position: ts.start,
                         ..sample
                     };
-                    let _ = self.scroll_inner(anchor, delta, false)?;
+                    let (_, consumer) = self.scroll_inner(anchor, delta, false)?;
+                    self.record_touch_scroll_consumer(sample.id, consumer);
                 }
                 return Ok(());
             }
@@ -1440,10 +1497,17 @@ impl Delivery<'_> {
                         position: ts.start,
                         ..sample
                     };
-                    let _ = self.scroll_inner(anchor, delta, false)?;
+                    let (_, consumer) = self.scroll_inner(anchor, delta, false)?;
+                    if let Some(consumer) = consumer {
+                        ts.last_consumer = Some(consumer);
+                    }
                 }
-                if let Some((vx, vy)) = ts.release_velocity(now) {
-                    self.instance.pointer.touch_fling = Some(TouchFling {
+                let target = ts
+                    .last_consumer
+                    .or_else(|| self.instance.hit_scroll(ts.start));
+                let config = self.resolve_touch_fling_config(target)?;
+                if let Some((vx, vy)) = ts.release_velocity(now, config) {
+                    self.instance.pointer.touch_fling = Some(ActiveTouchFling {
                         sample: PointerSample {
                             position: ts.start,
                             ..sample
@@ -1451,6 +1515,7 @@ impl Delivery<'_> {
                         vx,
                         vy,
                         last_frame: None,
+                        config,
                     });
                 }
                 return Ok(None);
@@ -1597,7 +1662,7 @@ impl Delivery<'_> {
             self.instance.pointer.touch_fling = Some(fling);
             return Ok(());
         }
-        let k = TOUCH_FLING_FRICTION_PER_SEC;
+        let k = fling.config.friction_per_sec;
         let decay = (-k * dt).exp();
         let factor = (1.0 - decay) / k;
         let dx = fling.vx * factor;
@@ -1608,10 +1673,10 @@ impl Delivery<'_> {
             x: crate::px(dx),
             y: crate::px(dy),
         };
-        let remaining = if delta != ScrollDelta::default() {
+        let (remaining, _) = if delta != ScrollDelta::default() {
             self.scroll_inner(fling.sample, delta, false)?
         } else {
-            delta
+            (delta, None)
         };
         if dx.abs() > 1e-4 && remaining.x.get().abs() >= dx.abs() - 1e-4 {
             fling.vx = 0.0;
@@ -1619,7 +1684,7 @@ impl Delivery<'_> {
         if dy.abs() > 1e-4 && remaining.y.get().abs() >= dy.abs() - 1e-4 {
             fling.vy = 0.0;
         }
-        if fling.vx.hypot(fling.vy) < TOUCH_FLING_STOP_VELOCITY_PX_PER_SEC {
+        if fling.vx.hypot(fling.vy) < fling.config.stop_velocity {
             self.instance.pointer.touch_fling = None;
         } else {
             self.instance.pointer.touch_fling = Some(fling);
@@ -1661,6 +1726,7 @@ impl Ui {
             .context("pointer view is no longer mounted")?;
         let mut delivery = Delivery {
             focus_request: None,
+            touch_fling: self.touch_fling,
             instance,
             tasks: &self.tasks,
             state: self.state.get_mut(),

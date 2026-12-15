@@ -233,14 +233,19 @@ pub fn open_url_requests() -> Result<UrlRequests> {
 fn default_renderer() -> Renderer {
     if cfg!(all(
         feature = "gpu",
-        target_arch = "wasm32",
-        target_os = "unknown"
+        any(
+            target_os = "android",
+            all(target_arch = "wasm32", target_os = "unknown")
+        )
     )) {
         return Renderer::Gpu;
     }
     #[cfg(all(
         feature = "gpu",
-        not(all(target_arch = "wasm32", target_os = "unknown"))
+        not(any(
+            target_os = "android",
+            all(target_arch = "wasm32", target_os = "unknown")
+        ))
     ))]
     if std::env::var_os("SOLOR_RENDERER").as_deref() == Some(std::ffi::OsStr::new("gpu")) {
         return Renderer::Gpu;
@@ -564,11 +569,17 @@ impl SystemPlatform {
                 options.parent.is_none() && !options.modal,
                 "Android windows cannot have a native parent or be modal"
             );
+            let renderer = options.renderer.unwrap_or(self.renderer);
+            #[cfg(not(feature = "gpu"))]
             anyhow::ensure!(
-                options.renderer.unwrap_or(self.renderer) == Renderer::Cpu,
-                "the Android host currently supports the CPU renderer"
+                renderer != Renderer::Gpu,
+                "GPU rendering requires enabling the `gpu` feature on `solor-platform`"
             );
-            solor_android::run_window(options, configured_ui(ui, &self.assets), root)
+            solor_android::run_window(
+                options.renderer(renderer),
+                configured_ui(ui, &self.assets),
+                root,
+            )
         }
         #[cfg(not(any(
             target_os = "android",

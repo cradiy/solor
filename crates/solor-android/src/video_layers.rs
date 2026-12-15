@@ -4,27 +4,31 @@ use jni::objects::{JLongArray, JValue};
 use solor::{
     DisplayImage, Draw, Fill, ImageSampling, ViewFrame,
     layout::{Origin, Size},
-    platform::ViewRenderer,
     px,
-    raster::{Clip, RasterFrame, RasterScale, Rgba8},
+    raster::{Clip, RasterScale},
 };
 use solor_media_core::AndroidVideoFrame;
-use solor_render_cpu::CpuRenderer;
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
 };
 
-pub(super) struct Renderer {
-    cpu: CpuRenderer,
+pub(super) enum CutoutMode {
+    CpuUnderlay,
+    #[cfg(feature = "gpu")]
+    GpuDestinationOut,
+    #[cfg(feature = "gpu")]
+    ReadbackOnly,
+}
+
+pub(super) struct VideoLayerSync {
     host: Arc<WakeHost>,
     has_video: bool,
 }
 
-impl Renderer {
-    pub(super) fn new(cpu: CpuRenderer, host: Arc<WakeHost>) -> Self {
+impl VideoLayerSync {
+    pub(super) fn new(host: Arc<WakeHost>) -> Self {
         Self {
-            cpu,
             host,
             has_video: false,
         }
@@ -51,23 +55,30 @@ impl Renderer {
                 Ok(ids)
             })
     }
-}
 
-impl ViewRenderer for Renderer {
-    type Target = Rgba8;
-
-    fn render(
+    pub(super) fn prepare(
         &mut self,
-        mut frame: ViewFrame,
+        frame: &mut ViewFrame,
         size: Size,
         scale: RasterScale,
-        reset: bool,
-    ) -> Result<RasterFrame<'_>> {
+        mode: CutoutMode,
+    ) -> Result<()> {
         let viewport = Clip::canvas(scale.buffer_size(size)?);
         let mut sessions = BTreeMap::new();
         collect_sessions(frame.draws(), &mut sessions);
         if self.has_video || !sessions.is_empty() {
-            let candidates = placements(frame.draws(), viewport, scale, &sessions);
+            let allow_underlay = match mode {
+                CutoutMode::CpuUnderlay => true,
+                #[cfg(feature = "gpu")]
+                CutoutMode::GpuDestinationOut => true,
+                #[cfg(feature = "gpu")]
+                CutoutMode::ReadbackOnly => false,
+            };
+            let candidates = if allow_underlay {
+                placements(frame.draws(), viewport, scale, &sessions)
+            } else {
+                Vec::new()
+            };
             let direct: BTreeSet<_> = candidates.iter().map(|entry| entry.session).collect();
             let rectangles: Vec<_> = candidates
                 .iter()
@@ -98,12 +109,18 @@ impl ViewRenderer for Renderer {
             let draws = frame.draws_mut();
             for entry in candidates {
                 if entry.live && ready.contains(&entry.session) {
-                    draws[entry.index] = cutout(entry.rect, scale);
+                    draws[entry.index] = match mode {
+                        CutoutMode::CpuUnderlay => cutout(entry.rect, scale),
+                        #[cfg(feature = "gpu")]
+                        CutoutMode::GpuDestinationOut => gpu_cutout(entry.rect, scale),
+                        #[cfg(feature = "gpu")]
+                        CutoutMode::ReadbackOnly => unreachable!(),
+                    };
                 }
             }
             remove_empty_images(draws);
         }
-        self.cpu.render(frame, size, scale, reset)
+        Ok(())
     }
 }
 
@@ -235,6 +252,31 @@ fn cutout(rect: Clip, scale: RasterScale) -> Draw {
         },
         corner_radii: Default::default(),
         fill: solor_render_cpu::underlay::fill(),
+    }
+}
+
+#[cfg(feature = "gpu")]
+fn gpu_cutout(rect: Clip, scale: RasterScale) -> Draw {
+    let logical = |value: i64| px((value as f64 / scale.0) as f32);
+    Draw::Group {
+        clip: None,
+        transform: None,
+        gradient_map: None,
+        blend_mode: solor::BlendMode::DestinationOut,
+        alpha: 255,
+        draws: vec![Draw::Fill {
+            clip: None,
+            origin: Origin {
+                x: logical(rect.left),
+                y: logical(rect.top),
+            },
+            size: Size {
+                width: logical(rect.right - rect.left),
+                height: logical(rect.bottom - rect.top),
+            },
+            corner_radii: Default::default(),
+            fill: solor::Rgba::new(255, 255, 255, 255).into(),
+        }],
     }
 }
 

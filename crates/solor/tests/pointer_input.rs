@@ -1953,6 +1953,87 @@ fn touch_up_applies_coalesced_final_delta_and_starts_fling() -> Result<()> {
 }
 
 #[test]
+fn touch_fling_glides_with_natural_friction_and_settles_smoothly() -> Result<()> {
+    let mut ui = Ui::new();
+    let handle = solor::ScrollHandle::new();
+    let view = ui.mount(component({
+        let handle = handle.clone();
+        move |_| {
+            div()
+                .w(px(120.0))
+                .h(px(120.0))
+                .overflow_y_scroll()
+                .track_scroll(&handle)
+                .child(div().w_full().h(px(4000.0)).flex_shrink(0.0))
+        }
+    }))?;
+    let touch = |id, x, y| PointerSample {
+        id: PointerId(id),
+        kind: PointerKind::Touch,
+        position: Origin { x: px(x), y: px(y) },
+        modifiers: Default::default(),
+    };
+    let viewport = Size {
+        width: px(120.0),
+        height: px(120.0),
+    };
+    ui.flush()?;
+    ui.layout(view, viewport)?;
+    let initial = ui.prepare_pointer_frame(view)?;
+    ui.accept_pointer_frame(initial)?;
+
+    ui.dispatch_pointer(view, Down(touch(1, 60.0, 110.0), Primary))?;
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    ui.dispatch_pointer(view, Move(touch(1, 60.0, 90.0)))?;
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    ui.dispatch_pointer(view, Move(touch(1, 60.0, 50.0)))?;
+    ui.dispatch_pointer(view, Up(touch(1, 60.0, 50.0), Primary))?;
+
+    ui.flush()?;
+    ui.layout(view, viewport)?;
+    let release_frame = ui.record_frame(view)?;
+    assert!(release_frame.requests_animation_frame());
+    ui.accept_pointer_frame(release_frame.into_pointer_frame())?;
+    let y_release = handle.metrics().expect("metrics").offset.y.get();
+
+    // Advance in 16ms steps; with native-like friction (~2.2/s), a fast flick keeps gliding past 200ms.
+    let mut still_gliding_at_160ms = false;
+    let mut y_160 = y_release;
+    let mut settled = false;
+    for step in 1..=200 {
+        ui.dispatch_frame(view, std::time::Duration::from_millis(step * 16))?;
+        ui.flush()?;
+        ui.layout(view, viewport)?;
+        let frame = ui.record_frame(view)?;
+        let active = frame.requests_animation_frame();
+        ui.accept_pointer_frame(frame.into_pointer_frame())?;
+        if step == 10 {
+            still_gliding_at_160ms = active;
+            y_160 = handle.metrics().expect("metrics").offset.y.get();
+        }
+        if !active {
+            settled = true;
+            break;
+        }
+    }
+    let y_final = handle.metrics().expect("metrics").offset.y.get();
+    assert!(
+        still_gliding_at_160ms,
+        "fling should still glide smoothly at 160ms"
+    );
+    assert!(
+        y_160 > y_release + 120.0,
+        "expected substantial glide by 160ms ({y_release} -> {y_160})"
+    );
+    assert!(
+        y_final > y_160 + 80.0,
+        "expected continued deceleration tail after 160ms ({y_160} -> {y_final})"
+    );
+    assert!(settled, "fling should eventually come to rest");
+    Ok(())
+}
+
+#[test]
 fn touch_pan_claims_vertical_preserves_taps_honors_exclusions_and_second_contact() -> Result<()> {
     use solor::pointer::{TouchPanPhase, TouchPanResponse};
 
@@ -2289,5 +2370,463 @@ fn scrolling_presents_new_rows_and_reuses_surrounding_draws() -> Result<()> {
     accept(&mut ui, view, 60.)?;
     assert_eq!(click(&mut ui)?, None);
     assert_eq!(ui.record_frame(view)?.draws(), back.draws());
+    Ok(())
+}
+
+fn touch_sample(id: u64, x: f32, y: f32) -> PointerSample {
+    PointerSample {
+        id: PointerId(id),
+        kind: PointerKind::Touch,
+        position: Origin { x: px(x), y: px(y) },
+        modifiers: Default::default(),
+    }
+}
+
+fn prepare_view(ui: &mut Ui, view: solor::ViewId, viewport: Size) -> Result<()> {
+    ui.flush()?;
+    ui.layout(view, viewport)?;
+    let frame = ui.prepare_pointer_frame(view)?;
+    ui.accept_pointer_frame(frame)?;
+    Ok(())
+}
+
+fn flick_and_measure_fling(
+    ui: &mut Ui,
+    view: solor::ViewId,
+    viewport: Size,
+    start: (f32, f32),
+    mid: (f32, f32),
+    end: (f32, f32),
+) -> Result<(bool, u32)> {
+    ui.dispatch_pointer(view, Down(touch_sample(1, start.0, start.1), Primary))?;
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    ui.dispatch_pointer(view, Move(touch_sample(1, mid.0, mid.1)))?;
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    ui.dispatch_pointer(view, Move(touch_sample(1, end.0, end.1)))?;
+    ui.dispatch_pointer(view, Up(touch_sample(1, end.0, end.1), Primary))?;
+
+    ui.flush()?;
+    ui.layout(view, viewport)?;
+    let release_frame = ui.record_frame(view)?;
+    let started = release_frame.requests_animation_frame();
+    ui.accept_pointer_frame(release_frame.into_pointer_frame())?;
+    if !started {
+        return Ok((false, 0));
+    }
+
+    let mut frames = 0;
+    for step in 1..=300 {
+        ui.dispatch_frame(view, std::time::Duration::from_millis(step * 16))?;
+        ui.flush()?;
+        ui.layout(view, viewport)?;
+        let frame = ui.record_frame(view)?;
+        let active = frame.requests_animation_frame();
+        ui.accept_pointer_frame(frame.into_pointer_frame())?;
+        frames = step as u32;
+        if !active {
+            break;
+        }
+    }
+    Ok((true, frames))
+}
+
+#[test]
+fn ui_touch_fling_config_validation_and_global_tuning() -> Result<()> {
+    let mut ui = Ui::new();
+    assert_eq!(ui.touch_fling(), solor::TouchFlingConfig::default());
+
+    for invalid in [0.0, -1.0, f32::NAN, f32::INFINITY] {
+        assert!(ui.set_touch_fling_friction(invalid).is_err());
+    }
+    assert!(
+        ui.set_touch_fling(solor::TouchFlingConfig::default().with_min_velocity(-1.0))
+            .is_err()
+    );
+    assert!(
+        ui.set_touch_fling(solor::TouchFlingConfig::default().with_stop_velocity(0.0))
+            .is_err()
+    );
+    assert!(
+        ui.set_touch_fling(
+            solor::TouchFlingConfig::default()
+                .with_min_velocity(200.0)
+                .with_max_velocity(100.0)
+        )
+        .is_err()
+    );
+    assert!(
+        ui.set_touch_fling(
+            solor::TouchFlingConfig::default()
+                .with_min_velocity(50.0)
+                .with_max_velocity(100.0)
+                .with_stop_velocity(120.0)
+        )
+        .is_err()
+    );
+
+    let viewport = Size {
+        width: px(120.0),
+        height: px(120.0),
+    };
+    let run_with_friction = |friction: f32| -> Result<(f32, u32)> {
+        let mut ui = Ui::new();
+        ui.set_touch_fling_friction(friction)?;
+        let handle = solor::ScrollHandle::new();
+        let view = ui.mount(component({
+            let handle = handle.clone();
+            move |_| {
+                div()
+                    .w(px(120.0))
+                    .h(px(120.0))
+                    .overflow_y_scroll()
+                    .track_scroll(&handle)
+                    .child(div().w_full().h(px(5000.0)).flex_shrink(0.0))
+            }
+        }))?;
+        prepare_view(&mut ui, view, viewport)?;
+        let (started, frames) = flick_and_measure_fling(
+            &mut ui,
+            view,
+            viewport,
+            (60.0, 110.0),
+            (60.0, 90.0),
+            (60.0, 50.0),
+        )?;
+        assert!(started);
+        Ok((handle.metrics().expect("metrics").offset.y.get(), frames))
+    };
+
+    let (glide_low, frames_low) = run_with_friction(1.2)?;
+    let (glide_high, frames_high) = run_with_friction(8.0)?;
+    assert!(
+        glide_low > glide_high + 150.0 && frames_low > frames_high,
+        "lower global friction should glide farther and longer (low={glide_low}/{frames_low}, high={glide_high}/{frames_high})"
+    );
+
+    ui.set_touch_fling(solor::TouchFlingConfig::disabled())?;
+    let disabled_handle = solor::ScrollHandle::new();
+    let disabled_view = ui.mount(component({
+        let handle = disabled_handle.clone();
+        move |_| {
+            div()
+                .w(px(120.0))
+                .h(px(120.0))
+                .overflow_y_scroll()
+                .track_scroll(&handle)
+                .child(div().w_full().h(px(2000.0)).flex_shrink(0.0))
+        }
+    }))?;
+    prepare_view(&mut ui, disabled_view, viewport)?;
+    let (started, _) = flick_and_measure_fling(
+        &mut ui,
+        disabled_view,
+        viewport,
+        (60.0, 110.0),
+        (60.0, 90.0),
+        (60.0, 50.0),
+    )?;
+    assert!(!started, "disabled global fling must not start momentum");
+    let direct_drag = disabled_handle.metrics().expect("metrics").offset.y.get();
+    assert!(
+        (direct_drag - 60.0).abs() <= 1.0,
+        "direct touch drag should still scroll 60px, got {direct_drag}"
+    );
+    Ok(())
+}
+
+#[test]
+fn container_touch_fling_overrides_sibling_defaults_and_rejects_invalid_mount() -> Result<()> {
+    let mut bad_ui = Ui::new();
+    assert!(
+        bad_ui
+            .mount(component(|_| {
+                div()
+                    .w(px(100.0))
+                    .h(px(100.0))
+                    .overflow_y_scroll()
+                    .touch_fling_friction(0.0)
+                    .child(div().w_full().h(px(400.0)))
+            }))
+            .is_err(),
+        "zero container friction must fail at mount"
+    );
+
+    let mut ui = Ui::new();
+    ui.set_touch_fling_friction(2.0)?;
+    let fast_stop_handle = solor::ScrollHandle::new();
+    let default_handle = solor::ScrollHandle::new();
+    let disabled_handle = solor::ScrollHandle::new();
+    let view = ui.mount(component({
+        let fast_stop_handle = fast_stop_handle.clone();
+        let default_handle = default_handle.clone();
+        let disabled_handle = disabled_handle.clone();
+        move |_| {
+            div()
+                .w(px(360.0))
+                .h(px(120.0))
+                .flex()
+                .flex_row()
+                .child(
+                    div()
+                        .w(px(120.0))
+                        .h(px(120.0))
+                        .overflow_y_scroll()
+                        .track_scroll(&fast_stop_handle)
+                        .touch_fling_friction(9.0)
+                        .child(div().w_full().h(px(4000.0)).flex_shrink(0.0)),
+                )
+                .child(
+                    div()
+                        .w(px(120.0))
+                        .h(px(120.0))
+                        .overflow_y_scroll()
+                        .track_scroll(&default_handle)
+                        .child(div().w_full().h(px(4000.0)).flex_shrink(0.0)),
+                )
+                .child(
+                    div()
+                        .w(px(120.0))
+                        .h(px(120.0))
+                        .overflow_y_scroll()
+                        .track_scroll(&disabled_handle)
+                        .touch_fling(solor::TouchFlingConfig::disabled())
+                        .child(div().w_full().h(px(4000.0)).flex_shrink(0.0)),
+                )
+        }
+    }))?;
+    let viewport = Size {
+        width: px(360.0),
+        height: px(120.0),
+    };
+    prepare_view(&mut ui, view, viewport)?;
+
+    let (started_fast_stop, _) = flick_and_measure_fling(
+        &mut ui,
+        view,
+        viewport,
+        (60.0, 110.0),
+        (60.0, 90.0),
+        (60.0, 50.0),
+    )?;
+    let (started_default, _) = flick_and_measure_fling(
+        &mut ui,
+        view,
+        viewport,
+        (180.0, 110.0),
+        (180.0, 90.0),
+        (180.0, 50.0),
+    )?;
+    let (started_disabled, _) = flick_and_measure_fling(
+        &mut ui,
+        view,
+        viewport,
+        (300.0, 110.0),
+        (300.0, 90.0),
+        (300.0, 50.0),
+    )?;
+
+    assert!(started_fast_stop && started_default && !started_disabled);
+    let y_fast_stop = fast_stop_handle.metrics().expect("metrics").offset.y.get();
+    let y_default = default_handle.metrics().expect("metrics").offset.y.get();
+    let y_disabled = disabled_handle.metrics().expect("metrics").offset.y.get();
+    assert!(
+        y_default > y_fast_stop + 150.0,
+        "sibling using Ui default friction should glide farther than high-friction override ({y_default} vs {y_fast_stop})"
+    );
+    assert!((y_disabled - 60.0).abs() <= 1.0);
+    Ok(())
+}
+
+#[test]
+fn reactive_signal_touch_fling_friction_updates_subsequent_gestures() -> Result<()> {
+    let mut ui = Ui::new();
+    let friction = ui.context().signal(1.2_f32);
+    let handle = solor::ScrollHandle::new();
+    let view = ui.mount(component({
+        let handle = handle.clone();
+        move |_| {
+            div()
+                .w(px(120.0))
+                .h(px(120.0))
+                .overflow_y_scroll()
+                .track_scroll(&handle)
+                .touch_fling_friction(friction)
+                .child(div().w_full().h(px(8000.0)).flex_shrink(0.0))
+        }
+    }))?;
+    let viewport = Size {
+        width: px(120.0),
+        height: px(120.0),
+    };
+    prepare_view(&mut ui, view, viewport)?;
+
+    let (started_low, _) = flick_and_measure_fling(
+        &mut ui,
+        view,
+        viewport,
+        (60.0, 110.0),
+        (60.0, 90.0),
+        (60.0, 50.0),
+    )?;
+    assert!(started_low);
+    let after_first = handle.metrics().expect("metrics").offset.y.get();
+    let first_delta = after_first;
+
+    ui.context().set(friction, 9.0)?;
+    let (started_high, _) = flick_and_measure_fling(
+        &mut ui,
+        view,
+        viewport,
+        (60.0, 110.0),
+        (60.0, 90.0),
+        (60.0, 50.0),
+    )?;
+    assert!(started_high);
+    let second_delta = handle.metrics().expect("metrics").offset.y.get() - after_first;
+    assert!(
+        first_delta > second_delta + 150.0,
+        "updating friction signal must take effect on next gesture (first={first_delta}, second={second_delta})"
+    );
+    Ok(())
+}
+
+#[test]
+fn nested_scroll_containers_resolve_fling_config_from_consuming_axis_container() -> Result<()> {
+    let mut ui = Ui::new();
+    let outer_v = solor::ScrollHandle::new();
+    let inner_h = solor::ScrollHandle::new();
+    let view = ui.mount(component({
+        let outer_v = outer_v.clone();
+        let inner_h = inner_h.clone();
+        move |_| {
+            div()
+                .w(px(120.0))
+                .h(px(120.0))
+                .overflow_y_scroll()
+                .track_scroll(&outer_v)
+                .touch_fling_friction(1.2)
+                .child(
+                    div()
+                        .w(px(120.0))
+                        .h(px(120.0))
+                        .overflow_x_scroll()
+                        .track_scroll(&inner_h)
+                        .touch_fling_friction(10.0)
+                        .flex_shrink(0.0)
+                        .child(div().w(px(3000.0)).h(px(120.0)).flex_shrink(0.0)),
+                )
+                .child(div().w_full().h(px(4000.0)).flex_shrink(0.0))
+        }
+    }))?;
+    let viewport = Size {
+        width: px(120.0),
+        height: px(120.0),
+    };
+    prepare_view(&mut ui, view, viewport)?;
+
+    // Vertical flick starting inside the inner horizontal scroller propagates to outer_v (friction 1.2).
+    let (started_v, frames_v) = flick_and_measure_fling(
+        &mut ui,
+        view,
+        viewport,
+        (60.0, 110.0),
+        (60.0, 90.0),
+        (60.0, 50.0),
+    )?;
+    assert!(started_v);
+    let vertical_glide = outer_v.metrics().expect("outer metrics").offset.y.get();
+
+    // Horizontal flick inside inner_h is consumed by inner_h itself (friction 10.0).
+    let (started_h, frames_h) = flick_and_measure_fling(
+        &mut ui,
+        view,
+        viewport,
+        (110.0, 60.0),
+        (90.0, 60.0),
+        (50.0, 60.0),
+    )?;
+    assert!(started_h);
+    let horizontal_glide = inner_h.metrics().expect("inner metrics").offset.x.get();
+
+    assert!(
+        vertical_glide > horizontal_glide + 150.0 && frames_v > frames_h,
+        "vertical gesture should use outer low friction ({vertical_glide}/{frames_v}), horizontal should use inner high friction ({horizontal_glide}/{frames_h})"
+    );
+    Ok(())
+}
+
+#[test]
+fn uniform_list_forwards_touch_fling_overrides() -> Result<()> {
+    let viewport = Size {
+        width: px(120.0),
+        height: px(120.0),
+    };
+    let run_list = |friction: f32| -> Result<f64> {
+        let mut ui = Ui::new();
+        let handle = solor::ListScrollHandle::new();
+        let items: Vec<usize> = (0..300).collect();
+        let view = ui.mount(component({
+            let handle = handle.clone();
+            move |_| {
+                solor::uniform_list(items.clone(), px(20.0), move |i| {
+                    div()
+                        .w_full()
+                        .h(px(20.0))
+                        .child(solor::text(format!("{i}")))
+                })
+                .w(px(120.0))
+                .h(px(120.0))
+                .scroll_handle(&handle)
+                .touch_fling_friction(friction)
+            }
+        }))?;
+        prepare_view(&mut ui, view, viewport)?;
+        let (started, _) = flick_and_measure_fling(
+            &mut ui,
+            view,
+            viewport,
+            (60.0, 110.0),
+            (60.0, 90.0),
+            (60.0, 50.0),
+        )?;
+        assert!(started);
+        Ok(handle.position().expect("position").offset_px)
+    };
+
+    let low = run_list(1.2)?;
+    let high = run_list(9.0)?;
+    assert!(
+        low > high + 150.0,
+        "uniform_list should honor touch_fling_friction (low={low}, high={high})"
+    );
+
+    let mut ui = Ui::new();
+    let disabled_handle = solor::ListScrollHandle::new();
+    let view = ui.mount(component({
+        let handle = disabled_handle.clone();
+        move |_| {
+            solor::uniform_list((0..100).collect::<Vec<_>>(), px(20.0), move |i| {
+                div()
+                    .w_full()
+                    .h(px(20.0))
+                    .child(solor::text(format!("{i}")))
+            })
+            .w(px(120.0))
+            .h(px(120.0))
+            .scroll_handle(&handle)
+            .touch_fling(solor::TouchFlingConfig::disabled())
+        }
+    }))?;
+    prepare_view(&mut ui, view, viewport)?;
+    let (started, _) = flick_and_measure_fling(
+        &mut ui,
+        view,
+        viewport,
+        (60.0, 110.0),
+        (60.0, 90.0),
+        (60.0, 50.0),
+    )?;
+    assert!(!started);
+    assert!((disabled_handle.position().expect("position").offset_px - 60.0).abs() <= 1.0);
     Ok(())
 }

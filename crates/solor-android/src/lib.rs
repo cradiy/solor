@@ -13,6 +13,8 @@ mod bridge;
 mod cursor;
 mod documents;
 mod file_drop;
+#[cfg(feature = "gpu")]
+mod gpu;
 mod ime;
 mod ime_edit;
 mod inbox;
@@ -37,19 +39,17 @@ mod window_state;
 
 use anyhow::{Context, Result, ensure};
 use solor::{
-    Render, Ui,
+    Render, Ui, ViewFrame,
     layout::Size,
     platform::{
-        HapticFeedback, InsetHandling, PlatformWindow, ScreenOrientation, SystemBarAppearance,
-        WindowHandle, WindowInsets, WindowOptions, WindowState, WindowSubscription,
+        GpuMemoryPolicy, HapticFeedback, InsetHandling, PlatformWindow, Presentation, Renderer,
+        ScreenOrientation, SystemBarAppearance, ViewRenderer, WindowHandle, WindowInsets,
+        WindowOptions, WindowState, WindowSubscription,
     },
     raster::RasterScale,
 };
 use solor_render_cpu::CpuRenderer;
-#[cfg(not(feature = "video"))]
-use solor_render_cpu::CpuWindow as AndroidWindow;
-#[cfg(feature = "video")]
-type AndroidWindow = solor::platform::UiWindow<video_layers::Renderer>;
+type AndroidWindow = solor::platform::UiWindow<AndroidRenderer>;
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
@@ -97,11 +97,133 @@ thread_local! {
     static SESSION: RefCell<Option<Session>> = const { RefCell::new(None) };
 }
 
+pub(crate) struct AndroidPresentation;
+
+pub(crate) enum AndroidFrame {
+    Presented { animate: bool },
+    Retry,
+    Skipped { animate: bool },
+}
+
+impl Presentation for AndroidPresentation {
+    type Frame<'a> = AndroidFrame;
+}
+
+enum Backend {
+    Cpu {
+        renderer: Box<CpuRenderer>,
+        surface: Option<surface::Surface>,
+        needs_present: bool,
+    },
+    #[cfg(feature = "gpu")]
+    Gpu(Box<gpu::GpuPresenter>),
+}
+
+pub(crate) struct AndroidRenderer {
+    backend: Backend,
+    #[cfg(feature = "video")]
+    video: video_layers::VideoLayerSync,
+}
+
+impl AndroidRenderer {
+    pub(crate) fn has_surface(&self) -> bool {
+        match &self.backend {
+            Backend::Cpu { surface, .. } => surface.is_some(),
+            #[cfg(feature = "gpu")]
+            Backend::Gpu(gpu) => gpu.has_surface(),
+        }
+    }
+
+    pub(crate) fn attach_surface(&mut self, native: surface::Surface) -> Result<()> {
+        match &mut self.backend {
+            Backend::Cpu {
+                surface,
+                needs_present,
+                ..
+            } => {
+                *surface = Some(native);
+                *needs_present = true;
+                Ok(())
+            }
+            #[cfg(feature = "gpu")]
+            Backend::Gpu(gpu) => gpu.attach_surface(native),
+        }
+    }
+
+    pub(crate) fn detach_surface(&mut self) {
+        match &mut self.backend {
+            Backend::Cpu {
+                surface,
+                needs_present,
+                ..
+            } => {
+                *surface = None;
+                *needs_present = false;
+            }
+            #[cfg(feature = "gpu")]
+            Backend::Gpu(gpu) => gpu.detach_surface(),
+        }
+    }
+}
+
+impl ViewRenderer for AndroidRenderer {
+    type Target = AndroidPresentation;
+
+    fn render(
+        &mut self,
+        frame: ViewFrame,
+        size: Size,
+        scale: RasterScale,
+        reset: bool,
+    ) -> Result<AndroidFrame> {
+        #[cfg(feature = "video")]
+        let mut frame = frame;
+        #[cfg(feature = "video")]
+        {
+            let mode = match &self.backend {
+                Backend::Cpu { .. } => video_layers::CutoutMode::CpuUnderlay,
+                #[cfg(feature = "gpu")]
+                Backend::Gpu(gpu) => {
+                    if gpu.supports_underlay_cutout() {
+                        video_layers::CutoutMode::GpuDestinationOut
+                    } else {
+                        video_layers::CutoutMode::ReadbackOnly
+                    }
+                }
+            };
+            self.video.prepare(&mut frame, size, scale, mode)?;
+        }
+        let animate = frame.requests_animation_frame();
+        match &mut self.backend {
+            Backend::Cpu {
+                renderer,
+                surface,
+                needs_present,
+            } => {
+                let raster = renderer.render(frame, size, scale, reset || *needs_present)?;
+                let Some(surface) = surface.as_ref() else {
+                    return Ok(AndroidFrame::Skipped { animate });
+                };
+                if (*needs_present || !raster.damage.is_empty()) && !surface.submit(&raster)? {
+                    return Ok(AndroidFrame::Retry);
+                }
+                *needs_present = false;
+                Ok(AndroidFrame::Presented { animate })
+            }
+            #[cfg(feature = "gpu")]
+            Backend::Gpu(gpu) => match gpu.render(&frame, size, scale)? {
+                gpu::DrawOutcome::Presented => Ok(AndroidFrame::Presented { animate }),
+                gpu::DrawOutcome::Retry => Ok(AndroidFrame::Retry),
+                gpu::DrawOutcome::Skipped => Ok(AndroidFrame::Skipped { animate }),
+            },
+        }
+    }
+}
+
 struct Session {
     ui: Option<AndroidWindow>,
     life: Rc<WindowLife>,
-    surface: Option<surface::Surface>,
-    needs_present: bool,
+    pending_surface: Option<surface::Surface>,
     ime_geometry_ready: bool,
     size: Size,
     scale: RasterScale,
@@ -114,6 +236,14 @@ struct Session {
 }
 
 impl Session {
+    fn has_surface(&self) -> bool {
+        self.pending_surface.is_some()
+            || self
+                .ui
+                .as_ref()
+                .is_some_and(|ui| ui.renderer().has_surface())
+    }
+
     fn attach(
         &mut self,
         surface: surface::Surface,
@@ -125,15 +255,27 @@ impl Session {
             width > 0 && height > 0 && density.is_finite() && density > 0.0,
             "invalid Android surface extent or density"
         );
-        self.surface = Some(surface);
-        self.needs_present = true;
         self.ime_geometry_ready = false;
         self.size = Size {
             width: solor::px(width as f32 / density),
             height: solor::px(height as f32 / density),
         };
         self.scale = RasterScale(f64::from(density));
+        if let Some(ui) = &mut self.ui {
+            self.pending_surface = None;
+            ui.renderer_mut().attach_surface(surface)?;
+        } else {
+            self.pending_surface = Some(surface);
+        }
         Ok(())
+    }
+
+    fn detach_surface(&mut self) {
+        self.pending_surface = None;
+        self.ime_geometry_ready = false;
+        if let Some(ui) = &mut self.ui {
+            ui.renderer_mut().detach_surface();
+        }
     }
 }
 
@@ -267,15 +409,15 @@ pub fn run_window<R: Render>(
     mut ui: Ui,
     root: impl FnOnce(WindowHandle) -> R,
 ) -> Result<()> {
-    let life = SESSION.with_borrow(|session| {
+    let (life, pending_surface) = SESSION.with_borrow_mut(|session| {
         let session = session
-            .as_ref()
+            .as_mut()
             .context("Android window creation requires an active Solor Activity")?;
         ensure!(
             session.ui.is_none(),
             "one Solor window is supported per Android Activity"
         );
-        Ok::<_, anyhow::Error>(session.life.clone())
+        Ok::<_, anyhow::Error>((session.life.clone(), session.pending_surface.take()))
     })?;
     if options.inset_handling == InsetHandling::Application {
         life.wake.use_application_insets()?;
@@ -293,9 +435,75 @@ pub fn run_window<R: Render>(
     *life.pending_a11y_title.borrow_mut() = Some(options.title.to_owned());
     ui.set_clipboard(Rc::new(services::ActivityClipboard(Rc::downgrade(&life))));
     let platform: Rc<dyn PlatformWindow> = life.clone();
-    let renderer = CpuRenderer::new(options.background, options.cpu_pixel_budget);
-    #[cfg(feature = "video")]
-    let renderer = video_layers::Renderer::new(renderer, life.wake.clone());
+    let requested = options.renderer.unwrap_or(if cfg!(feature = "gpu") {
+        Renderer::Gpu
+    } else {
+        Renderer::Cpu
+    });
+    let backend = match requested {
+        Renderer::Gpu => {
+            #[cfg(feature = "gpu")]
+            {
+                let prefer_transparent = cfg!(feature = "video");
+                if let Some(surface) = pending_surface {
+                    match gpu::GpuPresenter::new(
+                        surface,
+                        options.background,
+                        prefer_transparent,
+                        GpuMemoryPolicy::MemoryUsage,
+                    ) {
+                        Ok(presenter) => Backend::Gpu(Box::new(presenter)),
+                        Err((error, surface)) => {
+                            log::warn!(
+                                "Android GPU initialization failed, falling back to CPU renderer: {error:#}"
+                            );
+                            Backend::Cpu {
+                                renderer: Box::new(CpuRenderer::new(
+                                    options.background,
+                                    options.cpu_pixel_budget,
+                                )),
+                                surface: Some(surface),
+                                needs_present: true,
+                            }
+                        }
+                    }
+                } else {
+                    log::warn!(
+                        "Android GPU requested without an active Surface; falling back to CPU renderer"
+                    );
+                    Backend::Cpu {
+                        renderer: Box::new(CpuRenderer::new(
+                            options.background,
+                            options.cpu_pixel_budget,
+                        )),
+                        surface: None,
+                        needs_present: true,
+                    }
+                }
+            }
+            #[cfg(not(feature = "gpu"))]
+            {
+                let _ = pending_surface;
+                let _ = GpuMemoryPolicy::MemoryUsage;
+                anyhow::bail!(
+                    "GPU rendering requires enabling the `gpu` feature on `solor-android`"
+                );
+            }
+        }
+        Renderer::Cpu => Backend::Cpu {
+            renderer: Box::new(CpuRenderer::new(
+                options.background,
+                options.cpu_pixel_budget,
+            )),
+            surface: pending_surface,
+            needs_present: true,
+        },
+    };
+    let renderer = AndroidRenderer {
+        backend,
+        #[cfg(feature = "video")]
+        video: video_layers::VideoLayerSync::new(life.wake.clone()),
+    };
     let view = AndroidWindow::with_renderer(
         ui,
         root(WindowHandle::new(Rc::downgrade(&platform))),
