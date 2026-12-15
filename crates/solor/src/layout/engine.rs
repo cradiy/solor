@@ -344,6 +344,14 @@ pub trait LayoutNode: Any {
     fn measure(&mut self, cx: &mut MeasureContext<'_, '_>, query: Query) -> Result<Metrics>;
     /// Assigns each direct child its size and parent-local position.
     fn layout(&mut self, cx: &mut LayoutContext<'_, '_>, assigned: Size) -> Result<LayoutOutput>;
+    /// Optional read-only inspection metadata for developer tools.
+    fn inspect(&self, _inline_width: Option<Pixels>) -> Option<crate::inspect::LayoutInspectInfo> {
+        None
+    }
+    /// Optional reversible layout mutation hook for developer-tool live style overrides.
+    fn apply_inspect_edit(&mut self, _edit: &crate::inspect::LayoutInspectEdit) -> bool {
+        false
+    }
 }
 
 // A trace is evidence for one result, not a history of all reads by a node.
@@ -467,7 +475,7 @@ impl FlexFactor {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub(crate) struct FlexItemStyle {
     pub(crate) flex_container: bool,
     pub(crate) display_none: bool,
@@ -1456,6 +1464,7 @@ fn publish_layout(
     store: &mut NodeStore<Entry>,
     scratch: &mut Scratch,
     mut on_reflow: Option<ReflowChange<'_>>,
+    mut changed_out: Option<&mut Vec<NodeId>>,
 ) -> usize {
     let publish = |change: &mut Draft| {
         let entry = store
@@ -1471,6 +1480,9 @@ fn publish_layout(
             return 0;
         }
         entry.geometry = Some(change.geometry);
+        if let Some(out) = &mut changed_out {
+            out.push(change.node);
+        }
         if let Some(notify) = &mut on_reflow
             && let Some(old) = old
             // Moving a branch also moves descendants whose relative geometry is unchanged.
@@ -1812,6 +1824,68 @@ impl Scene {
         Ok(())
     }
 
+    pub(crate) fn inspect_item_state(
+        &self,
+        node: NodeId,
+    ) -> Result<(
+        FlexItemStyle,
+        Option<crate::layout::AxisLimits>,
+        Option<crate::layout::AxisLimits>,
+    )> {
+        let entry = self.store.get(node)?;
+        let (w_lim, h_lim) = entry
+            .item_sizing
+            .as_deref()
+            .map(|s| (s.width, s.height))
+            .unwrap_or((None, None));
+        Ok((entry.item_style, w_lim, h_lim))
+    }
+
+    pub(crate) fn set_inspect_item_state(
+        &mut self,
+        node: NodeId,
+        style: FlexItemStyle,
+        width_limits: Option<crate::layout::AxisLimits>,
+        height_limits: Option<crate::layout::AxisLimits>,
+    ) -> Result<()> {
+        let (cur_style, cur_w, cur_h) = self.inspect_item_state(node)?;
+        if cur_style == style && cur_w == width_limits && cur_h == height_limits {
+            return Ok(());
+        }
+        self.invalidate_input(node)?;
+        let entry = self.store.get_mut(node)?;
+        entry.item_style = style;
+        if width_limits.is_some() || height_limits.is_some() {
+            let sizing = entry.item_sizing.get_or_insert_with(|| {
+                Box::new(crate::layout::ItemSizing {
+                    position: crate::layout::Positioning::Flow,
+                    shrink_inset: Size::default(),
+                    basis: None,
+                    width: None,
+                    height: None,
+                })
+            });
+            sizing.width = width_limits;
+            sizing.height = height_limits;
+        } else if let Some(sizing) = entry.item_sizing.as_deref_mut() {
+            sizing.width = None;
+            sizing.height = None;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn apply_inspect_edit(
+        &mut self,
+        node: NodeId,
+        edit: &crate::inspect::LayoutInspectEdit,
+    ) -> Result<bool> {
+        let changed = self.store.get_mut(node)?.body.apply_inspect_edit(edit);
+        if changed {
+            self.invalidate_input(node)?;
+        }
+        Ok(changed)
+    }
+
     pub(crate) fn dimension(
         &self,
         node: NodeId,
@@ -1961,22 +2035,33 @@ impl Scene {
     /// Measure and arrange the root, then publish all geometry together. Returns the
     /// number of changed entries. Force bypasses cached measurements and placements.
     pub fn run(&mut self, query: Query, assigned: Option<Size>, force: bool) -> Result<usize> {
-        self.run_request(RootRequest::Measure(query, assigned), force, None)
+        self.run_request(RootRequest::Measure(query, assigned), force, None, None)
     }
 
     /// Place the root at the host allocation without requesting its preferred size.
     pub fn run_assigned(&mut self, size: Size, force: bool) -> Result<usize> {
-        self.run_request(RootRequest::Assigned(size), force, None)
+        self.run_request(RootRequest::Assigned(size), force, None, None)
     }
 
     // Report patchable boxes during content reflow. The count includes all geometry changes.
-    pub(crate) fn run_view(&mut self, size: Size, on_reflow: ReflowChange<'_>) -> Result<usize> {
-        self.run_request(RootRequest::Assigned(size), false, Some(on_reflow))
+    pub(crate) fn run_view(
+        &mut self,
+        size: Size,
+        on_reflow: ReflowChange<'_>,
+        changed_out: Option<&mut Vec<NodeId>>,
+    ) -> Result<usize> {
+        self.run_request(
+            RootRequest::Assigned(size),
+            false,
+            Some(on_reflow),
+            changed_out,
+        )
     }
 
     fn try_content_layout(
         &mut self,
         on_reflow: &mut Option<ReflowChange<'_>>,
+        changed_out: &mut Option<&mut Vec<NodeId>>,
     ) -> Result<Option<usize>> {
         let PendingLayout::Content(nodes) = &mut self.pending else {
             return Ok(None);
@@ -2043,6 +2128,7 @@ impl Scene {
             &mut self.store,
             attempt.0,
             on_reflow.take(),
+            changed_out.as_deref_mut(),
         )))
     }
 
@@ -2051,6 +2137,7 @@ impl Scene {
         request: RootRequest,
         force: bool,
         mut on_reflow: Option<ReflowChange<'_>>,
+        mut changed_out: Option<&mut Vec<NodeId>>,
     ) -> Result<usize> {
         if !self.is_pending() && self.request == Some(request) && !force {
             return Ok(0);
@@ -2063,12 +2150,18 @@ impl Scene {
         let content_only = !force
             && self.request == Some(request)
             && matches!(self.pending, PendingLayout::Content(_));
-        let published =
-            if content_only && let Some(changed) = self.try_content_layout(&mut on_reflow)? {
-                changed
-            } else {
-                self.layout_tree(request, force, if content_only { on_reflow } else { None })?
-            };
+        let published = if content_only
+            && let Some(changed) = self.try_content_layout(&mut on_reflow, &mut changed_out)?
+        {
+            changed
+        } else {
+            self.layout_tree(
+                request,
+                force,
+                if content_only { on_reflow } else { None },
+                changed_out,
+            )?
+        };
         self.finish_layout(request, published);
         #[cfg(feature = "layout-audit")]
         {
@@ -2082,6 +2175,7 @@ impl Scene {
         request: RootRequest,
         force: bool,
         on_reflow: Option<ReflowChange<'_>>,
+        changed_out: Option<&mut Vec<NodeId>>,
     ) -> Result<usize> {
         self.propagate_content_change()?;
         self.pending = PendingLayout::Tree;
@@ -2102,7 +2196,7 @@ impl Scene {
         } else {
             layout_root(&mut self.store, attempt.0, request, force)?;
         }
-        let mut published = publish_layout(&mut self.store, attempt.0, on_reflow);
+        let mut published = publish_layout(&mut self.store, attempt.0, on_reflow, changed_out);
         drop(attempt);
         while let Some(id) = hidden.pop() {
             if self.store.get_mut(id)?.geometry.take().is_some() {
@@ -2189,6 +2283,28 @@ impl Scene {
     /// Read local geometry, or return `None` for an unknown or unpublished node.
     pub fn geometry(&self, id: NodeId) -> Option<Geometry> {
         self.store.get(id).ok()?.geometry
+    }
+
+    pub(crate) fn inspect_entry(
+        &self,
+        id: NodeId,
+        inline_width: Option<Pixels>,
+    ) -> Option<crate::inspect::SceneInspectEntry> {
+        let entry = self.store.get(id).ok()?;
+        let positioning = match entry.item_sizing.as_deref().map(|s| &s.position) {
+            Some(Positioning::Relative(_)) => "relative",
+            Some(Positioning::Absolute(_)) => "absolute",
+            _ => "flow",
+        };
+        let body = entry.body.inspect(inline_width).unwrap_or_default();
+        Some(crate::inspect::SceneInspectEntry {
+            geometry: entry.geometry,
+            flex_grow: entry.item_style.grow,
+            flex_shrink: entry.item_style.shrink,
+            align_self: entry.item_style.align_self,
+            positioning,
+            body,
+        })
     }
 
     /// Reports whether layout publication is pending.

@@ -1719,4 +1719,24 @@ impl LayoutNode for Text {
             content: paragraph.content,
         })
     }
+
+    fn inspect(&self, _inline_width: Option<Pixels>) -> Option<crate::inspect::LayoutInspectInfo> {
+        let editable = self.input.is_some();
+        Some(crate::inspect::LayoutInspectInfo {
+            kind: if editable {
+                crate::inspect::InspectorNodeKind::TextInput
+            } else {
+                crate::inspect::InspectorNodeKind::Text
+            },
+            text_preview: crate::inspect::truncate_preview(&self.content),
+            text_style: Some(crate::inspect::InspectorTextStyle {
+                font_size: self.style.size,
+                line_height: self.style.line_height,
+                color: None,
+                selectable: self.selection.is_some(),
+                editable,
+            }),
+            ..Default::default()
+        })
+    }
 }

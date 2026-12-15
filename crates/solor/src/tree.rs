@@ -33,6 +33,10 @@ impl NodeId {
     pub(crate) fn sort_key(self) -> impl Ord {
         (self.tree, self.key)
     }
+
+    pub(crate) fn display_index(self) -> u64 {
+        slotmap::Key::data(&self.key).as_ffi() & 0xffff_ffff
+    }
 }
 
 /// A rejected structural operation. The tree is unchanged on these errors.

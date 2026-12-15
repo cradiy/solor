@@ -116,7 +116,7 @@ impl Dimension {
     }
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, PartialEq)]
 pub(crate) struct PreferredSize {
     pub(crate) width: Option<ComputedLength>,
     pub(crate) height: Option<ComputedLength>,
@@ -246,7 +246,7 @@ pub(crate) struct ItemSizing {
     pub(crate) height: Option<AxisLimits>,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub(crate) struct AxisLimits {
     pub(crate) min: Option<ComputedLength>,
     pub(crate) max: Option<ComputedLength>,

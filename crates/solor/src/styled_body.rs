@@ -368,6 +368,53 @@ impl<E: LayoutNode> LayoutNode for StyledBody<E> {
                 .filter(|&b| b <= assigned.height),
         })
     }
+    fn inspect(&self, inline_width: Option<Pixels>) -> Option<crate::inspect::LayoutInspectInfo> {
+        let mut info = self.content.inspect(inline_width).unwrap_or_default();
+        let margins = <Self as LayoutNode>::margins(self, inline_width)
+            .ok()
+            .map(|m| Edges {
+                top: m.top.fixed_or_zero(),
+                right: m.right.fixed_or_zero(),
+                bottom: m.bottom.fixed_or_zero(),
+                left: m.left.fixed_or_zero(),
+            })
+            .unwrap_or_default();
+        info.padding = self.bounds.padding;
+        info.border = self.bounds.border;
+        info.margin = margins;
+        info.box_sizing = self.bounds.box_sizing;
+        info.aspect_ratio = self.bounds.aspect_ratio;
+        Some(info)
+    }
+    fn apply_inspect_edit(&mut self, edit: &crate::inspect::LayoutInspectEdit) -> bool {
+        let mut changed = false;
+        if let Some(padding) = edit.padding
+            && self.bounds.padding != padding
+        {
+            self.bounds.padding = padding;
+            changed = true;
+        }
+        if let Some(border) = edit.border
+            && self.bounds.border != border
+        {
+            self.bounds.border = border;
+            changed = true;
+        }
+        if let Some(margin) = edit.margin {
+            let next = Edges {
+                top: Some(ComputedLength::Pixels(margin.top)),
+                right: Some(ComputedLength::Pixels(margin.right)),
+                bottom: Some(ComputedLength::Pixels(margin.bottom)),
+                left: Some(ComputedLength::Pixels(margin.left)),
+            };
+            if self.bounds.margin_lengths() != next {
+                self.bounds.set_margin_lengths(next);
+                changed = true;
+            }
+        }
+        changed |= self.content.apply_inspect_edit(edit);
+        changed
+    }
 }
 
 pub(crate) type ApplyMargin =

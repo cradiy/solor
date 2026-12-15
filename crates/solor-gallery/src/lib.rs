@@ -358,8 +358,8 @@ impl Gallery {
     }
 
     /// Creates the root component with a header adapted to the supplied window.
-    pub fn into_root(self, window: Option<WindowHandle>) -> impl Render {
-        build_root(self, window)
+    pub fn into_root(self, window: Option<WindowHandle>) -> solor_inspector::InspectorHost {
+        solor_inspector::InspectorHost::new(build_root(self, window))
     }
 }
 

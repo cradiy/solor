@@ -1,0 +1,19 @@
+[package]
+name = "solor-inspector"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Web-DevTools-style in-view UI inspector for Solor applications."
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow.workspace = true
+log.workspace = true
+solor.workspace = true
+solor-widgets.workspace = true
+
+[dev-dependencies]
+solor-neutral.workspace = true

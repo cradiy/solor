@@ -1091,4 +1091,60 @@ impl LayoutNode for FlexLayout {
             self.layout_column_wrapped(cx, assigned)
         }
     }
+
+    fn inspect(&self, _inline_width: Option<Pixels>) -> Option<crate::inspect::LayoutInspectInfo> {
+        Some(crate::inspect::LayoutInspectInfo {
+            kind: crate::inspect::InspectorNodeKind::Div,
+            flex: Some(crate::inspect::InspectorFlexStyle {
+                direction: self.direction,
+                gap: self.gap,
+                cross_gap: self.cross_gap,
+                wrap: self.wrap,
+                justify_content: self.justify_content,
+                align_items: self.align_items,
+            }),
+            ..Default::default()
+        })
+    }
+
+    fn apply_inspect_edit(&mut self, edit: &crate::inspect::LayoutInspectEdit) -> bool {
+        let mut changed = false;
+        if let Some(dir) = edit.flex_direction
+            && self.direction != dir
+        {
+            self.direction = dir;
+            changed = true;
+        }
+        if let Some(wrap) = edit.flex_wrap
+            && self.wrap != wrap
+        {
+            self.wrap = wrap;
+            changed = true;
+        }
+        if let Some(gap) = edit.gap
+            && self.gap != gap
+        {
+            self.gap = gap;
+            changed = true;
+        }
+        if let Some(cross_gap) = edit.cross_gap
+            && self.cross_gap != cross_gap
+        {
+            self.cross_gap = cross_gap;
+            changed = true;
+        }
+        if let Some(align) = edit.align_items
+            && self.align_items != align
+        {
+            self.align_items = align;
+            changed = true;
+        }
+        if let Some(justify) = edit.justify_content
+            && self.justify_content != justify
+        {
+            self.justify_content = justify;
+            changed = true;
+        }
+        changed
+    }
 }

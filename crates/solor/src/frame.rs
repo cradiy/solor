@@ -989,6 +989,7 @@ impl Ui {
     /// last accepted frame until this one is submitted.
     pub fn record_frame(&self, view: ViewId) -> Result<ViewFrame> {
         let instance = self.instance(view)?;
+        let paint_start = instance.inspector.as_ref().map(|_| crate::Instant::now());
         #[cfg(any(feature = "gif", feature = "webp"))]
         {
             let mut paint = instance.repaints.borrow_mut();
@@ -1141,6 +1142,32 @@ impl Ui {
         }
         groups.advance(usize::MAX, instance, &mut draws);
         cache.previous_peak.set(Some(groups.peak.max(draws.len())));
+        if let Some(reg) = instance.inspector.as_ref()
+            && reg.binding.enabled.read(&state).unwrap_or(false)
+        {
+            let repaints = instance.repaints.borrow();
+            let painted: Vec<crate::NodeId> = repaints
+                .dirty
+                .iter()
+                .copied()
+                .filter(|id| {
+                    instance
+                        .bodies
+                        .get(id)
+                        .is_some_and(|b| !b.inspector_ignored)
+                })
+                .collect();
+            drop(repaints);
+            let mut tel = reg.telemetry.borrow_mut();
+            if !painted.is_empty() || tel.draw_count == 0 {
+                tel.painted_nodes = painted;
+                if let Some(start) = paint_start {
+                    tel.paint_duration_us = start.elapsed().as_micros() as u64;
+                }
+            }
+            tel.draw_count = draws.len();
+            tel.requests_animation_frame = next_frame;
+        }
         instance.repaints.borrow_mut().dirty.clear();
         Ok(ViewFrame {
             fixed_edges: if pointer.group_events().is_empty() {
