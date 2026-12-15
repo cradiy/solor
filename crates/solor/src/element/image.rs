@@ -1,15 +1,88 @@
 use super::{AnyElement, Element, IntoElement, PaintContext, element};
 use crate::{
-    ImageAsset, ImageFill, Style, StyleRefinement, Styled, SvgAsset,
+    DisplayImage, Draw, Fill, ImageAsset, ImageFill, ImageSampling, Style, StyleRefinement, Styled,
+    SvgAsset,
     bitmap::Placement,
     layout::{
         self, LayoutContext, LayoutNode, LayoutOutput, MeasureContext, Metrics, Origin, Query, Size,
     },
     length::UnitResolver,
     px,
+    raster::Clip,
     style::{Corners, ObjectFit},
 };
 use anyhow::{Context as _, Result};
+use std::rc::Rc;
+
+/// A sequence of bitmap regions with a common texture and sampling mode.
+#[derive(Debug, PartialEq)]
+pub struct ImageBatch {
+    image: ImageAsset,
+    sampling: ImageSampling,
+    items: Vec<ImageItem>,
+}
+
+#[derive(Debug, PartialEq)]
+struct ImageItem {
+    origin: Origin,
+    size: Size,
+    source: [u32; 4],
+}
+
+impl ImageItem {
+    fn new(origin: Origin, size: Size, image: &ImageFill) -> Self {
+        let r = image.source_bounds();
+        Self {
+            origin,
+            size,
+            source: [r.left as u32, r.top as u32, r.right as u32, r.bottom as u32],
+        }
+    }
+}
+
+impl ImageBatch {
+    /// Shared pixels for all source rectangles.
+    pub fn image(&self) -> &ImageAsset {
+        &self.image
+    }
+
+    /// Filter applied independently within each source rectangle.
+    pub fn sampling(&self) -> ImageSampling {
+        self.sampling
+    }
+
+    /// Translated destination origins, logical sizes and source pixel bounds in paint order.
+    pub fn instances(
+        &self,
+        offset: Origin,
+    ) -> impl ExactSizeIterator<Item = (Origin, Size, Clip)> + DoubleEndedIterator + Clone + '_
+    {
+        self.items.iter().map(move |item| {
+            let [left, top, right, bottom] = item.source.map(i64::from);
+            let origin = Origin {
+                x: offset.x + item.origin.x,
+                y: offset.y + item.origin.y,
+            };
+            (
+                origin,
+                item.size,
+                Clip {
+                    left,
+                    top,
+                    right,
+                    bottom,
+                },
+            )
+        })
+    }
+
+    /// Resolves a source rectangle as a stretched fill for individual sampling.
+    pub fn region(&self, source: Clip) -> Result<ImageFill> {
+        let mut fill = self.image.region(source)?.with_sampling(self.sampling);
+        fill.placement = Placement::centered(ObjectFit::Fill);
+        Ok(fill)
+    }
+}
 
 impl PaintContext<'_> {
     /// Draws a decoded bitmap or source region centered in a content-local rectangle using the given fit.
@@ -23,7 +96,66 @@ impl PaintContext<'_> {
     ) -> Result<()> {
         let mut image = image.into();
         image.placement = Placement::centered(fit);
-        self.fill_rect(offset, size, image)
+        #[cfg(any(
+            target_os = "android",
+            all(target_arch = "wasm32", target_os = "unknown")
+        ))]
+        if image.allows_live_presentation() {
+            return self.fill_rect(offset, size, image);
+        }
+        if fit != ObjectFit::Fill || self.clip.as_ref().is_some_and(|c| c.rounded.is_some()) {
+            return self.fill_rect(offset, size, image);
+        }
+        let DisplayImage::Bitmap(bitmap) = image.asset() else {
+            return self.fill_rect(offset, size, image);
+        };
+        size.validate()?;
+        let origin = self
+            .origin
+            .checked_add(offset)
+            .context("invalid image origin")?;
+        if size.width == px(0.) || size.height == px(0.) {
+            return Ok(());
+        }
+        if self.image_run_end == self.commands.len()
+            && let Some(last) = self.commands.last_mut()
+        {
+            match last {
+                Draw::ImageBatch { batch, .. }
+                    if batch.image == *bitmap && batch.sampling == image.sampling() =>
+                {
+                    if let Some(batch) = Rc::get_mut(batch) {
+                        batch.items.push(ImageItem::new(origin, size, &image));
+                        return Ok(());
+                    }
+                }
+                Draw::Fill {
+                    origin: at,
+                    size: extent,
+                    fill: Fill::Image(first),
+                    ..
+                } if first.asset() == image.asset() && first.sampling() == image.sampling() => {
+                    let items = vec![
+                        ImageItem::new(*at, *extent, first),
+                        ImageItem::new(origin, size, &image),
+                    ];
+                    *last = Draw::ImageBatch {
+                        origin: Origin::default(),
+                        clip: self.clip.clone(),
+                        batch: Rc::new(ImageBatch {
+                            image: bitmap.clone(),
+                            sampling: image.sampling(),
+                            items,
+                        }),
+                    };
+                    return Ok(());
+                }
+                _ => {}
+            }
+        }
+        self.record_fill(origin, size, image.into(), Corners::default());
+        self.image_run_end = self.commands.len();
+        Ok(())
     }
 }
 

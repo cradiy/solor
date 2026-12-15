@@ -2751,7 +2751,10 @@ fn compare_replaced_images(
                     .object_fit(ObjectFit::Cover),
             )
             .child(div().w_full().h_full().paint(move |cx| {
-                for (y, sampling) in [(3., ImageSampling::Linear), (17., ImageSampling::Nearest)] {
+                for (y, sampling) in [
+                    (3.0f32, ImageSampling::Linear),
+                    (17., ImageSampling::Nearest),
+                ] {
                     let region: ImageFill = tile.clone().with_sampling(sampling);
                     let at = |x, dy| Origin {
                         x: px(x),
@@ -2774,18 +2777,17 @@ fn compare_replaced_images(
                             )
                         },
                     )?;
-                    cx.paint_image(
-                        Origin {
-                            x: px(32.),
-                            y: px(y),
-                        },
-                        Size {
-                            width: px(14.),
-                            height: px(12.),
-                        },
-                        region,
-                        ObjectFit::Fill,
-                    )?;
+                    for x in [30., 37.] {
+                        cx.paint_image(
+                            at(x, 0.),
+                            Size {
+                                width: px(14.),
+                                height: px(12.),
+                            },
+                            &region,
+                            ObjectFit::Fill,
+                        )?;
+                    }
                 }
                 Ok(())
             }))

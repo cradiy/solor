@@ -720,6 +720,25 @@ impl Renderer {
             let batch_start = batches.len();
             let last_batch_end = batches.last().map(|batch| batch.instances.end);
             let result = (|| -> Result<()> {
+                if let Draw::ImageBatch {
+                    origin,
+                    clip,
+                    batch: images,
+                } = cmd
+                {
+                    images::append_instances(quads, images, *origin, clip.as_deref(), size, scale);
+                    if quads.len() > quad_start {
+                        let image = frame_images
+                            .index(TextureSource::Bitmap(images.image().clone().into()));
+                        batch(
+                            batches,
+                            Material::Image(image),
+                            clip_id,
+                            quad_start as u32..quads.len() as u32,
+                        );
+                    }
+                    return Ok(());
+                }
                 if let Draw::Shadow {
                     origin,
                     size: extent,
@@ -1689,6 +1708,16 @@ fn logical_draw_bounds(draws: &[Draw], scale: RasterScale) -> Option<(Origin, Si
                 }
                 include(x0, y0, x1, y1);
             }
+            Draw::ImageBatch { origin, batch, .. } => {
+                for (at, extent, _) in batch.instances(*origin) {
+                    include(
+                        at.x.get(),
+                        at.y.get(),
+                        (at.x + extent.width).get(),
+                        (at.y + extent.height).get(),
+                    );
+                }
+            }
             Draw::Fill { origin, size, .. }
             | Draw::Border { origin, size, .. }
             | Draw::BackdropBlur { origin, size, .. }
@@ -1768,6 +1797,7 @@ fn logical_draw_bounds(draws: &[Draw], scale: RasterScale) -> Option<(Origin, Si
 
 fn draw_name(draw: &Draw) -> &'static str {
     match draw {
+        Draw::ImageBatch { .. } => "ImageBatch",
         Draw::Fill { .. } => "Fill",
         Draw::WavyUnderline { .. } => "WavyUnderline",
         Draw::Text { .. } => "Text",

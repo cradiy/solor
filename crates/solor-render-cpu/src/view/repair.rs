@@ -139,7 +139,8 @@ impl RepairIndex {
             }
             let non_trivial = match draw {
                 Draw::Fill { fill, .. } => !matches!(fill, solor::Fill::Solid(_)),
-                Draw::Polygon { .. }
+                Draw::ImageBatch { .. }
+                | Draw::Polygon { .. }
                 | Draw::Polyline { .. }
                 | Draw::Shadow { .. }
                 | Draw::Svg { .. }

@@ -40,6 +40,41 @@ impl ImageParams {
     }
 }
 
+pub(super) fn append_instances(
+    quads: &mut Vec<[[f32; 4]; 6]>,
+    batch: &solor::ImageBatch,
+    origin: solor::layout::Origin,
+    clip: Option<&solor::ContentClip>,
+    size: DeviceSize,
+    scale: solor::raster::RasterScale,
+) {
+    let sampling = f32::from(batch.sampling() == solor::ImageSampling::Nearest);
+    for (at, extent, src) in batch.instances(origin) {
+        let Some(bounds) = super::visible_bounds(at, extent, clip, size, scale) else {
+            continue;
+        };
+        let [w, h] = [extent.width.get(), extent.height.get()];
+        quads.push([
+            [at.x.get(), at.y.get(), w, h],
+            [0.; 4],
+            bounds,
+            [0., 0., w, h],
+            [
+                size.width as f32,
+                size.height as f32,
+                scale.0 as f32,
+                sampling,
+            ],
+            [
+                src.left as f32,
+                src.top as f32,
+                src.right as f32,
+                src.bottom as f32,
+            ],
+        ]);
+    }
+}
+
 pub(super) struct Images {
     bindings: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,

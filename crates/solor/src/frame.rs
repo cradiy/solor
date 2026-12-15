@@ -460,6 +460,7 @@ fn translate_draws(draws: &mut [Draw], offset: Origin) -> Result<()> {
             | Draw::BackdropBlur { origin, .. }
             | Draw::Shadow { origin, .. }
             | Draw::Border { origin, .. }
+            | Draw::ImageBatch { origin, .. }
             | Draw::Fill { origin, .. }
             | Draw::Polygon { origin, .. }
             | Draw::Polyline { origin, .. }
@@ -549,6 +550,7 @@ pub fn shift_draws(draws: &mut [Draw], offset: Origin) -> Result<()> {
             | Draw::BackdropBlur { clip, origin, .. }
             | Draw::Shadow { clip, origin, .. }
             | Draw::Border { clip, origin, .. }
+            | Draw::ImageBatch { clip, origin, .. }
             | Draw::Fill { clip, origin, .. }
             | Draw::Polygon { clip, origin, .. }
             | Draw::Polyline { clip, origin, .. }

@@ -116,6 +116,17 @@ pub(super) struct ImageSampler<'a> {
     half_pixel: f64,
 }
 
+#[inline]
+pub(super) fn blend_image_row(dst: &mut [[u8; 4]], src: &[[u8; 4]]) {
+    for (pixel, &texel) in dst.iter_mut().zip(src) {
+        if texel[3] == 255 {
+            *pixel = texel;
+        } else {
+            crate::pixels::blend_premultiplied(pixel, texel);
+        }
+    }
+}
+
 impl<'a> ImageSampler<'a> {
     pub(super) fn new(fill: &'a ImageFill, target: Size, scale: RasterScale) -> Result<Self> {
         let (offset, size) = fill.bounds(target).map_err(Error::other)?;
@@ -310,16 +321,7 @@ impl<'a> ImageSampler<'a> {
             self.first + (y - image.top) as usize * self.stride + (left - image.left) as usize;
         let count = (right - left) as usize;
         let output = &mut dst[(left - x) as usize..(right - x) as usize];
-        for (pixel, &texel) in output
-            .iter_mut()
-            .zip(&self.image.pixels()[source..source + count])
-        {
-            if texel[3] == 255 {
-                *pixel = texel;
-            } else {
-                crate::pixels::blend_premultiplied(pixel, texel);
-            }
-        }
+        blend_image_row(output, &self.image.pixels()[source..source + count]);
     }
 
     #[inline]

@@ -631,6 +631,15 @@ pub enum Draw {
         /// Fitted radii of the output mask.
         corner_radii: Corners<Pixels>,
     },
+    /// Consecutive stretched regions of one shared bitmap in paint order.
+    ImageBatch {
+        /// Effective clip shared by the regions.
+        clip: Option<Arc<ContentClip>>,
+        /// Translation from batch coordinates into the recording target.
+        origin: Origin,
+        /// Image and ordered instances shared by retained frames.
+        batch: Rc<crate::ImageBatch>,
+    },
     /// Fills a rounded rectangle.
     Fill {
         /// Effective clip in the same coordinates as the origin.
@@ -743,6 +752,7 @@ impl Draw {
             | Self::BackdropBlur { clip, .. }
             | Self::Shadow { clip, .. }
             | Self::Border { clip, .. }
+            | Self::ImageBatch { clip, .. }
             | Self::Fill { clip, .. }
             | Self::Polygon { clip, .. }
             | Self::Polyline { clip, .. }
@@ -765,6 +775,8 @@ pub struct PaintContext<'a> {
     corner_radii: Corners<Pixels>,
     text_color: &'a Foreground,
     commands: &'a mut Vec<Draw>,
+    // Only extend the last image recorded in this scope. A nested scope may roll back.
+    image_run_end: usize,
     clip: Option<Arc<ContentClip>>,
     next_frame: bool,
     state: &'a Runtime<()>,
@@ -1368,6 +1380,7 @@ impl<'paint> PaintContext<'paint> {
         let start = self.commands.len();
         let mut scoped = PaintContext {
             commands: self.commands,
+            image_run_end: 0,
             origin,
             clip,
             next_frame: false,
@@ -2494,6 +2507,7 @@ impl MountedNode {
             text_color: &self.text_color,
             corner_radii: self.corner_radii,
             commands,
+            image_run_end: 0,
             next_frame: false,
             state,
             reads: &instance.paint_reads,

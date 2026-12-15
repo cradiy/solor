@@ -129,7 +129,7 @@ pub use bitmap::{
     CustomImage, DisplayImage, ImageAsset, ImageCache, ImageFill, ImageRegion, ImageRenderer,
     ImageSampling, ImageSurface,
 };
-pub use element::image::{ImageSource, image};
+pub use element::image::{ImageBatch, ImageSource, image};
 pub use element::svg::{Svg, SvgAsset, SvgSource, svg};
 mod snapshot_transition;
 pub use element::{

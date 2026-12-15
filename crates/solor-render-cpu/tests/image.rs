@@ -397,3 +397,101 @@ fn clipped_scaled_bitmap_matches_individual_scanlines() -> Result<()> {
     assert_eq!(whole.rgba, draw(4)?.rgba);
     Ok(())
 }
+
+#[test]
+fn atlas_layers_preserve_clipping_and_order_during_local_repairs() -> Result<()> {
+    use solor::{
+        Draw,
+        layout::Origin,
+        platform::{ViewRenderer, WindowBackground},
+    };
+    use solor_render_cpu::CpuRenderer;
+
+    let atlas = ImageAsset::from_rgba8(
+        8,
+        4,
+        [[255, 32, 8, 180], [0, 64, 255, 100]]
+            .repeat(16)
+            .into_flattened(),
+    )?;
+    let cell = |left| {
+        atlas.region(Clip {
+            left,
+            top: 0,
+            right: left + 4,
+            bottom: 4,
+        })
+    };
+    let first = cell(0)?;
+    let next = cell(1)?;
+    let mut ui = Ui::new();
+    let x = ui.context().signal(Some(20.));
+    let scene = |batch: bool| {
+        let (first, next) = (first.clone(), next.clone());
+        component(move |_| {
+            div().paint(move |cx| {
+                let at = |x| Origin {
+                    x: px(x),
+                    y: px(2.),
+                };
+                cx.with_clip(at(1.), size(62., 8.), |cx| {
+                    let moving = *cx.read(x)?;
+                    let mut sprite = |pos, frame: &solor::ImageFill| {
+                        let draw = |cx: &mut solor::PaintContext| {
+                            cx.paint_image(at(pos), size(4., 4.), frame, ObjectFit::Fill)
+                        };
+                        if batch {
+                            draw(cx)
+                        } else {
+                            cx.with_offset(Origin::default(), draw)
+                        }
+                    };
+                    sprite(-1., &first)?;
+                    sprite(19., &first)?;
+                    if let Some(x) = moving {
+                        sprite(x, &next)?;
+                    }
+                    sprite(61., &next)?;
+                    cx.with_opacity(0.5, |cx| {
+                        cx.paint_image(at(22.), size(4., 4.), &first, ObjectFit::Fill)
+                    })
+                })
+            })
+        })
+    };
+    let grouped = ui.mount(scene(true))?;
+    let separate = ui.mount(scene(false))?;
+    let viewport = size(64., 12.);
+    for scale in [RasterScale::ONE, RasterScale(1.25)] {
+        let mut renderer = CpuRenderer::new(WindowBackground::Opaque, None);
+        for (i, next) in [Some(20.), Some(21.5), None, Some(22.)]
+            .into_iter()
+            .enumerate()
+        {
+            ui.context().set(x, next)?;
+            ui.flush()?;
+            ui.layout(grouped, viewport)?;
+            ui.layout(separate, viewport)?;
+            let frame = ui.record_frame(grouped)?;
+            assert!(matches!(
+                frame.draws(),
+                [Draw::ImageBatch { .. }, Draw::Group { .. }]
+            ));
+            let expected = Surface::draw_view(
+                &ui.record_frame(separate)?,
+                scale.buffer_size(viewport)?,
+                scale,
+            )?;
+            let result = renderer.render(frame, viewport, scale, false)?;
+            assert_eq!(result.rgba, expected.rgba);
+            if i != 0 {
+                let damage = result.damage.bounds().unwrap();
+                assert!(
+                    damage.left >= scale.edge(20.) && damage.right <= scale.edge(26.),
+                    "{damage:?}"
+                );
+            }
+        }
+    }
+    Ok(())
+}
