@@ -194,6 +194,8 @@ struct InputSources {
     activity: Option<InputSource>,
     #[cfg(feature = "gamepad")]
     fallback: Option<InputSource>,
+    #[cfg(feature = "gamepad")]
+    gamepad: Option<gamepad::GamepadId>,
 }
 
 impl InputSources {

@@ -3,6 +3,16 @@ use solor::keyboard::Key;
 
 const BUTTON: GamepadButton = GamepadButton::South;
 
+impl<A: Eq> GameInput<A> {
+    fn consume_gamepads(&mut self, events: impl IntoIterator<Item = (usize, EventType)>) {
+        self.consume_gamepad_events(events.into_iter().map(|(id, event)| {
+            let info = matches!(event, EventType::Connected)
+                .then(|| GamepadInfo::from_mapping("Controller", None, None, |_| true, |_| true));
+            (id, event, info)
+        }));
+    }
+}
+
 fn bound_input() -> GameInput<()> {
     let mut input = GameInput::new();
     input.bind(BUTTON.into(), ());
@@ -385,4 +395,90 @@ fn window_blur_cancels_a_gamepad_only_viewports_held_button() -> anyhow::Result<
     assert!(input.borrow().gamepads.as_ref().unwrap().focused);
     assert!(!input.borrow().pressed(()));
     Ok(())
+}
+
+#[test]
+fn hints_follow_the_controller_that_started_each_bound_action() {
+    let switch = GamepadInfo::from_mapping(
+        "Pro Controller",
+        Some(0x057e),
+        Some(0x2009),
+        |b| matches!(b, GamepadButton::South | GamepadButton::RightTrigger2),
+        |a| {
+            matches!(
+                a,
+                Axis::LeftStickX | Axis::LeftStickY | Axis::DPadX | Axis::DPadY
+            )
+        },
+    );
+    let arcade = GamepadInfo::from_mapping(
+        "Arcade",
+        None,
+        None,
+        |b| b == BUTTON,
+        |a| a == Axis::RightStickX,
+    );
+    let mut input = GameInput::new();
+    input.bind(BUTTON.into(), ());
+    input.bind(Key::Space.into(), ());
+    input.consume_gamepad_events([
+        (0, EventType::Connected, Some(switch)),
+        (1, EventType::Connected, Some(arcade)),
+    ]);
+    let down = EventType::ButtonPressed(BUTTON, BUTTON.to_nec().unwrap());
+    input.consume_gamepads([(0, down)]);
+    let pad = input.active_gamepad().unwrap().info();
+    assert_eq!(pad.layout.label(BUTTON), "B");
+    assert!(pad.has_button(GamepadButton::RightTrigger2));
+    assert!(
+        crate::bindings::DPAD
+            .into_iter()
+            .all(|button| pad.has_button(button))
+    );
+    assert!(pad.has_stick(GamepadStick::Left));
+
+    input.finish_step();
+    input.consume_gamepads([(1, down)]);
+    let pad = input.active_gamepad().unwrap().info();
+    assert_eq!(pad.layout.label(BUTTON), "South");
+    assert!(!pad.has_button(GamepadButton::RightTrigger2));
+    assert!(!pad.has_stick(GamepadStick::Right));
+    assert!(input.held(()) && !input.pressed(()));
+    input.key_down(&Key::Space, false);
+    assert!(input.active_gamepad().is_none());
+}
+
+#[test]
+fn analog_gestures_select_their_own_legend_and_disconnect_retires_it() {
+    let mut input = bound_input();
+    let trigger = GamepadButton::RightTrigger2;
+    input.bind(trigger.into(), ());
+    let mapping =
+        |name: &str| GamepadInfo::from_mapping(name, None, None, |b| b == trigger, |_| true);
+    input.consume_gamepad_events([
+        (
+            2,
+            EventType::Connected,
+            Some(mapping("Xbox Wireless Controller")),
+        ),
+        (
+            3,
+            EventType::Connected,
+            Some(mapping("Nacon PS4 Controller")),
+        ),
+    ]);
+    let code = trigger.to_nec().unwrap();
+    input.consume_gamepads([(2, EventType::ButtonChanged(trigger, 0.7, code))]);
+    assert_eq!(
+        input.active_gamepad().unwrap().info().layout.label(trigger),
+        "RT"
+    );
+    input.consume_gamepads([(3, EventType::AxisChanged(Axis::LeftStickX, 0.8, code))]);
+    assert_eq!(
+        input.active_gamepad().unwrap().info().layout.label(trigger),
+        "R2"
+    );
+    input.consume_gamepads([(3, EventType::Disconnected)]);
+    assert!(input.active_gamepad().is_none());
+    assert_eq!(input.strength(()), 0.7);
 }

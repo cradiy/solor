@@ -1,6 +1,9 @@
+mod info;
+
 use super::{Button, ButtonState, GameInput, InputSource, Press};
 use crate::{Game, GameView};
 use gilrs::{Axis, EventType, Gilrs, GilrsBuilder, ev::filter::axis_dpad_to_button};
+pub use info::{GamepadInfo, GamepadLayout};
 use solor::Div;
 use std::{
     cell::RefCell,
@@ -29,10 +32,16 @@ pub struct GamepadId(usize);
 pub struct GamepadInput<'a, A> {
     input: &'a GameInput<A>,
     pads: &'a Gamepads<A>,
+    info: &'a GamepadInfo,
     id: usize,
 }
 
-impl<A: Eq> GamepadInput<'_, A> {
+impl<'a, A: Eq> GamepadInput<'a, A> {
+    /// Name, button legend and controls exposed by this connection.
+    pub fn info(&self) -> &'a GamepadInfo {
+        self.info
+    }
+
     /// Identifies this controller independently of its position in the iterator.
     pub fn id(&self) -> GamepadId {
         GamepadId(self.id)
@@ -131,10 +140,11 @@ impl<A: Eq> GameInput<A> {
     /// Use each controller's ID to keep player assignments stable as others disconnect.
     pub fn gamepads(&self) -> impl Iterator<Item = GamepadInput<'_, A>> {
         self.gamepads.iter().flat_map(move |pads| {
-            pads.connected.iter().map(move |&id| GamepadInput {
+            pads.connected.iter().map(move |(id, info)| GamepadInput {
                 input: self,
                 pads,
-                id,
+                info,
+                id: *id,
             })
         })
     }
@@ -143,6 +153,14 @@ impl<A: Eq> GameInput<A> {
     /// this viewport observes the disconnect, even if the slot is occupied again.
     pub fn gamepad(&self, id: GamepadId) -> Option<GamepadInput<'_, A>> {
         self.gamepads().find(|pad| pad.id() == id)
+    }
+
+    /// The controller responsible for the latest bound activity, if still connected.
+    pub fn active_gamepad(&self) -> Option<GamepadInput<'_, A>> {
+        if self.active_source() != Some(InputSource::Gamepad) {
+            return None;
+        }
+        self.gamepad(self.sources.gamepad?)
     }
 
     /// Returns the strongest bound stick in screen coordinates, positive down.
@@ -164,11 +182,14 @@ impl<A: Eq> GameInput<A> {
             if let Some(pads) = self.gamepads.as_mut().filter(|p| p.syncing) {
                 pads.sync_devices(driver, connections);
             }
-            self.consume_gamepads(std::iter::from_fn(|| next_event(driver, connections)));
+            self.consume_gamepad_events(std::iter::from_fn(|| next_event(driver, connections)));
         });
     }
 
-    fn consume_gamepads(&mut self, events: impl IntoIterator<Item = (usize, EventType)>) {
+    fn consume_gamepad_events(
+        &mut self,
+        events: impl IntoIterator<Item = (usize, EventType, Option<GamepadInfo>)>,
+    ) {
         let Some(pads) = &mut self.gamepads else {
             return;
         };
@@ -176,16 +197,18 @@ impl<A: Eq> GameInput<A> {
             self.sources.activity = self.sources.fallback;
             self.sampled.activity = self.sampled.fallback;
         }
-        for (id, event) in events {
+        for (id, event, info) in events {
             match event {
                 EventType::Connected => {
-                    if !pads.connected.contains(&id) {
-                        pads.connected.push(id);
+                    if let Some(info) = info
+                        && !pads.connected.iter().any(|(device, _)| *device == id)
+                    {
+                        pads.connected.push((id, info));
                     }
                 }
                 EventType::Disconnected => {
                     pads.release(id, None, &mut self.buttons);
-                    pads.connected.retain(|&device| device != id);
+                    pads.connected.retain(|(device, _)| *device != id);
                     if pads.connected.is_empty() {
                         self.sources.activity = self.sources.fallback;
                         self.sampled.activity = self.sampled.fallback;
@@ -193,6 +216,7 @@ impl<A: Eq> GameInput<A> {
                 }
                 EventType::ButtonPressed(button, _) if !pads.syncing => {
                     if pads.press(id, button, &mut self.buttons) {
+                        self.sources.gamepad = Some(GamepadId(id));
                         self.sources.press(InputSource::Gamepad);
                     }
                 }
@@ -202,9 +226,11 @@ impl<A: Eq> GameInput<A> {
                 EventType::ButtonChanged(button, value, _)
                     if pads.set_strength(id, button, value) =>
                 {
+                    self.sources.gamepad = Some(GamepadId(id));
                     self.sources.activate(InputSource::Gamepad);
                 }
                 EventType::AxisChanged(axis, value, _) if pads.axis(id, axis, value) => {
+                    self.sources.gamepad = Some(GamepadId(id));
                     self.sources.activate(InputSource::Gamepad);
                 }
                 _ => {}
@@ -252,7 +278,7 @@ const TRIGGERS: [GamepadButton; 2] = [GamepadButton::LeftTrigger2, GamepadButton
 pub(super) struct Gamepads<A> {
     buttons: Vec<(GamepadButton, usize)>,
     sticks: Vec<(GamepadStick, A)>,
-    connected: Vec<usize>,
+    connected: Vec<(usize, GamepadInfo)>,
     active: Vec<PadButton>,
     actions: Vec<PadAction>,
     axes: Vec<Axes>,
@@ -298,7 +324,7 @@ impl<A> Gamepads<A> {
         self.connected.clear();
         for (slot, pad) in driver.gamepads() {
             let id = connections.connect(slot.into());
-            self.connected.push(id);
+            self.connected.push((id, GamepadInfo::read(&pad)));
             for axis in [
                 Axis::LeftStickX,
                 Axis::LeftStickY,
@@ -565,13 +591,18 @@ thread_local! {
     );
 }
 
-fn next_event(driver: &mut Gilrs, connections: &mut Connections) -> Option<(usize, EventType)> {
+fn next_event(
+    driver: &mut Gilrs,
+    connections: &mut Connections,
+) -> Option<(usize, EventType, Option<GamepadInfo>)> {
     while let Some(raw) = driver.next_event() {
         // Keep hat conversion, but apply the radial dead zone once to the complete vector.
         if let Some(event) = axis_dpad_to_button(Some(raw), driver) {
             driver.update(&event);
-            if let Some(routed) = connections.route(event.id.into(), event.event) {
-                return Some(routed);
+            if let Some((id, kind)) = connections.route(event.id.into(), event.event) {
+                let info = matches!(kind, EventType::Connected)
+                    .then(|| GamepadInfo::read(&driver.gamepad(event.id)));
+                return Some((id, kind, info));
             }
         }
     }
