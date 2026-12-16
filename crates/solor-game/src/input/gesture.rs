@@ -83,9 +83,9 @@ impl<A: Eq> GameInput<A> {
     /// includes movement since the press. A pinch uses the first two contacts
     /// and continues as a drag when one lifts.
     pub fn gesture(&self, action: A, drag_threshold: Pixels) -> Option<GameGesture> {
+        let index = self.button_index(&action)?;
         let mut contacts = self.pointers.iter().filter(|contact| {
-            self.actions[contact.action].id == action
-                && !matches!(contact.tracking, Tracking::Superseded)
+            contact.action == index && !matches!(contact.tracking, Tracking::Superseded)
         });
         let first = contacts.next()?;
         if let Some(second) = contacts.next() {

@@ -7,7 +7,7 @@ use solor::{
     pointer::{PointerButton, PointerId, PointerInput, PointerKind, PointerSample},
     px,
 };
-use solor_game::{Camera2D, DrawContext, Game, InputSource, UpdateContext, game};
+use solor_game::{Camera2D, DrawContext, Game, InputSource, UpdateContext, bindings, game};
 use std::time::Duration;
 
 #[derive(PartialEq, Eq)]
@@ -698,7 +698,8 @@ fn movement_keeps_unit_speed_when_bindings_overlap_or_cancel() -> Result<()> {
         type Event = ();
 
         fn update(&mut self, cx: &mut UpdateContext<Self>) {
-            self.0 = cx.input.direction(Key::A, Key::D, Key::W, Key::S);
+            self.0 = cx.input.vector(Key::Space);
+            assert_eq!(self.0, cx.input.direction(Key::A, Key::D, Key::W, Key::S));
         }
 
         fn draw(&self, _: &mut DrawContext) -> Result<()> {
@@ -712,6 +713,8 @@ fn movement_keeps_unit_speed_when_bindings_overlap_or_cancel() -> Result<()> {
         game(world)
             .auto_focus()
             .tick_rate(100)
+            .bind_vector(bindings::WASD, Key::Space)
+            .bind_vector(bindings::ARROWS, Key::Space)
             .bind(Key::A, Key::A)
             .bind(Key::D, Key::D)
             .bind(Key::W, Key::W)

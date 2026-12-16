@@ -33,9 +33,31 @@ use std::{
     rc::Rc,
 };
 
+/// Common button sets for [`GameView::bind_vector`], ordered left, right, up, down.
+pub mod bindings {
+    use solor::keyboard::Key;
+
+    /// Movement on the logical W, A, S and D keys.
+    pub const WASD: [Key; 4] = [Key::A, Key::D, Key::W, Key::S];
+    /// Keyboard arrow keys.
+    pub const ARROWS: [Key; 4] = [
+        Key::ArrowLeft,
+        Key::ArrowRight,
+        Key::ArrowUp,
+        Key::ArrowDown,
+    ];
+
+    /// The four directions on a gamepad's directional pad.
+    #[cfg(feature = "gamepad")]
+    pub const DPAD: [crate::GamepadButton; 4] = {
+        use crate::GamepadButton::*;
+        [DPadLeft, DPadRight, DPadUp, DPadDown]
+    };
+}
+
 /// A world advanced in place by one mounted viewport.
 pub trait Game: Sized + 'static {
-    /// Actions bound to keys or pointer buttons. Use `()` for a passive scene.
+    /// Actions bound to viewport inputs. Use `()` for a passive scene.
     type Action: Eq + 'static;
 
     /// Messages sent to the surrounding UI after the frame's updates.
@@ -157,6 +179,14 @@ impl<G: Game> GameView<G> {
         self
     }
 
+    /// Binds `[left, right, up, down]` to one [vector action](GameInput::vector).
+    /// Use a set from [`bindings`] or supply a custom array.
+    /// Multiple sets share directions. Opposites cancel and diagonals have unit length.
+    pub fn bind_vector(mut self, buttons: [impl Into<Button>; 4], action: G::Action) -> Self {
+        self.input.bind_vector(buttons.map(Into::into), action);
+        self
+    }
+
     /// Tests a contact at button down. Matching actions stay bound until release
     /// or cancellation, even if the pointer leaves the initial hit area.
     /// Overlapping bindings can activate multiple actions.
@@ -167,7 +197,7 @@ impl<G: Game> GameView<G> {
         accepts: impl Fn(&GamePointer) -> bool + 'static,
     ) -> Self {
         self.input
-            .bind_pointer(button, action, Some(Box::new(accepts)));
+            .bind_pointer_when(button, action, Box::new(accepts));
         self
     }
 

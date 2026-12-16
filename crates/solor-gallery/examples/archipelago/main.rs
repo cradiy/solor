@@ -14,7 +14,7 @@ use solor::{
 };
 use solor_game::{
     Camera2D, CameraAnchor, DrawContext, Game, GameClock, GameGesture, GameInput, ParticleTrail,
-    SpriteAtlas, Tilemap, UpdateContext, game,
+    SpriteAtlas, Tilemap, UpdateContext, bindings, game,
 };
 use solor_platform::{WindowOptions, run_window};
 use std::time::Duration;
@@ -82,10 +82,7 @@ fn view() -> Result<impl Render> {
                     .track_cursor()
                     .cursor(cursor)
                     .clock(GameClock::variable(Duration::from_millis(50)))
-                    .bind(Key::ArrowLeft, Action::West)
-                    .bind(Key::ArrowRight, Action::East)
-                    .bind(Key::ArrowUp, Action::North)
-                    .bind(Key::ArrowDown, Action::South)
+                    .bind_vector(bindings::ARROWS, Action::Move)
                     .bind(Key::Space, Action::Zoom)
                     .bind_scroll(ScrollAxis::Vertical, Action::Zoom)
                     .bind(Key::Escape, Action::Leave)
@@ -120,10 +117,7 @@ fn view() -> Result<impl Render> {
 
 #[derive(PartialEq, Eq)]
 enum Action {
-    West,
-    East,
-    North,
-    South,
+    Move,
     Zoom,
     Go,
     Leave,
@@ -271,9 +265,7 @@ impl Game for Chart {
             }
         }
         let blend = 1. - (-10. * dt).exp();
-        let [dx, dy] = cx
-            .input
-            .direction(Action::West, Action::East, Action::North, Action::South);
+        let [dx, dy] = cx.input.vector(Action::Move);
         self.update_zoom(cx, tap.is_some() || dx != 0. || dy != 0.);
         self.target = if let Some(voyage) = &mut self.voyage {
             voyage.sail(self.coast, self.target, [dx, dy], dt, &mut self.wake)

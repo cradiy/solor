@@ -71,14 +71,14 @@ enum Press {
     Pointer { position: Origin, size: Size },
 }
 
-struct Action<A> {
-    id: A,
+#[derive(Default)]
+struct ButtonState {
     held: usize,
     press: Option<Press>,
     released: bool,
 }
 
-impl<A> Action<A> {
+impl ButtonState {
     fn down(&mut self, press: Press) {
         if self.held == 0 && self.press.is_none() {
             self.press = Some(press);
@@ -200,7 +200,9 @@ impl InputSources {
 
 /// Actions sampled for one simulation step. A tap between steps can set both edges.
 pub struct GameInput<A> {
-    actions: Vec<Action<A>>,
+    buttons: Vec<ButtonState>,
+    actions: Vec<(A, usize)>,
+    vectors: Vec<(A, [usize; 4])>,
     sampled: InputSources,
     sources: InputSources,
     was_reset: bool,
@@ -219,7 +221,9 @@ pub struct GameInput<A> {
 impl<A: Eq> GameInput<A> {
     pub(crate) fn new() -> Self {
         Self {
+            buttons: Vec::new(),
             actions: Vec::new(),
+            vectors: Vec::new(),
             sampled: InputSources::default(),
             sources: InputSources::default(),
             was_reset: false,
@@ -255,9 +259,10 @@ impl<A: Eq> GameInput<A> {
         self.sources.activity
     }
 
-    /// Whether at least one bound input is down.
+    /// Whether at least one button bound directly to this action is down.
     pub fn held(&self, action: A) -> bool {
-        self.actions.iter().any(|a| a.id == action && a.held != 0)
+        self.button_index(&action)
+            .is_some_and(|i| self.buttons[i].held != 0)
     }
 
     /// Reads a digital axis as -1, 0, or 1. Opposing actions cancel each other.
@@ -268,32 +273,38 @@ impl<A: Eq> GameInput<A> {
     /// Unit movement direction in screen coordinates, or zero when idle.
     /// Diagonals have the same speed as single-axis movement.
     pub fn direction(&self, left: A, right: A, up: A, down: A) -> [f32; 2] {
-        let x = self.axis(left, right);
-        let y = self.axis(up, down);
-        if x != 0. && y != 0. {
-            let scale = std::f32::consts::FRAC_1_SQRT_2;
-            [x * scale, y * scale]
-        } else {
-            [x, y]
+        unit_direction(self.axis(left, right), self.axis(up, down))
+    }
+
+    /// Reads a two-dimensional action in screen coordinates, positive down.
+    /// A nonzero [button direction](crate::GameView::bind_vector) takes priority
+    /// over the strongest bound stick.
+    /// Otherwise the stick magnitude controls speed, up to one.
+    pub fn vector(&self, action: A) -> [f32; 2] {
+        if let Some((_, indices)) = self.vectors.iter().find(|(id, _)| *id == action) {
+            let [left, right, up, down] = indices.map(|i| f32::from(self.buttons[i].held != 0));
+            if left != right || up != down {
+                return unit_direction(right - left, down - up);
+            }
         }
+        #[cfg(feature = "gamepad")]
+        {
+            self.stick(action)
+        }
+        #[cfg(not(feature = "gamepad"))]
+        [0.; 2]
     }
 
     /// Whether the first input for this action went down since the previous step.
     pub fn pressed(&self, action: A) -> bool {
-        self.actions
-            .iter()
-            .any(|a| a.id == action && a.press.is_some())
+        self.button_index(&action)
+            .is_some_and(|i| self.buttons[i].press.is_some())
     }
 
     /// World position of the pointer that pressed this action, using the content
     /// size at press time. Non-pointer presses and points outside the camera return None.
     pub fn pressed_at(&self, action: A, camera: Camera2D) -> Option<Origin> {
-        let press = self
-            .actions
-            .iter()
-            .find(|a| a.id == action)?
-            .press
-            .as_ref()?;
+        let press = self.buttons[self.button_index(&action)?].press.as_ref()?;
         match press {
             Press::Button => None,
             Press::Pointer { position, size } => camera.view(*size)?.screen_to_world(*position),
@@ -317,9 +328,10 @@ impl<A: Eq> GameInput<A> {
     /// Contacts bound to this action in press order. Releases last one step.
     /// Cancelled contacts disappear immediately.
     pub fn pointers(&self, action: A) -> impl DoubleEndedIterator<Item = &GamePointer> {
-        self.pointers.iter().filter_map(move |contact| {
-            (self.actions[contact.action].id == action).then_some(&contact.pointer)
-        })
+        let index = self.button_index(&action);
+        self.pointers
+            .iter()
+            .filter_map(move |contact| (Some(contact.action) == index).then_some(&contact.pointer))
     }
 
     /// Scroll distance accumulated since the last step, at the latest contributing
@@ -378,33 +390,59 @@ impl<A: Eq> GameInput<A> {
 
     /// Whether the last input for this action went up since the previous step.
     pub fn released(&self, action: A) -> bool {
-        self.actions.iter().any(|a| a.id == action && a.released)
+        self.button_index(&action)
+            .is_some_and(|i| self.buttons[i].released)
     }
 
     pub(crate) fn bind(&mut self, button: Button, action: A) {
+        let index = self.action_index(action);
+        self.bind_button(button, index);
+    }
+
+    pub(crate) fn bind_vector(&mut self, buttons: [Button; 4], action: A) {
+        let indices = match self.vectors.iter().find(|(id, _)| *id == action) {
+            Some((_, indices)) => *indices,
+            None => {
+                let indices = std::array::from_fn(|_| self.new_button());
+                self.vectors.push((action, indices));
+                indices
+            }
+        };
+        for (button, index) in buttons.into_iter().zip(indices) {
+            self.bind_button(button, index);
+        }
+    }
+
+    fn bind_button(&mut self, button: Button, index: usize) {
         match button {
             Button::Key(key) => {
-                let binding = (normalized(&key), self.action_index(action));
+                let binding = (normalized(&key), index);
                 if !self.key_bindings.contains(&binding) {
                     self.key_bindings.push(binding);
                 }
             }
-            Button::Pointer(button) => self.bind_pointer(button, action, None),
+            Button::Pointer(button) => self.bind_pointer(button, index, None),
             #[cfg(feature = "gamepad")]
-            Button::Gamepad(button) => {
-                let index = self.action_index(action);
-                self.gamepads.get_or_insert_default().bind(button, index);
-            }
+            Button::Gamepad(button) => self.gamepads.get_or_insert_default().bind(button, index),
         }
     }
 
-    pub(crate) fn bind_pointer(
+    pub(crate) fn bind_pointer_when(
         &mut self,
         button: PointerButton,
         action: A,
+        accepts: PointerFilter,
+    ) {
+        let index = self.action_index(action);
+        self.bind_pointer(button, index, Some(accepts));
+    }
+
+    fn bind_pointer(
+        &mut self,
+        button: PointerButton,
+        action: usize,
         accepts: Option<PointerFilter>,
     ) {
-        let action = self.action_index(action);
         if accepts.is_none()
             && self
                 .pointer_bindings
@@ -420,19 +458,25 @@ impl<A: Eq> GameInput<A> {
         });
     }
 
-    fn action_index(&mut self, action: A) -> usize {
+    fn button_index(&self, action: &A) -> Option<usize> {
         self.actions
             .iter()
-            .position(|a| a.id == action)
-            .unwrap_or_else(|| {
-                self.actions.push(Action {
-                    id: action,
-                    held: 0,
-                    press: None,
-                    released: false,
-                });
-                self.actions.len() - 1
-            })
+            .find(|(id, _)| id == action)
+            .map(|(_, i)| *i)
+    }
+
+    fn new_button(&mut self) -> usize {
+        let index = self.buttons.len();
+        self.buttons.push(ButtonState::default());
+        index
+    }
+
+    fn action_index(&mut self, action: A) -> usize {
+        self.button_index(&action).unwrap_or_else(|| {
+            let index = self.new_button();
+            self.actions.push((action, index));
+            index
+        })
     }
 
     fn key_down(&mut self, key: &Key, repeat: bool) -> bool {
@@ -444,7 +488,7 @@ impl<A: Eq> GameInput<A> {
                 if !repeat && !self.keys.contains(&binding) {
                     self.sources.press(InputSource::Keyboard);
                     self.keys.push(binding);
-                    self.actions[*index].down(Press::Button);
+                    self.buttons[*index].down(Press::Button);
                 }
             }
         }
@@ -458,7 +502,7 @@ impl<A: Eq> GameInput<A> {
             if *button != source {
                 return true;
             }
-            self.actions[*index].up(false);
+            self.buttons[*index].up(false);
             false
         });
     }
@@ -509,7 +553,7 @@ impl<A: Eq> GameInput<A> {
                 tracking,
                 motion: PointerVelocityTracker::new(position, now),
             });
-            self.actions[index].down(Press::Pointer { position, size });
+            self.buttons[index].down(Press::Pointer { position, size });
         }
         matched
     }
@@ -534,7 +578,7 @@ impl<A: Eq> GameInput<A> {
                 p.released = true;
                 p.release_velocity = contact.motion.velocity(now);
                 let action = contact.action;
-                self.actions[action].up(false);
+                self.buttons[action].up(false);
                 Tracking::lift(&mut self.pointers, action);
             }
         }
@@ -545,7 +589,7 @@ impl<A: Eq> GameInput<A> {
             if contact.pointer.id != id || contact.pointer.released {
                 return true;
             }
-            self.actions[contact.action].up(true);
+            self.buttons[contact.action].up(true);
             false
         });
     }
@@ -572,7 +616,7 @@ impl<A: Eq> GameInput<A> {
             pads.reset();
         }
         self.pointers.clear();
-        for action in &mut self.actions {
+        for action in &mut self.buttons {
             action.held = 0;
         }
         self.clear_pending();
@@ -583,10 +627,19 @@ impl<A: Eq> GameInput<A> {
         for binding in &mut self.scrolls {
             binding.pending = None;
         }
-        for action in &mut self.actions {
+        for action in &mut self.buttons {
             action.press = None;
             action.released = false;
         }
+    }
+}
+
+fn unit_direction(x: f32, y: f32) -> [f32; 2] {
+    if x != 0. && y != 0. {
+        let scale = std::f32::consts::FRAC_1_SQRT_2;
+        [x * scale, y * scale]
+    } else {
+        [x, y]
     }
 }
 

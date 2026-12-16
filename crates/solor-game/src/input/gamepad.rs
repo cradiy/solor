@@ -1,4 +1,4 @@
-use super::{Action, Button, GameInput, InputSource, Press};
+use super::{Button, ButtonState, GameInput, InputSource, Press};
 use crate::{Game, GameView};
 use gilrs::{Axis, EventType, Gilrs, GilrsBuilder, ev::filter::axis_dpad_to_button};
 use solor::Div;
@@ -102,7 +102,7 @@ impl<A: Eq> GameInput<A> {
                     }
                 }
                 EventType::Disconnected => {
-                    pads.release(id, None, &mut self.actions);
+                    pads.release(id, None, &mut self.buttons);
                     pads.connected.retain(|&device| device != id);
                     if pads.connected.is_empty() {
                         self.sources.activity = self.sources.fallback;
@@ -111,12 +111,12 @@ impl<A: Eq> GameInput<A> {
                 }
                 _ if discard => continue,
                 EventType::ButtonPressed(button, _) => {
-                    if pads.press(id, button, &mut self.actions) {
+                    if pads.press(id, button, &mut self.buttons) {
                         self.sources.press(InputSource::Gamepad);
                     }
                 }
                 EventType::ButtonReleased(button, _) => {
-                    pads.release(id, Some(button), &mut self.actions)
+                    pads.release(id, Some(button), &mut self.buttons)
                 }
                 EventType::AxisChanged(axis, value, _) if pads.axis(id, axis, value) => {
                     self.sources.activate(InputSource::Gamepad);
@@ -172,14 +172,14 @@ impl<A> Gamepads<A> {
         self.discard_pending = true;
     }
 
-    fn press(&mut self, id: usize, button: GamepadButton, actions: &mut [Action<A>]) -> bool {
+    fn press(&mut self, id: usize, button: GamepadButton, states: &mut [ButtonState]) -> bool {
         if self.held.contains(&(id, button)) {
             return false;
         }
         let mut matched = false;
         for &(bound, index) in &self.buttons {
             if button == bound {
-                actions[index].down(Press::Button);
+                states[index].down(Press::Button);
                 matched = true;
             }
         }
@@ -189,14 +189,14 @@ impl<A> Gamepads<A> {
         matched
     }
 
-    fn release(&mut self, id: usize, button: Option<GamepadButton>, actions: &mut [Action<A>]) {
+    fn release(&mut self, id: usize, button: Option<GamepadButton>, states: &mut [ButtonState]) {
         self.held.retain(|&(device, down)| {
             if device != id || button.is_some_and(|b| b != down) {
                 return true;
             }
             for &(bound, index) in &self.buttons {
                 if down == bound {
-                    actions[index].up(button.is_none());
+                    states[index].up(button.is_none());
                 }
             }
             false

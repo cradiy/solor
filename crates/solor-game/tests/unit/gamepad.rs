@@ -62,6 +62,31 @@ fn sticks_keep_direction_speed_and_device_identity_across_disconnects() {
 }
 
 #[test]
+fn vector_combines_buttons_across_devices_and_preserves_analog_speed() {
+    use crate::bindings;
+    let mut input = bound_input();
+    input.bind_vector(bindings::WASD.map(Into::into), ());
+    input.bind_vector(bindings::DPAD.map(Into::into), ());
+    let right = GamepadButton::DPadRight;
+    let down = EventType::ButtonPressed(right, right.to_nec().unwrap());
+    let stick = EventType::AxisChanged(Axis::LeftStickY, 0.575, BUTTON.to_nec().unwrap());
+    input.consume_gamepads([(0, stick), (1, down)]);
+    input.key_down(&Key::W, false);
+    let [x, y] = input.vector(());
+    assert!(x > 0. && y == -x && (x.hypot(y) - 1.).abs() <= f32::EPSILON);
+    input.finish_step();
+
+    input.consume_gamepads([(1, EventType::Disconnected)]);
+    assert_eq!(input.vector(()), [0., -1.]);
+    input.key_up(&Key::W);
+    let [x, y] = input.vector(());
+    assert_eq!(x, 0.);
+    assert!((y + 0.5).abs() < 1e-6);
+    input.reset();
+    assert_eq!(input.vector(()), [0.; 2]);
+}
+
+#[test]
 fn only_a_bound_stick_leaving_the_dead_zone_switches_control_hints() {
     let mut input = bound_input();
     let axis = |axis, value| {
