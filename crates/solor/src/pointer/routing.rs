@@ -9,8 +9,8 @@ use anyhow::{Context as _, ensure};
 
 use super::{
     Handlers, PointerButton, PointerDownContext, PointerEvent, PointerFrame, PointerId,
-    PointerInput, PointerSample, ScrollContext, ScrollDelta, ScrollEvent, TouchPanEvent,
-    TouchPanPhase, TouchPanResponse,
+    PointerInput, PointerSample, PointerVelocityTracker, ScrollContext, ScrollDelta, ScrollEvent,
+    TouchPanEvent, TouchPanPhase, TouchPanResponse,
     frame::{CachedGeometry, Recipients},
     hover::HoverChange,
 };
@@ -30,16 +30,13 @@ struct Press {
 const MULTI_CLICK_INTERVAL: std::time::Duration = std::time::Duration::from_millis(450);
 const MULTI_CLICK_SLOP_PX: f32 = 4.0;
 const TOUCH_SCROLL_SLOP_PX: f32 = 8.0;
-const TOUCH_VELOCITY_STALE: std::time::Duration = std::time::Duration::from_millis(100);
-const TOUCH_VELOCITY_WINDOW: std::time::Duration = std::time::Duration::from_millis(120);
 
 #[derive(Clone, Copy)]
 struct TouchScroll {
     id: PointerId,
     start: crate::layout::Origin,
     last: crate::layout::Origin,
-    samples: [(crate::layout::Origin, Instant); 4],
-    sample_len: usize,
+    motion: PointerVelocityTracker,
     active: bool,
     last_consumer: Option<NodeId>,
 }
@@ -50,20 +47,9 @@ impl TouchScroll {
             id,
             start,
             last: start,
-            samples: [(start, now); 4],
-            sample_len: 1,
+            motion: PointerVelocityTracker::new(start, now),
             active: false,
             last_consumer: None,
-        }
-    }
-
-    fn record(&mut self, position: crate::layout::Origin, now: Instant) {
-        if self.sample_len < self.samples.len() {
-            self.samples[self.sample_len] = (position, now);
-            self.sample_len += 1;
-        } else {
-            self.samples.copy_within(1.., 0);
-            self.samples[self.samples.len() - 1] = (position, now);
         }
     }
 
@@ -72,30 +58,14 @@ impl TouchScroll {
         now: Instant,
         config: super::TouchFlingConfig,
     ) -> Option<(f32, f32)> {
-        if !config.enabled || self.sample_len < 2 {
+        if !config.enabled {
             return None;
         }
-        let (newest_pos, newest_at) = self.samples[self.sample_len - 1];
-        if now.saturating_duration_since(newest_at) > TOUCH_VELOCITY_STALE {
-            return None;
-        }
-        let mut oldest = None;
-        for &(pos, at) in &self.samples[..self.sample_len - 1] {
-            if newest_at.saturating_duration_since(at) <= TOUCH_VELOCITY_WINDOW {
-                oldest = Some((pos, at));
-                break;
-            }
-        }
-        let (oldest_pos, oldest_at) = oldest?;
-        let dt = newest_at.saturating_duration_since(oldest_at).as_secs_f32();
-        if dt < 0.002 {
-            return None;
-        }
-        let vx = ((oldest_pos.x - newest_pos.x).get() / dt)
-            .clamp(-config.max_velocity, config.max_velocity);
-        let vy = ((oldest_pos.y - newest_pos.y).get() / dt)
-            .clamp(-config.max_velocity, config.max_velocity);
-        (vx.hypot(vy) >= config.min_velocity).then_some((vx, vy))
+        let [dx, dy] = self.motion.velocity(now);
+        let vx = (-dx).clamp(-config.max_velocity, config.max_velocity);
+        let vy = (-dy).clamp(-config.max_velocity, config.max_velocity);
+        let speed = vx.hypot(vy);
+        (speed > 0. && speed >= config.min_velocity).then_some((vx, vy))
     }
 }
 
@@ -1261,7 +1231,7 @@ impl Delivery<'_> {
                 let travel_y = (sample.position.y - ts.start.y).get();
                 if travel_x.hypot(travel_y) >= TOUCH_SCROLL_SLOP_PX {
                     ts.active = true;
-                    ts.record(sample.position, now);
+                    ts.motion.record(sample.position, now);
                     let delta = ScrollDelta {
                         x: ts.last.x - sample.position.x,
                         y: ts.last.y - sample.position.y,
@@ -1279,7 +1249,7 @@ impl Delivery<'_> {
                     }
                     return Ok(());
                 }
-                ts.record(sample.position, now);
+                ts.motion.record(sample.position, now);
                 ts.last = sample.position;
                 self.instance.pointer.touch_scroll = Some(ts);
             } else {
@@ -1287,7 +1257,7 @@ impl Delivery<'_> {
                     x: ts.last.x - sample.position.x,
                     y: ts.last.y - sample.position.y,
                 };
-                ts.record(sample.position, now);
+                ts.motion.record(sample.position, now);
                 ts.last = sample.position;
                 self.instance.pointer.touch_scroll = Some(ts);
                 if delta != ScrollDelta::default() {
@@ -1491,7 +1461,7 @@ impl Delivery<'_> {
                     y: ts.last.y - sample.position.y,
                 };
                 if delta != ScrollDelta::default() {
-                    ts.record(sample.position, now);
+                    ts.motion.record(sample.position, now);
                     ts.last = sample.position;
                     let anchor = PointerSample {
                         position: ts.start,

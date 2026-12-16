@@ -4,7 +4,7 @@ mod table;
 use anyhow::Result;
 use solor::{
     Div, FocusHandle, Render, SharedString, Styled, Ui, color_stop, component, div, keyboard::Key,
-    layout::Origin, linear_gradient, px, rgb, rgba, style::Property, text,
+    layout::Origin, linear_gradient, pointer::PointerButton, px, rgb, rgba, style::Property, text,
 };
 use solor_game::game;
 use solor_platform::{WindowOptions, run_window};
@@ -85,6 +85,12 @@ fn view() -> Result<impl Render> {
             .rounded(px(24.))
             .overflow_hidden()
             .bg(felt)
+            .on_focus_within(move |focused, cx| {
+                if !focused {
+                    cx.update_in_place(world, Table::cancel_drags)?;
+                }
+                Ok(())
+            })
             .paint(|cx| {
                 let w = cx.size.width.get();
                 let h = cx.size.height.get();
@@ -117,40 +123,14 @@ fn view() -> Result<impl Render> {
                     .running(running)
                     .auto_focus()
                     .track_focus(focus)
+                    .bind(PointerButton::Primary, Control::Drag)
                     .bind(Key::ArrowLeft, Control::Left)
                     .bind(Key::ArrowRight, Control::Right)
                     .bind(Key::ArrowUp, Control::Up)
                     .bind(Key::ArrowDown, Control::Down)
                     .bind(Key::Space, Control::Reverse)
                     .on_event(move |hits, cx| cx.set(impacts, hits)),
-            )
-            .on_pointer_down(move |event, cx| {
-                if event.is_primary_action() && cx.update_in_place(world, |t| t.grab(event))? {
-                    cx.capture_pointer();
-                }
-                Ok(())
-            })
-            .on_pointer_move(move |event, cx| {
-                if cx.read(world)?.holds(event.pointer_id()) {
-                    cx.update_in_place(world, |t| t.reposition(event))?;
-                }
-                Ok(())
-            })
-            .on_pointer_up(move |event, cx| {
-                if event.is_primary_action() && cx.read(world)?.holds(event.pointer_id()) {
-                    cx.update_in_place(world, |t| {
-                        t.reposition(event);
-                        t.release();
-                    })?;
-                }
-                Ok(())
-            })
-            .on_pointer_cancel(move |id, cx| {
-                if cx.read(world)?.holds(id) {
-                    cx.update_in_place(world, Table::release)?;
-                }
-                Ok(())
-            });
+            );
 
         let footer = div()
             .w_full()
@@ -160,8 +140,10 @@ fn view() -> Result<impl Render> {
             .text_size(px(14.))
             .text_color(rgb(0xa1b9bb))
             .child(
-                text("Drag any ball   ·   Arrow keys steer the white ball   ·   Space reverses it")
-                    .flex_1(),
+                text(
+                    "Flick any ball   ·   Arrow keys steer the white ball   ·   Space reverses it",
+                )
+                .flex_1(),
             )
             .child(text("Impacts"))
             .child(

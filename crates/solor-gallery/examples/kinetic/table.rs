@@ -3,16 +3,17 @@ use solor::{
     Gradient, color_stop,
     layout::{Origin, Size},
     linear_gradient,
-    pointer::{PointerEvent, PointerId},
+    pointer::PointerId,
     px, rgb, rgba,
 };
-use solor_game::{DrawContext, Game, UpdateContext};
+use solor_game::{DrawContext, Game, GameInput, GamePointer, UpdateContext};
 
 struct Ball {
     // Keep positions relative to the table when its layout changes.
     position: [f32; 2],
     previous: [f32; 2],
     velocity: [f32; 2],
+    drag: Option<Drag>,
     finish: Gradient,
 }
 
@@ -23,6 +24,7 @@ impl Ball {
             position,
             previous: position,
             velocity,
+            drag: None,
             finish: linear_gradient(
                 148.,
                 [
@@ -33,12 +35,34 @@ impl Ball {
             )?,
         })
     }
+
+    fn follow(&mut self, pointer: &GamePointer, offset: [f32; 2], extent: [f32; 2], radius: f32) {
+        let at = pointer.position;
+        for (axis, value) in [at.x.get(), at.y.get()].into_iter().enumerate() {
+            let edge = extent[axis];
+            self.position[axis] = (value + offset[axis]).clamp(radius, edge - radius) / edge;
+        }
+        if pointer.released {
+            self.drag = None;
+            self.velocity = pointer.release_velocity;
+            self.limit_speed();
+        } else {
+            self.drag = Some(Drag {
+                id: pointer.id,
+                offset,
+            });
+        }
+    }
+
+    fn limit_speed(&mut self) {
+        let [x, y] = self.velocity;
+        let limit = (x.hypot(y) / 440.).max(1.);
+        self.velocity = [x / limit, y / limit];
+    }
 }
 
-#[derive(Clone, Copy)]
 struct Drag {
     id: PointerId,
-    index: usize,
     offset: [f32; 2],
 }
 
@@ -49,11 +73,11 @@ pub enum Control {
     Up,
     Down,
     Reverse,
+    Drag,
 }
 
 pub struct Table {
     balls: [Ball; 6],
-    drag: Option<Drag>,
     impacts: u32,
 }
 
@@ -74,53 +98,37 @@ impl Table {
                 Ball::new([0.82, 0.25], [-138., 117.], [0xaffff0, 0x42e1cb, 0x108878])?,
                 Ball::new([0.76, 0.81], [-104., -100.], [0xa5dfff, 0x55a0ff, 0x2b53c7])?,
             ],
-            drag: None,
             impacts: 0,
         })
     }
 
-    pub fn grab(&mut self, event: &PointerEvent) -> bool {
-        let ([w, h], radius) = geometry(event.content_size());
-        let p = event.content_position();
-        if radius > 0. && self.drag.is_none() {
-            for (index, ball) in self.balls.iter().enumerate().rev() {
-                let dx = ball.position[0] * w - p.x.get();
-                let dy = ball.position[1] * h - p.y.get();
-                if dx.hypot(dy) <= radius + 3. {
-                    self.drag = Some(Drag {
-                        id: event.pointer_id(),
-                        index,
-                        offset: [dx, dy],
-                    });
-                    return true;
+    pub fn cancel_drags(&mut self) {
+        for ball in &mut self.balls {
+            ball.drag = None;
+        }
+    }
+
+    fn drag_balls(&mut self, input: &GameInput<Control>, extent: [f32; 2], radius: f32) {
+        // Finish existing grabs first. A released pointer ID can be reused within a tick.
+        for ball in &mut self.balls {
+            if let Some(drag) = ball.drag.take()
+                && let Some(pointer) = input
+                    .pointers(Control::Drag)
+                    .find(|p| !p.pressed && p.id == drag.id)
+            {
+                ball.follow(pointer, drag.offset, extent, radius);
+            }
+        }
+        for pointer in input.pointers(Control::Drag).filter(|p| p.pressed) {
+            for ball in self.balls.iter_mut().rev() {
+                let dx = ball.position[0] * extent[0] - pointer.start.x.get();
+                let dy = ball.position[1] * extent[1] - pointer.start.y.get();
+                if ball.drag.is_none() && dx.hypot(dy) <= radius + 3. {
+                    ball.follow(pointer, [dx, dy], extent, radius);
+                    break;
                 }
             }
         }
-        false
-    }
-
-    pub fn holds(&self, id: PointerId) -> bool {
-        self.drag.is_some_and(|drag| drag.id == id)
-    }
-
-    pub fn reposition(&mut self, event: &PointerEvent) {
-        let (extent, radius) = geometry(event.content_size());
-        if let Some(drag) = self.drag
-            && radius > 0.
-        {
-            let p = event.content_position();
-            let ball = &mut self.balls[drag.index];
-            for (axis, value) in [p.x.get(), p.y.get()].into_iter().enumerate() {
-                let edge = extent[axis];
-                ball.position[axis] =
-                    (value + drag.offset[axis]).clamp(radius, edge - radius) / edge;
-            }
-            ball.previous = ball.position;
-        }
-    }
-
-    pub fn release(&mut self) {
-        self.drag = None;
     }
 }
 
@@ -133,25 +141,21 @@ impl Game for Table {
         if r <= 0. {
             return;
         }
-        let held = self.drag.map(|drag| drag.index);
-        if held != Some(0) {
+        self.drag_balls(cx.input, extent, r);
+        if self.balls[0].drag.is_none() {
             let v = &mut self.balls[0].velocity;
             if cx.input.pressed(Control::Reverse) {
                 *v = [-v[0], -v[1]];
             }
-            let axis = |negative, positive| {
-                f32::from(cx.input.held(positive)) - f32::from(cx.input.held(negative))
-            };
             let acceleration = 640. * cx.delta_seconds();
-            v[0] += axis(Control::Left, Control::Right) * acceleration;
-            v[1] += axis(Control::Up, Control::Down) * acceleration;
-            let limit = (v[0].hypot(v[1]) / 440.).max(1.);
-            *v = [v[0] / limit, v[1] / limit];
+            v[0] += cx.input.axis(Control::Left, Control::Right) * acceleration;
+            v[1] += cx.input.axis(Control::Up, Control::Down) * acceleration;
+            self.balls[0].limit_speed();
         }
         let mut hits = 0;
-        for (i, ball) in self.balls.iter_mut().enumerate() {
+        for ball in &mut self.balls {
             ball.previous = ball.position;
-            if held != Some(i) {
+            if ball.drag.is_none() {
                 for (axis, edge) in extent.into_iter().enumerate() {
                     ball.position[axis] += ball.velocity[axis] * cx.delta_seconds() / edge;
                 }
@@ -161,7 +165,10 @@ impl Game for Table {
         for i in 0..self.balls.len() {
             let (left, right) = self.balls.split_at_mut(i);
             let b = &mut right[0];
-            for (j, a) in left.iter_mut().enumerate() {
+            for a in left {
+                if a.drag.is_some() && b.drag.is_some() {
+                    continue;
+                }
                 let dx = (b.position[0] - a.position[0]) * extent[0];
                 let dy = (b.position[1] - a.position[1]) * extent[1];
                 let distance = dx.hypot(dy);
@@ -174,8 +181,8 @@ impl Game for Table {
                     [1., 0.]
                 };
                 // A held ball acts as an immovable cushion.
-                let wa = f32::from(held != Some(j));
-                let wb = f32::from(held != Some(i));
+                let wa = f32::from(a.drag.is_none());
+                let wb = f32::from(b.drag.is_none());
                 let closing = |k: usize| (wa * a.velocity[k] - wb * b.velocity[k]) * normal[k];
                 let approach = closing(0) + closing(1);
                 hits += u32::from(approach > 0.);
@@ -191,12 +198,13 @@ impl Game for Table {
             }
         }
 
-        for (i, ball) in self.balls.iter_mut().enumerate() {
+        for ball in &mut self.balls {
             for (k, edge) in extent.into_iter().enumerate() {
                 let limit = r / edge;
                 let p = &mut ball.position[k];
                 let v = &mut ball.velocity[k];
-                if held != Some(i) && ((*p < limit && *v < 0.) || (*p > 1. - limit && *v > 0.)) {
+                if ball.drag.is_none() && ((*p < limit && *v < 0.) || (*p > 1. - limit && *v > 0.))
+                {
                     *v = -*v;
                     hits += 1;
                 }
@@ -212,14 +220,14 @@ impl Game for Table {
     fn draw(&self, cx: &mut DrawContext) -> Result<()> {
         let ([w, h], r) = geometry(cx.size);
         let t = cx.interpolation();
-        for (i, ball) in self.balls.iter().enumerate() {
+        for ball in &self.balls {
             let pose = |k: usize| ball.previous[k] + (ball.position[k] - ball.previous[k]) * t;
             let at = |dx: f32, dy: f32| Origin {
                 x: px(pose(0) * w + dx * r),
                 y: px(pose(1) * h + dy * r),
             };
             cx.fill_circle(at(0.06, 0.18), px(r * 1.02), rgba(0x00162260))?;
-            if self.drag.is_some_and(|d| d.index == i) {
+            if ball.drag.is_some() {
                 cx.fill_circle(at(0., 0.), px(r * 1.13), rgba(0xffffffb0))?;
             }
             cx.fill_circle(at(0., 0.), px(r), ball.finish.clone())?;

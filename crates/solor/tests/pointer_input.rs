@@ -1827,6 +1827,26 @@ fn touch_drag_scrolls_cancels_uncaptured_press_and_respects_capture_pointer() ->
 }
 
 #[test]
+fn release_velocity_keeps_recent_motion_across_event_bursts_and_stops_at_rest() {
+    use solor::{Instant, pointer::PointerVelocityTracker};
+    use std::time::Duration;
+
+    let start = Instant::now();
+    let mut motion = PointerVelocityTracker::new(Origin::default(), start);
+    for i in 1..=32 {
+        let time = start + Duration::from_micros(i * 250);
+        let position = Origin {
+            x: px(i as f32 * 0.25),
+            y: px(i as f32 * -0.125),
+        };
+        motion.record(position, time);
+    }
+    let [x, y] = motion.velocity(start + Duration::from_millis(10));
+    assert!((x - 1000.).abs() < 0.01 && (y + 500.).abs() < 0.01);
+    assert_eq!(motion.velocity(start + Duration::from_millis(150)), [0.; 2]);
+}
+
+#[test]
 fn touch_fling_glides_across_frames_and_stops_on_down() -> Result<()> {
     let mut ui = Ui::new();
     let handle = solor::ScrollHandle::new();

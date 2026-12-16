@@ -1,12 +1,12 @@
 use crate::Camera2D;
 use solor::{
-    Div, Pixels, ScrollAxis,
+    Div, Instant, Pixels, ScrollAxis,
     keyboard::Key,
     layout::{Origin, Size},
     platform::WindowSubscription,
     pointer::{
-        HoverPosition, PointerButton, PointerEvent, PointerId, PointerKind, ScrollDelta,
-        ScrollEvent,
+        HoverPosition, PointerButton, PointerEvent, PointerId, PointerKind, PointerVelocityTracker,
+        ScrollDelta, ScrollEvent,
     },
     px,
     style::Property,
@@ -109,6 +109,9 @@ pub struct GamePointer {
     pub pressed: bool,
     /// Whether the contact ended during this step.
     pub released: bool,
+    /// Estimated `[x, y]` velocity in local logical pixels per second on release.
+    /// Zero while held or when there was no recent motion.
+    pub release_velocity: [f32; 2],
     size: Size,
     max_distance_sq: f32,
 }
@@ -143,6 +146,13 @@ impl GamePointer {
     }
 }
 
+struct Contact {
+    action: usize,
+    pointer: GamePointer,
+    tracking: Tracking,
+    motion: PointerVelocityTracker,
+}
+
 type PointerFilter = Box<dyn Fn(&GamePointer) -> bool>;
 
 struct PointerBinding {
@@ -167,7 +177,7 @@ pub struct GameInput<A> {
     key_bindings: Vec<(Key, usize)>,
     pointer_bindings: Vec<PointerBinding>,
     keys: Vec<usize>,
-    pointers: Vec<(usize, GamePointer, Tracking)>,
+    pointers: Vec<Contact>,
     scrolls: Vec<ScrollBinding<A>>,
     pub(crate) track_cursor: bool,
     cursor: Option<HoverPosition>,
@@ -266,8 +276,8 @@ impl<A: Eq> GameInput<A> {
     /// Contacts bound to this action in press order. Releases last one step.
     /// Cancelled contacts disappear immediately.
     pub fn pointers(&self, action: A) -> impl DoubleEndedIterator<Item = &GamePointer> {
-        self.pointers.iter().filter_map(move |(index, pointer, _)| {
-            (self.actions[*index].id == action).then_some(pointer)
+        self.pointers.iter().filter_map(move |contact| {
+            (self.actions[contact.action].id == action).then_some(&contact.pointer)
         })
     }
 
@@ -418,9 +428,11 @@ impl<A: Eq> GameInput<A> {
             position,
             pressed: true,
             released: false,
+            release_velocity: [0.; 2],
             size,
             max_distance_sq: 0.,
         };
+        let now = Instant::now();
         let mut matched = false;
         for binding in &self.pointer_bindings {
             if binding.button != button
@@ -433,31 +445,47 @@ impl<A: Eq> GameInput<A> {
             }
             matched = true;
             let index = binding.action;
-            if self
-                .pointers
-                .iter()
-                .any(|(key, p, _)| *key == index && p.id == id && p.button == button && !p.released)
-            {
+            if self.pointers.iter().any(|c| {
+                c.action == index
+                    && c.pointer.id == id
+                    && c.pointer.button == button
+                    && !c.pointer.released
+            }) {
                 continue;
             }
             self.pending_source = Some(InputSource::Pointer(pointer.kind));
             let tracking = Tracking::begin(&mut self.pointers, index, position);
-            self.pointers.push((index, pointer, tracking));
+            self.pointers.push(Contact {
+                action: index,
+                pointer,
+                tracking,
+                motion: PointerVelocityTracker::new(position, now),
+            });
             self.actions[index].down(Press::Pointer { position, size });
         }
         matched
     }
 
     fn pointer_update(&mut self, event: &PointerEvent) {
+        if self.pointers.is_empty() {
+            return;
+        }
+        let now = Instant::now();
         for i in 0..self.pointers.len() {
-            let (index, p, _) = &mut self.pointers[i];
+            let contact = &mut self.pointers[i];
+            let p = &mut contact.pointer;
             if p.id != event.pointer_id() || p.released {
                 continue;
             }
+            let previous = p.position;
             p.update(event);
+            if p.position != previous {
+                contact.motion.record(p.position, now);
+            }
             if event.button == Some(p.button) {
                 p.released = true;
-                let action = *index;
+                p.release_velocity = contact.motion.velocity(now);
+                let action = contact.action;
                 self.actions[action].up(false);
                 Tracking::lift(&mut self.pointers, action);
             }
@@ -465,11 +493,11 @@ impl<A: Eq> GameInput<A> {
     }
 
     fn cancel(&mut self, id: PointerId) {
-        self.pointers.retain(|(index, p, _)| {
-            if p.id != id || p.released {
+        self.pointers.retain(|contact| {
+            if contact.pointer.id != id || contact.pointer.released {
                 return true;
             }
-            self.actions[*index].up(true);
+            self.actions[contact.action].up(true);
             false
         });
     }
@@ -477,8 +505,9 @@ impl<A: Eq> GameInput<A> {
     pub(crate) fn finish_step(&mut self) {
         self.was_reset = false;
         self.last_press = self.last_press_source();
-        self.pointers.retain_mut(|(_, p, tracking)| {
-            tracking.finish_step(p);
+        self.pointers.retain_mut(|contact| {
+            let p = &mut contact.pointer;
+            contact.tracking.finish_step(p);
             p.pressed = false;
             p.previous = p.position;
             !p.released

@@ -1,4 +1,4 @@
-use super::{GameInput, GamePointer};
+use super::{Contact, GameInput, GamePointer};
 use solor::{Pixels, layout::Origin};
 
 /// A pointer gesture sampled in viewport-local logical pixels.
@@ -17,8 +17,6 @@ pub enum GameGesture {
     },
 }
 
-type Contact = (usize, GamePointer, Tracking);
-
 pub(super) enum Tracking {
     Single(f32),
     Shared { from: Origin, end: Option<Origin> },
@@ -32,10 +30,12 @@ impl Tracking {
 
     pub(super) fn begin(contacts: &mut [Contact], action: usize, position: Origin) -> Self {
         let mut partner = None;
-        for (index, p, state) in contacts {
-            if *index != action {
+        for contact in contacts {
+            if contact.action != action {
                 continue;
             }
+            let p = &contact.pointer;
+            let state = &mut contact.tracking;
             if p.released {
                 *state = Self::Superseded;
             } else if partner.is_some() {
@@ -56,8 +56,10 @@ impl Tracking {
     pub(super) fn lift(contacts: &mut [Contact], action: usize) {
         let mut pair = contacts
             .iter_mut()
-            .filter_map(|(index, p, state)| match state {
-                Self::Shared { end, .. } if *index == action => Some((p, end)),
+            .filter_map(|contact| match &mut contact.tracking {
+                Self::Shared { end, .. } if contact.action == action => {
+                    Some((&contact.pointer, end))
+                }
                 _ => None,
             });
         if let (Some((a, a_end)), Some((b, b_end))) = (pair.next(), pair.next())
@@ -81,21 +83,22 @@ impl<A: Eq> GameInput<A> {
     /// includes movement since the press. A pinch uses the first two contacts
     /// and continues as a drag when one lifts.
     pub fn gesture(&self, action: A, drag_threshold: Pixels) -> Option<GameGesture> {
-        let mut contacts = self.pointers.iter().filter(|(index, _, state)| {
-            self.actions[*index].id == action && !matches!(state, Tracking::Superseded)
+        let mut contacts = self.pointers.iter().filter(|contact| {
+            self.actions[contact.action].id == action
+                && !matches!(contact.tracking, Tracking::Superseded)
         });
         let first = contacts.next()?;
         if let Some(second) = contacts.next() {
             return Some(pinch(first, second));
         }
-        let (_, p, state) = first;
+        let p = &first.pointer;
         let mut from = p.previous;
-        if let Tracking::Single(previous) = state {
+        if let Tracking::Single(previous) = first.tracking {
             let threshold = drag_threshold.get().max(0.).powi(2);
             if p.max_distance_sq <= threshold {
                 return p.released.then_some(GameGesture::Tap(*p));
             }
-            if *previous <= threshold {
+            if previous <= threshold {
                 from = p.start;
             }
         }
@@ -108,9 +111,12 @@ impl<A: Eq> GameInput<A> {
 }
 
 fn pinch(a: &Contact, b: &Contact) -> GameGesture {
-    let sample = |(_, p, state): &Contact| match *state {
-        Tracking::Shared { from, end } => (from, end.unwrap_or(p.position), p.position),
-        _ => (p.previous, p.position, p.position),
+    let sample = |contact: &Contact| {
+        let p = &contact.pointer;
+        match contact.tracking {
+            Tracking::Shared { from, end } => (from, end.unwrap_or(p.position), p.position),
+            _ => (p.previous, p.position, p.position),
+        }
     };
     let (a0, a1, at) = sample(a);
     let (b0, b1, bt) = sample(b);
