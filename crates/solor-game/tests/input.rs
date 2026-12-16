@@ -7,11 +7,12 @@ use solor::{
     pointer::{PointerButton, PointerId, PointerInput, PointerKind, PointerSample},
     px,
 };
-use solor_game::{DrawContext, Game, UpdateContext, game};
+use solor_game::{Camera2D, DrawContext, Game, UpdateContext, game};
 use std::time::Duration;
 
 #[derive(PartialEq, Eq)]
 enum Action {
+    Steer,
     Jump,
 }
 
@@ -65,6 +66,18 @@ fn key(key: Key, state: KeyState) -> KeyEvent {
     }
 }
 
+fn touch(id: u64, x: f32) -> PointerSample {
+    PointerSample {
+        id: PointerId(id),
+        kind: PointerKind::Touch,
+        position: Origin {
+            x: px(x),
+            y: px(40.),
+        },
+        modifiers: Default::default(),
+    }
+}
+
 #[test]
 fn taps_wait_for_a_tick_and_edges_are_consumed_by_only_one_step() -> Result<()> {
     let mut ui = Ui::new();
@@ -96,19 +109,10 @@ fn held_action_spans_keys_and_captured_contacts_until_the_last_release() -> Resu
     ui.dispatch_frame(view, Duration::ZERO)?;
     ui.dispatch_key(view, &key(Key::W, KeyState::Down))?;
     ui.dispatch_frame(view, Duration::from_millis(10))?;
-    let contact = |id, x| PointerSample {
-        id: PointerId(id),
-        kind: PointerKind::Touch,
-        position: Origin {
-            x: px(x),
-            y: px(40.),
-        },
-        modifiers: Default::default(),
-    };
     for id in [1, 2] {
         ui.dispatch_pointer(
             view,
-            PointerInput::Down(contact(id, 20.), PointerButton::Primary),
+            PointerInput::Down(touch(id, 20.), PointerButton::Primary),
         )?;
     }
     ui.dispatch_key(view, &key(Key::ArrowUp, KeyState::Down))?;
@@ -119,7 +123,7 @@ fn held_action_spans_keys_and_captured_contacts_until_the_last_release() -> Resu
     ui.dispatch_frame(view, Duration::from_millis(30))?;
     ui.dispatch_pointer(
         view,
-        PointerInput::Up(contact(2, 300.), PointerButton::Primary),
+        PointerInput::Up(touch(2, 300.), PointerButton::Primary),
     )?;
     ui.dispatch_frame(view, Duration::from_millis(40))?;
     assert_eq!(
@@ -223,6 +227,49 @@ fn window_blur_drops_pending_taps_and_held_keys_before_resume() -> Result<()> {
 }
 
 #[test]
+fn crossed_touches_keep_their_press_zones_until_release() -> Result<()> {
+    let mut ui = Ui::new();
+    let log = ui.context().signal(Log::default());
+    let primary = PointerButton::Primary;
+    let camera = Camera2D::fit(px(160.), px(160.));
+    let view = ui.mount(
+        game(log)
+            .tick_rate(100)
+            .bind_pointer_when(primary, Action::Steer, move |p| {
+                p.world_position(camera).is_some_and(|at| at.x < px(80.))
+            })
+            .bind_pointer_when(primary, Action::Jump, move |p| {
+                p.world_position(camera).is_some_and(|at| at.x >= px(80.))
+            }),
+    )?;
+    submit(&mut ui, view)?;
+    ui.dispatch_frame(view, Duration::ZERO)?;
+    for event in [
+        PointerInput::Down(touch(1, 60.), primary),
+        PointerInput::Down(touch(2, 180.), primary),
+        PointerInput::Move(touch(1, 180.)),
+        PointerInput::Move(touch(2, 60.)),
+    ] {
+        ui.dispatch_pointer(view, event)?;
+    }
+    ui.dispatch_frame(view, Duration::from_millis(10))?;
+    ui.dispatch_pointer(view, PointerInput::Up(touch(2, 60.), primary))?;
+    ui.dispatch_frame(view, Duration::from_millis(20))?;
+    ui.dispatch_pointer(view, PointerInput::Down(touch(3, 10.), primary))?;
+    ui.dispatch_pointer(view, PointerInput::Move(touch(3, 180.)))?;
+    ui.dispatch_frame(view, Duration::from_millis(30))?;
+    assert_eq!(
+        ui.context().read(log)?.0,
+        [
+            (true, true, false),
+            (false, false, true),
+            (false, false, false),
+        ]
+    );
+    Ok(())
+}
+
+#[test]
 fn captured_contacts_coalesce_motion_and_consume_release_once() -> Result<()> {
     #[derive(Default)]
     struct Gestures(Vec<Vec<solor_game::GamePointer>>);
@@ -245,15 +292,6 @@ fn captured_contacts_coalesce_motion_and_consume_release_once() -> Result<()> {
     let view = ui.mount(game(log).tick_rate(100).p(px(10.)).bind(primary, ()))?;
     submit(&mut ui, view)?;
     ui.dispatch_frame(view, Duration::ZERO)?;
-    let touch = |id, x| PointerSample {
-        id: PointerId(id),
-        kind: PointerKind::Touch,
-        position: Origin {
-            x: px(x),
-            y: px(40.),
-        },
-        modifiers: Default::default(),
-    };
     for event in [
         PointerInput::Down(touch(1, 40.), primary),
         PointerInput::Down(touch(2, 80.), primary),

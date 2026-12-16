@@ -124,6 +124,14 @@ impl GamePointer {
     }
 }
 
+type PointerFilter = Box<dyn Fn(&GamePointer) -> bool>;
+
+struct PointerBinding {
+    button: PointerButton,
+    action: usize,
+    accepts: Option<PointerFilter>,
+}
+
 struct ScrollBinding<A> {
     action: A,
     horizontal: bool,
@@ -134,7 +142,8 @@ struct ScrollBinding<A> {
 /// Actions sampled for one simulation step. A tap between steps can set both edges.
 pub struct GameInput<A> {
     actions: Vec<Action<A>>,
-    bindings: Vec<(Button, usize)>,
+    key_bindings: Vec<(Key, usize)>,
+    pointer_bindings: Vec<PointerBinding>,
     keys: Vec<usize>,
     pointers: Vec<(usize, GamePointer, Tracking)>,
     scrolls: Vec<ScrollBinding<A>>,
@@ -147,7 +156,8 @@ impl<A: Eq> GameInput<A> {
     pub(crate) fn new() -> Self {
         Self {
             actions: Vec::new(),
-            bindings: Vec::new(),
+            key_bindings: Vec::new(),
+            pointer_bindings: Vec::new(),
             keys: Vec::new(),
             pointers: Vec::new(),
             scrolls: Vec::new(),
@@ -282,12 +292,41 @@ impl<A: Eq> GameInput<A> {
     }
 
     pub(crate) fn bind(&mut self, button: Button, action: A) {
-        let button = match button {
-            Button::Key(key) => Button::Key(normalized(&key)),
-            button => button,
-        };
-        let index = self
-            .actions
+        match button {
+            Button::Key(key) => {
+                let binding = (normalized(&key), self.action_index(action));
+                if !self.key_bindings.contains(&binding) {
+                    self.key_bindings.push(binding);
+                }
+            }
+            Button::Pointer(button) => self.bind_pointer(button, action, None),
+        }
+    }
+
+    pub(crate) fn bind_pointer(
+        &mut self,
+        button: PointerButton,
+        action: A,
+        accepts: Option<PointerFilter>,
+    ) {
+        let action = self.action_index(action);
+        if accepts.is_none()
+            && self
+                .pointer_bindings
+                .iter()
+                .any(|b| b.button == button && b.action == action && b.accepts.is_none())
+        {
+            return;
+        }
+        self.pointer_bindings.push(PointerBinding {
+            button,
+            action,
+            accepts,
+        });
+    }
+
+    fn action_index(&mut self, action: A) -> usize {
+        self.actions
             .iter()
             .position(|a| a.id == action)
             .unwrap_or_else(|| {
@@ -298,16 +337,13 @@ impl<A: Eq> GameInput<A> {
                     released: false,
                 });
                 self.actions.len() - 1
-            });
-        if !self.bindings.contains(&(button.clone(), index)) {
-            self.bindings.push((button, index));
-        }
+            })
     }
 
     fn key_down(&mut self, key: &Key, repeat: bool) -> bool {
-        let source = Button::Key(normalized(key));
+        let source = normalized(key);
         let mut matched = false;
-        for (binding, (button, index)) in self.bindings.iter().enumerate() {
+        for (binding, (button, index)) in self.key_bindings.iter().enumerate() {
             if *button == source {
                 matched = true;
                 if !repeat && !self.keys.contains(&binding) {
@@ -320,9 +356,9 @@ impl<A: Eq> GameInput<A> {
     }
 
     fn key_up(&mut self, key: &Key) {
-        let source = Button::Key(normalized(key));
+        let source = normalized(key);
         self.keys.retain(|&binding| {
-            let (button, index) = &self.bindings[binding];
+            let (button, index) = &self.key_bindings[binding];
             if *button != source {
                 return true;
             }
@@ -333,39 +369,42 @@ impl<A: Eq> GameInput<A> {
 
     fn pointer_down(&mut self, event: &PointerEvent, button: PointerButton) -> bool {
         let id = event.pointer_id();
+        let position = event.content_position();
+        let size = event.content_size();
+        let pointer = GamePointer {
+            id,
+            kind: event.sample.kind,
+            button,
+            start: position,
+            previous: position,
+            position,
+            pressed: true,
+            released: false,
+            size,
+            max_distance_sq: 0.,
+        };
         let mut matched = false;
-        for (source, index) in &self.bindings {
-            if *source != Button::Pointer(button) {
-                continue;
-            }
-            matched = true;
-            if self
-                .pointers
-                .iter()
-                .any(|(key, p, _)| key == index && p.id == id && p.button == button && !p.released)
+        for binding in &self.pointer_bindings {
+            if binding.button != button
+                || binding
+                    .accepts
+                    .as_ref()
+                    .is_some_and(|accept| !accept(&pointer))
             {
                 continue;
             }
-            let position = event.content_position();
-            let size = event.content_size();
-            let tracking = Tracking::begin(&mut self.pointers, *index, position);
-            self.pointers.push((
-                *index,
-                GamePointer {
-                    id,
-                    kind: event.sample.kind,
-                    button,
-                    start: position,
-                    previous: position,
-                    position,
-                    pressed: true,
-                    released: false,
-                    size,
-                    max_distance_sq: 0.,
-                },
-                tracking,
-            ));
-            self.actions[*index].down(Press::Pointer { position, size });
+            matched = true;
+            let index = binding.action;
+            if self
+                .pointers
+                .iter()
+                .any(|(key, p, _)| *key == index && p.id == id && p.button == button && !p.released)
+            {
+                continue;
+            }
+            let tracking = Tracking::begin(&mut self.pointers, index, position);
+            self.pointers.push((index, pointer, tracking));
+            self.actions[index].down(Press::Pointer { position, size });
         }
         matched
     }
@@ -455,7 +494,9 @@ pub(crate) fn attach<A: Eq + 'static>(
             cx.propagate_remaining(scroll.borrow_mut().accumulate_scroll(event))
         });
     }
-    if input.borrow().bindings.is_empty() && relative_pointer.is_none() {
+    let keyboard = !input.borrow().key_bindings.is_empty();
+    let pointer = !input.borrow().pointer_bindings.is_empty();
+    if !keyboard && !pointer && relative_pointer.is_none() {
         return node;
     }
     if let Some(subscribe) = relative_pointer {
@@ -481,12 +522,7 @@ pub(crate) fn attach<A: Eq + 'static>(
             blur.borrow_mut().clear();
             Ok(())
         });
-    if input
-        .borrow()
-        .bindings
-        .iter()
-        .any(|(b, _)| matches!(b, Button::Key(_)))
-    {
+    if keyboard {
         let down = input.clone();
         let up = input.clone();
         node = node
@@ -506,12 +542,7 @@ pub(crate) fn attach<A: Eq + 'static>(
                 Ok(())
             });
     }
-    if input
-        .borrow()
-        .bindings
-        .iter()
-        .any(|(b, _)| matches!(b, Button::Pointer(_)))
-    {
+    if pointer {
         let down = input.clone();
         let up = input.clone();
         let moved = input.clone();

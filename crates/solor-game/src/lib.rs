@@ -22,7 +22,8 @@ pub use trail::{ParticleTrail, TrailParticle};
 use anyhow::Result;
 use solor::{
     Context, Div, FocusHandle, IntoElement, PaintContext, Render, ScrollAxis, Signal,
-    StyleRefinement, Styled, div, layout::Size, platform::WindowSubscription, style::Property,
+    StyleRefinement, Styled, div, layout::Size, platform::WindowSubscription,
+    pointer::PointerButton, style::Property,
 };
 use std::{
     cell::{Cell, RefCell},
@@ -149,6 +150,20 @@ impl<G: Game> GameView<G> {
     /// bindings take effect on focus and leave Ctrl, Alt and Meta shortcuts to the UI.
     pub fn bind(mut self, button: impl Into<Button>, action: G::Action) -> Self {
         self.input.bind(button.into(), action);
+        self
+    }
+
+    /// Tests a contact at button down. Matching actions stay bound until release
+    /// or cancellation, even if the pointer leaves the initial hit area.
+    /// Overlapping bindings can activate multiple actions.
+    pub fn bind_pointer_when(
+        mut self,
+        button: PointerButton,
+        action: G::Action,
+        accepts: impl Fn(&GamePointer) -> bool + 'static,
+    ) -> Self {
+        self.input
+            .bind_pointer(button, action, Some(Box::new(accepts)));
         self
     }
 

@@ -12,8 +12,9 @@ use solor::{
     text,
 };
 use solor_game::{
-    Camera2D, DrawContext, Game, ParticleSystem, PlatformerConfig, PlatformerController,
-    PlatformerInput, SpriteAnimation, SpriteAtlas, TileCollision, Tilemap, UpdateContext, game,
+    Camera2D, DrawContext, Game, GamePointer, ParticleSystem, PlatformerConfig,
+    PlatformerController, PlatformerInput, SpriteAnimation, SpriteAtlas, TileCollision, Tilemap,
+    UpdateContext, game,
 };
 use solor_platform::{WindowOptions, run_window};
 use std::{f32::consts::TAU, time::Duration};
@@ -100,14 +101,27 @@ fn main() -> Result<()> {
     )
 }
 
-#[derive(PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Action {
     Left,
     Right,
     Jump,
     Drop,
     Restart,
-    Touch,
+    Steer,
+}
+
+const TOUCH_ACTIONS: [Action; 3] = [Action::Steer, Action::Jump, Action::Drop];
+
+fn touch_action(pointer: &GamePointer) -> Option<Action> {
+    let point = pointer.world_position(CAMERA)?;
+    Some(if point.x < px(WIDTH * 0.5) {
+        Action::Steer
+    } else if point.y > px(HEIGHT * 0.8) {
+        Action::Drop
+    } else {
+        Action::Jump
+    })
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -146,6 +160,12 @@ fn view() -> Result<impl Render> {
     Ok(component(move |cx| {
         let score = cx.signal(level.progress.score());
         let title = cx.signal(SharedString::from(level.progress.title()));
+        let mut viewport = game(level);
+        for action in TOUCH_ACTIONS {
+            viewport = viewport.bind_pointer_when(PointerButton::Primary, action, move |p| {
+                touch_action(p) == Some(action)
+            });
+        }
         div()
             .w_full()
             .h_full()
@@ -153,7 +173,7 @@ fn view() -> Result<impl Render> {
             .bg(rgb(0x191736))
             .text_color(rgb(0xfff5d4))
             .child(
-                game(level)
+                viewport
                     .w_full()
                     .h_full()
                     .tick_rate(120)
@@ -168,7 +188,6 @@ fn view() -> Result<impl Render> {
                     .bind(Key::ArrowDown, Action::Drop)
                     .bind(Key::S, Action::Drop)
                     .bind(Key::R, Action::Restart)
-                    .bind(PointerButton::Primary, Action::Touch)
                     .on_event(move |progress, cx| {
                         cx.set(score, progress.score())?;
                         cx.set(title, progress.title().into())
@@ -315,7 +334,11 @@ impl Game for Skytrail {
     fn update(&mut self, cx: &mut UpdateContext<Self>) {
         let keys = cx.input;
         let previous = self.progress;
-        if keys.pressed(Action::Restart) || (previous.finished && keys.pressed(Action::Touch)) {
+        let replay = previous.finished
+            && TOUCH_ACTIONS
+                .into_iter()
+                .any(|action| keys.pointers(action).any(|p| p.pressed));
+        if keys.pressed(Action::Restart) || replay {
             self.progress = Progress::default();
             self.player.clone_from(&self.start);
             self.sparks.clear();
@@ -331,20 +354,13 @@ impl Game for Skytrail {
             jump_held: keys.held(Action::Jump),
             drop_through: keys.pressed(Action::Drop),
         };
-        for touch in keys.pointers(Action::Touch) {
-            let Some(p) = touch.world_position(CAMERA) else {
-                continue;
-            };
-            if p.x < px(WIDTH * 0.5) {
-                if !touch.released {
-                    intent.horizontal = if p.x < px(WIDTH * 0.25) { -1. } else { 1. };
-                }
-            } else if p.y > px(HEIGHT * 0.8) {
-                intent.drop_through |= touch.pressed;
-            } else {
-                intent.jump_pressed |= touch.pressed;
-                intent.jump_held |= !touch.released;
-            }
+        if let Some(p) = keys
+            .pointers(Action::Steer)
+            .rev()
+            .filter(|p| !p.released)
+            .find_map(|p| p.world_position(CAMERA))
+        {
+            intent.horizontal = if p.x < px(WIDTH * 0.25) { -1. } else { 1. };
         }
         self.tick(cx.delta_seconds(), intent);
         if previous != self.progress {
