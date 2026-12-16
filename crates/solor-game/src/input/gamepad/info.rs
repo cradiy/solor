@@ -169,6 +169,15 @@ impl GamepadInfo {
             .is_some_and(|index| self.buttons & (1 << index) != 0)
     }
 
+    /// First mapped button in preference order, for prompts matching
+    /// [`GameView::bind_first_available`](crate::GameView::bind_first_available).
+    pub fn first_button(&self, buttons: &[GamepadButton]) -> Option<GamepadButton> {
+        buttons
+            .iter()
+            .copied()
+            .find(|&button| self.has_button(button))
+    }
+
     /// Whether both axes of this stick are mapped.
     pub fn has_stick(&self, stick: GamepadStick) -> bool {
         match stick {

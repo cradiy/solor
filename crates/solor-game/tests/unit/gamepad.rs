@@ -482,3 +482,40 @@ fn analog_gestures_select_their_own_legend_and_disconnect_retires_it() {
     assert!(input.active_gamepad().is_none());
     assert_eq!(input.strength(()), 0.7);
 }
+
+#[test]
+fn preferred_bindings_are_independent_across_controllers_and_reconnects() {
+    use GamepadButton::{RightTrigger2, South};
+
+    let mut input = GameInput::new();
+    input.bind_first_available(&[RightTrigger2, South], ());
+    let connect = |id, trigger| {
+        let info = GamepadInfo::from_mapping(
+            "Pad",
+            None,
+            None,
+            |key| key == South || (trigger && key == RightTrigger2),
+            |_| false,
+        );
+        (id, EventType::Connected, Some(info))
+    };
+    input.consume_gamepad_events([connect(0, true), connect(1, false)]);
+    let down = EventType::ButtonPressed(South, South.to_nec().unwrap());
+    let up = EventType::ButtonReleased(South, South.to_nec().unwrap());
+    let travel = EventType::ButtonChanged(RightTrigger2, 0.4, RightTrigger2.to_nec().unwrap());
+    input.consume_gamepads([(0, down), (1, travel)]);
+    assert!(input.active_gamepad().is_none());
+    assert_eq!(input.strength(()), 0.);
+
+    input.consume_gamepads([(0, travel), (1, down)]);
+    assert!(input.gamepads().map(|pad| pad.strength(())).eq([0.4, 1.]));
+    input.finish_step();
+    input.consume_gamepads([(1, EventType::Disconnected)]);
+    assert!(!input.held(()));
+    assert_eq!(input.strength(()), 0.4);
+
+    input.consume_gamepad_events([connect(2, false)]);
+    input.consume_gamepads([(2, down), (2, up)]);
+    assert!(input.pressed(()) && input.released(()));
+    assert_eq!(input.strength(()), 0.4);
+}

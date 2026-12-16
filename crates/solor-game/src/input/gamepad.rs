@@ -106,6 +106,17 @@ impl From<GamepadButton> for Button {
 }
 
 impl<G: Game> GameView<G> {
+    /// Binds only the first mapped gamepad button in the list, independently
+    /// for each controller. If none are mapped, the controller skips this binding.
+    pub fn bind_first_available(
+        mut self,
+        buttons: impl AsRef<[GamepadButton]>,
+        action: G::Action,
+    ) -> Self {
+        self.input.bind_first_available(buttons.as_ref(), action);
+        self
+    }
+
     /// Routes a thumbstick to an action while this viewport has keyboard focus.
     pub fn bind_stick(mut self, stick: GamepadStick, action: G::Action) -> Self {
         let pads = self.input.gamepads.get_or_insert_default();
@@ -135,6 +146,14 @@ impl<G: Game> GameView<G> {
 }
 
 impl<A: Eq> GameInput<A> {
+    fn bind_first_available(&mut self, buttons: &[GamepadButton], action: A) {
+        let index = self.action_index(action);
+        self.gamepads
+            .get_or_insert_default()
+            .choices
+            .push((buttons.into(), index));
+    }
+
     /// Iterates controllers observed by this viewport using its gamepad bindings.
     /// The device list refreshes while the viewport has keyboard focus.
     /// Use each controller's ID to keep player assignments stable as others disconnect.
@@ -200,14 +219,13 @@ impl<A: Eq> GameInput<A> {
         for (id, event, info) in events {
             match event {
                 EventType::Connected => {
-                    if let Some(info) = info
-                        && !pads.connected.iter().any(|(device, _)| *device == id)
-                    {
-                        pads.connected.push((id, info));
+                    if let Some(info) = info {
+                        pads.connect(id, info);
                     }
                 }
                 EventType::Disconnected => {
                     pads.release(id, None, &mut self.buttons);
+                    pads.buttons.retain(|binding| binding.device != Some(id));
                     pads.connected.retain(|(device, _)| *device != id);
                     if pads.connected.is_empty() {
                         self.sources.activity = self.sources.fallback;
@@ -275,8 +293,21 @@ struct PadButton {
 
 const TRIGGERS: [GamepadButton; 2] = [GamepadButton::LeftTrigger2, GamepadButton::RightTrigger2];
 
+struct ButtonBinding {
+    device: Option<usize>,
+    button: GamepadButton,
+    index: usize,
+}
+
+impl ButtonBinding {
+    fn matches(&self, id: usize, button: GamepadButton) -> bool {
+        self.button == button && self.device.is_none_or(|device| device == id)
+    }
+}
+
 pub(super) struct Gamepads<A> {
-    buttons: Vec<(GamepadButton, usize)>,
+    buttons: Vec<ButtonBinding>,
+    choices: Vec<(Box<[GamepadButton]>, usize)>,
     sticks: Vec<(GamepadStick, A)>,
     connected: Vec<(usize, GamepadInfo)>,
     active: Vec<PadButton>,
@@ -292,6 +323,7 @@ impl<A> Default for Gamepads<A> {
     fn default() -> Self {
         Self {
             buttons: Vec::new(),
+            choices: Vec::new(),
             sticks: Vec::new(),
             connected: Vec::new(),
             active: Vec::new(),
@@ -306,10 +338,39 @@ impl<A> Default for Gamepads<A> {
 }
 
 impl<A> Gamepads<A> {
-    pub(super) fn bind(&mut self, button: GamepadButton, action: usize) {
-        if !self.buttons.contains(&(button, action)) {
-            self.buttons.push((button, action));
+    pub(super) fn bind(&mut self, button: GamepadButton, index: usize) {
+        if !self
+            .buttons
+            .iter()
+            .any(|b| b.index == index && b.button == button && b.device.is_none())
+        {
+            self.buttons.push(ButtonBinding {
+                device: None,
+                button,
+                index,
+            });
         }
+    }
+
+    fn connect(&mut self, id: usize, info: GamepadInfo) {
+        if self.connected.iter().any(|(device, _)| *device == id) {
+            return;
+        }
+        for (buttons, index) in &self.choices {
+            if let Some(button) = info.first_button(buttons)
+                && !self
+                    .buttons
+                    .iter()
+                    .any(|b| b.index == *index && b.matches(id, button))
+            {
+                self.buttons.push(ButtonBinding {
+                    device: Some(id),
+                    button,
+                    index: *index,
+                });
+            }
+        }
+        self.connected.push((id, info));
     }
 
     pub(super) fn reset(&mut self) {
@@ -322,9 +383,10 @@ impl<A> Gamepads<A> {
     // Seed from the shared driver's state before draining events queued during focus loss.
     fn sync_devices(&mut self, driver: &Gilrs, connections: &mut Connections) {
         self.connected.clear();
+        self.buttons.retain(|binding| binding.device.is_none());
         for (slot, pad) in driver.gamepads() {
             let id = connections.connect(slot.into());
-            self.connected.push((id, GamepadInfo::read(&pad)));
+            self.connect(id, GamepadInfo::read(&pad));
             for axis in [
                 Axis::LeftStickX,
                 Axis::LeftStickY,
@@ -378,9 +440,11 @@ impl<A> Gamepads<A> {
     }
 
     fn bound_buttons(&self, index: usize) -> impl Iterator<Item = &PadButton> {
-        self.active
-            .iter()
-            .filter(move |b| self.buttons.contains(&(b.button, index)))
+        self.active.iter().filter(move |b| {
+            self.buttons
+                .iter()
+                .any(|binding| binding.index == index && binding.matches(b.id, b.button))
+        })
     }
 
     pub(super) fn strength(&self, index: usize, held: usize) -> f32 {
@@ -402,7 +466,7 @@ impl<A> Gamepads<A> {
         {
             return Some((&mut self.active[i], false));
         }
-        if !self.buttons.iter().any(|(bound, _)| *bound == button) {
+        if !self.buttons.iter().any(|b| b.matches(id, button)) {
             return None;
         }
         let active = self.active.push_mut(PadButton {
@@ -450,10 +514,10 @@ impl<A> Gamepads<A> {
         }
         active.down = true;
         active.strength = 1.;
-        for &(bound, index) in &self.buttons {
-            if button == bound {
-                states[index].down(Press::Button);
-                PadAction::down(&mut self.actions, id, index);
+        for binding in &self.buttons {
+            if binding.matches(id, button) {
+                states[binding.index].down(Press::Button);
+                PadAction::down(&mut self.actions, id, binding.index);
             }
         }
         true
@@ -465,8 +529,9 @@ impl<A> Gamepads<A> {
                 return true;
             }
             if active.down {
-                for &(bound, index) in &self.buttons {
-                    if active.button == bound {
+                for binding in &self.buttons {
+                    if binding.matches(id, active.button) {
+                        let index = binding.index;
                         states[index].up(button.is_none());
                         if button.is_some()
                             && let Some(a) = self
