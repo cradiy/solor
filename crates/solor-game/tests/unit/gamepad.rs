@@ -83,6 +83,38 @@ fn controllers_keep_separate_movement_and_button_edges_across_hotplug() {
 }
 
 #[test]
+fn reconnect_between_ticks_does_not_transfer_player_ownership() {
+    let mut connections = Connections::default();
+    let mut input = GameInput::new();
+    input.bind(BUTTON.into(), ());
+    let down = EventType::ButtonPressed(BUTTON, BUTTON.to_nec().unwrap());
+    let mut send = |input: &mut GameInput<()>, events: &[EventType]| {
+        input.consume_gamepads(
+            events
+                .iter()
+                .filter_map(|&event| connections.route(2, event)),
+        );
+    };
+    send(&mut input, &[EventType::Connected]);
+    let player = input.gamepads().next().unwrap().id();
+    input.reset();
+    send(&mut input, &[EventType::Connected]);
+    send(&mut input, &[down]);
+    assert!(input.gamepad(player).unwrap().held(()));
+    input.finish_step();
+
+    send(
+        &mut input,
+        &[EventType::Disconnected, EventType::Connected, down],
+    );
+    assert!(input.gamepad(player).is_none());
+    let replacement = input.gamepads().next().unwrap();
+    assert_ne!(replacement.id(), player);
+    assert!(replacement.pressed(()) && replacement.held(()));
+    assert!(input.pressed(()) && !input.released(()));
+}
+
+#[test]
 fn partial_trigger_travel_survives_digital_edges_and_competing_inputs() {
     let mut input = bound_input();
     let trigger = GamepadButton::RightTrigger2;

@@ -2,7 +2,11 @@ use super::{Button, ButtonState, GameInput, InputSource, Press};
 use crate::{Game, GameView};
 use gilrs::{Axis, EventType, Gilrs, GilrsBuilder, ev::filter::axis_dpad_to_button};
 use solor::Div;
-use std::{cell::RefCell, rc::Rc};
+use std::{
+    cell::RefCell,
+    rc::Rc,
+    sync::atomic::{AtomicUsize, Ordering},
+};
 
 /// Controller buttons named by physical position, independent of printed labels.
 pub use gilrs::Button as GamepadButton;
@@ -16,7 +20,8 @@ pub enum GamepadStick {
     Right,
 }
 
-/// Controller slot on the UI thread. A slot can be reused after disconnect.
+/// One controller connection. Its ID survives focus changes, but reconnecting
+/// the same controller gives it a new ID.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct GamepadId(usize);
 
@@ -134,6 +139,12 @@ impl<A: Eq> GameInput<A> {
         })
     }
 
+    /// Looks up a player's controller by connection ID. Returns `None` once
+    /// this viewport observes the disconnect, even if the slot is occupied again.
+    pub fn gamepad(&self, id: GamepadId) -> Option<GamepadInput<'_, A>> {
+        self.gamepads().find(|pad| pad.id() == id)
+    }
+
     /// Returns the strongest bound stick in screen coordinates, positive down.
     /// Distance from center controls speed, with a maximum magnitude of one.
     pub fn stick(&self, action: A) -> [f32; 2] {
@@ -147,11 +158,13 @@ impl<A: Eq> GameInput<A> {
             return;
         }
         DRIVER.with_borrow_mut(|driver| {
-            let Some(driver) = driver else { return };
+            let Some((driver, connections)) = driver else {
+                return;
+            };
             if let Some(pads) = self.gamepads.as_mut().filter(|p| p.syncing) {
-                pads.sync_devices(driver);
+                pads.sync_devices(driver, connections);
             }
-            self.consume_gamepads(std::iter::from_fn(|| next_event(driver)));
+            self.consume_gamepads(std::iter::from_fn(|| next_event(driver, connections)));
         });
     }
 
@@ -281,10 +294,10 @@ impl<A> Gamepads<A> {
     }
 
     // Seed from the shared driver's state before draining events queued during focus loss.
-    fn sync_devices(&mut self, driver: &Gilrs) {
+    fn sync_devices(&mut self, driver: &Gilrs, connections: &mut Connections) {
         self.connected.clear();
-        for (id, pad) in driver.gamepads() {
-            let id = usize::from(id);
+        for (slot, pad) in driver.gamepads() {
+            let id = connections.connect(slot.into());
             self.connected.push(id);
             for axis in [
                 Axis::LeftStickX,
@@ -512,9 +525,35 @@ pub(super) fn attach<A: Eq + 'static>(node: Div, input: &Rc<RefCell<GameInput<A>
     })
 }
 
+// gilrs reuses slots. Resolve them once at the shared driver boundary so even
+// a viewport that missed the disconnect observes the replacement's new ID.
+#[derive(Default)]
+struct Connections {
+    slots: Vec<Option<usize>>,
+}
+
+impl Connections {
+    fn connect(&mut self, slot: usize) -> usize {
+        static NEXT: AtomicUsize = AtomicUsize::new(1);
+        if slot >= self.slots.len() {
+            self.slots.resize(slot + 1, None);
+        }
+        *self.slots[slot].get_or_insert_with(|| NEXT.fetch_add(1, Ordering::Relaxed))
+    }
+
+    fn route(&mut self, slot: usize, event: EventType) -> Option<(usize, EventType)> {
+        let id = match event {
+            EventType::Connected => self.connect(slot),
+            EventType::Disconnected => self.slots.get_mut(slot)?.take()?,
+            _ => self.slots.get(slot).copied().flatten()?,
+        };
+        Some((id, event))
+    }
+}
+
 // One hotplug monitor per UI thread. Only the focused viewport drains it.
 thread_local! {
-    static DRIVER: RefCell<Option<Gilrs>> = RefCell::new(
+    static DRIVER: RefCell<Option<(Gilrs, Connections)>> = RefCell::new(
         GilrsBuilder::new()
             .with_force_feedback(false)
             .with_default_filters(false)
@@ -522,15 +561,18 @@ thread_local! {
             .build()
             .inspect_err(|error|log::warn!("Gamepad initialization failed: {error}"))
             .ok()
+            .map(|driver| (driver, Connections::default()))
     );
 }
 
-fn next_event(driver: &mut Gilrs) -> Option<(usize, EventType)> {
+fn next_event(driver: &mut Gilrs, connections: &mut Connections) -> Option<(usize, EventType)> {
     while let Some(raw) = driver.next_event() {
         // Keep hat conversion, but apply the radial dead zone once to the complete vector.
         if let Some(event) = axis_dpad_to_button(Some(raw), driver) {
             driver.update(&event);
-            return Some((event.id.into(), event.event));
+            if let Some(routed) = connections.route(event.id.into(), event.event) {
+                return Some(routed);
+            }
         }
     }
     None
