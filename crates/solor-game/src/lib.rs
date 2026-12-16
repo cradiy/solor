@@ -258,7 +258,7 @@ impl<G: Game> Render for GameView<G> {
         let size = Rc::new(Cell::new(Size::default()));
         let viewport = size.clone();
         let mut listener = handler.map(|handler| (handler, Vec::new()));
-        let scroll = input.borrow().tracks_scroll().then(|| input.clone());
+        let reset_input = input.clone();
 
         let node = node.paint(move |paint| {
             size.set(paint.size);
@@ -294,13 +294,6 @@ impl<G: Game> Render for GameView<G> {
             }
             Ok(())
         };
-        match scroll {
-            Some(input) => node.on_active_frame_with_reset(
-                running,
-                move || input.borrow_mut().clear_scroll(),
-                advance,
-            ),
-            None => node.on_active_frame(running, advance),
-        }
+        node.on_active_frame_with_reset(running, move || reset_input.borrow_mut().reset(), advance)
     }
 }

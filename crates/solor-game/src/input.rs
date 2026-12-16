@@ -162,6 +162,8 @@ struct ScrollBinding<A> {
 pub struct GameInput<A> {
     actions: Vec<Action<A>>,
     last_press: Option<InputSource>,
+    pending_source: Option<InputSource>,
+    was_reset: bool,
     key_bindings: Vec<(Key, usize)>,
     pointer_bindings: Vec<PointerBinding>,
     keys: Vec<usize>,
@@ -177,6 +179,8 @@ impl<A: Eq> GameInput<A> {
         Self {
             actions: Vec::new(),
             last_press: None,
+            pending_source: None,
+            was_reset: false,
             key_bindings: Vec::new(),
             pointer_bindings: Vec::new(),
             keys: Vec::new(),
@@ -188,10 +192,16 @@ impl<A: Eq> GameInput<A> {
         }
     }
 
-    /// Source of the most recent bound press in this viewport, retained across
-    /// releases and focus changes. Key repeats do not change the source.
+    /// True for the first step after focus loss, hiding or pausing. Discard
+    /// buffered commands before handling fresh input from this step.
+    pub fn was_reset(&self) -> bool {
+        self.was_reset
+    }
+
+    /// Source of the most recent bound press sampled by the simulation,
+    /// retained across releases and focus changes.
     pub fn last_press_source(&self) -> Option<InputSource> {
-        self.last_press
+        self.pending_source.or(self.last_press)
     }
 
     /// Whether at least one bound input is down.
@@ -374,7 +384,7 @@ impl<A: Eq> GameInput<A> {
             if *button == source {
                 matched = true;
                 if !repeat && !self.keys.contains(&binding) {
-                    self.last_press = Some(InputSource::Keyboard);
+                    self.pending_source = Some(InputSource::Keyboard);
                     self.keys.push(binding);
                     self.actions[*index].down(Press::Key);
                 }
@@ -430,7 +440,7 @@ impl<A: Eq> GameInput<A> {
             {
                 continue;
             }
-            self.last_press = Some(InputSource::Pointer(pointer.kind));
+            self.pending_source = Some(InputSource::Pointer(pointer.kind));
             let tracking = Tracking::begin(&mut self.pointers, index, position);
             self.pointers.push((index, pointer, tracking));
             self.actions[index].down(Press::Pointer { position, size });
@@ -465,37 +475,37 @@ impl<A: Eq> GameInput<A> {
     }
 
     pub(crate) fn finish_step(&mut self) {
-        self.pointer_delta = [0.; 2];
-        self.clear_scroll();
+        self.was_reset = false;
+        self.last_press = self.last_press_source();
         self.pointers.retain_mut(|(_, p, tracking)| {
             tracking.finish_step(p);
             p.pressed = false;
             p.previous = p.position;
             !p.released
         });
-        for action in &mut self.actions {
-            action.press = None;
-            action.released = false;
-        }
+        self.clear_pending();
     }
 
-    pub(crate) fn tracks_scroll(&self) -> bool {
-        !self.scrolls.is_empty()
-    }
-
-    pub(crate) fn clear_scroll(&mut self) {
-        for binding in &mut self.scrolls {
-            binding.pending = None;
-        }
-    }
-
-    fn clear(&mut self) {
+    pub(crate) fn reset(&mut self) {
+        self.was_reset = true;
         self.keys.clear();
         self.pointers.clear();
         for action in &mut self.actions {
             action.held = 0;
         }
-        self.finish_step();
+        self.clear_pending();
+    }
+
+    fn clear_pending(&mut self) {
+        self.pending_source = None;
+        self.pointer_delta = [0.; 2];
+        for binding in &mut self.scrolls {
+            binding.pending = None;
+        }
+        for action in &mut self.actions {
+            action.press = None;
+            action.released = false;
+        }
     }
 }
 
@@ -512,7 +522,7 @@ pub(crate) fn attach<A: Eq + 'static>(
             Ok(())
         });
     }
-    if input.borrow().tracks_scroll() {
+    if !input.borrow().scrolls.is_empty() {
         let scroll = input.clone();
         let running = running.clone();
         node = node.on_scroll(move |event, cx| {
@@ -548,7 +558,7 @@ pub(crate) fn attach<A: Eq + 'static>(
         .focusable()
         .disabled(running.clone().map(|enabled| !enabled))
         .on_blur(move |_| {
-            blur.borrow_mut().clear();
+            blur.borrow_mut().reset();
             Ok(())
         });
     if keyboard {

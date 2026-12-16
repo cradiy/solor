@@ -485,6 +485,9 @@ impl Game for Skytrail {
 
     fn update(&mut self, cx: &mut UpdateContext<Self>) {
         let keys = cx.input;
+        if keys.was_reset() {
+            self.player.clear_buffered_jump();
+        }
         let previous = (self.progress, matches!(self.hints, Hints::Keyboard));
         let pointer = match keys.last_press_source() {
             Some(InputSource::Pointer(_)) => true,

@@ -19,6 +19,7 @@ enum Action {
 #[derive(Default)]
 struct Log {
     steps: Vec<(bool, bool, bool)>,
+    resets: Vec<usize>,
     source: Option<InputSource>,
 }
 
@@ -27,6 +28,9 @@ impl Game for Log {
     type Event = ();
 
     fn update(&mut self, cx: &mut UpdateContext<Self>) {
+        if cx.input.was_reset() {
+            self.resets.push(self.steps.len());
+        }
         self.source = cx.input.last_press_source();
         self.steps.push((
             cx.input.pressed(Action::Jump),
@@ -231,9 +235,13 @@ fn window_blur_drops_pending_taps_and_held_keys_before_resume() -> Result<()> {
     ui.dispatch_key(view, &key(Key::W, KeyState::Up))?;
     ui.dispatch_key(view, &press)?;
     ui.set_window_keyboard_focus(view, false)?;
+    let inactive = touch(7, 30.);
+    ui.dispatch_pointer(view, PointerInput::Down(inactive, PointerButton::Primary))?;
+    ui.dispatch_pointer(view, PointerInput::Up(inactive, PointerButton::Primary))?;
     ui.set_window_keyboard_focus(view, true)?;
     ui.dispatch_frame(view, Duration::from_secs(5))?;
     ui.dispatch_frame(view, Duration::from_millis(5010))?;
+    assert_eq!(ui.context().read(log)?.source, None);
     ui.dispatch_key(view, &press)?;
     ui.dispatch_frame(view, Duration::from_millis(5020))?;
     ui.dispatch_key(
@@ -244,6 +252,7 @@ fn window_blur_drops_pending_taps_and_held_keys_before_resume() -> Result<()> {
         },
     )?;
     ui.dispatch_frame(view, Duration::from_millis(5030))?;
+    assert_eq!(ui.context().read(log)?.resets, [0]);
     assert_eq!(
         ui.context().read(log)?.steps,
         [

@@ -119,6 +119,11 @@ impl PlatformerController {
         self.grounded
     }
 
+    /// Cancels an early jump waiting for landing, leaving current motion intact.
+    pub fn clear_buffered_jump(&mut self) {
+        self.buffered = 0.;
+    }
+
     /// Top-left corner for drawing with [`DrawContext::interpolation`](crate::DrawContext::interpolation).
     pub fn interpolated_origin(&self, fraction: f32) -> Origin {
         let t = fraction.clamp(0., 1.);

@@ -92,6 +92,11 @@ fn early_press_launches_once_on_landing_and_releasing_cuts_height() {
         player.step(map(), 0.01, held, floor).unwrap();
     }
     assert!(player.grounded());
+    let mut interrupted = player.clone();
+    interrupted.clear_buffered_jump();
+    interrupted.step(map(), 0.01, held, floor).unwrap();
+    assert!(interrupted.grounded());
+
     let mut short = player.clone();
     for _ in 0..40 {
         player.step(map(), 0.01, held, floor).unwrap();
