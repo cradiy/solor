@@ -1,4 +1,6 @@
 use anyhow::{Result, ensure};
+#[cfg(not(target_arch = "wasm32"))]
+use solor::ImageSurface;
 use solor::{
     DisplayImage,
     raster::{DeviceSize, svg::SvgRaster},
@@ -257,11 +259,13 @@ impl Images {
         }
         let mut groups = Vec::with_capacity(frame.assets.len());
         for asset in frame.assets {
-            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            #[cfg(not(target_arch = "wasm32"))]
             if let TextureSource::Bitmap(DisplayImage::Surface(surface)) = &asset
-                && let Some(image) = (surface.as_ref() as &dyn std::any::Any)
-                    .downcast_ref::<crate::video::WindowTexture>()
+                && let Some(image) = surface
+                    .backing()
+                    .and_then(|b| b.downcast_ref::<crate::GpuTextureSurface>())
                 && image.device == *device
+                && image.dimensions() == surface.dimensions()
             {
                 groups.push(Some(self.bind(device, &image.texture)));
                 continue;

@@ -1,6 +1,6 @@
 use super::{
     DamageAudit, Mapping, Wayland, Window, WindowView,
-    activation::{Activation, ActivationTarget, WaylandWindowExt},
+    activation::{Activation, ActivationTarget},
     buffer::PixelOrder,
     floating,
     parent::Toplevels,
@@ -64,6 +64,7 @@ pub(super) struct Desktop {
     pub(super) windows: HashMap<ObjectId, Window>,
     pub(super) seats: Vec<pointer::Seat>,
     pub(super) outputs: Option<super::output::OutputScales>,
+    pub(super) pointer_locks: Option<pointer::PointerLocks>,
     pub(super) cursor_shapes: Option<WpCursorShapeManagerV1>,
     pub(super) rgb_opaque: bool,
     pub(super) rgb_transparent: bool,
@@ -323,6 +324,7 @@ impl WaylandApplication {
                 background,
                 windows.trace_submissions,
             )?;
+            life.gpu_context.get_or_init(|| presenter.context());
             if let Some(output) = presenter.video_output() {
                 life.video_output.get_or_init(|| output);
             }
@@ -349,6 +351,8 @@ type DragEventHandler = Rc<RefCell<dyn FnMut(SystemDragEvent) -> SystemDragRespo
 pub(super) struct WindowLife {
     toplevel: std::cell::OnceCell<XdgToplevel>,
     #[cfg(feature = "gpu")]
+    gpu_context: std::cell::OnceCell<super::WindowGpuContext>,
+    #[cfg(feature = "gpu")]
     video_output: std::cell::OnceCell<std::sync::Arc<dyn solor::platform::VideoOutput>>,
     blur: BlurRequests,
     pub(super) activation: Option<ActivationTarget>,
@@ -357,6 +361,8 @@ pub(super) struct WindowLife {
     should_close: RefCell<Option<Rc<dyn Fn() -> bool>>>,
     title_update: RefCell<Option<String>>,
     state: Cell<Option<WindowState>>,
+    pointer_lock: Cell<Option<bool>>,
+    pub(super) relative_motion: WindowListeners<[f64; 2]>,
     state_listeners: WindowListeners<WindowState>,
     preferences: Cell<super::settings::Preferences>,
     motion_listeners: WindowListeners<bool>,
@@ -387,6 +393,8 @@ impl WindowLife {
         Rc::new(Self {
             toplevel: Default::default(),
             #[cfg(feature = "gpu")]
+            gpu_context: Default::default(),
+            #[cfg(feature = "gpu")]
             video_output: Default::default(),
             blur: match control {
                 Some(binding) => BlurRequests::Shared(binding.control()),
@@ -398,6 +406,8 @@ impl WindowLife {
             should_close: Default::default(),
             title_update: Default::default(),
             state: Default::default(),
+            pointer_lock: Default::default(),
+            relative_motion: Default::default(),
             state_listeners: Default::default(),
             preferences: Default::default(),
             motion_listeners: Default::default(),
@@ -520,6 +530,10 @@ impl WindowLife {
         }
     }
 
+    pub(super) fn wants_pointer_lock(&self) -> bool {
+        self.pointer_lock.get() == Some(true) && self.is_open() && !self.blocked()
+    }
+
     pub(super) fn blocked(&self) -> bool {
         !self.modal_children.borrow().is_empty()
     }
@@ -550,7 +564,66 @@ impl WindowLife {
     }
 }
 
+/// Native operations for Wayland windows.
+pub trait WaylandWindowExt {
+    /// Requests a pointer lock while this surface has pointer focus. The compositor
+    /// decides when to activate it. Returns an error if either protocol is unavailable.
+    fn set_pointer_lock(&self, locked: bool) -> anyhow::Result<()>;
+
+    /// Receives unaccelerated Wayland deltas while the lock is active.
+    fn observe_relative_pointer(
+        &self,
+        listener: impl FnMut([f64; 2]) + 'static,
+    ) -> WindowSubscription;
+
+    /// Returns shared handles during root construction and while the GPU window is open.
+    #[cfg(feature = "gpu")]
+    fn gpu_context(&self) -> Option<super::WindowGpuContext>;
+
+    /// Requests a token from the user input currently being dispatched to this window.
+    /// The UI-thread callback receives `None` when no token is available.
+    fn request_activation_token(&self, reply: impl FnOnce(Option<String>) + 'static);
+
+    /// Submits a received token for this toplevel or its active modal dialog once mapped.
+    /// The compositor decides whether to grant focus.
+    fn activate_with_token(&self, token: String);
+}
+
 impl WaylandWindowExt for WindowHandle {
+    fn set_pointer_lock(&self, locked: bool) -> anyhow::Result<()> {
+        self.with_platform_window(|life: &WindowLife| {
+            if let Some(current) = life.pointer_lock.get() {
+                if current != locked {
+                    life.pointer_lock.set(Some(locked));
+                    life.revisit.set(true);
+                }
+            } else {
+                anyhow::ensure!(
+                    !locked,
+                    "Wayland pointer constraints and relative pointer are required"
+                );
+            }
+            Ok(())
+        })
+        .context("Wayland window is closed or unavailable")?
+    }
+
+    fn observe_relative_pointer(
+        &self,
+        listener: impl FnMut([f64; 2]) + 'static,
+    ) -> WindowSubscription {
+        self.with_platform_window(|life: &WindowLife| {
+            life.relative_motion.observe(Box::new(listener))
+        })
+        .unwrap_or_default()
+    }
+
+    #[cfg(feature = "gpu")]
+    fn gpu_context(&self) -> Option<super::WindowGpuContext> {
+        self.with_platform_window(|life: &WindowLife| life.gpu_context.get().cloned())
+            .flatten()
+    }
+
     fn request_activation_token(&self, reply: impl FnOnce(Option<String>) + 'static) {
         let source = self.with_platform_window(|life: &WindowLife| life.activation_source.clone());
         if let Some((activation, id)) = source.flatten() {
@@ -708,6 +781,7 @@ impl PlatformWindow for WindowLife {
 
     fn close(&self) {
         if self.open.replace(false) {
+            self.relative_motion.clear();
             self.state_listeners.clear();
             self.decoration_listeners.clear();
             self.motion_listeners.clear();
@@ -750,6 +824,7 @@ struct EventLoop {
 }
 
 pub(super) struct WindowFactory {
+    pointer_lock_supported: bool,
     pub(super) shell_cpu_pixel_budget: Option<u64>,
     error_handler: RefCell<Option<Rc<WindowErrorHandler>>>,
     pub(super) locks: Rc<super::session_lock::Locks>,
@@ -882,6 +957,7 @@ impl EventLoop {
             } else {
                 Activation::bind(&globals, &qh)
             },
+            pointer_locks: pointer::PointerLocks::bind(&globals, &qh),
             cursor_shapes: globals.bind(&qh, 1..=1, ()).ok(),
             ..Desktop::default()
         };
@@ -911,6 +987,7 @@ impl EventLoop {
         let compositor: wl_compositor::WlCompositor = globals.bind(&qh, 4..=4, ())?;
         desktop.compositor_handle = Some(compositor.clone());
         let windows = WindowFactory {
+            pointer_lock_supported: desktop.pointer_locks.is_some(),
             shell_cpu_pixel_budget: host.shell_cpu_pixel_budget,
             error_handler: Default::default(),
             locks: desktop.locks.clone(),
@@ -918,7 +995,10 @@ impl EventLoop {
             inboxes: Default::default(),
             menus: desktop.menus.clone(),
             #[cfg(feature = "gpu")]
-            gpu: RefCell::new(super::gpu::GpuContext::new(host.gpu_memory_policy)),
+            gpu: RefCell::new(super::gpu::GpuContext::new(
+                host.gpu_memory_policy,
+                host.gpu_requirements.clone(),
+            )),
             clipboard: desktop.clipboard.clone(),
             toplevels: Toplevels::default(),
             default_app_id: std::env::var("SOLOR_APPLICATION_ID")
@@ -1088,6 +1168,9 @@ impl WindowFactory {
             control.as_ref(),
         );
         life.preferences.set(self.preferences.get());
+        if self.pointer_lock_supported {
+            life.pointer_lock.set(Some(false));
+        }
         let handle = life.handle();
         let mut input_region = super::input_region::SurfaceInputRegion::default();
         if matches!(&request, Request::Menu(options) if options.input_transparent) {

@@ -13,6 +13,10 @@ mod pair;
 mod path;
 mod readback;
 mod shadow;
+#[cfg(not(target_arch = "wasm32"))]
+mod texture;
+#[cfg(not(target_arch = "wasm32"))]
+pub use texture::GpuTextureSurface;
 pub mod video;
 use anyhow::{Context as _, Result, ensure};
 use images::{FrameImages, Images, TextureSource};
@@ -322,8 +326,31 @@ impl Renderer {
         scale: RasterScale,
         clear: wgpu::Color,
     ) -> Result<()> {
+        self.draw_with_load(frame, target, size, scale, wgpu::LoadOp::Clear(clear))
+    }
+
+    /// Blends the frame over an initialized render target. Backdrop effects sample
+    /// earlier draws in this frame. Include the scene as an image to sample it too.
+    pub fn draw_over(
+        &mut self,
+        frame: &ViewFrame,
+        target: &wgpu::TextureView,
+        size: DeviceSize,
+        scale: RasterScale,
+    ) -> Result<()> {
+        self.draw_with_load(frame, target, size, scale, wgpu::LoadOp::Load)
+    }
+
+    fn draw_with_load(
+        &mut self,
+        frame: &ViewFrame,
+        target: &wgpu::TextureView,
+        size: DeviceSize,
+        scale: RasterScale,
+        load: wgpu::LoadOp<wgpu::Color>,
+    ) -> Result<()> {
         self.pair_frame = self.pair_frame.wrapping_add(1);
-        let result = self.draw_frame(frame, target, size, scale, clear);
+        let result = self.draw_frame(frame, target, size, scale, load);
         self.masks.trim();
         self.trim_pair_pipelines();
         self.effects.retain_mut(|p| std::mem::take(&mut p.used));
@@ -1171,13 +1198,13 @@ impl Renderer {
         target: &wgpu::TextureView,
         size: DeviceSize,
         scale: RasterScale,
-        clear: wgpu::Color,
+        load: wgpu::LoadOp<wgpu::Color>,
     ) -> Result<()> {
         let mut frame_data = FrameData {
             quads: Vec::new(),
             stops: vec![[[0.; 4]; 2]],
             images: FrameImages::default(),
-            passes: vec![layers::Pass::new(0, wgpu::LoadOp::Clear(clear))],
+            passes: vec![layers::Pass::new(0, load)],
         };
         self.record_draws(frame.draws(), size, scale, 0, &mut frame_data);
         // Presentation views may be render-only. Backdrop reads need an intermediate target.
@@ -1204,6 +1231,9 @@ impl Renderer {
                 &mut frame_data.stops,
             ));
             let mut present = layers::Pass::new(0, wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT));
+            if load == wgpu::LoadOp::Load {
+                std::mem::swap(&mut frame_data.passes[0].load, &mut present.load);
+            }
             batch(
                 &mut present.batches,
                 Material::Composite(layers::Composite::Normal),

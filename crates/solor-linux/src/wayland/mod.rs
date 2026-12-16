@@ -1,7 +1,6 @@
 use solor::px;
 mod accessibility;
 mod activation;
-pub use activation::WaylandWindowExt;
 mod app_menu;
 mod application;
 mod background_effect;
@@ -14,6 +13,8 @@ mod drag;
 mod floating;
 #[cfg(feature = "gpu")]
 mod gpu;
+#[cfg(feature = "gpu")]
+pub use gpu::{GpuRequirements, WindowGpuContext};
 mod window_view;
 use window_view::WindowView;
 mod input_region;
@@ -28,8 +29,8 @@ pub mod session_lock;
 mod settings;
 mod text_input;
 mod wake;
-pub use application::WaylandApplication;
 use application::{Desktop, WindowLife};
+pub use application::{WaylandApplication, WaylandWindowExt};
 
 use role::Role;
 
@@ -67,6 +68,9 @@ pub struct Wayland {
     pub shell_cpu_pixel_budget: Option<u64>,
     /// Allocation preference used when creating the shared GPU device.
     pub gpu_memory_policy: solor::platform::GpuMemoryPolicy,
+    /// Required capabilities for the shared GPU device.
+    #[cfg(feature = "gpu")]
+    pub gpu_requirements: GpuRequirements,
     /// Verifies uploaded shared memory and damage on every submission.
     pub verify_shm: bool,
     /// Logs frame callbacks, buffer availability, commits and presentation feedback to stderr.
@@ -78,6 +82,8 @@ impl Default for Wayland {
         Self {
             shell_cpu_pixel_budget: Some(solor::raster::DEFAULT_CPU_PIXEL_BUDGET),
             gpu_memory_policy: Default::default(),
+            #[cfg(feature = "gpu")]
+            gpu_requirements: Default::default(),
             verify_shm: false,
             trace_submissions: false,
         }

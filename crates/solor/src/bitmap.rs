@@ -91,6 +91,20 @@ impl ImageAsset {
         Ok(Self::with_pixels(width, height, PixelStorage::Owned(bytes)))
     }
 
+    /// Takes tightly packed premultiplied RGBA8 pixels in top-to-bottom row order.
+    pub fn from_premultiplied_rgba8(width: u32, height: u32, bytes: Vec<u8>) -> Result<Self> {
+        Self::check_size(width, height, bytes.len())?;
+        ensure!(
+            bytes
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .all(|&[r, g, b, a]| r.max(g).max(b) <= a),
+            "invalid premultiplied RGBA8 pixels"
+        );
+        Ok(Self::with_pixels(width, height, PixelStorage::Owned(bytes)))
+    }
+
     /// Shares tightly packed opaque RGBA8 pixels with their producer. Translucent
     /// straight-alpha pixels are premultiplied into owned storage.
     pub fn from_shared_rgba8(width: u32, height: u32, bytes: Bytes) -> Result<Self> {

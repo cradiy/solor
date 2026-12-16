@@ -37,13 +37,56 @@ struct Initialized {
     hardware: Rc<Hardware>,
 }
 
+/// Requirements shared by all GPU windows in one event loop.
+#[derive(Clone, Debug, Default)]
+pub struct GpuRequirements {
+    /// Device features that must be available before the first window opens.
+    pub features: wgpu::Features,
+    /// Requested device limits. Start from `wgpu::Limits::default()` for UI rendering.
+    pub limits: wgpu::Limits,
+}
+
+impl GpuRequirements {
+    fn check(&self, features: wgpu::Features, limits: &wgpu::Limits) -> Result<()> {
+        let missing = self.features - features;
+        anyhow::ensure!(missing.is_empty(), "missing GPU features: {missing:?}");
+        anyhow::ensure!(
+            (self.features & wgpu::Features::all_experimental_mask()).is_empty(),
+            "experimental GPU features require an explicit safety contract"
+        );
+        let mut failure = None;
+        self.limits
+            .check_limits_with_fail_fn(limits, true, |name, requested, supported| {
+                failure = Some(anyhow::anyhow!(
+                    "GPU limit {name}: requested {requested}, supported {supported}"
+                ));
+            });
+        failure.map_or(Ok(()), Err)
+    }
+}
+
+/// Shared rendering handles and the presentation format of a GPU window.
+#[derive(Clone, Debug)]
+pub struct WindowGpuContext {
+    /// Adapter selected for the application.
+    pub adapter: wgpu::Adapter,
+    /// Device shared with Solor. Its lifetime is managed by the host.
+    pub device: wgpu::Device,
+    /// Submit work here before Solor samples its results.
+    pub queue: wgpu::Queue,
+    /// Presentation format selected for this surface.
+    pub format: wgpu::TextureFormat,
+}
+
 pub(super) struct GpuContext {
+    requirements: GpuRequirements,
     memory_policy: GpuMemoryPolicy,
     initialized: Option<Initialized>,
 }
 impl GpuContext {
-    pub(super) fn new(memory_policy: GpuMemoryPolicy) -> Self {
+    pub(super) fn new(memory_policy: GpuMemoryPolicy, requirements: GpuRequirements) -> Self {
         Self {
+            requirements,
             memory_policy,
             initialized: None,
         }
@@ -223,6 +266,15 @@ fn native_surface(
 }
 
 impl Presenter {
+    pub(super) fn context(&self) -> WindowGpuContext {
+        WindowGpuContext {
+            adapter: self.hardware.adapter.clone(),
+            device: self.hardware.device.clone(),
+            queue: self.hardware.queue.clone(),
+            format: self.config.format,
+        }
+    }
+
     #[allow(unsafe_code)]
     pub(super) fn video_output(&self) -> Option<Arc<dyn solor::platform::VideoOutput>> {
         let hw = &self.hardware;
@@ -259,6 +311,7 @@ impl Presenter {
             (instance, surface, initialized.hardware.clone())
         } else {
             let candidates = probe_order(wgpu::Backends::from_env());
+            let mut capability_error = None;
             let (_, (instance, surface, adapter)) = select_backend(&candidates, |backends| {
                 let probe = (|| -> Result<_> {
                     let instance = instance_for_backends(backends, &connection);
@@ -270,6 +323,10 @@ impl Presenter {
                         },
                     ))
                     .with_context(|| format!("no compatible GPU adapter for {backends:?}"))?;
+                    if let Err(error) = context.requirements.check(adapter.features(), &adapter.limits()) {
+                        capability_error.get_or_insert_with(|| format!("{backends:?}: {error}"));
+                        return Err(error);
+                    }
                     let device_type = adapter.get_info().device_type;
                     if !is_hardware_adapter(device_type) {
                         log::debug!(
@@ -283,11 +340,17 @@ impl Presenter {
                     log::debug!("GPU backend {backends:?} unavailable: {error:#}");
                 }
                 probe
+            })
+            .map_err(|error| match capability_error {
+                Some(reason) => anyhow::anyhow!("no GPU meets the requested capabilities ({reason})"),
+                None => error,
             })?;
             if trace {
                 eprintln!("gpu_adapter={:?}", adapter.get_info());
             }
             let descriptor = wgpu::DeviceDescriptor {
+                required_features: context.requirements.features,
+                required_limits: context.requirements.limits.clone(),
                 memory_hints: match context.memory_policy {
                     GpuMemoryPolicy::Performance => wgpu::MemoryHints::Performance,
                     GpuMemoryPolicy::MemoryUsage => wgpu::MemoryHints::MemoryUsage,
