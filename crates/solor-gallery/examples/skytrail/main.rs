@@ -7,14 +7,14 @@ use solor::{
     keyboard::Key,
     layout::{Origin, Size},
     pointer::PointerButton,
-    px, rgb,
+    px, rgb, rgba,
     style::PointerEvents,
     text,
 };
 use solor_game::{
-    Camera2D, DrawContext, Game, GamePointer, ParticleSystem, PlatformerConfig,
+    Camera2D, DrawContext, Game, GamePointer, InputSource, ParticleSystem, PlatformerConfig,
     PlatformerController, PlatformerInput, SpriteAnimation, SpriteAtlas, TileCollision, Tilemap,
-    UpdateContext, game,
+    UpdateContext, WorldDrawContext, game,
 };
 use solor_platform::{WindowOptions, run_window};
 use std::{f32::consts::TAU, time::Duration};
@@ -111,13 +111,16 @@ enum Action {
     Steer,
 }
 
+const STEER_CENTER: f32 = WIDTH * 0.25;
+const STEER_TRAVEL: f32 = 24.;
+const DROP_LINE: f32 = HEIGHT * 0.8;
 const TOUCH_ACTIONS: [Action; 3] = [Action::Steer, Action::Jump, Action::Drop];
 
 fn touch_action(pointer: &GamePointer) -> Option<Action> {
     let point = pointer.world_position(CAMERA)?;
     Some(if point.x < px(WIDTH * 0.5) {
         Action::Steer
-    } else if point.y > px(HEIGHT * 0.8) {
+    } else if point.y > px(DROP_LINE) {
         Action::Drop
     } else {
         Action::Jump
@@ -126,9 +129,8 @@ fn touch_action(pointer: &GamePointer) -> Option<Action> {
 
 fn steering_axis(point: Origin) -> f32 {
     const DEAD_ZONE: f32 = 4.;
-    const FULL_SPEED: f32 = 24.;
-    let offset = point.x.get() - WIDTH * 0.25;
-    let strength = (offset.abs() - DEAD_ZONE) / (FULL_SPEED - DEAD_ZONE);
+    let offset = point.x.get() - STEER_CENTER;
+    let strength = (offset.abs() - DEAD_ZONE) / (STEER_TRAVEL - DEAD_ZONE);
     offset.signum() * strength.clamp(0., 1.)
 }
 
@@ -145,9 +147,13 @@ impl Progress {
         format!("{count} / {}", STARS.len()).into()
     }
 
-    fn title(self) -> &'static str {
+    fn title(self, keyboard: bool) -> &'static str {
         if self.finished {
-            "Trail complete!   ·   R to replay"
+            if keyboard {
+                "Trail complete!   ·   R to replay"
+            } else {
+                "Trail complete!   ·   Tap to replay"
+            }
         } else if self.checkpoint {
             "Skytrail   /   High pass"
         } else {
@@ -167,7 +173,8 @@ fn view() -> Result<impl Render> {
     let level = Skytrail::new(&sprites)?;
     Ok(component(move |cx| {
         let score = cx.signal(level.progress.score());
-        let title = cx.signal(SharedString::from(level.progress.title()));
+        let title = cx.signal(SharedString::from(level.progress.title(false)));
+        let keyboard = cx.signal(false);
         let mut viewport = game(level);
         for action in TOUCH_ACTIONS {
             viewport = viewport.bind_pointer_when(PointerButton::Primary, action, move |p| {
@@ -196,9 +203,10 @@ fn view() -> Result<impl Render> {
                     .bind(Key::ArrowDown, Action::Drop)
                     .bind(Key::S, Action::Drop)
                     .bind(Key::R, Action::Restart)
-                    .on_event(move |progress, cx| {
+                    .on_event(move |(progress, show_keys), cx| {
+                        cx.set(keyboard, show_keys)?;
                         cx.set(score, progress.score())?;
-                        cx.set(title, progress.title().into())
+                        cx.set(title, progress.title(show_keys).into())
                     }),
             )
             .child(
@@ -216,7 +224,7 @@ fn view() -> Result<impl Render> {
                     .child(image(icon).size(px(32.)))
                     .child(text(score)),
             )
-            .child(
+            .child_when(keyboard, || {
                 div()
                     .absolute()
                     .bottom(px(10.))
@@ -224,19 +232,68 @@ fn view() -> Result<impl Render> {
                     .items_center()
                     .pointer_events(PointerEvents::None)
                     .child(
-                        text("A D   Move       Space   Jump       S   Drop       R   Restart")
+                        text("A/D Move    W Jump    S Drop    R Restart")
                             .text_size(px(14.))
                             .font_weight(600)
                             .bg(rgb(0x211837))
                             .rounded_full()
                             .px(px(14.))
                             .py(px(4.)),
-                    ),
-            )
+                    )
+            })
     }))
 }
 
+enum Hints {
+    Pending,
+    Keyboard,
+    Pointer(Controls),
+}
+
+struct Controls {
+    steering: f32,
+    jump: bool,
+    drop: bool,
+}
+
+impl Controls {
+    fn draw(&self, world: &mut WorldDrawContext, atlas: &SpriteAtlas) -> Result<()> {
+        let y = (HEIGHT + DROP_LINE) * 0.5;
+        let x = STEER_CENTER;
+        let travel = STEER_TRAVEL;
+        world.fill_rect(
+            point(x - travel - 4., y - 3.),
+            size(travel * 2. + 8., 6.),
+            rgba(0x211837ce),
+        )?;
+        world.fill_rect(
+            point(x - travel, y - 1.),
+            size(travel * 2., 2.),
+            rgb(0x8570e8),
+        )?;
+        let thumb = x + self.steering * travel;
+        world.fill_rect(point(thumb - 4., y - 6.), size(8., 12.), rgb(0x211837))?;
+        world.fill_rect(point(thumb - 3., y - 5.), size(6., 10.), rgb(0xffc544))?;
+        world.fill_rect(point(thumb - 2., y - 4.), size(4., 2.), rgb(0xfffbe2))?;
+        for (frame, active, cx, cy, side) in [
+            (art::LEFT, self.steering < 0., x - travel - 16., y, 24.),
+            (art::RIGHT, self.steering > 0., x + travel + 16., y, 24.),
+            (art::UP, self.jump, WIDTH - 28., DROP_LINE - 18., 24.),
+            (art::DOWN, self.drop, WIDTH - 28., y, 24.),
+        ] {
+            let icon = atlas.frame(frame + usize::from(active) * art::PRESSED)?;
+            world.sprite(
+                point(cx - side * 0.5, cy - side * 0.5),
+                size(side, side),
+                icon,
+            )?;
+        }
+        Ok(())
+    }
+}
+
 struct Skytrail {
+    hints: Hints,
     grid: Tilemap,
     atlas: SpriteAtlas,
     courier: SpriteAtlas,
@@ -267,6 +324,7 @@ impl Skytrail {
                 .with_sampling(ImageSampling::Nearest))
         };
         Ok(Self {
+            hints: Hints::Pending,
             grid: Tilemap::new(COLUMNS, 12, size(16., 16.))?,
             atlas: art::terrain()?,
             courier: art::courier()?,
@@ -337,25 +395,20 @@ impl Skytrail {
 
 impl Game for Skytrail {
     type Action = Action;
-    type Event = Progress;
+    type Event = (Progress, bool);
 
     fn update(&mut self, cx: &mut UpdateContext<Self>) {
         let keys = cx.input;
-        let previous = self.progress;
-        let replay = previous.finished
+        let previous = (self.progress, matches!(self.hints, Hints::Keyboard));
+        let pointer = match keys.last_press_source() {
+            Some(InputSource::Pointer(_)) => true,
+            Some(InputSource::Keyboard) => false,
+            None => cx.size.width < px(600.),
+        };
+        let replay = self.progress.finished
             && TOUCH_ACTIONS
                 .into_iter()
                 .any(|action| keys.pointers(action).any(|p| p.pressed));
-        if keys.pressed(Action::Restart) || replay {
-            self.progress = Progress::default();
-            self.player.clone_from(&self.start);
-            self.sparks.clear();
-            self.left = false;
-            if previous != self.progress {
-                cx.emit(self.progress);
-            }
-            return;
-        }
         let mut intent = PlatformerInput {
             horizontal: keys.axis(Action::Left, Action::Right),
             jump_pressed: keys.pressed(Action::Jump),
@@ -370,9 +423,26 @@ impl Game for Skytrail {
         {
             intent.horizontal = steering_axis(p);
         }
-        self.tick(cx.delta_seconds(), intent);
-        if previous != self.progress {
-            cx.emit(self.progress);
+        self.hints = if pointer {
+            Hints::Pointer(Controls {
+                steering: intent.horizontal,
+                jump: intent.jump_held || intent.jump_pressed,
+                drop: keys.held(Action::Drop) || intent.drop_through,
+            })
+        } else {
+            Hints::Keyboard
+        };
+        if keys.pressed(Action::Restart) || replay {
+            self.progress = Progress::default();
+            self.player.clone_from(&self.start);
+            self.sparks.clear();
+            self.left = false;
+        } else {
+            self.tick(cx.delta_seconds(), intent);
+        }
+        let hud = (self.progress, !pointer);
+        if previous != hud {
+            cx.emit(hud);
         }
     }
 
@@ -435,6 +505,10 @@ impl Game for Skytrail {
             };
             let cat = self.courier.frame(3 * usize::from(self.left) + pose)?;
             world.sprite(point(p.x.get() - 4., p.y.get() - 6.), size(20., 20.), cat)
-        })
+        })?;
+        if let Hints::Pointer(controls) = &self.hints {
+            cx.with_camera(CAMERA, |world| controls.draw(world, &self.atlas))?;
+        }
+        Ok(())
     }
 }

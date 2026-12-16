@@ -9,7 +9,12 @@ pub const MEADOW: usize = 3;
 pub const FLAG: usize = 4;
 pub const LIT_FLAG: usize = 5;
 pub const GATE: usize = 6;
-const CAT: usize = 7;
+pub const LEFT: usize = 7;
+pub const RIGHT: usize = 8;
+pub const UP: usize = 9;
+pub const DOWN: usize = 10;
+pub const PRESSED: usize = 4;
+const CAT: usize = DOWN + PRESSED + 1;
 
 const COURIER: [&str; 16] = [
     "    ##     ##   ",
@@ -60,6 +65,33 @@ const ARCH: [&str; 16] = [
     "################",
 ];
 
+fn arrow(tile: usize, x: usize, y: usize) -> u8 {
+    let pressed = tile > DOWN;
+    let direction = if pressed { tile - PRESSED } else { tile };
+    let (u, v) = match direction {
+        LEFT => (y, x),
+        RIGHT => (y, 15 - x),
+        UP => (x, y),
+        _ => (x, 15 - y),
+    };
+    let dx = u.abs_diff(7).min(u.abs_diff(8));
+    if (dx <= 4 && (3 + dx..=5 + dx).contains(&v)) || (dx <= 1 && (6..=11).contains(&v)) {
+        return if pressed { b'#' } else { b'W' };
+    }
+    let corner = x.min(15 - x) + y.min(15 - y);
+    match (x, y) {
+        _ if corner < 3 => b' ',
+        (0 | 15, _) | (_, 0 | 15) => b'#',
+        _ if corner == 3 => b'#',
+        (_, 1) if pressed => b'W',
+        (_, 1) => b'A',
+        (_, 13..=14) if pressed => b'O',
+        (_, 13..=14) => b'P',
+        _ if pressed => b'Y',
+        _ => b'H',
+    }
+}
+
 fn symbol(tile: usize, x: usize, y: usize) -> u8 {
     match tile {
         GRASS | ROCK => {
@@ -101,6 +133,7 @@ fn symbol(tile: usize, x: usize, y: usize) -> u8 {
             _ => b' ',
         },
         GATE => ARCH[y].as_bytes()[x],
+        LEFT..CAT => arrow(tile, x, y),
         _ => {
             let x = if tile >= CAT + 3 { 15 - x } else { x };
             match ((tile - CAT) % 3, y) {
@@ -130,6 +163,10 @@ fn atlas(tiles: std::ops::Range<usize>, scale: usize) -> Result<SpriteAtlas> {
     for y in 0..side {
         for x in 0..width {
             let rgb: u32 = match symbol(tiles.start + x / side, x % side / scale, y / scale) {
+                b'H' => {
+                    pixels.extend_from_slice(&[0x21, 0x18, 0x37, 196]);
+                    continue;
+                }
                 b'#' => 0x211837,
                 b'P' => 0x49315d,
                 b'V' => 0x392654,

@@ -7,7 +7,7 @@ use solor::{
     pointer::{PointerButton, PointerId, PointerInput, PointerKind, PointerSample},
     px,
 };
-use solor_game::{Camera2D, DrawContext, Game, UpdateContext, game};
+use solor_game::{Camera2D, DrawContext, Game, InputSource, UpdateContext, game};
 use std::time::Duration;
 
 #[derive(PartialEq, Eq)]
@@ -17,14 +17,18 @@ enum Action {
 }
 
 #[derive(Default)]
-struct Log(Vec<(bool, bool, bool)>);
+struct Log {
+    steps: Vec<(bool, bool, bool)>,
+    source: Option<InputSource>,
+}
 
 impl Game for Log {
     type Action = Action;
     type Event = ();
 
     fn update(&mut self, cx: &mut UpdateContext<Self>) {
-        self.0.push((
+        self.source = cx.input.last_press_source();
+        self.steps.push((
             cx.input.pressed(Action::Jump),
             cx.input.held(Action::Jump),
             cx.input.released(Action::Jump),
@@ -90,7 +94,7 @@ fn taps_wait_for_a_tick_and_edges_are_consumed_by_only_one_step() -> Result<()> 
     ui.dispatch_key(view, &key('W'.into(), KeyState::Up))?;
     ui.dispatch_frame(view, Duration::from_millis(30))?;
     assert_eq!(
-        ui.context().read(log)?.0,
+        ui.context().read(log)?.steps,
         [
             (true, false, true),
             (false, false, false),
@@ -127,7 +131,7 @@ fn held_action_spans_keys_and_captured_contacts_until_the_last_release() -> Resu
     )?;
     ui.dispatch_frame(view, Duration::from_millis(40))?;
     assert_eq!(
-        ui.context().read(log)?.0,
+        ui.context().read(log)?.steps,
         [
             (true, true, false),
             (false, true, false),
@@ -172,14 +176,14 @@ fn focus_transfer_and_pause_cancel_held_input_without_replaying_repeats() -> Res
     submit(&mut ui, view)?;
     ui.dispatch_frame(view, Duration::from_millis(200))?;
     ui.dispatch_frame(view, Duration::from_millis(210))?;
-    assert_eq!(ui.context().read(first)?.0[0], (true, true, false));
+    assert_eq!(ui.context().read(first)?.steps[0], (true, true, false));
     assert!(
-        ui.context().read(first)?.0[1..]
+        ui.context().read(first)?.steps[1..]
             .iter()
             .all(|s| *s == (false, false, false))
     );
     assert_eq!(
-        ui.context().read(second)?.0,
+        ui.context().read(second)?.steps,
         [
             (false, false, false),
             (false, false, false),
@@ -216,7 +220,7 @@ fn window_blur_drops_pending_taps_and_held_keys_before_resume() -> Result<()> {
     )?;
     ui.dispatch_frame(view, Duration::from_millis(5030))?;
     assert_eq!(
-        ui.context().read(log)?.0,
+        ui.context().read(log)?.steps,
         [
             (false, false, false),
             (true, true, false),
@@ -235,6 +239,8 @@ fn crossed_touches_keep_their_press_zones_until_release() -> Result<()> {
     let view = ui.mount(
         game(log)
             .tick_rate(100)
+            .auto_focus()
+            .bind(Key::A, Action::Steer)
             .bind_pointer_when(primary, Action::Steer, move |p| {
                 p.world_position(camera).is_some_and(|at| at.x < px(80.))
             })
@@ -254,12 +260,19 @@ fn crossed_touches_keep_their_press_zones_until_release() -> Result<()> {
     }
     ui.dispatch_frame(view, Duration::from_millis(10))?;
     ui.dispatch_pointer(view, PointerInput::Up(touch(2, 60.), primary))?;
+    ui.dispatch_key(view, &key(Key::B, KeyState::Down))?;
     ui.dispatch_frame(view, Duration::from_millis(20))?;
+    assert_eq!(
+        ui.context().read(log)?.source,
+        Some(InputSource::Pointer(PointerKind::Touch))
+    );
+    ui.dispatch_key(view, &key(Key::A, KeyState::Down))?;
     ui.dispatch_pointer(view, PointerInput::Down(touch(3, 10.), primary))?;
     ui.dispatch_pointer(view, PointerInput::Move(touch(3, 180.)))?;
     ui.dispatch_frame(view, Duration::from_millis(30))?;
+    assert_eq!(ui.context().read(log)?.source, Some(InputSource::Keyboard));
     assert_eq!(
-        ui.context().read(log)?.0,
+        ui.context().read(log)?.steps,
         [
             (true, true, false),
             (false, false, true),

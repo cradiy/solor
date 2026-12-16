@@ -22,6 +22,15 @@ use gesture::Tracking;
 
 pub(crate) type RelativePointerSource = Box<dyn Fn(Box<dyn FnMut([f64; 2])>) -> WindowSubscription>;
 
+/// Device responsible for a game button press.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InputSource {
+    /// A logical keyboard key.
+    Keyboard,
+    /// A mouse button, touch contact or pen button.
+    Pointer(PointerKind),
+}
+
 /// A logical key or pointer button that can drive a game action.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Button {
@@ -152,6 +161,7 @@ struct ScrollBinding<A> {
 /// Actions sampled for one simulation step. A tap between steps can set both edges.
 pub struct GameInput<A> {
     actions: Vec<Action<A>>,
+    last_press: Option<InputSource>,
     key_bindings: Vec<(Key, usize)>,
     pointer_bindings: Vec<PointerBinding>,
     keys: Vec<usize>,
@@ -166,6 +176,7 @@ impl<A: Eq> GameInput<A> {
     pub(crate) fn new() -> Self {
         Self {
             actions: Vec::new(),
+            last_press: None,
             key_bindings: Vec::new(),
             pointer_bindings: Vec::new(),
             keys: Vec::new(),
@@ -175,6 +186,12 @@ impl<A: Eq> GameInput<A> {
             cursor: None,
             pointer_delta: [0.; 2],
         }
+    }
+
+    /// Source of the most recent bound press in this viewport, retained across
+    /// releases and focus changes. Key repeats do not change the source.
+    pub fn last_press_source(&self) -> Option<InputSource> {
+        self.last_press
     }
 
     /// Whether at least one bound input is down.
@@ -357,6 +374,7 @@ impl<A: Eq> GameInput<A> {
             if *button == source {
                 matched = true;
                 if !repeat && !self.keys.contains(&binding) {
+                    self.last_press = Some(InputSource::Keyboard);
                     self.keys.push(binding);
                     self.actions[*index].down(Press::Key);
                 }
@@ -412,6 +430,7 @@ impl<A: Eq> GameInput<A> {
             {
                 continue;
             }
+            self.last_press = Some(InputSource::Pointer(pointer.kind));
             let tracking = Tracking::begin(&mut self.pointers, index, position);
             self.pointers.push((index, pointer, tracking));
             self.actions[index].down(Press::Pointer { position, size });
