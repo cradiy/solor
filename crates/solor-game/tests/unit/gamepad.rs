@@ -35,6 +35,45 @@ fn a_tap_survives_until_the_first_tick_and_held_inputs_share_an_action() {
 }
 
 #[test]
+fn partial_trigger_travel_survives_digital_edges_and_competing_inputs() {
+    let mut input = bound_input();
+    let trigger = GamepadButton::RightTrigger2;
+    input.bind(trigger.into(), ());
+    let code = trigger.to_nec().unwrap();
+    let travel = |value| EventType::ButtonChanged(trigger, value, code);
+    input.consume_gamepads([(0, travel(0.4))]);
+    assert_eq!(input.strength(()), 0.4);
+    assert!(!input.pressed(()) && !input.held(()));
+    input.finish_step();
+
+    input.consume_gamepads([
+        (1, EventType::ButtonPressed(trigger, code)),
+        (1, travel(0.85)),
+    ]);
+    assert!(input.pressed(()) && input.held(()));
+    assert_eq!(input.strength(()), 0.85);
+    input.key_down(&Key::Space, false);
+    assert_eq!(input.strength(()), 1.);
+    input.key_up(&Key::Space);
+    assert_eq!(input.strength(()), 0.85);
+    input.finish_step();
+
+    input.consume_gamepads([
+        (1, EventType::ButtonReleased(trigger, code)),
+        (1, travel(0.55)),
+    ]);
+    assert!(input.released(()) && !input.held(()));
+    assert_eq!(input.strength(()), 0.55);
+    input.consume_gamepads([(1, EventType::Disconnected)]);
+    assert_eq!(input.strength(()), 0.4);
+    input.consume_gamepads([(0, travel(0.))]);
+    assert_eq!(input.strength(()), 0.);
+    input.consume_gamepads([(0, travel(0.25))]);
+    input.reset();
+    assert_eq!(input.strength(()), 0.);
+}
+
+#[test]
 fn sticks_keep_direction_speed_and_device_identity_across_disconnects() {
     let mut input = bound_input();
     let pads = input.gamepads.as_mut().unwrap();

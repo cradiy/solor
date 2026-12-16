@@ -265,6 +265,21 @@ impl<A: Eq> GameInput<A> {
             .is_some_and(|i| self.buttons[i].held != 0)
     }
 
+    /// Strongest current button value in `0.0..=1.0`. Keys and digital buttons
+    /// contribute one while held. Analog triggers report partial travel even
+    /// below the threshold for [`held`](Self::held).
+    pub fn strength(&self, action: A) -> f32 {
+        let Some(index) = self.button_index(&action) else {
+            return 0.;
+        };
+        let held = self.buttons[index].held;
+        #[cfg(feature = "gamepad")]
+        if let Some(pads) = &self.gamepads {
+            return pads.strength(index, held);
+        }
+        f32::from(held != 0)
+    }
+
     /// Reads a digital axis as -1, 0, or 1. Opposing actions cancel each other.
     pub fn axis(&self, negative: A, positive: A) -> f32 {
         f32::from(self.held(positive)) - f32::from(self.held(negative))

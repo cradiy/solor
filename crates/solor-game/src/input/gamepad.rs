@@ -118,6 +118,9 @@ impl<A: Eq> GameInput<A> {
                 EventType::ButtonReleased(button, _) => {
                     pads.release(id, Some(button), &mut self.buttons)
                 }
+                EventType::ButtonChanged(button, value, _) => {
+                    pads.set_strength(id, button, value);
+                }
                 EventType::AxisChanged(axis, value, _) if pads.axis(id, axis, value) => {
                     self.sources.activate(InputSource::Gamepad);
                 }
@@ -133,11 +136,18 @@ struct Axes {
     value: [f32; 2],
 }
 
+struct PadButton {
+    id: usize,
+    button: GamepadButton,
+    down: bool,
+    strength: f32,
+}
+
 pub(super) struct Gamepads<A> {
     buttons: Vec<(GamepadButton, usize)>,
     sticks: Vec<(GamepadStick, A)>,
     connected: Vec<usize>,
-    held: Vec<(usize, GamepadButton)>,
+    active: Vec<PadButton>,
     axes: Vec<Axes>,
     dead_zone: f32,
     focused: bool,
@@ -150,7 +160,7 @@ impl<A> Default for Gamepads<A> {
             buttons: Vec::new(),
             sticks: Vec::new(),
             connected: Vec::new(),
-            held: Vec::new(),
+            active: Vec::new(),
             axes: Vec::new(),
             dead_zone: 0.15,
             focused: false,
@@ -167,36 +177,86 @@ impl<A> Gamepads<A> {
     }
 
     pub(super) fn reset(&mut self) {
-        self.held.clear();
+        self.active.clear();
         self.axes.clear();
         self.discard_pending = true;
     }
 
+    pub(super) fn strength(&self, index: usize, held: usize) -> f32 {
+        let mut strongest = 0_f32;
+        let mut pad_holds = 0;
+        for active in &self.active {
+            if self.buttons.contains(&(active.button, index)) {
+                strongest = strongest.max(active.strength);
+                pad_holds += usize::from(active.down);
+            }
+        }
+        // Any remaining hold belongs to a key or pointer.
+        if held > pad_holds { 1. } else { strongest }
+    }
+
+    fn button_mut(&mut self, id: usize, button: GamepadButton) -> Option<&mut PadButton> {
+        if let Some(i) = self
+            .active
+            .iter()
+            .position(|b| b.id == id && b.button == button)
+        {
+            return Some(&mut self.active[i]);
+        }
+        if !self.buttons.iter().any(|(bound, _)| *bound == button) {
+            return None;
+        }
+        Some(self.active.push_mut(PadButton {
+            id,
+            button,
+            down: false,
+            strength: 0.,
+        }))
+    }
+
+    fn set_strength(&mut self, id: usize, button: GamepadButton, value: f32) {
+        if value > 0. {
+            if let Some(active) = self.button_mut(id, button) {
+                active.strength = value.min(1.);
+            }
+        } else {
+            self.active.retain_mut(|b| {
+                if b.id != id || b.button != button {
+                    return true;
+                }
+                b.strength = 0.;
+                b.down
+            });
+        }
+    }
+
     fn press(&mut self, id: usize, button: GamepadButton, states: &mut [ButtonState]) -> bool {
-        if self.held.contains(&(id, button)) {
+        let Some(active) = self.button_mut(id, button) else {
+            return false;
+        };
+        if active.down {
             return false;
         }
-        let mut matched = false;
+        active.down = true;
+        active.strength = 1.;
         for &(bound, index) in &self.buttons {
             if button == bound {
                 states[index].down(Press::Button);
-                matched = true;
             }
         }
-        if matched {
-            self.held.push((id, button));
-        }
-        matched
+        true
     }
 
     fn release(&mut self, id: usize, button: Option<GamepadButton>, states: &mut [ButtonState]) {
-        self.held.retain(|&(device, down)| {
-            if device != id || button.is_some_and(|b| b != down) {
+        self.active.retain(|active| {
+            if active.id != id || button.is_some_and(|b| b != active.button) {
                 return true;
             }
-            for &(bound, index) in &self.buttons {
-                if down == bound {
-                    states[index].up(button.is_none());
+            if active.down {
+                for &(bound, index) in &self.buttons {
+                    if active.button == bound {
+                        states[index].up(button.is_none());
+                    }
                 }
             }
             false
