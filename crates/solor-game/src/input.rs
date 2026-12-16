@@ -257,7 +257,7 @@ impl<A: Eq> GameInput<A> {
         self.sources.press
     }
 
-    /// The device used for control hints, including scroll and stick gestures.
+    /// The device used for control hints, including scroll, stick and trigger gestures.
     /// When the last gamepad disconnects this returns the previous keyboard
     /// or pointer source, or `None` if neither has been used.
     pub fn active_source(&self) -> Option<InputSource> {

@@ -74,6 +74,37 @@ fn partial_trigger_travel_survives_digital_edges_and_competing_inputs() {
 }
 
 #[test]
+fn trigger_travel_switches_hints_once_per_squeeze_even_across_digital_release() {
+    let mut input = bound_input();
+    let trigger = GamepadButton::RightTrigger2;
+    input.bind(trigger.into(), ());
+    input.gamepads.as_mut().unwrap().trigger_dead_zone = 0.25;
+    let code = trigger.to_nec().unwrap();
+    let travel = |v| (0, EventType::ButtonChanged(trigger, v, code));
+    input.key_down(&Key::Space, false);
+    input.key_up(&Key::Space);
+    input.finish_step();
+    input.consume_gamepads([travel(0.1), travel(0.25)]);
+    assert_eq!(input.strength(()), 0.);
+    assert_eq!(input.active_source(), Some(InputSource::Keyboard));
+    input.consume_gamepads([travel(0.4375)]);
+    assert_eq!(input.strength(()), 0.25);
+    assert_eq!(input.active_source(), Some(InputSource::Gamepad));
+    assert_eq!(input.last_press_source(), Some(InputSource::Keyboard));
+    assert!(!input.pressed(()));
+
+    input.consume_gamepads([(0, EventType::ButtonPressed(trigger, code)), travel(1.)]);
+    assert_eq!(input.strength(()), 1.);
+    input.key_down(&Key::Space, false);
+    input.key_up(&Key::Space);
+    input.consume_gamepads([(0, EventType::ButtonReleased(trigger, code)), travel(0.4)]);
+    assert!(input.released(()) && input.strength(()) > 0.);
+    assert_eq!(input.active_source(), Some(InputSource::Keyboard));
+    input.consume_gamepads([travel(0.2), travel(0.4)]);
+    assert_eq!(input.active_source(), Some(InputSource::Gamepad));
+}
+
+#[test]
 fn sticks_keep_direction_speed_and_device_identity_across_disconnects() {
     let mut input = bound_input();
     let pads = input.gamepads.as_mut().unwrap();

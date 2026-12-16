@@ -38,6 +38,17 @@ impl<G: Game> GameView<G> {
         self.input.gamepads.get_or_insert_default().dead_zone = radius.clamp(0., 1.);
         self
     }
+
+    /// Ignores initial travel on the left and right analog triggers (LT/RT)
+    /// and rescales the remaining range to full strength. Defaults to zero.
+    /// The digital press and release thresholds are independent.
+    pub fn trigger_dead_zone(mut self, amount: f32) -> Self {
+        self.input
+            .gamepads
+            .get_or_insert_default()
+            .trigger_dead_zone = amount.clamp(0., 1.);
+        self
+    }
 }
 
 impl<A: Eq> GameInput<A> {
@@ -118,8 +129,10 @@ impl<A: Eq> GameInput<A> {
                 EventType::ButtonReleased(button, _) => {
                     pads.release(id, Some(button), &mut self.buttons)
                 }
-                EventType::ButtonChanged(button, value, _) => {
-                    pads.set_strength(id, button, value);
+                EventType::ButtonChanged(button, value, _)
+                    if pads.set_strength(id, button, value) =>
+                {
+                    self.sources.activate(InputSource::Gamepad);
                 }
                 EventType::AxisChanged(axis, value, _) if pads.axis(id, axis, value) => {
                     self.sources.activate(InputSource::Gamepad);
@@ -143,6 +156,13 @@ struct PadButton {
     strength: f32,
 }
 
+fn analog_trigger(button: GamepadButton) -> bool {
+    matches!(
+        button,
+        GamepadButton::LeftTrigger2 | GamepadButton::RightTrigger2
+    )
+}
+
 pub(super) struct Gamepads<A> {
     buttons: Vec<(GamepadButton, usize)>,
     sticks: Vec<(GamepadStick, A)>,
@@ -150,6 +170,7 @@ pub(super) struct Gamepads<A> {
     active: Vec<PadButton>,
     axes: Vec<Axes>,
     dead_zone: f32,
+    trigger_dead_zone: f32,
     focused: bool,
     discard_pending: bool,
 }
@@ -163,6 +184,7 @@ impl<A> Default for Gamepads<A> {
             active: Vec::new(),
             axes: Vec::new(),
             dead_zone: 0.15,
+            trigger_dead_zone: 0.,
             focused: false,
             discard_pending: true,
         }
@@ -195,29 +217,34 @@ impl<A> Gamepads<A> {
         if held > pad_holds { 1. } else { strongest }
     }
 
-    fn button_mut(&mut self, id: usize, button: GamepadButton) -> Option<&mut PadButton> {
+    fn button_mut(&mut self, id: usize, button: GamepadButton) -> Option<(&mut PadButton, bool)> {
         if let Some(i) = self
             .active
             .iter()
             .position(|b| b.id == id && b.button == button)
         {
-            return Some(&mut self.active[i]);
+            return Some((&mut self.active[i], false));
         }
         if !self.buttons.iter().any(|(bound, _)| *bound == button) {
             return None;
         }
-        Some(self.active.push_mut(PadButton {
+        let active = self.active.push_mut(PadButton {
             id,
             button,
             down: false,
             strength: 0.,
-        }))
+        });
+        Some((active, true))
     }
 
-    fn set_strength(&mut self, id: usize, button: GamepadButton, value: f32) {
-        if value > 0. {
-            if let Some(active) = self.button_mut(id, button) {
-                active.strength = value.min(1.);
+    fn set_strength(&mut self, id: usize, button: GamepadButton, value: f32) -> bool {
+        let trigger = analog_trigger(button);
+        let zone = if trigger { self.trigger_dead_zone } else { 0. };
+        let value = value.clamp(0., 1.);
+        if value > zone {
+            if let Some((active, started)) = self.button_mut(id, button) {
+                active.strength = (value - zone) / (1. - zone);
+                return trigger && started;
             }
         } else {
             self.active.retain_mut(|b| {
@@ -228,10 +255,11 @@ impl<A> Gamepads<A> {
                 b.down
             });
         }
+        false
     }
 
     fn press(&mut self, id: usize, button: GamepadButton, states: &mut [ButtonState]) -> bool {
-        let Some(active) = self.button_mut(id, button) else {
+        let Some((active, _)) = self.button_mut(id, button) else {
             return false;
         };
         if active.down {
@@ -248,7 +276,7 @@ impl<A> Gamepads<A> {
     }
 
     fn release(&mut self, id: usize, button: Option<GamepadButton>, states: &mut [ButtonState]) {
-        self.active.retain(|active| {
+        self.active.retain_mut(|active| {
             if active.id != id || button.is_some_and(|b| b != active.button) {
                 return true;
             }
@@ -258,6 +286,13 @@ impl<A> Gamepads<A> {
                         states[index].up(button.is_none());
                     }
                 }
+            }
+            // gilrs follows the digital release with the remaining trigger travel.
+            // Keep the gesture until that travel returns to the dead zone.
+            if button.is_some() && analog_trigger(active.button) {
+                active.down = false;
+                active.strength = 0.;
+                return true;
             }
             false
         });
