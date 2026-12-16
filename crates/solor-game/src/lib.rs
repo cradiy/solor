@@ -14,7 +14,7 @@ pub use clock::{GameClock, GameFrame};
 pub use collision::{CollisionIndex, Contact, ContactEvent, ContactTracker, Hitbox};
 #[cfg(feature = "gamepad")]
 pub use input::gamepad::{GamepadButton, GamepadStick};
-pub use input::{Button, GameGesture, GameInput, GamePointer, InputSource};
+pub use input::{Button, DragStick, GameGesture, GameInput, GamePointer, InputSource};
 pub use particles::{Particle, ParticleSystem};
 pub use platformer::{PlatformerConfig, PlatformerController, PlatformerInput};
 pub use sprite::{SpriteAnimation, SpriteAtlas};
@@ -23,7 +23,7 @@ pub use trail::{ParticleTrail, TrailParticle};
 
 use anyhow::Result;
 use solor::{
-    Context, Div, FocusHandle, IntoElement, PaintContext, Render, ScrollAxis, Signal,
+    Context, Div, FocusHandle, IntoElement, PaintContext, Pixels, Render, ScrollAxis, Signal,
     StyleRefinement, Styled, div, layout::Size, platform::WindowSubscription,
     pointer::PointerButton, style::Property,
 };
@@ -198,6 +198,14 @@ impl<G: Game> GameView<G> {
     ) -> Self {
         self.input
             .bind_pointer_when(button, action, Box::new(accepts));
+        self
+    }
+
+    /// Turns pointers bound to this action into a floating stick for [`GameInput::vector`].
+    /// The press point is the center. Travel beyond `dead_zone` increases speed
+    /// linearly up to `radius`. Use [`Self::bind_pointer_when`] to select a touch region.
+    pub fn drag_stick(mut self, action: G::Action, dead_zone: Pixels, radius: Pixels) -> Self {
+        self.input.configure_drag_stick(action, dead_zone, radius);
         self
     }
 

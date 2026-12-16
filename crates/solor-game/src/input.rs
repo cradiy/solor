@@ -19,8 +19,8 @@ use std::{
 #[cfg(feature = "gamepad")]
 pub(crate) mod gamepad;
 mod gesture;
-pub use gesture::GameGesture;
 use gesture::Tracking;
+pub use gesture::{DragStick, GameGesture};
 
 pub(crate) type RelativePointerSource = Box<dyn Fn(Box<dyn FnMut([f64; 2])>) -> WindowSubscription>;
 
@@ -203,6 +203,7 @@ pub struct GameInput<A> {
     buttons: Vec<ButtonState>,
     actions: Vec<(A, usize)>,
     vectors: Vec<(A, [usize; 4])>,
+    drag_sticks: Vec<gesture::DragBinding>,
     sampled: InputSources,
     sources: InputSources,
     was_reset: bool,
@@ -224,6 +225,7 @@ impl<A: Eq> GameInput<A> {
             buttons: Vec::new(),
             actions: Vec::new(),
             vectors: Vec::new(),
+            drag_sticks: Vec::new(),
             sampled: InputSources::default(),
             sources: InputSources::default(),
             was_reset: false,
@@ -293,8 +295,8 @@ impl<A: Eq> GameInput<A> {
 
     /// Reads a two-dimensional action in screen coordinates, positive down.
     /// A nonzero [button direction](crate::GameView::bind_vector) takes priority
-    /// over the strongest bound stick.
-    /// Otherwise the stick magnitude controls speed, up to one.
+    /// over the stronger of the drag stick and gamepad sticks. Stick magnitude
+    /// controls speed, up to one.
     pub fn vector(&self, action: A) -> [f32; 2] {
         if let Some((_, indices)) = self.vectors.iter().find(|(id, _)| *id == action) {
             let [left, right, up, down] = indices.map(|i| f32::from(self.buttons[i].held != 0));
@@ -302,12 +304,17 @@ impl<A: Eq> GameInput<A> {
                 return unit_direction(right - left, down - up);
             }
         }
+        let drag = self
+            .sample_drag_stick(&action)
+            .map_or([0.; 2], |stick| stick.vector);
         #[cfg(feature = "gamepad")]
         {
-            self.stick(action)
+            let pad = self.stick(action);
+            if pad[0] * pad[0] + pad[1] * pad[1] > drag[0] * drag[0] + drag[1] * drag[1] {
+                return pad;
+            }
         }
-        #[cfg(not(feature = "gamepad"))]
-        [0.; 2]
+        drag
     }
 
     /// Whether the first input for this action went down since the previous step.

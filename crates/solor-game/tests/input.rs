@@ -418,6 +418,82 @@ fn captured_contacts_coalesce_motion_and_consume_release_once() -> Result<()> {
 }
 
 #[test]
+fn drag_stick_shares_a_touch_with_tap_navigation_and_releases_capture() -> Result<()> {
+    use solor::pointer::PointerInput::{Cancel, Down, Move, Up};
+    use solor_game::{DragStick, GameGesture};
+
+    #[derive(Default, Clone, Copy)]
+    struct Steering {
+        movement: [f32; 2],
+        stick: Option<DragStick>,
+        taps: usize,
+    }
+
+    impl Game for Steering {
+        type Action = ();
+        type Event = ();
+
+        fn update(&mut self, cx: &mut UpdateContext<Self>) {
+            self.movement = cx.input.vector(());
+            self.stick = cx.input.drag_stick(());
+            if let Some(GameGesture::Tap(_)) = cx.input.gesture((), px(5.)) {
+                self.taps += 1;
+            }
+        }
+
+        fn draw(&self, _: &mut DrawContext) -> Result<()> {
+            Ok(())
+        }
+    }
+
+    let mut ui = Ui::new();
+    let world = ui.context().signal(Steering::default());
+    let primary = PointerButton::Primary;
+    let view = ui.mount(
+        game(world)
+            .tick_rate(100)
+            .bind_pointer_when(primary, (), |p| p.kind == PointerKind::Touch)
+            .drag_stick((), px(5.), px(45.)),
+    )?;
+    submit(&mut ui, view)?;
+    ui.dispatch_frame(view, Duration::ZERO)?;
+    let mut time = 0;
+    let mut step = |events: &[PointerInput]| -> Result<Steering> {
+        for &event in events {
+            ui.dispatch_pointer(view, event)?;
+        }
+        time += 10;
+        ui.dispatch_frame(view, Duration::from_millis(time))?;
+        Ok(*ui.context().read(world)?)
+    };
+
+    let tap = step(&[Down(touch(1, 30.), primary), Up(touch(1, 34.), primary)])?;
+    assert_eq!(tap.taps, 1);
+    let start = touch(2, 60.);
+    let dead = step(&[Down(start, primary), Move(touch(2, 65.))])?;
+    assert_eq!(dead.movement, [0.; 2]);
+    assert!(dead.stick.is_none());
+    let mut diagonal = touch(2, 75.);
+    diagonal.position.y += px(20.);
+    let half = step(&[Move(diagonal)])?;
+    assert_eq!(half.movement, [0.3, 0.4]);
+    assert_eq!(half.stick.unwrap().center, start.position);
+    let full = step(&[Move(touch(2, 300.))])?;
+    assert_eq!(full.movement, [1., 0.]);
+    assert_eq!(full.stick.unwrap().knob().x, px(105.));
+    let centered = step(&[Move(start)])?;
+    assert_eq!(centered.stick.unwrap().knob(), start.position);
+    let end = step(&[Up(start, primary)])?;
+    assert_eq!(end.taps, 1);
+    assert!(end.stick.is_none());
+    step(&[Down(start, primary), Move(diagonal)])?;
+    let cancelled = step(&[Cancel(start.id)])?;
+    assert_eq!(cancelled.movement, [0.; 2]);
+    assert!(cancelled.stick.is_none());
+    Ok(())
+}
+
+#[test]
 fn gesture_preserves_drag_start_and_stops_scaling_at_the_first_lift() -> Result<()> {
     use solor::pointer::PointerInput::{Down, Move, Up};
     use solor_game::GameGesture::{self, PanZoom, Tap};

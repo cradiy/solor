@@ -17,6 +17,33 @@ pub enum GameGesture {
     },
 }
 
+/// A floating stick in viewport-local logical pixels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DragStick {
+    /// Initial contact position.
+    pub center: Origin,
+    /// Distance from the center at full deflection.
+    pub radius: Pixels,
+    /// Direction and speed after the radial dead zone, with positive Y down.
+    pub vector: [f32; 2],
+}
+
+impl DragStick {
+    /// Center of the handle, constrained to the stick's travel.
+    pub fn knob(&self) -> Origin {
+        Origin {
+            x: self.center.x + self.radius * self.vector[0],
+            y: self.center.y + self.radius * self.vector[1],
+        }
+    }
+}
+
+pub(super) struct DragBinding {
+    index: usize,
+    dead_zone: Pixels,
+    radius: Pixels,
+}
+
 pub(super) enum Tracking {
     Single(f32),
     Shared { from: Origin, end: Option<Origin> },
@@ -79,6 +106,56 @@ impl Tracking {
 }
 
 impl<A: Eq> GameInput<A> {
+    pub(crate) fn configure_drag_stick(&mut self, action: A, dead_zone: Pixels, radius: Pixels) {
+        let index = self.action_index(action);
+        self.drag_sticks.retain(|binding| binding.index != index);
+        if dead_zone.is_extent() && radius.is_extent() && radius > dead_zone {
+            self.drag_sticks.push(DragBinding {
+                index,
+                dead_zone,
+                radius,
+            });
+        }
+    }
+
+    /// Samples the oldest active pointer bound to a [drag stick](crate::GameView::drag_stick).
+    /// The stick appears once the contact leaves its dead zone and remains visible
+    /// until release or cancellation, even when it returns to the center.
+    pub fn drag_stick(&self, action: A) -> Option<DragStick> {
+        self.sample_drag_stick(&action)
+    }
+
+    pub(super) fn sample_drag_stick(&self, action: &A) -> Option<DragStick> {
+        if self.pointers.is_empty() || self.drag_sticks.is_empty() {
+            return None;
+        }
+        let index = self.button_index(action)?;
+        let binding = self.drag_sticks.iter().find(|b| b.index == index)?;
+        let p = &self
+            .pointers
+            .iter()
+            .find(|c| c.action == index && !c.pointer.released)?
+            .pointer;
+        let dead = binding.dead_zone.get();
+        if p.max_distance_sq <= dead * dead {
+            return None;
+        }
+        let x = (p.position.x - p.start.x).get();
+        let y = (p.position.y - p.start.y).get();
+        let length = x.hypot(y);
+        let vector = if length > dead {
+            let speed = ((length - dead) / (binding.radius.get() - dead)).min(1.);
+            [x * speed / length, y * speed / length]
+        } else {
+            [0.; 2]
+        };
+        Some(DragStick {
+            center: p.start,
+            radius: binding.radius,
+            vector,
+        })
+    }
+
     /// Samples the latest gesture for an action. Crossing the drag threshold
     /// includes movement since the press. A pinch uses the first two contacts
     /// and continues as a drag when one lifts.
