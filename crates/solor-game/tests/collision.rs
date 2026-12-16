@@ -153,6 +153,44 @@ fn contact_distinguishes_penetration_approach_and_grazing() {
 }
 
 #[test]
+fn pickup_requires_mutual_group_access_on_each_step() {
+    const PLAYER: u32 = 1;
+    const PICKUP: u32 = 1 << 1;
+    const WALL: u32 = 1 << 2;
+    const GLOWING: u32 = 1 << 3;
+
+    let body = |x| Hitbox::new(at(x, 0.), size(4., 4.));
+    let player = body(0.)
+        .belongs_to(PLAYER)
+        .collides_with(PICKUP | WALL)
+        .moving_by(at(32., 0.));
+    let star = body(12.).belongs_to(GLOWING | PICKUP).collides_with(PLAYER);
+    let wall = body(28.).belongs_to(WALL);
+    let mut index = CollisionIndex::default();
+    let mut contacts = |star| {
+        index.rebuild([("star", star), ("player", player), ("wall", wall)]);
+        let mut hits: Vec<_> = index.contacts().collect();
+        hits.sort_by(|a, b| a.2.time.total_cmp(&b.2.time));
+        hits
+    };
+
+    let pickup = star.contact(player).unwrap();
+    assert_eq!(pickup.time, 0.25);
+    assert_eq!(pickup.normal, [1, 0]);
+    let stop = ("player", "wall", player.contact(wall).unwrap());
+    assert_eq!(contacts(star), [("star", "player", pickup), stop]);
+
+    for hidden in [
+        star.belongs_to(GLOWING),
+        star.collides_with(PICKUP),
+        star.collides_with(0),
+    ] {
+        assert_eq!(player.contact(hidden), None);
+        assert_eq!(contacts(hidden), [stop]);
+    }
+}
+
+#[test]
 fn rebuilding_the_index_preserves_pair_orientation_and_reports_each_contact_once() {
     let mut index = CollisionIndex::default();
     for (n, width, height) in [(93, 200, 24), (57, 20, 180), (8, 2, 2), (0, 1, 1)] {

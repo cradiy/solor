@@ -9,6 +9,8 @@ pub struct Hitbox {
     start: Origin,
     end: Origin,
     size: Size,
+    groups: u32,
+    mask: u32,
 }
 
 /// First contact between two hitboxes during one simulation step.
@@ -22,13 +24,28 @@ pub struct Contact {
 }
 
 impl Hitbox {
-    /// Creates a stationary rectangle at its top-left corner.
+    /// Creates a stationary rectangle in group `1` that accepts all groups.
     pub fn new(origin: Origin, size: Size) -> Self {
         Self {
             start: origin,
             end: origin,
             size,
+            groups: 1,
+            mask: u32::MAX,
         }
+    }
+
+    /// Sets the groups this box belongs to. Each bit represents one group.
+    pub const fn belongs_to(mut self, groups: u32) -> Self {
+        self.groups = groups;
+        self
+    }
+
+    /// Sets the groups this box accepts, e.g. `PLAYER | TERRAIN`.
+    /// Each box must accept at least one group of the other. Zero disables contacts.
+    pub const fn collides_with(mut self, mask: u32) -> Self {
+        self.mask = mask;
+        self
     }
 
     /// Sets the total displacement from the start of this step.
@@ -46,7 +63,7 @@ impl Hitbox {
         if !self.valid() || !other.valid() {
             return None;
         }
-        self.sweep(other)
+        self.sweep(&other)
     }
 
     fn valid(self) -> bool {
@@ -64,7 +81,10 @@ impl Hitbox {
             .all(|v| v.get().is_finite())
     }
 
-    fn sweep(self, other: Self) -> Option<Contact> {
+    fn sweep(&self, other: &Self) -> Option<Contact> {
+        if self.mask & other.groups == 0 || other.mask & self.groups == 0 {
+            return None;
+        }
         // Intersect the open intervals during which the projections overlap.
         // Equal entry and exit times describe a graze, not a corner impact.
         let axis = |start, end, size, other_start, other_end, other_size| {
@@ -144,7 +164,7 @@ impl<Id: Copy> CollisionIndex<Id> {
         let mut hi = [f64::NEG_INFINITY; 2];
         let mut total = [0.; 2];
         for (id, body) in bodies {
-            if !body.valid() {
+            if body.groups == 0 || body.mask == 0 || !body.valid() {
                 continue;
             }
             let min = [
@@ -193,9 +213,9 @@ impl<Id: Copy> CollisionIndex<Id> {
                     if a.max[cross] < b.min[cross] || b.max[cross] < a.min[cross] {
                         return None;
                     }
-                    let (first, lhs) = self.boxes[a.index.min(b.index)];
-                    let (second, rhs) = self.boxes[a.index.max(b.index)];
-                    Some((first, second, lhs.sweep(rhs)?))
+                    let (first, lhs) = &self.boxes[a.index.min(b.index)];
+                    let (second, rhs) = &self.boxes[a.index.max(b.index)];
+                    Some((*first, *second, lhs.sweep(rhs)?))
                 })
         })
     }
