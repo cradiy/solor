@@ -1,0 +1,106 @@
+use super::*;
+use solor::keyboard::Key;
+
+const BUTTON: GamepadButton = GamepadButton::South;
+
+fn bound_input() -> GameInput<()> {
+    let mut input = GameInput::new();
+    input.bind(BUTTON.into(), ());
+    input.bind(Key::Space.into(), ());
+    let pads = input.gamepads.as_mut().unwrap();
+    pads.sticks.push((GamepadStick::Left, ()));
+    input.consume_gamepads([]);
+    input
+}
+
+#[test]
+fn a_tap_survives_until_the_first_tick_and_held_inputs_share_an_action() {
+    let mut input = bound_input();
+    let down = EventType::ButtonPressed(BUTTON, BUTTON.to_nec().unwrap());
+    let up = EventType::ButtonReleased(BUTTON, BUTTON.to_nec().unwrap());
+    input.consume_gamepads([(0, down), (0, up)]);
+    assert!(input.pressed(()) && input.released(()) && !input.held(()));
+    assert_eq!(input.last_press_source(), Some(InputSource::Gamepad));
+    input.finish_step();
+    assert!(!input.pressed(()) && !input.released(()));
+
+    input.key_down(&Key::Space, false);
+    input.finish_step();
+    input.consume_gamepads([(0, down), (1, down), (1, down)]);
+    input.key_up(&Key::Space);
+    input.consume_gamepads([(0, EventType::Disconnected)]);
+    assert!(input.held(()) && !input.released(()) && !input.pressed(()));
+    input.consume_gamepads([(1, up)]);
+    assert!(input.released(()) && !input.held(()));
+}
+
+#[test]
+fn sticks_keep_direction_speed_and_device_identity_across_disconnects() {
+    let mut input = bound_input();
+    let pads = input.gamepads.as_mut().unwrap();
+    pads.dead_zone = 0.2;
+    pads.axis(0, Axis::LeftStickX, 0.12);
+    pads.axis(0, Axis::LeftStickY, 0.12);
+    assert_eq!(input.stick(()), [0., 0.]);
+
+    let pads = input.gamepads.as_mut().unwrap();
+    pads.axis(0, Axis::LeftStickX, 0.0);
+    pads.axis(0, Axis::LeftStickY, 0.6);
+    pads.axis(1, Axis::LeftStickX, 1.);
+    assert_eq!(input.stick(()), [1., 0.]);
+    input
+        .gamepads
+        .as_mut()
+        .unwrap()
+        .axis(1, Axis::LeftStickY, 1.);
+    let [x, y] = input.stick(());
+    assert!((x.hypot(y) - 1.).abs() < 1e-6 && x == -y);
+    input.consume_gamepads([(1, EventType::Disconnected)]);
+    let [x, y] = input.stick(());
+    assert_eq!(x, 0.);
+    assert!((y + 0.5).abs() < 1e-6);
+}
+
+#[test]
+fn resuming_drops_stale_presses_and_motion_before_accepting_new_events() {
+    let mut input = bound_input();
+    let down = EventType::ButtonPressed(BUTTON, BUTTON.to_nec().unwrap());
+    input.consume_gamepads([(0, down)]);
+    input
+        .gamepads
+        .as_mut()
+        .unwrap()
+        .axis(0, Axis::LeftStickX, 1.);
+    input.reset();
+    input.consume_gamepads([(1, down)]);
+    assert_eq!(input.stick(()), [0.; 2]);
+    assert!(!input.held(()) && !input.pressed(()) && !input.released(()));
+    input.consume_gamepads([(0, down)]);
+    assert!(input.held(()) && input.pressed(()));
+    input.consume_gamepads([(0, EventType::Disconnected)]);
+    assert!(!input.held(()) && !input.pressed(()) && !input.released(()));
+}
+
+#[test]
+fn window_blur_cancels_a_gamepad_only_viewports_held_button() -> anyhow::Result<()> {
+    use solor::{Ui, component, div};
+    let mut ui = Ui::new();
+    let mut controls = GameInput::new();
+    controls.bind(BUTTON.into(), ());
+    let input = Rc::new(RefCell::new(controls));
+    let pad = super::super::attach(div().auto_focus(), &input, &true.into(), None);
+    let view = ui.mount(component(move |_| pad))?;
+    ui.flush()?;
+    assert!(input.borrow().gamepads.as_ref().unwrap().focused);
+    input.borrow_mut().consume_gamepads([]);
+    let down = EventType::ButtonPressed(BUTTON, BUTTON.to_nec().unwrap());
+    input.borrow_mut().consume_gamepads([(1, down)]);
+    assert!(input.borrow().held(()));
+    ui.set_window_keyboard_focus(view, false)?;
+    assert!(!input.borrow().held(()));
+    assert!(!input.borrow().gamepads.as_ref().unwrap().focused);
+    ui.set_window_keyboard_focus(view, true)?;
+    assert!(input.borrow().gamepads.as_ref().unwrap().focused);
+    assert!(!input.borrow().pressed(()));
+    Ok(())
+}

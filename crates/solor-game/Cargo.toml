@@ -9,6 +9,11 @@ description = "Embedded game viewports and simulation clocks for Solor"
 [lints]
 workspace = true
 
+[features]
+gamepad = ["dep:gilrs", "dep:log"]
+
 [dependencies]
 anyhow.workspace = true
+gilrs = { version = "0.11", optional = true }
+log = { workspace = true, optional = true }
 solor.workspace = true

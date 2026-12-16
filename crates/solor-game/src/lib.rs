@@ -12,6 +12,8 @@ mod trail;
 pub use camera::{Camera2D, CameraAnchor, CameraView, WorldDrawContext};
 pub use clock::{GameClock, GameFrame};
 pub use collision::{CollisionIndex, Contact, ContactEvent, ContactTracker, Hitbox};
+#[cfg(feature = "gamepad")]
+pub use input::gamepad::{GamepadButton, GamepadStick};
 pub use input::{Button, GameGesture, GameInput, GamePointer, InputSource};
 pub use particles::{Particle, ParticleSystem};
 pub use platformer::{PlatformerConfig, PlatformerController, PlatformerInput};
@@ -145,7 +147,7 @@ pub fn game<G: Game>(world: impl Into<GameSource<G>>) -> GameView<G> {
 }
 
 impl<G: Game> GameView<G> {
-    /// Binds a logical key or pointer button to an action in this viewport.
+    /// Binds a button to an action in this viewport.
     /// Bound inputs share an action until the last one is released. Keyboard
     /// bindings take effect on focus and leave Ctrl, Alt and Meta shortcuts to the UI.
     pub fn bind(mut self, button: impl Into<Button>, action: G::Action) -> Self {
@@ -270,6 +272,8 @@ impl<G: Game> Render for GameView<G> {
             })
         });
         let advance = move |elapsed, cx: &mut Context<'_>| {
+            #[cfg(feature = "gamepad")]
+            input.borrow_mut().poll_gamepads();
             let frame = clock.advance(elapsed);
             cx.set(interpolation, frame.interpolation)?;
             if frame.steps > 0 {

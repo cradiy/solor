@@ -16,6 +16,8 @@ use std::{
     rc::Rc,
 };
 
+#[cfg(feature = "gamepad")]
+pub(crate) mod gamepad;
 mod gesture;
 pub use gesture::GameGesture;
 use gesture::Tracking;
@@ -27,17 +29,22 @@ pub(crate) type RelativePointerSource = Box<dyn Fn(Box<dyn FnMut([f64; 2])>) -> 
 pub enum InputSource {
     /// A logical keyboard key.
     Keyboard,
+    /// A mapped gamepad button, including the directional pad.
+    Gamepad,
     /// A mouse button, touch contact or pen button.
     Pointer(PointerKind),
 }
 
-/// A logical key or pointer button that can drive a game action.
+/// A physical or logical button that can drive a game action.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Button {
     /// A key in the active keyboard layout.
     Key(Key),
     /// A mouse or pen button, or a primary touch contact.
     Pointer(PointerButton),
+    /// A mapped button on any connected controller.
+    #[cfg(feature = "gamepad")]
+    Gamepad(gamepad::GamepadButton),
 }
 
 impl From<Key> for Button {
@@ -60,7 +67,7 @@ fn normalized(key: &Key) -> Key {
 }
 
 enum Press {
-    Key,
+    Button,
     Pointer { position: Origin, size: Size },
 }
 
@@ -177,6 +184,8 @@ pub struct GameInput<A> {
     key_bindings: Vec<(Key, usize)>,
     pointer_bindings: Vec<PointerBinding>,
     keys: Vec<usize>,
+    #[cfg(feature = "gamepad")]
+    gamepads: Option<Box<gamepad::Gamepads<A>>>,
     pointers: Vec<Contact>,
     scrolls: Vec<ScrollBinding<A>>,
     pub(crate) track_cursor: bool,
@@ -194,6 +203,8 @@ impl<A: Eq> GameInput<A> {
             key_bindings: Vec::new(),
             pointer_bindings: Vec::new(),
             keys: Vec::new(),
+            #[cfg(feature = "gamepad")]
+            gamepads: None,
             pointers: Vec::new(),
             scrolls: Vec::new(),
             track_cursor: false,
@@ -245,7 +256,7 @@ impl<A: Eq> GameInput<A> {
     }
 
     /// World position of the pointer that pressed this action, using the content
-    /// size at press time. Keyboard presses and points outside the camera return None.
+    /// size at press time. Non-pointer presses and points outside the camera return None.
     pub fn pressed_at(&self, action: A, camera: Camera2D) -> Option<Origin> {
         let press = self
             .actions
@@ -254,7 +265,7 @@ impl<A: Eq> GameInput<A> {
             .press
             .as_ref()?;
         match press {
-            Press::Key => None,
+            Press::Button => None,
             Press::Pointer { position, size } => camera.view(*size)?.screen_to_world(*position),
         }
     }
@@ -347,6 +358,11 @@ impl<A: Eq> GameInput<A> {
                 }
             }
             Button::Pointer(button) => self.bind_pointer(button, action, None),
+            #[cfg(feature = "gamepad")]
+            Button::Gamepad(button) => {
+                let index = self.action_index(action);
+                self.gamepads.get_or_insert_default().bind(button, index);
+            }
         }
     }
 
@@ -396,7 +412,7 @@ impl<A: Eq> GameInput<A> {
                 if !repeat && !self.keys.contains(&binding) {
                     self.pending_source = Some(InputSource::Keyboard);
                     self.keys.push(binding);
-                    self.actions[*index].down(Press::Key);
+                    self.actions[*index].down(Press::Button);
                 }
             }
         }
@@ -518,6 +534,10 @@ impl<A: Eq> GameInput<A> {
     pub(crate) fn reset(&mut self) {
         self.was_reset = true;
         self.keys.clear();
+        #[cfg(feature = "gamepad")]
+        if let Some(pads) = &mut self.gamepads {
+            pads.reset();
+        }
         self.pointers.clear();
         for action in &mut self.actions {
             action.held = 0;
@@ -564,8 +584,16 @@ pub(crate) fn attach<A: Eq + 'static>(
     }
     let keyboard = !input.borrow().key_bindings.is_empty();
     let pointer = !input.borrow().pointer_bindings.is_empty();
-    if !keyboard && !pointer && relative_pointer.is_none() {
+    #[cfg(feature = "gamepad")]
+    let gamepad = input.borrow().gamepads.is_some();
+    #[cfg(not(feature = "gamepad"))]
+    let gamepad = false;
+    if !keyboard && !pointer && !gamepad && relative_pointer.is_none() {
         return node;
+    }
+    #[cfg(feature = "gamepad")]
+    if gamepad {
+        node = gamepad::attach(node, input);
     }
     if let Some(subscribe) = relative_pointer {
         let motion = input.clone();

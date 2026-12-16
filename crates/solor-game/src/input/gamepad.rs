@@ -1,0 +1,259 @@
+use super::{Action, Button, GameInput, InputSource, Press};
+use crate::{Game, GameView};
+use gilrs::{Axis, EventType, Gilrs, GilrsBuilder, ev::filter::axis_dpad_to_button};
+use solor::Div;
+use std::{cell::RefCell, rc::Rc};
+
+/// Controller buttons named by physical position, independent of printed labels.
+pub use gilrs::Button as GamepadButton;
+
+/// One analog stick on a gamepad.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GamepadStick {
+    /// Left thumbstick.
+    Left,
+    /// Right thumbstick.
+    Right,
+}
+
+impl From<GamepadButton> for Button {
+    fn from(value: GamepadButton) -> Self {
+        Self::Gamepad(value)
+    }
+}
+
+impl<G: Game> GameView<G> {
+    /// Routes a thumbstick to an action while this viewport has keyboard focus.
+    pub fn bind_stick(mut self, stick: GamepadStick, action: G::Action) -> Self {
+        let pads = self.input.gamepads.get_or_insert_default();
+        if !pads.sticks.iter().any(|(s, a)| *s == stick && *a == action) {
+            pads.sticks.push((stick, action));
+        }
+        self
+    }
+
+    /// Sets the radial dead zone for both sticks. Defaults to 0.15. A radius
+    /// of zero preserves the full range, and one suppresses all stick motion.
+    pub fn stick_dead_zone(mut self, radius: f32) -> Self {
+        self.input.gamepads.get_or_insert_default().dead_zone = radius.clamp(0., 1.);
+        self
+    }
+}
+
+impl<A: Eq> GameInput<A> {
+    /// Returns the strongest bound stick in screen coordinates, positive down.
+    /// Distance from center controls speed, with a maximum magnitude of one.
+    pub fn stick(&self, action: A) -> [f32; 2] {
+        let Some(pads) = &self.gamepads else {
+            return [0.; 2];
+        };
+        let mut best = [0.; 2];
+        let mut strength = pads.dead_zone;
+        for axis in &pads.axes {
+            if !pads
+                .sticks
+                .iter()
+                .any(|(s, a)| *s == axis.stick && *a == action)
+            {
+                continue;
+            }
+            let [x, y] = axis.value;
+            let length = x.hypot(y);
+            if length > strength && pads.dead_zone < 1. {
+                let speed = (length.min(1.) - pads.dead_zone) / (1. - pads.dead_zone);
+                best = [x * speed / length, y * speed / length];
+                strength = length;
+            }
+        }
+        best
+    }
+
+    pub(crate) fn poll_gamepads(&mut self) {
+        if !self.gamepads.as_ref().is_some_and(|pads| pads.focused) {
+            return;
+        }
+        DRIVER.with_borrow_mut(|driver| {
+            if let Some(driver) = driver {
+                self.consume_gamepads(std::iter::from_fn(|| next_event(driver)));
+            }
+        });
+    }
+
+    fn consume_gamepads(&mut self, events: impl IntoIterator<Item = (usize, EventType)>) {
+        let Some(pads) = &mut self.gamepads else {
+            return;
+        };
+        let discard = std::mem::take(&mut pads.discard_pending);
+        for (id, event) in events {
+            if discard {
+                continue;
+            }
+            match event {
+                EventType::ButtonPressed(button, _) => {
+                    if pads.press(id, button, &mut self.actions) {
+                        self.pending_source = Some(InputSource::Gamepad);
+                    }
+                }
+                EventType::ButtonReleased(button, _) => {
+                    pads.release(id, Some(button), &mut self.actions)
+                }
+                EventType::Disconnected => pads.release(id, None, &mut self.actions),
+                EventType::AxisChanged(axis, value, _) => pads.axis(id, axis, value),
+                _ => {}
+            }
+        }
+    }
+}
+
+struct Axes {
+    id: usize,
+    stick: GamepadStick,
+    value: [f32; 2],
+}
+
+pub(super) struct Gamepads<A> {
+    buttons: Vec<(GamepadButton, usize)>,
+    sticks: Vec<(GamepadStick, A)>,
+    held: Vec<(usize, GamepadButton)>,
+    axes: Vec<Axes>,
+    dead_zone: f32,
+    focused: bool,
+    discard_pending: bool,
+}
+
+impl<A> Default for Gamepads<A> {
+    fn default() -> Self {
+        Self {
+            buttons: Vec::new(),
+            sticks: Vec::new(),
+            held: Vec::new(),
+            axes: Vec::new(),
+            dead_zone: 0.15,
+            focused: false,
+            discard_pending: true,
+        }
+    }
+}
+
+impl<A> Gamepads<A> {
+    pub(super) fn bind(&mut self, button: GamepadButton, action: usize) {
+        if !self.buttons.contains(&(button, action)) {
+            self.buttons.push((button, action));
+        }
+    }
+
+    pub(super) fn reset(&mut self) {
+        self.held.clear();
+        self.axes.clear();
+        self.discard_pending = true;
+    }
+
+    fn press(&mut self, id: usize, button: GamepadButton, actions: &mut [Action<A>]) -> bool {
+        if self.held.contains(&(id, button)) {
+            return false;
+        }
+        let mut matched = false;
+        for &(bound, index) in &self.buttons {
+            if button == bound {
+                actions[index].down(Press::Button);
+                matched = true;
+            }
+        }
+        if matched {
+            self.held.push((id, button));
+        }
+        matched
+    }
+
+    fn release(&mut self, id: usize, button: Option<GamepadButton>, actions: &mut [Action<A>]) {
+        self.held.retain(|&(device, down)| {
+            if device != id || button.is_some_and(|b| b != down) {
+                return true;
+            }
+            for &(bound, index) in &self.buttons {
+                if down == bound {
+                    actions[index].up(button.is_none());
+                }
+            }
+            false
+        });
+        if button.is_none() {
+            self.axes.retain(|a| a.id != id);
+        }
+    }
+
+    fn axis(&mut self, id: usize, axis: Axis, value: f32) {
+        let (stick, component, value) = match axis {
+            Axis::LeftStickX => (GamepadStick::Left, 0, value),
+            Axis::LeftStickY => (GamepadStick::Left, 1, -value),
+            Axis::RightStickX => (GamepadStick::Right, 0, value),
+            Axis::RightStickY => (GamepadStick::Right, 1, -value),
+            _ => return,
+        };
+        if !self.sticks.iter().any(|(s, _)| *s == stick) {
+            return;
+        }
+        if let Some(axes) = self
+            .axes
+            .iter_mut()
+            .find(|a| a.id == id && a.stick == stick)
+        {
+            axes.value[component] = value;
+        } else {
+            let mut axes = Axes {
+                id,
+                stick,
+                value: [0.; 2],
+            };
+            axes.value[component] = value;
+            self.axes.push(axes);
+        }
+    }
+}
+
+pub(super) fn attach<A: Eq + 'static>(node: Div, input: &Rc<RefCell<GameInput<A>>>) -> Div {
+    let focus = input.clone();
+    let blur = input.clone();
+    node.on_focus(move |_| {
+        let mut input = focus.borrow_mut();
+        if let Some(pads) = &mut input.gamepads {
+            pads.focused = true;
+        }
+        input.poll_gamepads();
+        Ok(())
+    })
+    .on_blur(move |_| {
+        if let Some(pads) = &mut blur.borrow_mut().gamepads {
+            pads.focused = false;
+        }
+        Ok(())
+    })
+}
+
+// One hotplug monitor per UI thread. Only the focused viewport drains it.
+thread_local! {
+    static DRIVER: RefCell<Option<Gilrs>> = RefCell::new(
+        GilrsBuilder::new()
+            .with_force_feedback(false)
+            .with_default_filters(false)
+            .set_update_state(false)
+            .build()
+            .inspect_err(|error|log::warn!("Gamepad initialization failed: {error}"))
+            .ok()
+    );
+}
+
+fn next_event(driver: &mut Gilrs) -> Option<(usize, EventType)> {
+    while let Some(raw) = driver.next_event() {
+        // Keep hat conversion, but apply the radial dead zone once to the complete vector.
+        if let Some(event) = axis_dpad_to_button(Some(raw), driver) {
+            driver.update(&event);
+            return Some((event.id.into(), event.event));
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+#[path = "../../tests/unit/gamepad.rs"]
+mod tests;

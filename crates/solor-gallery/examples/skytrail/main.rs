@@ -491,7 +491,7 @@ impl Game for Skytrail {
         let previous = (self.progress, matches!(self.hints, Hints::Keyboard));
         let pointer = match keys.last_press_source() {
             Some(InputSource::Pointer(_)) => true,
-            Some(InputSource::Keyboard) => false,
+            Some(InputSource::Keyboard | InputSource::Gamepad) => false,
             None => cx.size.width < px(600.),
         };
         let replay = self.progress.finished
