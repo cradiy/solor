@@ -5,6 +5,7 @@ mod collision;
 mod input;
 mod sprite;
 mod tilemap;
+mod trail;
 
 pub use camera::{Camera2D, CameraView, WorldDrawContext};
 pub use clock::{GameClock, GameFrame};
@@ -12,6 +13,7 @@ pub use collision::{CollisionIndex, Contact, ContactEvent, ContactTracker, Hitbo
 pub use input::{Button, GameInput, GamePointer};
 pub use sprite::{SpriteAnimation, SpriteAtlas};
 pub use tilemap::{PathSearch, PathStatus, TileMotion, Tilemap};
+pub use trail::{ParticleTrail, TrailParticle};
 
 use anyhow::Result;
 use solor::{
@@ -148,6 +150,12 @@ impl<G: Game> GameView<G> {
     /// Unbound axes pass to the parent. Bind both axes to one action for 2D input.
     pub fn bind_scroll(mut self, axis: ScrollAxis, action: G::Action) -> Self {
         self.input.bind_scroll(axis, action);
+        self
+    }
+
+    /// Tracks mouse hover for [`GameInput::cursor_at`] independently of button bindings.
+    pub fn track_cursor(mut self) -> Self {
+        self.input.track_cursor = true;
         self
     }
 

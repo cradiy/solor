@@ -3,7 +3,10 @@ use solor::{
     Div, Pixels, ScrollAxis,
     keyboard::Key,
     layout::{Origin, Size},
-    pointer::{PointerButton, PointerEvent, PointerId, PointerKind, ScrollDelta, ScrollEvent},
+    pointer::{
+        HoverPosition, PointerButton, PointerEvent, PointerId, PointerKind, ScrollDelta,
+        ScrollEvent,
+    },
     px,
     style::Property,
 };
@@ -125,6 +128,8 @@ pub struct GameInput<A> {
     keys: Vec<usize>,
     pointers: Vec<(usize, GamePointer)>,
     scrolls: Vec<ScrollBinding<A>>,
+    pub(crate) track_cursor: bool,
+    cursor: Option<HoverPosition>,
 }
 
 impl<A: Eq> GameInput<A> {
@@ -135,6 +140,8 @@ impl<A: Eq> GameInput<A> {
             keys: Vec::new(),
             pointers: Vec::new(),
             scrolls: Vec::new(),
+            track_cursor: false,
+            cursor: None,
         }
     }
 
@@ -163,6 +170,14 @@ impl<A: Eq> GameInput<A> {
             Press::Key => None,
             Press::Pointer { position, size } => camera.view(*size)?.screen_to_world(*position),
         }
+    }
+
+    /// Projects the hovering mouse through the current camera. Requires
+    /// [`GameView::track_cursor`](crate::GameView::track_cursor). Returns `None`
+    /// outside the visible viewport, even during pointer capture.
+    pub fn cursor_at(&self, camera: Camera2D) -> Option<Origin> {
+        let cursor = self.cursor?;
+        camera.view(cursor.size)?.screen_to_world(cursor.position)
     }
 
     /// Contacts bound to this action in press order. Releases last one step.
@@ -374,6 +389,13 @@ pub(crate) fn attach<A: Eq + 'static>(
     input: &Rc<RefCell<GameInput<A>>>,
     running: &Property<bool>,
 ) -> Div {
+    if input.borrow().track_cursor {
+        let input = input.clone();
+        node = node.on_hover_position(move |position, _| {
+            input.borrow_mut().cursor = position;
+            Ok(())
+        });
+    }
     if !input.borrow().scrolls.is_empty() {
         let scroll = input.clone();
         let running = running.clone();

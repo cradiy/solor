@@ -4,7 +4,7 @@ use solor::{
     layout::{Origin, Size},
     px, rgb,
 };
-use solor_game::{PathSearch, PathStatus, Tilemap, WorldDrawContext};
+use solor_game::{ParticleTrail, PathSearch, PathStatus, SpriteAtlas, Tilemap, WorldDrawContext};
 use std::collections::VecDeque;
 
 const CELL: f32 = TILE / terrain::SUBDIVISIONS as f32;
@@ -13,6 +13,7 @@ const HULL: Size = Size {
     height: px(4.),
 };
 const WATERLINE: f32 = 4.;
+const SPEED: f32 = 72.;
 const PER_TICK: usize = 256;
 const MAX_SEARCH: usize = 48_000;
 
@@ -106,15 +107,18 @@ impl Voyage {
         dx: f32,
         dy: f32,
         dt: f32,
+        wake: &mut ParticleTrail,
     ) -> Origin {
-        let mut remaining = 72. * dt;
+        let mut remaining = SPEED * dt;
         if dx != 0. || dy != 0. {
             self.course = Course::Manual;
             let scale = remaining / dx.hypot(dy);
             let next = translate(at, dx * scale, dy * scale);
-            return map
+            let end = map
                 .move_and_slide(hull(at), HULL, delta(at, next), terrain::land)
                 .map_or(at, |m| center(m.origin));
+            wake.advance(at, end, dt);
+            return end;
         }
         if let Course::Plotting(plot) = &mut self.course {
             let budget = PER_TICK.min(plot.remaining);
@@ -124,7 +128,10 @@ impl Voyage {
                 p != translate(p, 0., 0.) || !clear(map, &mut plot.coast, p, p)
             });
             self.course = match status {
-                PathStatus::Searching if plot.remaining > 0 => return at,
+                PathStatus::Searching if plot.remaining > 0 => {
+                    wake.advance(at, at, dt);
+                    return at;
+                }
                 PathStatus::Searching | PathStatus::Unreachable => Course::Blocked,
                 PathStatus::Found(path) => {
                     Course::Sailing(route(map, &mut plot.coast, at, path, plot.goal))
@@ -137,14 +144,18 @@ impl Voyage {
                 let distance = d.x.get().hypot(d.y.get());
                 if distance > remaining {
                     let t = remaining / distance;
-                    return translate(at, d.x.get() * t, d.y.get() * t);
+                    let end = translate(at, d.x.get() * t, d.y.get() * t);
+                    wake.advance(at, end, remaining / SPEED);
+                    return end;
                 }
                 points.pop_front();
+                wake.advance(at, goal, distance / SPEED);
                 at = goal;
                 remaining -= distance;
             }
             self.course = Course::Manual;
         }
+        wake.advance(at, at, remaining / SPEED);
         at
     }
 
@@ -181,6 +192,43 @@ impl Voyage {
         world.fill_circle(goal, px(3.), rgb(0xfff8e3))?;
         world.fill_circle(goal, px(2.), rgb(0xf05c34))
     }
+}
+
+pub(super) fn draw_wake(
+    world: &mut WorldDrawContext<'_, '_>,
+    wake: &ParticleTrail,
+    atlas: &SpriteAtlas,
+    coast: Tilemap,
+) -> Result<()> {
+    for particle in wake.particles() {
+        let [dx, dy] = particle.direction;
+        let p = particle.position;
+        let t = particle.progress;
+        let foam = atlas.frame(terrain::FOAM + (t * 8.) as usize)?;
+        for side in [-1., 1.] {
+            let ripple = (p.x.get() * 1.7 + p.y.get() * 2.3 + side).sin();
+            let spread = side * (1.5 + 9. * t + ripple * t * 2.);
+            let x = p.x.get() - dy * spread;
+            let y = p.y.get() + WATERLINE + dx * spread;
+            if coast
+                .cell_at(point(x, y))
+                .is_some_and(|(x, y)| terrain::land(x, y))
+            {
+                continue;
+            }
+            let w = 3. - 1.5 * t + ripple;
+            let h = 2. - t;
+            world.sprite(
+                point(x - w * 0.5, y - h * 0.5),
+                Size {
+                    width: px(w),
+                    height: px(h),
+                },
+                foam.clone(),
+            )?;
+        }
+    }
+    Ok(())
 }
 
 fn clear(map: Tilemap, coast: &mut terrain::CoastCache, at: Origin, goal: Origin) -> bool {

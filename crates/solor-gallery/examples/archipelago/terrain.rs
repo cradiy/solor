@@ -5,6 +5,8 @@ use solor_game::SpriteAtlas;
 use super::SIDE;
 
 pub(super) const BOAT: usize = 257;
+pub(super) const BRACKETS: usize = 260;
+pub(super) const FOAM: usize = 261;
 pub(super) const SUBDIVISIONS: u32 = 8;
 const BEACH: f32 = 1.62;
 
@@ -157,6 +159,15 @@ fn decoration(sprite: usize, x: usize, y: usize) -> u32 {
         ],
         2 if y == 4 && (2..=6).contains(&x) || y == 6 && (6..=8).contains(&x) => return 0x78e3e88c,
         3 if y == 11 && (9..=12).contains(&x) => return 0x78e3e870,
+        4 => {
+            let (x, y) = (x.min(15 - x), y.min(15 - y));
+            return match (x, y) {
+                (0, 0..=3) | (0..=3, 0) => 0xffee9dff,
+                (1, 1..=3) | (1..=3, 1) => 0x102c43b0,
+                _ => 0,
+            };
+        }
+        5..=12 => return 0xdafff800 | ((13 - sprite as u32) * 28),
         _ => return 0,
     };
     match art[y].as_bytes()[x] {

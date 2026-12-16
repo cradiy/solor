@@ -9,11 +9,12 @@ use solor::{
     layout::{Origin, Size},
     pointer::PointerButton,
     px, rgb, rgba,
-    style::PointerEvents,
+    style::{Cursor, PointerEvents},
     text,
 };
 use solor_game::{
-    Camera2D, DrawContext, Game, GameClock, GameInput, SpriteAtlas, Tilemap, UpdateContext, game,
+    Camera2D, DrawContext, Game, GameClock, GameInput, ParticleTrail, SpriteAtlas, Tilemap,
+    UpdateContext, game,
 };
 use solor_platform::{WindowOptions, run_window};
 use std::time::Duration;
@@ -55,6 +56,8 @@ fn view() -> Result<impl Render> {
         grid: grid(1)?,
         coast: grid(SUBDIVISIONS)?,
         voyage: None,
+        wake: ParticleTrail::new(24, px(2.), Duration::from_millis(640))?,
+        hovered_boat: None,
         atlas: terrain::atlas()?,
         center: Origin::default(),
         target: Origin::default(),
@@ -65,6 +68,7 @@ fn view() -> Result<impl Render> {
     };
     Ok(component(move |cx| {
         let help = cx.signal(solor::SharedString::from(EXPLORE));
+        let cursor = cx.signal(Cursor::Grab);
         div()
             .w_full()
             .h_full()
@@ -75,6 +79,8 @@ fn view() -> Result<impl Render> {
                     .w_full()
                     .h_full()
                     .auto_focus()
+                    .track_cursor()
+                    .cursor(cursor)
                     .clock(GameClock::variable(Duration::from_millis(50)))
                     .bind(Key::ArrowLeft, Action::West)
                     .bind(Key::ArrowRight, Action::East)
@@ -84,7 +90,10 @@ fn view() -> Result<impl Render> {
                     .bind_scroll(ScrollAxis::Vertical, Action::Zoom)
                     .bind(Key::Escape, Action::Leave)
                     .bind(PointerButton::Primary, Action::Go)
-                    .on_event(move |hint, cx| cx.set(help, hint.into())),
+                    .on_event(move |(hint, shape), cx| {
+                        cx.set(cursor, shape)?;
+                        cx.set(help, hint.into())
+                    }),
             )
             .child(
                 div()
@@ -120,6 +129,11 @@ enum Action {
     Leave,
 }
 
+fn tile_center((x, y): (u32, u32)) -> Origin {
+    let middle = |i: u32| (i as f32 + 0.5) * TILE - EDGE;
+    point(middle(x), middle(y))
+}
+
 fn translate(at: Origin, dx: f32, dy: f32) -> Origin {
     let limit = EDGE - TILE * 0.5;
     point(
@@ -147,6 +161,8 @@ struct Chart {
     grid: Tilemap,
     coast: Tilemap,
     voyage: Option<Voyage>,
+    wake: ParticleTrail,
+    hovered_boat: Option<Origin>,
     atlas: SpriteAtlas,
     center: Origin,
     target: Origin,
@@ -159,6 +175,34 @@ struct Chart {
 impl Chart {
     fn camera(&self) -> Camera2D {
         Camera2D::default().centered_at(self.center).zoom(self.zoom)
+    }
+
+    fn feedback(&self) -> (&'static str, Cursor) {
+        let hint = self.voyage.as_ref().map_or(EXPLORE, Voyage::hint);
+        if self.dragging {
+            (hint, Cursor::Grabbing)
+        } else if self.hovered_boat.is_some() {
+            let label = if self.voyage.is_some() {
+                "Click to leave the boat"
+            } else {
+                "Click to take the helm"
+            };
+            (label, Cursor::Pointer)
+        } else if self.voyage.is_some() {
+            (hint, Cursor::Crosshair)
+        } else {
+            (hint, Cursor::Grab)
+        }
+    }
+
+    fn boat_at(&self, p: Origin) -> Option<Origin> {
+        if self.voyage.is_some() {
+            return ((p.x - self.target.x).get().abs() <= TILE * 0.5
+                && (p.y - self.target.y).get().abs() <= TILE * 0.5)
+                .then_some(self.target);
+        }
+        let cell = self.grid.cell_at(p)?;
+        (terrain::details(cell.0, cell.1) == Some(BOAT)).then(|| tile_center(cell))
     }
 
     fn anchor(&self, size: Size, from: Origin, to: Origin) -> Anchor {
@@ -258,31 +302,24 @@ impl Chart {
 
 impl Game for Chart {
     type Action = Action;
-    type Event = &'static str;
+    type Event = (&'static str, Cursor);
 
     fn update(&mut self, cx: &mut UpdateContext<Self>) {
         let dt = cx.delta_seconds();
-        let hint = self.voyage.as_ref().map(Voyage::hint);
+        let feedback = self.feedback();
         let tap = self.gesture(cx.input, cx.size);
+        let boat = tap.and_then(|p| self.boat_at(p));
         if let Some(voyage) = &mut self.voyage {
-            if cx.input.pressed(Action::Leave)
-                || tap.is_some_and(|p| {
-                    (p.x - self.target.x).get().abs() <= TILE * 0.5
-                        && (p.y - self.target.y).get().abs() <= TILE * 0.5
-                })
-            {
+            if cx.input.pressed(Action::Leave) || boat.is_some() {
                 self.voyage = None;
+                self.wake.clear();
             } else if let Some(p) = tap {
                 voyage.plot(self.coast, self.target, p);
             }
-        } else if let Some((x, y)) = tap.and_then(|p| self.grid.cell_at(p)) {
-            let middle = |i: u32| px((i as f32 + 0.5) * TILE - EDGE);
-            self.target = Origin {
-                x: middle(x),
-                y: middle(y),
-            };
-            if terrain::details(x, y) == Some(BOAT) {
-                self.voyage = Some(Voyage::new((x, y)));
+        } else if let Some(cell) = tap.and_then(|p| self.grid.cell_at(p)) {
+            self.target = tile_center(cell);
+            if boat.is_some() {
+                self.voyage = Some(Voyage::new(cell));
             }
         }
         let blend = 1. - (-10. * dt).exp();
@@ -293,18 +330,25 @@ impl Game for Chart {
         let dy = axis(Action::North, Action::South);
         self.update_zoom(cx.input, dt, tap.is_some() || dx != 0. || dy != 0.);
         self.target = if let Some(voyage) = &mut self.voyage {
-            voyage.sail(self.coast, self.target, dx, dy, dt)
+            voyage.sail(self.coast, self.target, dx, dy, dt, &mut self.wake)
         } else {
             let step = 420. * dt / self.zoom;
             translate(self.target, dx * step, dy * step)
         };
-        let next_hint = self.voyage.as_ref().map(Voyage::hint);
-        if hint != next_hint {
-            cx.emit(next_hint.unwrap_or(EXPLORE));
-        }
         if !self.dragging && self.zoom_anchor.is_none() {
             self.center.x += (self.target.x - self.center.x) * blend;
             self.center.y += (self.target.y - self.center.y) * blend;
+        }
+        self.hovered_boat = if self.dragging {
+            None
+        } else {
+            cx.input
+                .cursor_at(self.camera())
+                .and_then(|p| self.boat_at(p))
+        };
+        let next = self.feedback();
+        if feedback != next {
+            cx.emit(next);
         }
     }
 
@@ -319,8 +363,20 @@ impl Game for Chart {
                 }
                 terrain::details(x, y)
             })?;
+            if let Some(at) = self.hovered_boat {
+                let half = TILE * 0.625;
+                world.sprite(
+                    point(at.x.get() - half, at.y.get() - half),
+                    Size {
+                        width: px(half * 2.),
+                        height: px(half * 2.),
+                    },
+                    self.atlas.frame(terrain::BRACKETS)?,
+                )?;
+            }
             if let Some(voyage) = &self.voyage {
                 voyage.draw(world, self.target)?;
+                voyage::draw_wake(world, &self.wake, &self.atlas, self.coast)?;
                 let side = px(TILE);
                 return world.sprite(
                     point(self.target.x.get() - 8., self.target.y.get() - 8.),
