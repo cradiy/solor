@@ -13,8 +13,8 @@ use solor::{
     text,
 };
 use solor_game::{
-    Camera2D, DrawContext, Game, GameClock, GameInput, ParticleTrail, SpriteAtlas, Tilemap,
-    UpdateContext, game,
+    Camera2D, DrawContext, Game, GameClock, GameGesture, GameInput, ParticleTrail, SpriteAtlas,
+    Tilemap, UpdateContext, game,
 };
 use solor_platform::{WindowOptions, run_window};
 use std::time::Duration;
@@ -221,47 +221,17 @@ impl Chart {
     }
 
     fn gesture(&mut self, input: &GameInput<Action>, size: Size) -> Option<Origin> {
-        // Only live contacts form a pinch. Use the last release to finish a drag or tap.
-        let mut contacts = input.pointers(Action::Go).filter(|p| !p.released);
-        let Some(first) = contacts
-            .next()
-            .or_else(|| input.pointers(Action::Go).next_back())
-        else {
-            self.dragging = false;
-            return None;
+        let gesture = input.gesture(Action::Go, px(5.));
+        self.dragging = matches!(gesture, Some(GameGesture::PanZoom { .. }));
+        let (from, to, scale) = match gesture? {
+            GameGesture::Tap(tap) => return tap.world_position(self.camera()),
+            GameGesture::PanZoom { from, to, scale } => (from, to, scale),
         };
-        let mut from = first.previous;
-        let mut to = first.position;
-        let mut zoom = self.zoom;
-        if let Some(second) = contacts.next() {
-            let middle = |a: Origin, b: Origin| Origin {
-                x: (a.x + b.x) * 0.5,
-                y: (a.y + b.y) * 0.5,
-            };
-            let span = |a: Origin, b: Origin| (a.x - b.x).get().hypot((a.y - b.y).get());
-            let previous = span(from, second.previous);
-            if previous > 1. {
-                zoom = (zoom * span(to, second.position) / previous).clamp(1., 6.);
-            }
-            from = middle(from, second.previous);
-            to = middle(to, second.position);
-        } else if !self.dragging || first.pressed {
-            self.dragging = false;
-            if first.max_distance() < px(5.) {
-                return if first.released {
-                    first.world_position(self.camera())
-                } else {
-                    None
-                };
-            }
-            from = first.start;
-        }
-
+        let zoom = (self.zoom * scale).clamp(1., 6.);
         self.center = self.anchor(size, from, to).center(zoom);
         self.zoom_anchor = None;
         self.zoom = zoom;
         self.zoom_target = zoom;
-        self.dragging = true;
         if self.voyage.is_none() {
             self.target = self.center;
         }

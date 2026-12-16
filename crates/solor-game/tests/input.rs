@@ -288,6 +288,89 @@ fn captured_contacts_coalesce_motion_and_consume_release_once() -> Result<()> {
 }
 
 #[test]
+fn gesture_preserves_drag_start_and_stops_scaling_at_the_first_lift() -> Result<()> {
+    use solor::pointer::PointerInput::{Down, Move, Up};
+    use solor_game::GameGesture::{self, PanZoom, Tap};
+
+    #[derive(Default)]
+    struct Map(Option<GameGesture>);
+    impl Game for Map {
+        type Action = ();
+        type Event = ();
+
+        fn update(&mut self, cx: &mut UpdateContext<Self>) {
+            self.0 = cx.input.gesture((), px(5.));
+        }
+
+        fn draw(&self, _: &mut DrawContext) -> Result<()> {
+            Ok(())
+        }
+    }
+
+    let mut ui = Ui::new();
+    let map = ui.context().signal(Map::default());
+    let button = PointerButton::Primary;
+    let view = ui.mount(game(map).tick_rate(100).bind(button, ()))?;
+    submit(&mut ui, view)?;
+    ui.dispatch_frame(view, Duration::ZERO)?;
+    let point = |x| Origin {
+        x: px(x),
+        y: px(40.),
+    };
+    let finger = |id, x| PointerSample {
+        id: PointerId(id),
+        kind: PointerKind::Touch,
+        position: point(x),
+        modifiers: Default::default(),
+    };
+    let mut time = 0;
+    let mut step = |events: &[PointerInput]| -> Result<Option<GameGesture>> {
+        for &event in events {
+            ui.dispatch_pointer(view, event)?;
+        }
+        time += 10;
+        ui.dispatch_frame(view, Duration::from_millis(time))?;
+        Ok(ui.context().read(map)?.0)
+    };
+    let pan = |from, to, scale| {
+        Some(PanZoom {
+            from: point(from),
+            to: point(to),
+            scale,
+        })
+    };
+
+    assert_eq!(
+        step(&[Down(finger(1, 40.), button), Move(finger(1, 43.))])?,
+        None
+    );
+    assert_eq!(step(&[Move(finger(1, 50.))])?, pan(40., 50., 1.));
+    assert_eq!(
+        step(&[
+            Down(finger(2, 90.), button),
+            Move(finger(2, 130.)),
+            Up(finger(1, 50.), button),
+            Move(finger(2, 140.)),
+        ])?,
+        pan(70., 100., 2.)
+    );
+    assert_eq!(step(&[Up(finger(2, 142.), button)])?, pan(140., 142., 1.));
+    assert_eq!(
+        step(&[
+            Down(finger(1, 20.), button),
+            Down(finger(2, 80.), button),
+            Up(finger(1, 50.), button),
+            Up(finger(2, 80.), button),
+        ])?,
+        pan(50., 65., 0.5)
+    );
+    assert_eq!(step(&[])?, None);
+    let tap = step(&[Down(finger(1, 90.), button), Up(finger(1, 93.), button)])?;
+    assert!(matches!(tap, Some(Tap(p)) if p.position == point(93.)));
+    Ok(())
+}
+
+#[test]
 fn scroll_routes_bound_axes_once_per_step_and_passes_the_rest_to_the_parent() -> Result<()> {
     use solor::{ScrollAxis, pointer::ScrollDelta};
 

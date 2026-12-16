@@ -12,6 +12,10 @@ use solor::{
 };
 use std::{cell::RefCell, rc::Rc};
 
+mod gesture;
+pub use gesture::GameGesture;
+use gesture::Tracking;
+
 /// A logical key or pointer button that can drive a game action.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Button {
@@ -126,7 +130,7 @@ pub struct GameInput<A> {
     actions: Vec<Action<A>>,
     bindings: Vec<(Button, usize)>,
     keys: Vec<usize>,
-    pointers: Vec<(usize, GamePointer)>,
+    pointers: Vec<(usize, GamePointer, Tracking)>,
     scrolls: Vec<ScrollBinding<A>>,
     pub(crate) track_cursor: bool,
     cursor: Option<HoverPosition>,
@@ -183,7 +187,7 @@ impl<A: Eq> GameInput<A> {
     /// Contacts bound to this action in press order. Releases last one step.
     /// Cancelled contacts disappear immediately.
     pub fn pointers(&self, action: A) -> impl DoubleEndedIterator<Item = &GamePointer> {
-        self.pointers.iter().filter_map(move |(index, pointer)| {
+        self.pointers.iter().filter_map(move |(index, pointer, _)| {
             (self.actions[*index].id == action).then_some(pointer)
         })
     }
@@ -306,12 +310,13 @@ impl<A: Eq> GameInput<A> {
             if self
                 .pointers
                 .iter()
-                .any(|(key, p)| key == index && p.id == id && p.button == button && !p.released)
+                .any(|(key, p, _)| key == index && p.id == id && p.button == button && !p.released)
             {
                 continue;
             }
             let position = event.content_position();
             let size = event.content_size();
+            let tracking = Tracking::begin(&mut self.pointers, *index, position);
             self.pointers.push((
                 *index,
                 GamePointer {
@@ -326,6 +331,7 @@ impl<A: Eq> GameInput<A> {
                     size,
                     max_distance_sq: 0.,
                 },
+                tracking,
             ));
             self.actions[*index].down(Press::Pointer { position, size });
         }
@@ -333,20 +339,23 @@ impl<A: Eq> GameInput<A> {
     }
 
     fn pointer_update(&mut self, event: &PointerEvent) {
-        for (index, p) in &mut self.pointers {
+        for i in 0..self.pointers.len() {
+            let (index, p, _) = &mut self.pointers[i];
             if p.id != event.pointer_id() || p.released {
                 continue;
             }
             p.update(event);
             if event.button == Some(p.button) {
                 p.released = true;
-                self.actions[*index].up(false);
+                let action = *index;
+                self.actions[action].up(false);
+                Tracking::lift(&mut self.pointers, action);
             }
         }
     }
 
     fn cancel(&mut self, id: PointerId) {
-        self.pointers.retain(|(index, p)| {
+        self.pointers.retain(|(index, p, _)| {
             if p.id != id || p.released {
                 return true;
             }
@@ -357,7 +366,8 @@ impl<A: Eq> GameInput<A> {
 
     pub(crate) fn finish_step(&mut self) {
         self.clear_scroll();
-        self.pointers.retain_mut(|(_, p)| {
+        self.pointers.retain_mut(|(_, p, tracking)| {
+            tracking.finish_step(p);
             p.pressed = false;
             p.previous = p.position;
             !p.released
