@@ -23,6 +23,12 @@ fn difference(a: [f64; 2], b: [f64; 2]) -> [f64; 2] {
     [a[0] - b[0], a[1] - b[1]]
 }
 
+fn rect_distance_sq([x, y]: [f64; 2], min: [f64; 2], max: [f64; 2]) -> f64 {
+    let dx = x - x.clamp(min[0], max[0]);
+    let dy = y - y.clamp(min[1], max[1]);
+    dx * dx + dy * dy
+}
+
 /// A world-space rectangle or circle moving linearly during one simulation step.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Hitbox {

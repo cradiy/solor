@@ -1,7 +1,12 @@
 use super::{
     BLOCK_SIZE, CollisionIndex, Contact, Hitbox, Interval, Shape, coordinates, difference,
+    rect_distance_sq,
 };
-use solor::layout::{Origin, Size};
+use solor::{
+    Pixels,
+    layout::{Origin, Size},
+    px,
+};
 
 impl<Id: Copy> CollisionIndex<Id> {
     /// Finds shapes under a world point at the end of the step. Includes circle
@@ -46,13 +51,39 @@ impl<Id: Copy> CollisionIndex<Id> {
                             && x + f64::from(size.width) > min[0]
                             && y + f64::from(size.height) > min[1]
                     }
-                    Shape::Circle(r) => {
-                        let dx = x - x.clamp(min[0], max[0]);
-                        let dy = y - y.clamp(min[1], max[1]);
-                        dx * dx + dy * dy < f64::from(r).powi(2)
-                    }
+                    Shape::Circle(r) => rect_distance_sq([x, y], min, max) < f64::from(r).powi(2),
                 };
                 overlap.then_some(id)
+            })
+    }
+
+    /// Yields matching IDs and their shortest distance from `center` at step end.
+    /// Shapes containing the point have distance zero. The radius is inclusive.
+    /// Results follow spatial traversal order, not distance order.
+    pub fn nearby(
+        &self,
+        center: Origin,
+        radius: Pixels,
+        groups: u32,
+    ) -> impl Iterator<Item = (Id, Pixels)> + '_ {
+        let groups = if radius.is_extent() { groups } else { 0 };
+        let radius = f64::from(radius);
+        let point = coordinates(center);
+        self.candidates(point.map(|v| v - radius), point.map(|v| v + radius), groups)
+            .filter_map(move |(_, id, body)| {
+                let offset = difference(point, body.end());
+                let (distance_sq, padding) = match body.shape {
+                    Shape::Rect(size) => (
+                        rect_distance_sq(offset, [0.; 2], [size.width.into(), size.height.into()]),
+                        0.,
+                    ),
+                    Shape::Circle(r) => {
+                        let [x, y] = offset;
+                        (x * x + y * y, f64::from(r))
+                    }
+                };
+                (distance_sq <= (radius + padding).powi(2))
+                    .then(|| (id, px((distance_sq.sqrt() - padding).max(0.) as f32)))
             })
     }
 

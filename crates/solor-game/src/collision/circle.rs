@@ -1,4 +1,4 @@
-use super::Interval;
+use super::{Interval, rect_distance_sq};
 use solor::{Pixels, layout::Size};
 
 impl Interval {
@@ -15,9 +15,7 @@ impl Interval {
         // A line intersects a convex shape in one interval. When the circle
         // finishes outside, the reverse sweep enters at the forward exit.
         let end = [center[0] + delta[0], center[1] + delta[1]];
-        let dx = end[0] - end[0].clamp(0., size[0]);
-        let dy = end[1] - end[1].clamp(0., size[1]);
-        let exit = if entry == 1. || dx * dx + dy * dy < r * r {
+        let exit = if entry == 1. || rect_distance_sq(end, [0.; 2], size) < r * r {
             f64::INFINITY
         } else {
             let (back, _) = rounded_entry(end, delta.map(|v| -v), r, size)?;

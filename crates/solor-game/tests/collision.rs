@@ -159,6 +159,38 @@ fn a_mixed_index_uses_the_circle_outline_and_final_pose_for_queries() {
 }
 
 #[test]
+fn nearby_measures_distance_to_final_shapes_including_tangencies() {
+    let mut index = CollisionIndex::default();
+    index.rebuild([
+        ("corner", Hitbox::new(at(3., 4.), size(40., 1.))),
+        ("beyond", Hitbox::new(at(-6., 4.), size(2., 2.))),
+        (
+            "moving",
+            Hitbox::circle(at(0., 0.), px(2.)).moving_by(at(-7., 0.)),
+        ),
+        ("inside", Hitbox::circle(at(1., 1.), px(2.))),
+        ("edge", Hitbox::new(at(-2., -2.), size(2., 2.))),
+        ("hidden", Hitbox::circle(at(0., 0.), px(1.)).belongs_to(2)),
+    ]);
+    let within = |radius| {
+        let mut matches: Vec<_> = index.nearby(at(0., 0.), px(radius), 1).collect();
+        matches.sort_unstable_by_key(|&(id, _)| id);
+        matches
+    };
+    assert_eq!(within(0.), [("edge", px(0.)), ("inside", px(0.))]);
+    assert_eq!(
+        within(5.),
+        [
+            ("corner", px(5.)),
+            ("edge", px(0.)),
+            ("inside", px(0.)),
+            ("moving", px(5.))
+        ]
+    );
+    assert_eq!(within(4.99), within(0.));
+}
+
+#[test]
 fn tracker_reports_arc_entry_and_exit_on_a_single_pass() {
     let mut index = CollisionIndex::default();
     let mut tracker = ContactTracker::default();
