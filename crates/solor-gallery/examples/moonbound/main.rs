@@ -9,7 +9,9 @@ use solor::{
     style::PointerEvents,
     text,
 };
-use solor_game::{Camera2D, DrawContext, Game, SpriteAnimation, SpriteAtlas, UpdateContext, game};
+use solor_game::{
+    Camera2D, DrawContext, Game, Hitbox, SpriteAnimation, SpriteAtlas, UpdateContext, game,
+};
 use solor_platform::{WindowOptions, run_window};
 
 const WIDTH: f32 = 320.;
@@ -26,6 +28,17 @@ fn main() -> Result<()> {
         Ui::new(),
         view()?,
     )
+}
+
+fn point(x: f32, y: f32) -> Origin {
+    Origin { x: px(x), y: px(y) }
+}
+
+fn size(width: f32, height: f32) -> Size {
+    Size {
+        width: px(width),
+        height: px(height),
+    }
 }
 
 fn view() -> Result<impl Render> {
@@ -129,6 +142,18 @@ impl Runner {
         })
     }
 
+    fn touches_star(&self) -> bool {
+        let runner = Hitbox::new(point(RUNNER_X - 8., self.previous_y - 11.), size(16., 22.))
+            .moving_by(point(0., self.y() - self.previous_y));
+        // Reconstruct the start from the wrapped position so respawning never sweeps the screen.
+        let star = Hitbox::new(
+            point(self.star_x + self.stride - 7., STAR_Y - 7.),
+            size(14., 14.),
+        )
+        .moving_by(point(-self.stride, 0.));
+        runner.contact(star).is_some()
+    }
+
     fn y(&self) -> f32 {
         let t = self.air / JUMP_TIME;
         RUNNER_Y - 4. * 52. * t * (1. - t)
@@ -165,7 +190,7 @@ impl Game for Runner {
         self.star.advance(dt);
         if self.picked {
             self.burst.advance(dt);
-        } else if (self.star_x - RUNNER_X).abs() < 15. && (self.y() - STAR_Y).abs() < 18. {
+        } else if self.touches_star() {
             self.picked = true;
             self.burst.restart();
             self.stars += 1;
@@ -178,11 +203,6 @@ impl Game for Runner {
         let remaining = self.stride * (1. - t);
         let distance = self.distance - remaining;
         let y = self.previous_y + (self.y() - self.previous_y) * t;
-        let point = |x, y| Origin { x: px(x), y: px(y) };
-        let size = |w, h| Size {
-            width: px(w),
-            height: px(h),
-        };
         cx.with_camera(CAMERA, |world| {
             world.sprite(point(0., 0.), size(WIDTH, HEIGHT), &self.sky)?;
             for (layer, top, height, travel) in [

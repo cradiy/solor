@@ -1,9 +1,9 @@
-//! Continuous motion against solid tiles in world space.
+//! Continuous motion against solid tiles and moving rectangles.
 use solor::{
     layout::{Origin, Size},
     px,
 };
-use solor_game::Tilemap;
+use solor_game::{CollisionIndex, Contact, Hitbox, Tilemap};
 
 fn at(x: f32, y: f32) -> Origin {
     Origin { x: px(x), y: px(y) }
@@ -91,4 +91,94 @@ fn a_fractional_contact_can_slide_on_the_following_step() {
     }
     assert!(f64::from(pos.x) + f64::from(body.width) <= 8.);
     assert_eq!(pos.y, px(6.));
+}
+
+#[test]
+fn moving_boxes_can_cross_and_separate_between_steps() {
+    let body = |x| Hitbox::new(at(x, 0.), size(4., 6.));
+    let left = body(-10.).moving_by(at(24., 2.));
+    let right = body(10.).moving_by(at(-8., 2.));
+    assert_eq!(
+        left.contact(right),
+        Some(Contact {
+            time: 0.5,
+            normal: [-1, 0]
+        })
+    );
+    assert_eq!(
+        right.contact(left),
+        Some(Contact {
+            time: 0.5,
+            normal: [1, 0]
+        })
+    );
+    assert_eq!(
+        left.contact(body(18.)),
+        Some(Contact {
+            time: 1.,
+            normal: [-1, 0]
+        })
+    );
+    assert_eq!(left.contact(body(10.).moving_by(at(24., 2.))), None);
+}
+
+#[test]
+fn contact_distinguishes_penetration_approach_and_grazing() {
+    let body = |x, y| Hitbox::new(at(x, y), size(5., 5.));
+    let target = body(20., 20.);
+    assert_eq!(
+        body(19., 22.).contact(target),
+        Some(Contact {
+            time: 0.,
+            normal: [0, 0]
+        })
+    );
+    assert_eq!(
+        body(15., 20.).moving_by(at(3., 0.)).contact(target),
+        Some(Contact {
+            time: 0.,
+            normal: [-1, 0]
+        })
+    );
+    assert_eq!(body(15., 20.).moving_by(at(-3., 0.)).contact(target), None);
+    assert_eq!(body(15., 20.).moving_by(at(0., 5.)).contact(target), None);
+    assert_eq!(body(0., 10.).moving_by(at(30., 30.)).contact(target), None);
+    assert_eq!(
+        body(35., 35.).moving_by(at(-20., -20.)).contact(target),
+        Some(Contact {
+            time: 0.5,
+            normal: [1, 1]
+        })
+    );
+}
+
+#[test]
+fn rebuilding_the_index_preserves_pair_orientation_and_reports_each_contact_once() {
+    let mut index = CollisionIndex::default();
+    for (n, width, height) in [(93, 200, 24), (57, 20, 180), (8, 2, 2), (0, 1, 1)] {
+        let bodies: Vec<_> = (0..n)
+            .map(|i| {
+                let x = (i * 41 % width) as f32 - 64.;
+                let y = (i * 73 % height) as f32 - 45.;
+                let dx = (i * 53 % 47) as f32 - 23.;
+                let dy = (i * 17 % 31) as f32 - 15.;
+                (
+                    1000 - i,
+                    Hitbox::new(at(x, y), size(7., 9.)).moving_by(at(dx, dy)),
+                )
+            })
+            .collect();
+        let mut expected = Vec::new();
+        for (i, &(id, a)) in bodies.iter().enumerate() {
+            for &(other, b) in &bodies[i + 1..] {
+                if let Some(contact) = a.contact(b) {
+                    expected.push((id, other, contact));
+                }
+            }
+        }
+        index.rebuild(bodies);
+        let mut actual: Vec<_> = index.contacts().collect();
+        actual.sort_unstable_by_key(|&(a, b, _)| std::cmp::Reverse((a, b)));
+        assert_eq!(actual, expected);
+    }
 }
