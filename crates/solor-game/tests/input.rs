@@ -1,7 +1,7 @@
 //! Input across display frames, simulation steps and focus transitions.
 use anyhow::Result;
 use solor::{
-    Signal, Styled, Ui, ViewId, component, div,
+    FocusHandle, Signal, Styled, Ui, ViewId, component, div,
     keyboard::{Key, KeyEvent, KeyState},
     layout::{Origin, Size},
     pointer::{PointerButton, PointerId, PointerInput, PointerKind, PointerSample},
@@ -191,6 +191,31 @@ fn focus_transfer_and_pause_cancel_held_input_without_replaying_repeats() -> Res
             (false, false, false)
         ]
     );
+    Ok(())
+}
+
+#[test]
+fn resume_delivers_the_first_key_before_the_next_frame() -> Result<()> {
+    let mut ui = Ui::new();
+    let log = ui.context().signal(Log::default());
+    let running = ui.context().signal(false);
+    let focus = FocusHandle::new();
+    let view = ui.mount(component(move |_| {
+        div()
+            .child(player(log).running(running).track_focus(focus))
+            .child(div().auto_focus().on_click(move |cx| {
+                cx.set(running, true)?;
+                cx.focus(focus)
+            }))
+    }))?;
+    submit(&mut ui, view)?;
+    let resume = ui.focused(view)?.unwrap();
+    ui.click(view, resume)?;
+    ui.flush()?;
+    ui.dispatch_key(view, &key(Key::W, KeyState::Down))?;
+    ui.dispatch_frame(view, Duration::ZERO)?;
+    ui.dispatch_frame(view, Duration::from_millis(10))?;
+    assert_eq!(ui.context().read(log)?.steps, [(true, true, false)]);
     Ok(())
 }
 

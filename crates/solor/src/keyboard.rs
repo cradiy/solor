@@ -333,7 +333,7 @@ impl Instance {
         let mut indicator = show_indicator;
         while let Some(target) = self
             .notify_focus_change(next, active, indicator, state, engine, tasks)
-            .and_then(|handle| self.focus_target(handle))
+            .and_then(|handle| self.focus_target(handle, state))
         {
             if Some(target) == self.focused {
                 break;
@@ -548,6 +548,9 @@ impl Instance {
         engine: &crate::TextSystem,
         tasks: &crate::Tasks,
     ) {
+        if next.is_some() {
+            self.pending_focus_request = None;
+        }
         self.change_focus(
             next,
             self.keyboard_active,

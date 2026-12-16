@@ -313,6 +313,38 @@ fn restore_focus_handles_visibility_toggle_and_respects_external_focus_change() 
 }
 
 #[test]
+fn focus_after_revealing_a_target_respects_a_later_focus_choice() -> Result<()> {
+    let mut ui = Ui::new();
+    let shown = ui.context().signal(false);
+    let target = FocusHandle::new();
+    let view = ui.mount(component(move |_| {
+        div()
+            .auto_focus()
+            .on_click(move |cx| {
+                cx.set(shown, true)?;
+                cx.focus(target)
+            })
+            .child(div().visible_when(shown).track_focus(target))
+            .child(div().focusable())
+    }))?;
+    ui.flush()?;
+    let root = ui.root(view)?;
+    let field = ui.children(view, root)?.next().unwrap();
+    let other = ui.children(view, root)?.nth(1).unwrap();
+    ui.click(view, root)?;
+    ui.flush()?;
+    assert_eq!(ui.focused(view)?, Some(field));
+
+    ui.context().set(shown, false)?;
+    ui.flush()?;
+    ui.click(view, root)?;
+    ui.focus(view, other)?;
+    ui.flush()?;
+    assert_eq!(ui.focused(view)?, Some(other));
+    Ok(())
+}
+
+#[test]
 fn flush_settles_auto_focus_and_restore_focus_with_simultaneous_inert_background() -> Result<()> {
     let mut ui = Ui::new();
     let open = ui.context().signal(false);

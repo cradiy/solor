@@ -3,12 +3,14 @@ mod art;
 
 use anyhow::Result;
 use solor::{
-    ImageAsset, ImageFill, ImageSampling, Render, SharedString, Styled, Ui, component, div, image,
+    Context, Div, FocusHandle, ImageAsset, ImageFill, ImageSampling, Render, SharedString, Styled,
+    Ui, component, div, image,
     keyboard::Key,
     layout::{Origin, Size},
     pointer::PointerButton,
     px, rgb, rgba,
-    style::PointerEvents,
+    semantics::Role,
+    style::{PointerEvents, Property},
     text,
 };
 use solor_game::{
@@ -150,9 +152,9 @@ impl Progress {
     fn title(self, keyboard: bool) -> &'static str {
         if self.finished {
             if keyboard {
-                "Trail complete!   ·   R to replay"
+                "Complete!  R to replay"
             } else {
-                "Trail complete!   ·   Tap to replay"
+                "Complete!  Tap to replay"
             }
         } else if self.checkpoint {
             "Skytrail   /   High pass"
@@ -160,6 +162,63 @@ impl Progress {
             "Skytrail   /   Sundown"
         }
     }
+}
+
+fn pause_button() -> Div {
+    let bar = || div().w(px(4.)).h(px(16.)).bg(rgb(0xfff5d4));
+    div()
+        .absolute()
+        .top(px(8.))
+        .right(px(12.))
+        .size(px(40.))
+        .rounded(px(10.))
+        .bg(rgba(0x211837cc))
+        .role(Role::Button)
+        .label("Pause")
+        .cursor_pointer()
+        .flex_row()
+        .gap(px(5.))
+        .items_center()
+        .justify_center()
+        .child(bar())
+        .child(bar())
+}
+
+fn pause_screen(resume: impl Fn(&mut Context<'_>) -> Result<()> + 'static) -> Div {
+    div()
+        .absolute()
+        .inset(px(0.))
+        .bg(rgba(0x120c30ad))
+        .focus_trap(true)
+        .focusable()
+        .items_center()
+        .justify_center()
+        .gap(px(16.))
+        .font_weight(700)
+        .child(text("Paused").text_size(px(32.)))
+        .child(
+            div()
+                .auto_focus()
+                .role(Role::Button)
+                .label("Resume")
+                .cursor_pointer()
+                .flex_row()
+                .gap(px(10.))
+                .items_center()
+                .bg(rgb(0xffc544))
+                .text_color(rgb(0x211837))
+                .rounded(px(10.))
+                .px(px(24.))
+                .py(px(10.))
+                .child(div().size(px(14.)).paint(|cx| {
+                    cx.fill_polygon(
+                        [point(1., 0.), point(13., 7.), point(1., 14.)],
+                        rgb(0x211837),
+                    )
+                }))
+                .child(text("Resume"))
+                .on_click(resume),
+        )
 }
 
 fn view() -> Result<impl Render> {
@@ -175,6 +234,12 @@ fn view() -> Result<impl Render> {
         let score = cx.signal(level.progress.score());
         let title = cx.signal(SharedString::from(level.progress.title(false)));
         let keyboard = cx.signal(false);
+        let paused = cx.signal(false);
+        let focus = FocusHandle::new();
+        let resume = move |cx: &mut Context<'_>| {
+            cx.set(paused, false)?;
+            cx.focus(focus)
+        };
         let mut viewport = game(level);
         for action in TOUCH_ACTIONS {
             viewport = viewport.bind_pointer_when(PointerButton::Primary, action, move |p| {
@@ -187,11 +252,30 @@ fn view() -> Result<impl Render> {
             .overflow_hidden()
             .bg(rgb(0x191736))
             .text_color(rgb(0xfff5d4))
+            .on_key_down(move |event, cx| {
+                if event.modifiers != Default::default() {
+                    return Ok(());
+                }
+                let is_paused = *cx.read(paused)?;
+                if event.key == Key::Escape || (is_paused && event.key == Key::Enter) {
+                    cx.prevent_default();
+                    if !event.repeat {
+                        if is_paused {
+                            resume(cx)?;
+                        } else {
+                            cx.set(paused, true)?;
+                        }
+                    }
+                }
+                Ok(())
+            })
             .child(
                 viewport
                     .w_full()
                     .h_full()
                     .tick_rate(120)
+                    .running(Property::from_signal(paused, |paused| !paused))
+                    .track_focus(focus)
                     .auto_focus()
                     .bind(Key::ArrowLeft, Action::Left)
                     .bind(Key::A, Action::Left)
@@ -213,17 +297,18 @@ fn view() -> Result<impl Render> {
                 div()
                     .absolute()
                     .top(px(12.))
-                    .left(px(20.))
-                    .right(px(20.))
+                    .left(px(12.))
+                    .right(px(62.))
                     .flex_row()
                     .items_center()
                     .font_weight(700)
-                    .text_size(px(20.))
+                    .text_size(px(18.))
                     .pointer_events(PointerEvents::None)
                     .child(text(title).flex_1())
                     .child(image(icon).size(px(32.)))
                     .child(text(score)),
             )
+            .child(pause_button().on_click(move |cx| cx.set(paused, true)))
             .child_when(keyboard, || {
                 div()
                     .absolute()
@@ -241,6 +326,7 @@ fn view() -> Result<impl Render> {
                             .py(px(4.)),
                     )
             })
+            .child_when(paused, move || pause_screen(resume))
     }))
 }
 

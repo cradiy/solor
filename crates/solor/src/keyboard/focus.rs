@@ -143,8 +143,8 @@ impl Context<'_> {
         frame.bounds(node)
     }
 
-    /// Requests logical focus from a view callback. The last request in a dispatch takes
-    /// effect if its target is still mounted and visible in that view.
+    /// Requests logical focus from a view callback. A mounted target enabled or
+    /// revealed by the same update can receive focus when the bindings settle.
     pub fn focus(&mut self, handle: FocusHandle) -> Result<()> {
         *self
             .focus
@@ -173,9 +173,20 @@ impl Context<'_> {
 }
 
 impl Instance {
-    pub(super) fn focus_target(&self, handle: FocusHandle) -> Option<crate::NodeId> {
+    pub(super) fn focus_target(
+        &mut self,
+        handle: FocusHandle,
+        state: &Runtime<()>,
+    ) -> Option<crate::NodeId> {
+        self.pending_focus_request = None;
         let id = *self.focus_targets.get(&handle)?;
-        self.bodies.get(&id)?.can_focus().then_some(id)
+        if self.bodies.get(&id)?.can_focus() {
+            return Some(id);
+        }
+        if state.pending_count() > 0 {
+            self.pending_focus_request = Some(id);
+        }
+        None
     }
 
     pub(crate) fn apply_focus_request(
@@ -185,7 +196,7 @@ impl Instance {
         engine: &crate::TextSystem,
         tasks: &crate::Tasks,
     ) -> bool {
-        if let Some(id) = request.and_then(|handle| self.focus_target(handle)) {
+        if let Some(id) = request.and_then(|handle| self.focus_target(handle, state)) {
             self.set_focus(Some(id), true, state, engine, tasks);
             return true;
         }

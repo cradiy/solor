@@ -42,16 +42,11 @@ fn view() -> Result<impl Render> {
         let impacts = cx.signal(0u32);
         let running = cx.signal(true);
         let focus = FocusHandle::new();
-        let refocus = cx.signal(false);
         let action = Property::<SharedString>::from_signal(running, |playing| {
             if *playing { "Pause" } else { "Resume" }.into()
         });
         let count = Property::<SharedString>::from_signal(impacts, |n| format!("{n:04}").into());
         let header = div()
-            .on_frame_when(refocus, move |_, cx| {
-                cx.set(refocus, false)?;
-                cx.focus(focus)
-            })
             .w_full()
             .flex_row()
             .items_center()
@@ -76,7 +71,10 @@ fn view() -> Result<impl Render> {
                     .on_click(move |cx| {
                         let resume = !*cx.read(running)?;
                         cx.set(running, resume)?;
-                        cx.set(refocus, resume)
+                        if resume {
+                            cx.focus(focus)?;
+                        }
+                        Ok(())
                     }),
             );
 
