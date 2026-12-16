@@ -9,7 +9,7 @@ pub const MEADOW: usize = 3;
 pub const FLAG: usize = 4;
 pub const LIT_FLAG: usize = 5;
 pub const GATE: usize = 6;
-pub const CAT: usize = 7;
+const CAT: usize = 7;
 
 const COURIER: [&str; 16] = [
     "    ##     ##   ",
@@ -114,12 +114,22 @@ fn symbol(tile: usize, x: usize, y: usize) -> u8 {
     }
 }
 
-pub fn atlas() -> Result<SpriteAtlas> {
-    let count = CAT + 6;
-    let mut pixels = Vec::with_capacity(16 * 16 * count * 4);
-    for y in 0..16 {
-        for x in 0..16 * count {
-            let rgb: u32 = match symbol(x / 16, x % 16, y) {
+pub fn terrain() -> Result<SpriteAtlas> {
+    Ok(atlas(0..CAT, 1)?.with_sampling(ImageSampling::Nearest))
+}
+
+pub fn courier() -> Result<SpriteAtlas> {
+    // Filter only a narrow band at each pixel-art edge as the courier moves between pixels.
+    atlas(CAT..CAT + 6, 4)
+}
+
+fn atlas(tiles: std::ops::Range<usize>, scale: usize) -> Result<SpriteAtlas> {
+    let side = 16 * scale;
+    let width = side * tiles.len();
+    let mut pixels = Vec::with_capacity(width * side * 4);
+    for y in 0..side {
+        for x in 0..width {
+            let rgb: u32 = match symbol(tiles.start + x / side, x % side / scale, y / scale) {
                 b'#' => 0x211837,
                 b'P' => 0x49315d,
                 b'V' => 0x392654,
@@ -143,10 +153,9 @@ pub fn atlas() -> Result<SpriteAtlas> {
             pixels.extend_from_slice(&((rgb << 8) | 255).to_be_bytes());
         }
     }
-    Ok(SpriteAtlas::grid(
-        ImageAsset::from_rgba8(16 * count as u32, 16, pixels)?,
-        count as u32,
+    SpriteAtlas::grid(
+        ImageAsset::from_rgba8(width as u32, side as u32, pixels)?,
+        tiles.len() as u32,
         1,
-    )?
-    .with_sampling(ImageSampling::Nearest))
+    )
 }

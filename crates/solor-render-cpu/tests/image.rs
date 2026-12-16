@@ -211,7 +211,7 @@ fn switching_to_nearest_preserves_atlas_texels_at_fractional_scale() -> Result<(
     let green = [0, 255, 0, 255];
     let blue = [0, 0, 255, 255];
     let white = [255; 4];
-    let pixels = [white, red, green, white, blue, white];
+    let pixels = [white, red, green, white, blue, [0, 0, 0, 128]];
     let atlas = ImageAsset::from_rgba8(3, 2, pixels.as_flattened().to_vec())?;
     let tile = atlas.region(Clip {
         left: 1,
@@ -232,7 +232,7 @@ fn switching_to_nearest_preserves_atlas_texels_at_fractional_scale() -> Result<(
     ui.flush()?;
     assert_eq!(ui.layout(view, extent)?, 0);
     let sharp = Surface::draw_view(&ui.record_frame(view)?, target, scale)?;
-    let colors = [[red, green], [blue, white]];
+    let colors = [[red, green], [blue, [127, 127, 127, 255]]];
     for y in 0..6 {
         for x in 0..6 {
             assert_eq!(pixel(&sharp, x, y), colors[y / 3][x / 3]);

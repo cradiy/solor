@@ -48,6 +48,21 @@ fn size(w: f32, h: f32) -> Size {
     }
 }
 
+fn camera_left(player_x: f32) -> f32 {
+    // Match the player's speed gradually over three tiles at either end of the trail.
+    const HALF: f32 = 24.;
+    let ramp = |distance: f32| (distance + HALF).max(0.).powi(2) / (4. * HALF);
+    let travel = COLUMNS as f32 * 16. - WIDTH;
+    let target = player_x - 108.;
+    if target < HALF {
+        ramp(target)
+    } else if target > travel - HALF {
+        travel - ramp(travel - target)
+    } else {
+        target
+    }
+}
+
 fn terrain(x: u32, y: u32) -> Option<usize> {
     if matches!(
         (x, y),
@@ -197,6 +212,7 @@ fn view() -> Result<impl Render> {
 struct Skytrail {
     grid: Tilemap,
     atlas: SpriteAtlas,
+    courier: SpriteAtlas,
     sky: ImageFill,
     pines: ImageFill,
     star: SpriteAnimation,
@@ -225,7 +241,8 @@ impl Skytrail {
         };
         Ok(Self {
             grid: Tilemap::new(COLUMNS, 12, size(16., 16.))?,
-            atlas: art::atlas()?,
+            atlas: art::terrain()?,
+            courier: art::courier()?,
             sky: layer(include_bytes!("../moonbound/sky.png"))?,
             pines: layer(include_bytes!("../moonbound/pines.png"))?,
             star: sprites.animation([9, 10, 11, 10], 8)?,
@@ -342,17 +359,17 @@ impl Game for Skytrail {
         } else {
             self.player.interpolated_origin(t)
         };
-        let scroll = (p.x.get() - 108.).clamp(0., COLUMNS as f32 * 16. - WIDTH);
+        let scroll = camera_left(p.x.get());
         let camera = CAMERA.centered_at(point(scroll + WIDTH / 2., HEIGHT / 2.));
-        cx.with_camera(camera, |world| {
-            world.sprite(point(scroll, 0.), size(WIDTH, HEIGHT), &self.sky)?;
-            for x in [0., WIDTH] {
-                world.sprite(
-                    point(x + scroll * 0.75, 111.),
-                    size(WIDTH, 69.),
-                    &self.pines,
-                )?;
+        cx.with_camera(CAMERA, |world| {
+            world.sprite(point(0., 0.), size(WIDTH, HEIGHT), &self.sky)?;
+            let shift = (scroll * 0.25).rem_euclid(WIDTH);
+            for x in [-shift, WIDTH - shift] {
+                world.sprite(point(x, 111.), size(WIDTH, 69.), &self.pines)?;
             }
+            Ok(())
+        })?;
+        cx.with_camera(camera, |world| {
             world.tilemap(self.grid, &self.atlas, terrain)?;
             let flag = if self.progress.checkpoint {
                 art::LIT_FLAG
@@ -381,6 +398,10 @@ impl Game for Skytrail {
                     )?;
                 }
             }
+            for spark in self.sparks.particles(t) {
+                let side = 3. * (1. - spark.progress);
+                world.fill_rect(spark.position, size(side, side), rgb(0xfff597))?;
+            }
             let pose = if self.progress.finished {
                 0
             } else if !self.player.grounded() {
@@ -388,15 +409,8 @@ impl Game for Skytrail {
             } else {
                 usize::from(self.player.velocity().x != px(0.) && (self.phase * 7.).fract() < 0.5)
             };
-            let cat = self
-                .atlas
-                .frame(art::CAT + 3 * usize::from(self.left) + pose)?;
-            world.sprite(point(p.x.get() - 4., p.y.get() - 6.), size(20., 20.), cat)?;
-            for spark in self.sparks.particles(t) {
-                let side = 3. * (1. - spark.progress);
-                world.fill_rect(spark.position, size(side, side), rgb(0xfff597))?;
-            }
-            Ok(())
+            let cat = self.courier.frame(3 * usize::from(self.left) + pose)?;
+            world.sprite(point(p.x.get() - 4., p.y.get() - 6.), size(20., 20.), cat)
         })
     }
 }

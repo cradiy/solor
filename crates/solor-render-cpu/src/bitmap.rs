@@ -32,9 +32,13 @@ impl Axis {
         }
     }
 
+    fn covers_target(&self) -> bool {
+        self.start <= 0.0 && self.end >= self.target
+    }
+
     // The caller already applies coverage at the outside edge of the box.
     fn coverage(&self, center: f64, half_pixel: f64) -> f64 {
-        if self.start <= 0.0 && self.end >= self.target {
+        if self.covers_target() {
             return 1.0;
         }
         let lo = (center - half_pixel).max(0.0);
@@ -97,6 +101,13 @@ impl HorizontalRow {
 enum RowSampling {
     Scalar,
     Native(Clip),
+    Nearest {
+        first: i64,
+        columns: Vec<usize>,
+        source: Option<usize>,
+        samples: Vec<[u8; 4]>,
+        opaque: bool,
+    },
     Filtered {
         first: i64,
         columns: Vec<Column>,
@@ -190,6 +201,26 @@ impl<'a> ImageSampler<'a> {
         if clip.bottom - clip.top < 2 || clip.right - clip.left > 8192 {
             return;
         }
+        if self.sampling == ImageSampling::Nearest
+            && self.y.density < scale.0
+            && self.x.covers_target()
+            && self.y.covers_target()
+        {
+            let columns = (clip.left..clip.right)
+                .map(|x| {
+                    let center = (x as f64 + 0.5 - origin[0]) / scale.0;
+                    self.x.coordinate(center, ImageSampling::Nearest).0
+                })
+                .collect();
+            self.rows = RowSampling::Nearest {
+                first: clip.left,
+                columns,
+                source: None,
+                samples: Vec::new(),
+                opaque: false,
+            };
+            return;
+        }
         let columns: Vec<_> = (clip.left..clip.right)
             .map(|x| {
                 let center = (x as f64 + 0.5 - origin[0]) / scale.0;
@@ -222,8 +253,42 @@ impl<'a> ImageSampler<'a> {
         scale: RasterScale,
     ) {
         let center_y = (y as f64 - origin[1] + 0.5) / scale.0;
-        match &self.rows {
-            RowSampling::Native(rect) => self.blend_native_span(dst, x, y, *rect),
+        let source_row = |index: usize| {
+            let start = self.first + index * self.stride;
+            &self.image.pixels()[start..start + self.x.texels]
+        };
+        match &mut self.rows {
+            RowSampling::Nearest {
+                first,
+                columns,
+                source,
+                samples,
+                opaque,
+            } => {
+                let row = self.y.coordinate(center_y, ImageSampling::Nearest).0;
+                if *source != Some(row) {
+                    let src = source_row(row);
+                    samples.clear();
+                    *opaque = true;
+                    samples.extend(columns.iter().map(|&i| {
+                        let texel = src[i];
+                        *opaque &= texel[3] == 255;
+                        texel
+                    }));
+                    *source = Some(row);
+                }
+                let offset = (x - *first) as usize;
+                let src = &samples[offset..offset + dst.len()];
+                if *opaque {
+                    dst.copy_from_slice(src);
+                } else {
+                    blend_image_row(dst, src);
+                }
+            }
+            RowSampling::Native(rect) => {
+                let rect = *rect;
+                self.blend_native_span(dst, x, y, rect)
+            }
             RowSampling::Scalar => {
                 for (column, pixel) in (x..).zip(dst) {
                     self.blend(
@@ -248,17 +313,11 @@ impl<'a> ImageSampler<'a> {
                     && let Some(rows) = &mut self.upscale
                 {
                     for index in [top, bottom] {
-                        let start = index * self.stride;
-                        rows[index % 2].prepare(
-                            index,
-                            &self.image.pixels()
-                                [self.first + start..self.first + start + self.x.texels],
-                            columns,
-                        );
+                        rows[index % 2].prepare(index, source_row(index), columns);
                     }
                     let upper = &rows[top % 2];
                     let lower = &rows[bottom % 2];
-                    let offset = (x - first) as usize;
+                    let offset = (x - *first) as usize;
                     let pairs = upper.samples[offset..].iter().zip(&lower.samples[offset..]);
                     let filter = |(a, b): (&[u16; 4], &[u16; 4])| {
                         std::array::from_fn(|i| {
@@ -277,9 +336,9 @@ impl<'a> ImageSampler<'a> {
                     }
                     return;
                 }
-                let (upper, lower) = self.source_rows(top, bottom);
+                let (upper, lower) = (source_row(top), source_row(bottom));
                 if y_coverage == 1.0 && *all_covered {
-                    for (pixel, column) in dst.iter_mut().zip(&columns[(x - first) as usize..]) {
+                    for (pixel, column) in dst.iter_mut().zip(&columns[(x - *first) as usize..]) {
                         let src =
                             bilinear(upper, lower, column.left, column.right, column.weight, wy);
                         if src[3] == 255 {
@@ -290,7 +349,7 @@ impl<'a> ImageSampler<'a> {
                     }
                     return;
                 }
-                for (pixel, column) in dst.iter_mut().zip(&columns[(x - first) as usize..]) {
+                for (pixel, column) in dst.iter_mut().zip(&columns[(x - *first) as usize..]) {
                     let coverage = (255.0 * column.coverage * y_coverage).round() as u8;
                     if coverage != 0 {
                         let src =
