@@ -1,5 +1,6 @@
 //! Pan the chart or tap a boat to sail along the coast.
 mod terrain;
+mod voyage;
 
 use anyhow::Result;
 use solor::{
@@ -17,9 +18,9 @@ use solor_game::{
 use solor_platform::{WindowOptions, run_window};
 use std::time::Duration;
 use terrain::{BOAT, SUBDIVISIONS};
+use voyage::Voyage;
 
 const EXPLORE: &str = "Tap a boat to sail   ·   Arrows to pan   ·   Space to zoom";
-const SAIL: &str = "Tap or steer with arrows   ·   Tap boat or Esc to exit";
 
 const SIDE: u32 = 100_000;
 const TILE: f32 = 16.;
@@ -116,65 +117,12 @@ enum Action {
     Leave,
 }
 
-struct Voyage {
-    berth: (u32, u32),
-    destination: Option<Origin>,
-}
-
 fn translate(at: Origin, dx: f32, dy: f32) -> Origin {
     let limit = EDGE - TILE * 0.5;
     point(
         (at.x.get() + dx).clamp(-limit, limit),
         (at.y.get() + dy).clamp(-limit, limit),
     )
-}
-
-impl Voyage {
-    fn sail(&mut self, coast: Tilemap, at: Origin, dx: f32, dy: f32, dt: f32) -> Origin {
-        let step = 72. * dt;
-        let next = if dx != 0. || dy != 0. {
-            self.destination = None;
-            let scale = step / dx.hypot(dy);
-            translate(at, dx * scale, dy * scale)
-        } else if let Some(goal) = self.destination {
-            let dx = (goal.x - at.x).get();
-            let dy = (goal.y - at.y).get();
-            let distance = dx.hypot(dy);
-            if distance <= step {
-                self.destination = None;
-                goal
-            } else {
-                translate(at, dx * step / distance, dy * step / distance)
-            }
-        } else {
-            return at;
-        };
-
-        // Only the hull touches the water. The sail can overhang the shore.
-        let hull = point(at.x.get() - 6., at.y.get() + 2.);
-        let size = Size {
-            width: px(12.),
-            height: px(4.),
-        };
-        let delta = Origin {
-            x: next.x - at.x,
-            y: next.y - at.y,
-        };
-        let Some(motion) = coast.move_and_slide(hull, size, delta, terrain::land) else {
-            self.destination = None;
-            return at;
-        };
-        let center = point(motion.origin.x.get() + 6., motion.origin.y.get() - 2.);
-        if let Some(goal) = &mut self.destination {
-            if motion.hit_x.is_some() {
-                goal.x = center.x;
-            }
-            if motion.hit_y.is_some() {
-                goal.y = center.y;
-            }
-        }
-        center
-    }
 }
 
 struct Chart {
@@ -200,6 +148,7 @@ impl Game for Chart {
 
     fn update(&mut self, cx: &mut UpdateContext<Self>) {
         let dt = cx.delta_seconds();
+        let hint = self.voyage.as_ref().map(Voyage::hint);
         let tap = cx.input.pressed_at(Action::Go, self.camera());
         if let Some(voyage) = &mut self.voyage {
             if cx.input.pressed(Action::Leave)
@@ -209,9 +158,8 @@ impl Game for Chart {
                 })
             {
                 self.voyage = None;
-                cx.emit(EXPLORE);
             } else if let Some(p) = tap {
-                voyage.destination = Some(translate(p, 0., 0.));
+                voyage.plot(self.coast, self.target, p);
             }
         } else if let Some((x, y)) = tap.and_then(|p| self.grid.cell_at(p)) {
             let middle = |i: u32| px((i as f32 + 0.5) * TILE - EDGE);
@@ -220,11 +168,7 @@ impl Game for Chart {
                 y: middle(y),
             };
             if terrain::details(x, y) == Some(BOAT) {
-                self.voyage = Some(Voyage {
-                    berth: (x, y),
-                    destination: None,
-                });
-                cx.emit(SAIL);
+                self.voyage = Some(Voyage::new((x, y)));
             }
         }
         if cx.input.pressed(Action::Zoom) {
@@ -245,6 +189,10 @@ impl Game for Chart {
             let step = 420. * dt / self.zoom;
             translate(self.target, dx * step, dy * step)
         };
+        let next_hint = self.voyage.as_ref().map(Voyage::hint);
+        if hint != next_hint {
+            cx.emit(next_hint.unwrap_or(EXPLORE));
+        }
         self.center.x += (self.target.x - self.center.x) * blend;
         self.center.y += (self.target.y - self.center.y) * blend;
     }
@@ -260,7 +208,8 @@ impl Game for Chart {
                 }
                 terrain::details(x, y)
             })?;
-            if self.voyage.is_some() {
+            if let Some(voyage) = &self.voyage {
+                voyage.draw(world, self.target)?;
                 let side = px(TILE);
                 return world.sprite(
                     point(self.target.x.get() - 8., self.target.y.get() - 8.),

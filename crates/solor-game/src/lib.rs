@@ -11,7 +11,7 @@ pub use clock::{GameClock, GameFrame};
 pub use collision::{CollisionIndex, Contact, ContactEvent, ContactTracker, Hitbox};
 pub use input::{Button, GameInput};
 pub use sprite::{SpriteAnimation, SpriteAtlas};
-pub use tilemap::{TileMotion, Tilemap};
+pub use tilemap::{PathSearch, PathStatus, TileMotion, Tilemap};
 
 use anyhow::Result;
 use solor::{

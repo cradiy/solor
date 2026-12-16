@@ -1,7 +1,9 @@
 mod collision;
+mod path;
 mod ray;
 
 pub use collision::TileMotion;
+pub use path::{PathSearch, PathStatus};
 
 use anyhow::{Result, ensure};
 use solor::{

@@ -11,8 +11,33 @@ const BEACH: f32 = 1.62;
 // Sample the same coast as the artwork at two-world-pixel intervals.
 pub(super) fn land(x: u32, y: u32) -> bool {
     let tile = cell(x / SUBDIVISIONS, y / SUBDIVISIONS);
+    is_land(tile, x, y)
+}
+
+fn is_land(tile: usize, x: u32, y: u32) -> bool {
     let local = |n| ((n % SUBDIVISIONS) as f32 + 0.5) / SUBDIVISIONS as f32;
     elevation(tile as u32, local(x), local(y)) >= BEACH
+}
+
+// One bit per coastal cell, shared by all hull tests on the same chart tile.
+#[derive(Default)]
+pub(super) struct CoastCache(std::collections::HashMap<(u32, u32), u64>);
+
+impl CoastCache {
+    pub(super) fn land(&mut self, x: u32, y: u32) -> bool {
+        let key = (x / SUBDIVISIONS, y / SUBDIVISIONS);
+        let bits = self.0.entry(key).or_insert_with(|| {
+            let tile = cell(key.0, key.1);
+            let mut bits = 0;
+            for i in 0..SUBDIVISIONS * SUBDIVISIONS {
+                if is_land(tile, i % SUBDIVISIONS, i / SUBDIVISIONS) {
+                    bits |= 1 << i;
+                }
+            }
+            bits
+        });
+        *bits & (1 << ((y % SUBDIVISIONS) * SUBDIVISIONS + x % SUBDIVISIONS)) != 0
+    }
 }
 
 // Two bits of elevation at each corner select one of 256 matching coast tiles.
