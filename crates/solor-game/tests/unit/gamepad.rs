@@ -35,6 +35,54 @@ fn a_tap_survives_until_the_first_tick_and_held_inputs_share_an_action() {
 }
 
 #[test]
+fn controllers_keep_separate_movement_and_button_edges_across_hotplug() {
+    use crate::bindings;
+
+    let mut input = bound_input();
+    input.bind_vector(bindings::DPAD.map(Into::into), ());
+    let trigger = GamepadButton::RightTrigger2;
+    input.bind(trigger.into(), ());
+    let down = |b: GamepadButton| EventType::ButtonPressed(b, b.to_nec().unwrap());
+    let up = |b: GamepadButton| EventType::ButtonReleased(b, b.to_nec().unwrap());
+    let travel = |v| EventType::ButtonChanged(trigger, v, trigger.to_nec().unwrap());
+    let stick = EventType::AxisChanged(Axis::LeftStickY, 1., BUTTON.to_nec().unwrap());
+
+    input.consume_gamepads([
+        (0, down(GamepadButton::DPadLeft)),
+        (0, down(BUTTON)),
+        (1, down(GamepadButton::DPadRight)),
+        (1, stick),
+    ]);
+    input.finish_step();
+    input.consume_gamepads([(1, down(BUTTON)), (1, up(BUTTON)), (1, travel(0.35))]);
+    let [first, second] = {
+        let mut pads = input.gamepads();
+        std::array::from_fn(|_| pads.next().unwrap())
+    };
+    assert_eq!(first.vector(()), [-1., 0.]);
+    assert_eq!(second.vector(()), [1., 0.]);
+    assert!(first.held(()) && !first.pressed(()) && !first.released(()));
+    assert!(!second.held(()) && second.pressed(()) && second.released(()));
+    assert_eq!(second.strength(()), 0.35);
+    assert!(input.held(()) && !input.pressed(()) && !input.released(()));
+    let survivor = second.id();
+    assert_ne!(first.id(), survivor);
+
+    input.finish_step();
+    input.consume_gamepads([
+        (0, EventType::Disconnected),
+        (1, up(GamepadButton::DPadRight)),
+    ]);
+    let mut pads = input.gamepads();
+    let pad = pads.next().unwrap();
+    assert!(pads.next().is_none());
+    assert_eq!(pad.id(), survivor);
+    assert_eq!(pad.vector(()), [0., -1.]);
+    assert!(!pad.pressed(()) && !pad.released(()));
+    assert_eq!(pad.strength(()), 0.35);
+}
+
+#[test]
 fn partial_trigger_travel_survives_digital_edges_and_competing_inputs() {
     let mut input = bound_input();
     let trigger = GamepadButton::RightTrigger2;
@@ -240,6 +288,47 @@ fn resuming_drops_stale_presses_and_motion_before_accepting_new_events() {
     assert!(input.held(()) && input.pressed(()));
     input.consume_gamepads([(0, EventType::Disconnected)]);
     assert!(!input.held(()) && !input.pressed(()) && !input.released(()));
+}
+
+#[test]
+fn resuming_waits_for_each_deflected_control_to_return_to_neutral() {
+    let mut input = bound_input();
+    let trigger = GamepadButton::RightTrigger2;
+    input.bind(trigger.into(), ());
+    input.gamepads.as_mut().unwrap().trigger_dead_zone = 0.05;
+    let code = trigger.to_nec().unwrap();
+    let travel = |v| EventType::ButtonChanged(trigger, v, code);
+    let x = |v| EventType::AxisChanged(Axis::LeftStickX, v, code);
+    let y = |v| EventType::AxisChanged(Axis::LeftStickY, v, code);
+    input.key_down(&Key::Space, false);
+    input.finish_step();
+    input.reset();
+    input.consume_gamepads([(0, x(0.8)), (0, y(0.6)), (0, travel(0.3))]);
+    input.consume_gamepads([
+        (0, x(0.)),
+        (0, y(0.4)),
+        (0, EventType::ButtonPressed(trigger, code)),
+        (0, travel(0.9)),
+    ]);
+    assert_eq!(input.stick(()), [0.; 2]);
+    assert_eq!(input.strength(()), 0.);
+    assert!(!input.pressed(()) && !input.held(()));
+    assert_eq!(input.active_source(), Some(InputSource::Keyboard));
+
+    input.consume_gamepads([(1, x(1.)), (1, travel(1.))]);
+    assert_eq!(input.stick(()), [1., 0.]);
+    assert_eq!(input.strength(()), 1.);
+    input.consume_gamepads([(1, EventType::Disconnected), (0, y(0.1)), (0, y(1.))]);
+    assert_eq!(input.stick(()), [0., -1.]);
+    assert_eq!(input.strength(()), 0.);
+    input.consume_gamepads([
+        (0, EventType::ButtonReleased(trigger, code)),
+        (0, travel(0.2)),
+    ]);
+    assert!(!input.released(()));
+    assert_eq!(input.strength(()), 0.);
+    input.consume_gamepads([(0, travel(0.04)), (0, travel(0.3))]);
+    assert!(input.strength(()) > 0.);
 }
 
 #[test]

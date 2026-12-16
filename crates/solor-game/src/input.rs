@@ -71,15 +71,27 @@ enum Press {
     Pointer { position: Origin, size: Size },
 }
 
-#[derive(Default)]
-struct ButtonState {
+struct ButtonState<P = Press> {
     held: usize,
-    press: Option<Press>,
+    press: Option<P>,
     released: bool,
 }
 
-impl ButtonState {
-    fn down(&mut self, press: Press) {
+impl<P> ButtonState<P> {
+    fn new() -> Self {
+        Self {
+            held: 0,
+            press: None,
+            released: false,
+        }
+    }
+
+    fn finish_step(&mut self) {
+        self.press = None;
+        self.released = false;
+    }
+
+    fn down(&mut self, press: P) {
         if self.held == 0 && self.press.is_none() {
             self.press = Some(press);
         }
@@ -301,11 +313,8 @@ impl<A: Eq> GameInput<A> {
     /// over the stronger of the drag stick and gamepad sticks. Stick magnitude
     /// controls speed, up to one.
     pub fn vector(&self, action: A) -> [f32; 2] {
-        if let Some((_, indices)) = self.vectors.iter().find(|(id, _)| *id == action) {
-            let [left, right, up, down] = indices.map(|i| f32::from(self.buttons[i].held != 0));
-            if left != right || up != down {
-                return unit_direction(right - left, down - up);
-            }
+        if let Some(vector) = self.button_vector(&action, |i| self.buttons[i].held != 0) {
+            return vector;
         }
         let drag = self
             .sample_drag_stick(&action)
@@ -318,6 +327,12 @@ impl<A: Eq> GameInput<A> {
             }
         }
         drag
+    }
+
+    fn button_vector(&self, action: &A, held: impl Fn(usize) -> bool) -> Option<[f32; 2]> {
+        let (_, indices) = self.vectors.iter().find(|(id, _)| id == action)?;
+        let [left, right, up, down] = indices.map(|i| f32::from(held(i)));
+        (left != right || up != down).then(|| unit_direction(right - left, down - up))
     }
 
     /// Whether the first input for this action went down since the previous step.
@@ -499,7 +514,7 @@ impl<A: Eq> GameInput<A> {
 
     fn new_button(&mut self) -> usize {
         let index = self.buttons.len();
-        self.buttons.push(ButtonState::default());
+        self.buttons.push(ButtonState::new());
         index
     }
 
@@ -643,6 +658,10 @@ impl<A: Eq> GameInput<A> {
     pub(crate) fn finish_step(&mut self) {
         self.was_reset = false;
         self.sampled = self.sources;
+        #[cfg(feature = "gamepad")]
+        if let Some(pads) = &mut self.gamepads {
+            pads.finish_step();
+        }
         self.pointers.retain_mut(|contact| {
             let p = &mut contact.pointer;
             contact.tracking.finish_step(p);
@@ -674,8 +693,7 @@ impl<A: Eq> GameInput<A> {
             binding.pending = None;
         }
         for action in &mut self.buttons {
-            action.press = None;
-            action.released = false;
+            action.finish_step();
         }
     }
 }

@@ -16,6 +16,75 @@ pub enum GamepadStick {
     Right,
 }
 
+/// Controller slot on the UI thread. A slot can be reused after disconnect.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct GamepadId(usize);
+
+/// One connected controller's bound actions for the current simulation step.
+pub struct GamepadInput<'a, A> {
+    input: &'a GameInput<A>,
+    pads: &'a Gamepads<A>,
+    id: usize,
+}
+
+impl<A: Eq> GamepadInput<'_, A> {
+    /// Identifies this controller independently of its position in the iterator.
+    pub fn id(&self) -> GamepadId {
+        GamepadId(self.id)
+    }
+
+    fn state(&self, index: usize) -> Option<&ButtonState<()>> {
+        self.pads
+            .actions
+            .iter()
+            .find(|a| a.id == self.id && a.index == index)
+            .map(|a| &a.state)
+    }
+
+    fn button(&self, action: A) -> Option<&ButtonState<()>> {
+        self.state(self.input.button_index(&action)?)
+    }
+
+    /// Whether this controller started holding the action since the previous step.
+    pub fn pressed(&self, action: A) -> bool {
+        self.button(action).is_some_and(|b| b.press.is_some())
+    }
+
+    /// Whether any button on this controller holds the action.
+    pub fn held(&self, action: A) -> bool {
+        self.button(action).is_some_and(|b| b.held != 0)
+    }
+
+    /// Whether the last button holding the action on this controller went up.
+    pub fn released(&self, action: A) -> bool {
+        self.button(action).is_some_and(|b| b.released)
+    }
+
+    /// Strongest button or trigger value on this controller in `0.0..=1.0`.
+    pub fn strength(&self, action: A) -> f32 {
+        let Some(index) = self.input.button_index(&action) else {
+            return 0.;
+        };
+        self.pads
+            .bound_buttons(index)
+            .filter(|b| b.id == self.id)
+            .map(|b| b.strength)
+            .fold(0., f32::max)
+    }
+
+    /// Strongest bound thumbstick on this controller in screen coordinates.
+    pub fn stick(&self, action: A) -> [f32; 2] {
+        self.pads.stick(action, Some(self.id))
+    }
+
+    /// Reads this controller's button direction, falling back to its thumbstick.
+    pub fn vector(&self, action: A) -> [f32; 2] {
+        self.input
+            .button_vector(&action, |i| self.state(i).is_some_and(|b| b.held != 0))
+            .unwrap_or_else(|| self.stick(action))
+    }
+}
+
 impl From<GamepadButton> for Button {
     fn from(value: GamepadButton) -> Self {
         Self::Gamepad(value)
@@ -52,31 +121,25 @@ impl<G: Game> GameView<G> {
 }
 
 impl<A: Eq> GameInput<A> {
+    /// Iterates controllers observed by this viewport using its gamepad bindings.
+    /// The device list refreshes while the viewport has keyboard focus.
+    /// Use each controller's ID to keep player assignments stable as others disconnect.
+    pub fn gamepads(&self) -> impl Iterator<Item = GamepadInput<'_, A>> {
+        self.gamepads.iter().flat_map(move |pads| {
+            pads.connected.iter().map(move |&id| GamepadInput {
+                input: self,
+                pads,
+                id,
+            })
+        })
+    }
+
     /// Returns the strongest bound stick in screen coordinates, positive down.
     /// Distance from center controls speed, with a maximum magnitude of one.
     pub fn stick(&self, action: A) -> [f32; 2] {
-        let Some(pads) = &self.gamepads else {
-            return [0.; 2];
-        };
-        let mut best = [0.; 2];
-        let mut strength = pads.dead_zone;
-        for axis in &pads.axes {
-            if !pads
-                .sticks
-                .iter()
-                .any(|(s, a)| *s == axis.stick && *a == action)
-            {
-                continue;
-            }
-            let [x, y] = axis.value;
-            let length = x.hypot(y);
-            if length > strength && pads.dead_zone < 1. {
-                let speed = (length.min(1.) - pads.dead_zone) / (1. - pads.dead_zone);
-                best = [x * speed / length, y * speed / length];
-                strength = length;
-            }
-        }
-        best
+        self.gamepads
+            .as_ref()
+            .map_or([0.; 2], |pads| pads.stick(action, None))
     }
 
     pub(crate) fn poll_gamepads(&mut self) {
@@ -84,15 +147,11 @@ impl<A: Eq> GameInput<A> {
             return;
         }
         DRIVER.with_borrow_mut(|driver| {
-            if let Some(driver) = driver {
-                // Another viewport may have drained hotplug events while we were unfocused.
-                if let Some(pads) = self.gamepads.as_mut().filter(|p| p.discard_pending) {
-                    pads.connected.clear();
-                    pads.connected
-                        .extend(driver.gamepads().map(|(id, _)| usize::from(id)));
-                }
-                self.consume_gamepads(std::iter::from_fn(|| next_event(driver)));
+            let Some(driver) = driver else { return };
+            if let Some(pads) = self.gamepads.as_mut().filter(|p| p.syncing) {
+                pads.sync_devices(driver);
             }
+            self.consume_gamepads(std::iter::from_fn(|| next_event(driver)));
         });
     }
 
@@ -100,8 +159,7 @@ impl<A: Eq> GameInput<A> {
         let Some(pads) = &mut self.gamepads else {
             return;
         };
-        let discard = std::mem::take(&mut pads.discard_pending);
-        if discard && pads.connected.is_empty() {
+        if pads.syncing && pads.connected.is_empty() {
             self.sources.activity = self.sources.fallback;
             self.sampled.activity = self.sampled.fallback;
         }
@@ -120,13 +178,12 @@ impl<A: Eq> GameInput<A> {
                         self.sampled.activity = self.sampled.fallback;
                     }
                 }
-                _ if discard => continue,
-                EventType::ButtonPressed(button, _) => {
+                EventType::ButtonPressed(button, _) if !pads.syncing => {
                     if pads.press(id, button, &mut self.buttons) {
                         self.sources.press(InputSource::Gamepad);
                     }
                 }
-                EventType::ButtonReleased(button, _) => {
+                EventType::ButtonReleased(button, _) if !pads.syncing => {
                     pads.release(id, Some(button), &mut self.buttons)
                 }
                 EventType::ButtonChanged(button, value, _)
@@ -140,6 +197,25 @@ impl<A: Eq> GameInput<A> {
                 _ => {}
             }
         }
+        pads.syncing = false;
+    }
+}
+
+struct PadAction {
+    id: usize,
+    index: usize,
+    state: ButtonState<()>,
+}
+
+impl PadAction {
+    fn down(actions: &mut Vec<Self>, id: usize, index: usize) {
+        if let Some(action) = actions.iter_mut().find(|a| a.id == id && a.index == index) {
+            action.state.down(());
+        } else {
+            let mut state = ButtonState::new();
+            state.down(());
+            actions.push(Self { id, index, state });
+        }
     }
 }
 
@@ -147,32 +223,30 @@ struct Axes {
     id: usize,
     stick: GamepadStick,
     value: [f32; 2],
+    wait_for_center: bool,
 }
 
 struct PadButton {
     id: usize,
     button: GamepadButton,
     down: bool,
+    wait_for_release: bool,
     strength: f32,
 }
 
-fn analog_trigger(button: GamepadButton) -> bool {
-    matches!(
-        button,
-        GamepadButton::LeftTrigger2 | GamepadButton::RightTrigger2
-    )
-}
+const TRIGGERS: [GamepadButton; 2] = [GamepadButton::LeftTrigger2, GamepadButton::RightTrigger2];
 
 pub(super) struct Gamepads<A> {
     buttons: Vec<(GamepadButton, usize)>,
     sticks: Vec<(GamepadStick, A)>,
     connected: Vec<usize>,
     active: Vec<PadButton>,
+    actions: Vec<PadAction>,
     axes: Vec<Axes>,
     dead_zone: f32,
     trigger_dead_zone: f32,
     focused: bool,
-    discard_pending: bool,
+    syncing: bool,
 }
 
 impl<A> Default for Gamepads<A> {
@@ -182,11 +256,12 @@ impl<A> Default for Gamepads<A> {
             sticks: Vec::new(),
             connected: Vec::new(),
             active: Vec::new(),
+            actions: Vec::new(),
             axes: Vec::new(),
             dead_zone: 0.15,
             trigger_dead_zone: 0.,
             focused: false,
-            discard_pending: true,
+            syncing: true,
         }
     }
 }
@@ -200,18 +275,81 @@ impl<A> Gamepads<A> {
 
     pub(super) fn reset(&mut self) {
         self.active.clear();
+        self.actions.clear();
         self.axes.clear();
-        self.discard_pending = true;
+        self.syncing = true;
+    }
+
+    // Seed from the shared driver's state before draining events queued during focus loss.
+    fn sync_devices(&mut self, driver: &Gilrs) {
+        self.connected.clear();
+        for (id, pad) in driver.gamepads() {
+            let id = usize::from(id);
+            self.connected.push(id);
+            for axis in [
+                Axis::LeftStickX,
+                Axis::LeftStickY,
+                Axis::RightStickX,
+                Axis::RightStickY,
+            ] {
+                if let Some(data) = pad.axis_data(axis) {
+                    self.axis(id, axis, data.value());
+                }
+            }
+            for trigger in TRIGGERS {
+                if let Some(data) = pad.button_data(trigger) {
+                    self.set_strength(id, trigger, data.value());
+                }
+            }
+        }
+    }
+
+    pub(super) fn finish_step(&mut self) {
+        self.actions.retain_mut(|a| {
+            a.state.finish_step();
+            a.state.held != 0
+        });
+    }
+
+    fn stick(&self, action: A, device: Option<usize>) -> [f32; 2]
+    where
+        A: Eq,
+    {
+        let mut best = [0.; 2];
+        let mut strength = self.dead_zone;
+        for axis in &self.axes {
+            if device.is_some_and(|id| id != axis.id)
+                || axis.wait_for_center
+                || !self
+                    .sticks
+                    .iter()
+                    .any(|(s, a)| *s == axis.stick && *a == action)
+            {
+                continue;
+            }
+            let [x, y] = axis.value;
+            let length = x.hypot(y);
+            if length > strength && self.dead_zone < 1. {
+                let speed = (length.min(1.) - self.dead_zone) / (1. - self.dead_zone);
+                best = [x * speed / length, y * speed / length];
+                strength = length;
+            }
+        }
+        best
+    }
+
+    fn bound_buttons(&self, index: usize) -> impl Iterator<Item = &PadButton> {
+        self.active
+            .iter()
+            .filter(move |b| self.buttons.contains(&(b.button, index)))
     }
 
     pub(super) fn strength(&self, index: usize, held: usize) -> f32 {
         let mut strongest = 0_f32;
         let mut pad_holds = 0;
-        for active in &self.active {
-            if self.buttons.contains(&(active.button, index)) {
-                strongest = strongest.max(active.strength);
-                pad_holds += usize::from(active.down);
-            }
+        for active in self.bound_buttons(index) {
+            strongest = strongest.max(active.strength);
+            pad_holds += usize::from(active.down);
         }
         // Any remaining hold belongs to a key or pointer.
         if held > pad_holds { 1. } else { strongest }
@@ -232,17 +370,23 @@ impl<A> Gamepads<A> {
             id,
             button,
             down: false,
+            wait_for_release: self.syncing,
             strength: 0.,
         });
         Some((active, true))
     }
 
     fn set_strength(&mut self, id: usize, button: GamepadButton, value: f32) -> bool {
-        let trigger = analog_trigger(button);
+        let trigger = TRIGGERS.contains(&button);
+        if self.syncing && !trigger {
+            return false;
+        }
         let zone = if trigger { self.trigger_dead_zone } else { 0. };
         let value = value.clamp(0., 1.);
         if value > zone {
-            if let Some((active, started)) = self.button_mut(id, button) {
+            if let Some((active, started)) = self.button_mut(id, button)
+                && !active.wait_for_release
+            {
                 active.strength = (value - zone) / (1. - zone);
                 return trigger && started;
             }
@@ -262,7 +406,7 @@ impl<A> Gamepads<A> {
         let Some((active, _)) = self.button_mut(id, button) else {
             return false;
         };
-        if active.down {
+        if active.down || active.wait_for_release {
             return false;
         }
         active.down = true;
@@ -270,6 +414,7 @@ impl<A> Gamepads<A> {
         for &(bound, index) in &self.buttons {
             if button == bound {
                 states[index].down(Press::Button);
+                PadAction::down(&mut self.actions, id, index);
             }
         }
         true
@@ -284,12 +429,20 @@ impl<A> Gamepads<A> {
                 for &(bound, index) in &self.buttons {
                     if active.button == bound {
                         states[index].up(button.is_none());
+                        if button.is_some()
+                            && let Some(a) = self
+                                .actions
+                                .iter_mut()
+                                .find(|a| a.id == id && a.index == index)
+                        {
+                            a.state.up(false);
+                        }
                     }
                 }
             }
             // gilrs follows the digital release with the remaining trigger travel.
             // Keep the gesture until that travel returns to the dead zone.
-            if button.is_some() && analog_trigger(active.button) {
+            if button.is_some() && TRIGGERS.contains(&active.button) {
                 active.down = false;
                 active.strength = 0.;
                 return true;
@@ -298,6 +451,7 @@ impl<A> Gamepads<A> {
         });
         if button.is_none() {
             self.axes.retain(|a| a.id != id);
+            self.actions.retain(|a| a.id != id);
         }
     }
 
@@ -324,12 +478,18 @@ impl<A> Gamepads<A> {
                 id,
                 stick,
                 value: [0.; 2],
+                wait_for_center: false,
             })
         };
         let active = |[x, y]: [f32; 2]| x.hypot(y).min(1.) > self.dead_zone;
         let was_active = active(axes.value);
         axes.value[component] = value;
-        !was_active && active(axes.value)
+        let is_active = active(axes.value);
+        if self.syncing || axes.wait_for_center {
+            axes.wait_for_center = is_active;
+            return false;
+        }
+        !was_active && is_active
     }
 }
 

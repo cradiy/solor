@@ -13,7 +13,7 @@ pub use camera::{Camera2D, CameraAnchor, CameraView, WorldDrawContext};
 pub use clock::{GameClock, GameFrame};
 pub use collision::{CollisionIndex, Contact, ContactEvent, ContactTracker, Hitbox};
 #[cfg(feature = "gamepad")]
-pub use input::gamepad::{GamepadButton, GamepadStick};
+pub use input::gamepad::{GamepadButton, GamepadId, GamepadInput, GamepadStick};
 pub use input::{Button, DragStick, GameGesture, GameInput, GamePointer, InputSource};
 pub use particles::{Particle, ParticleSystem};
 pub use platformer::{PlatformerConfig, PlatformerController, PlatformerInput};
