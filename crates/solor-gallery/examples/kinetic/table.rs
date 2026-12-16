@@ -6,7 +6,7 @@ use solor::{
     pointer::PointerId,
     px, rgb, rgba,
 };
-use solor_game::{DrawContext, Game, GameInput, GamePointer, UpdateContext};
+use solor_game::{CircleHitbox, DrawContext, Game, GameInput, GamePointer, UpdateContext};
 
 struct Ball {
     // Keep positions relative to the table when its layout changes.
@@ -44,8 +44,7 @@ impl Ball {
         }
         if pointer.released {
             self.drag = None;
-            self.velocity = pointer.release_velocity;
-            self.limit_speed();
+            self.velocity = limited(pointer.release_velocity);
         } else {
             self.drag = Some(Drag {
                 id: pointer.id,
@@ -54,11 +53,77 @@ impl Ball {
         }
     }
 
-    fn limit_speed(&mut self) {
-        let [x, y] = self.velocity;
-        let limit = (x.hypot(y) / 440.).max(1.);
-        self.velocity = [x / limit, y / limit];
+    fn sweep(&self, extent: [f32; 2], radius: f32) -> CircleHitbox {
+        let [w, h] = extent;
+        let [x, y] = self.previous;
+        CircleHitbox::new(
+            Origin {
+                x: px(x * w),
+                y: px(y * h),
+            },
+            px(radius),
+        )
+        .moving_by(Origin {
+            x: px((self.position[0] - x) * w),
+            y: px((self.position[1] - y) * h),
+        })
     }
+
+    fn contact_velocity(&self, extent: [f32; 2], dt: f32) -> [f32; 2] {
+        if self.drag.is_some() {
+            limited(std::array::from_fn(|k| {
+                (self.position[k] - self.previous[k]) * extent[k] / dt
+            }))
+        } else {
+            self.velocity
+        }
+    }
+}
+
+fn limited([x, y]: [f32; 2]) -> [f32; 2] {
+    let limit = (x.hypot(y) / 440.).max(1.);
+    [x / limit, y / limit]
+}
+
+fn collide(a: &mut Ball, b: &mut Ball, extent: [f32; 2], radius: f32, dt: f32) -> bool {
+    let wa = f32::from(a.drag.is_none());
+    let wb = f32::from(b.drag.is_none());
+    if wa + wb == 0. {
+        return false;
+    }
+    let Some(hit) = b.sweep(extent, radius).contact(a.sweep(extent, radius)) else {
+        return false;
+    };
+    let normal = if hit.normal == [0.; 2] {
+        [1., 0.]
+    } else {
+        hit.normal
+    };
+    let va = a.contact_velocity(extent, dt);
+    let vb = b.contact_velocity(extent, dt);
+    let closing = |k: usize| (va[k] - vb[k]) * normal[k];
+    let approach = (closing(0) + closing(1)).max(0.);
+    // Restore separation along the impact normal, including travel after the bounce.
+    let gap = |k: usize| (b.position[k] - a.position[k]) * extent[k] * normal[k];
+    let separation = 2. * radius + approach * (1. - hit.time) * dt;
+    let correction = (separation - gap(0) - gap(1)).max(0.);
+    for k in 0..2 {
+        let share = normal[k] / (wa + wb);
+        let push = correction * share / extent[k];
+        a.position[k] -= wa * push;
+        b.position[k] += wb * push;
+        let impulse = 2. * approach * share;
+        a.velocity[k] -= wa * impulse;
+        b.velocity[k] += wb * impulse;
+    }
+    if approach > 0. {
+        if a.drag.is_some() {
+            b.velocity = limited(b.velocity);
+        } else if b.drag.is_some() {
+            a.velocity = limited(a.velocity);
+        }
+    }
+    approach > 0.
 }
 
 struct Drag {
@@ -141,6 +206,9 @@ impl Game for Table {
         if r <= 0. {
             return;
         }
+        for ball in &mut self.balls {
+            ball.previous = ball.position;
+        }
         self.drag_balls(cx.input, extent, r);
         if self.balls[0].drag.is_none() {
             let v = &mut self.balls[0].velocity;
@@ -150,11 +218,10 @@ impl Game for Table {
             let acceleration = 640. * cx.delta_seconds();
             v[0] += cx.input.axis(Control::Left, Control::Right) * acceleration;
             v[1] += cx.input.axis(Control::Up, Control::Down) * acceleration;
-            self.balls[0].limit_speed();
+            *v = limited(*v);
         }
         let mut hits = 0;
         for ball in &mut self.balls {
-            ball.previous = ball.position;
             if ball.drag.is_none() {
                 for (axis, edge) in extent.into_iter().enumerate() {
                     ball.position[axis] += ball.velocity[axis] * cx.delta_seconds() / edge;
@@ -166,45 +233,20 @@ impl Game for Table {
             let (left, right) = self.balls.split_at_mut(i);
             let b = &mut right[0];
             for a in left {
-                if a.drag.is_some() && b.drag.is_some() {
-                    continue;
-                }
-                let dx = (b.position[0] - a.position[0]) * extent[0];
-                let dy = (b.position[1] - a.position[1]) * extent[1];
-                let distance = dx.hypot(dy);
-                if distance >= 2. * r {
-                    continue;
-                }
-                let normal = if distance > 0. {
-                    [dx / distance, dy / distance]
-                } else {
-                    [1., 0.]
-                };
-                // A held ball acts as an immovable cushion.
-                let wa = f32::from(a.drag.is_none());
-                let wb = f32::from(b.drag.is_none());
-                let closing = |k: usize| (wa * a.velocity[k] - wb * b.velocity[k]) * normal[k];
-                let approach = closing(0) + closing(1);
-                hits += u32::from(approach > 0.);
-                for k in 0..2 {
-                    let share = normal[k] / (wa + wb);
-                    let push = (2. * r - distance) * share / extent[k];
-                    a.position[k] -= wa * push;
-                    b.position[k] += wb * push;
-                    let impulse = 2. * approach.max(0.) * share;
-                    a.velocity[k] -= wa * impulse;
-                    b.velocity[k] += wb * impulse;
-                }
+                hits += u32::from(collide(a, b, extent, r, cx.delta_seconds()));
             }
         }
 
         for ball in &mut self.balls {
+            if ball.drag.is_some() {
+                ball.previous = ball.position;
+                continue;
+            }
             for (k, edge) in extent.into_iter().enumerate() {
                 let limit = r / edge;
                 let p = &mut ball.position[k];
                 let v = &mut ball.velocity[k];
-                if ball.drag.is_none() && ((*p < limit && *v < 0.) || (*p > 1. - limit && *v > 0.))
-                {
+                if (*p < limit && *v < 0.) || (*p > 1. - limit && *v > 0.) {
                     *v = -*v;
                     hits += 1;
                 }

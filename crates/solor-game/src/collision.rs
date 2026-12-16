@@ -3,8 +3,10 @@ use solor::{
     px,
 };
 
+mod circle;
 mod query;
 mod tracker;
+pub use circle::{CircleContact, CircleHitbox};
 pub use tracker::{ContactEvent, ContactTracker};
 
 /// An axis-aligned world rectangle moving linearly during one simulation step.

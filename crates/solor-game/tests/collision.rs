@@ -1,10 +1,10 @@
-//! Continuous motion against solid tiles and moving rectangles.
+//! Continuous motion against solid tiles, rectangles and circles.
 use solor::{
     layout::{Origin, Size},
     px,
 };
 use solor_game::{
-    CollisionIndex, Contact,
+    CircleHitbox, CollisionIndex, Contact,
     ContactEvent::{Enter, Exit, Stay},
     ContactTracker, Hitbox, TileCollision, Tilemap,
 };
@@ -18,6 +18,40 @@ fn size(w: f32, h: f32) -> Size {
         width: px(w),
         height: px(h),
     }
+}
+
+#[test]
+fn circles_cross_between_steps_with_opposite_contact_normals() {
+    let a = CircleHitbox::new(at(-10., 3.), px(2.)).moving_by(at(16., 4.));
+    let b = CircleHitbox::new(at(0., 0.), px(3.)).moving_by(at(-8., 4.));
+    let hit = a.contact(b).unwrap();
+    assert_eq!(hit.time, 0.25);
+    assert_eq!(hit.normal, [-0.8, 0.6]);
+    let reverse = b.contact(a).unwrap();
+    assert_eq!(reverse.time, hit.time);
+    assert_eq!(reverse.normal, [0.8, -0.6]);
+
+    let sweep = |y| CircleHitbox::new(at(-1e9, y), px(2.)).moving_by(at(2e9, 0.));
+    let target = CircleHitbox::new(at(0., 0.), px(3.));
+    assert_eq!(sweep(3.).contact(target).unwrap().normal, [-0.8, 0.6]);
+    assert!(sweep(5.).contact(target).is_none());
+    assert!(sweep(5.01).contact(target).is_none());
+}
+
+#[test]
+fn circle_contacts_distinguish_approach_from_separation_and_overlap() {
+    let circle = |x| CircleHitbox::new(at(x, 0.), px(1.));
+    let target = circle(2.);
+    assert!(circle(0.).moving_by(at(-1., 0.)).contact(target).is_none());
+    assert!(circle(0.).moving_by(at(0., 1.)).contact(target).is_none());
+    let right = |x| circle(x).moving_by(at(1., 0.)).contact(target);
+    assert_eq!(right(0.).unwrap().time, 0.);
+    assert_eq!(right(-1.).unwrap().time, 1.);
+    assert!(right(-1.1).is_none());
+    let overlap = circle(1.).moving_by(at(-4., 0.)).contact(target).unwrap();
+    assert_eq!(overlap.time, 0.);
+    assert_eq!(overlap.normal, [-1., 0.]);
+    assert_eq!(target.contact(target).unwrap().normal, [0.; 2]);
 }
 
 #[test]
