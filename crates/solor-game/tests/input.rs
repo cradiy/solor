@@ -461,3 +461,82 @@ fn scroll_routes_bound_axes_once_per_step_and_passes_the_rest_to_the_parent() ->
     );
     Ok(())
 }
+
+#[test]
+fn relative_motion_accumulates_for_one_tick_and_follows_viewport_focus() -> Result<()> {
+    use solor::platform::WindowListeners;
+    use std::rc::Rc;
+
+    #[derive(Default)]
+    struct Motion(Vec<[f64; 2]>);
+
+    impl Game for Motion {
+        type Action = ();
+        type Event = ();
+
+        fn update(&mut self, cx: &mut UpdateContext<Self>) {
+            self.0.push(cx.input.pointer_delta());
+        }
+
+        fn draw(&self, _: &mut DrawContext) -> Result<()> {
+            Ok(())
+        }
+    }
+
+    let mut ui = Ui::new();
+    let left = ui.context().signal(Motion::default());
+    let right = ui.context().signal(Motion::default());
+    let running = ui.context().signal(true);
+    let source = Rc::new(WindowListeners::default());
+    let viewport = {
+        let source = source.clone();
+        move |world: Signal<Motion>| {
+            let source = source.clone();
+            game(world)
+                .running(running)
+                .tick_rate(100)
+                .track_relative_pointer(move |listener| source.observe(listener))
+                .flex_1()
+                .h_full()
+        }
+    };
+    let view = ui.mount(component(move |_| {
+        div()
+            .flex_row()
+            .child(viewport(left).auto_focus())
+            .child(viewport(right))
+    }))?;
+    submit(&mut ui, view)?;
+    ui.dispatch_frame(view, Duration::ZERO)?;
+    source.notify([1.25, 3.]);
+    ui.dispatch_frame(view, Duration::from_millis(5))?;
+    source.notify([2., -4.5]);
+    ui.dispatch_frame(view, Duration::from_millis(20))?;
+    source.notify([99., 99.]);
+    ui.dispatch_key(view, &key(Key::Tab, KeyState::Down))?;
+    source.notify([-0.5, 1.]);
+    ui.dispatch_frame(view, Duration::from_millis(30))?;
+
+    assert_eq!(ui.context().read(left)?.0, [[3.25, -1.5], [0.; 2], [0.; 2]]);
+    assert_eq!(ui.context().read(right)?.0, [[0.; 2], [0.; 2], [-0.5, 1.]]);
+
+    source.notify([10., 20.]);
+    ui.set_window_keyboard_focus(view, false)?;
+    source.notify([30., 40.]);
+    ui.set_window_keyboard_focus(view, true)?;
+    source.notify([-1., 2.]);
+    ui.dispatch_frame(view, Duration::from_millis(100))?;
+    ui.dispatch_frame(view, Duration::from_millis(110))?;
+    assert_eq!(ui.context().read(right)?.0.last(), Some(&[-1., 2.]));
+
+    source.notify([10., 20.]);
+    ui.context().set(running, false)?;
+    submit(&mut ui, view)?;
+    source.notify([30., 40.]);
+    ui.context().set(running, true)?;
+    submit(&mut ui, view)?;
+    ui.dispatch_frame(view, Duration::from_millis(200))?;
+    ui.dispatch_frame(view, Duration::from_millis(210))?;
+    assert_eq!(ui.context().read(right)?.0.last(), Some(&[0.; 2]));
+    Ok(())
+}

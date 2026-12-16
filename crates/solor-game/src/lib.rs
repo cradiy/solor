@@ -22,7 +22,7 @@ pub use trail::{ParticleTrail, TrailParticle};
 use anyhow::Result;
 use solor::{
     Context, Div, FocusHandle, IntoElement, PaintContext, Render, ScrollAxis, Signal,
-    StyleRefinement, Styled, div, layout::Size, style::Property,
+    StyleRefinement, Styled, div, layout::Size, platform::WindowSubscription, style::Property,
 };
 use std::{
     cell::{Cell, RefCell},
@@ -122,6 +122,7 @@ type EventHandler<E> = Box<dyn FnMut(E, &mut Context<'_>) -> Result<()>>;
 /// A styled game surface with its own clock and frame subscription.
 pub struct GameView<G: Game> {
     input: GameInput<G::Action>,
+    relative_pointer: Option<input::RelativePointerSource>,
     node: Div,
     source: GameSource<G>,
     clock: GameClock,
@@ -133,6 +134,7 @@ pub struct GameView<G: Game> {
 pub fn game<G: Game>(world: impl Into<GameSource<G>>) -> GameView<G> {
     GameView {
         input: GameInput::new(),
+        relative_pointer: None,
         node: div().overflow_hidden(),
         source: world.into(),
         clock: GameClock::fixed(60),
@@ -160,6 +162,17 @@ impl<G: Game> GameView<G> {
     /// Tracks mouse hover for [`GameInput::cursor_at`] independently of button bindings.
     pub fn track_cursor(mut self) -> Self {
         self.input.track_cursor = true;
+        self
+    }
+
+    /// Subscribes to relative motion while this viewport has keyboard focus.
+    /// Pass `move |listener| window.observe_relative_pointer(listener)` on Wayland.
+    /// The application controls pointer lock. Read motion with [`GameInput::pointer_delta`].
+    pub fn track_relative_pointer(
+        mut self,
+        subscribe: impl Fn(Box<dyn FnMut([f64; 2])>) -> WindowSubscription + 'static,
+    ) -> Self {
+        self.relative_pointer = Some(Box::new(subscribe));
         self
     }
 
@@ -213,6 +226,7 @@ impl<G: Game> Render for GameView<G> {
     fn render(self, cx: &mut Context<'_>) -> impl IntoElement {
         let Self {
             input,
+            relative_pointer,
             node,
             source,
             mut clock,
@@ -220,7 +234,7 @@ impl<G: Game> Render for GameView<G> {
             handler,
         } = self;
         let input = Rc::new(RefCell::new(input));
-        let node = input::attach(node, &input, &running);
+        let node = input::attach(node, &input, &running, relative_pointer);
         let world = match source {
             GameSource::Owned(value) => cx.signal(value),
             GameSource::Shared(signal) => signal,

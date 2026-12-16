@@ -3,6 +3,7 @@ use solor::{
     Div, Pixels, ScrollAxis,
     keyboard::Key,
     layout::{Origin, Size},
+    platform::WindowSubscription,
     pointer::{
         HoverPosition, PointerButton, PointerEvent, PointerId, PointerKind, ScrollDelta,
         ScrollEvent,
@@ -10,11 +11,16 @@ use solor::{
     px,
     style::Property,
 };
-use std::{cell::RefCell, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
 
 mod gesture;
 pub use gesture::GameGesture;
 use gesture::Tracking;
+
+pub(crate) type RelativePointerSource = Box<dyn Fn(Box<dyn FnMut([f64; 2])>) -> WindowSubscription>;
 
 /// A logical key or pointer button that can drive a game action.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -134,6 +140,7 @@ pub struct GameInput<A> {
     scrolls: Vec<ScrollBinding<A>>,
     pub(crate) track_cursor: bool,
     cursor: Option<HoverPosition>,
+    pointer_delta: [f64; 2],
 }
 
 impl<A: Eq> GameInput<A> {
@@ -146,6 +153,7 @@ impl<A: Eq> GameInput<A> {
             scrolls: Vec::new(),
             track_cursor: false,
             cursor: None,
+            pointer_delta: [0.; 2],
         }
     }
 
@@ -182,6 +190,12 @@ impl<A: Eq> GameInput<A> {
     pub fn cursor_at(&self, camera: Camera2D) -> Option<Origin> {
         let cursor = self.cursor?;
         camera.view(cursor.size)?.screen_to_world(cursor.position)
+    }
+
+    /// Sum of relative `[x, y]` motion since the last simulation step, in source units.
+    /// Returns zero without a [relative pointer source](crate::GameView::track_relative_pointer).
+    pub fn pointer_delta(&self) -> [f64; 2] {
+        self.pointer_delta
     }
 
     /// Contacts bound to this action in press order. Releases last one step.
@@ -365,6 +379,7 @@ impl<A: Eq> GameInput<A> {
     }
 
     pub(crate) fn finish_step(&mut self) {
+        self.pointer_delta = [0.; 2];
         self.clear_scroll();
         self.pointers.retain_mut(|(_, p, tracking)| {
             tracking.finish_step(p);
@@ -398,6 +413,7 @@ pub(crate) fn attach<A: Eq + 'static>(
     mut node: Div,
     input: &Rc<RefCell<GameInput<A>>>,
     running: &Property<bool>,
+    relative_pointer: Option<RelativePointerSource>,
 ) -> Div {
     if input.borrow().track_cursor {
         let input = input.clone();
@@ -417,8 +433,23 @@ pub(crate) fn attach<A: Eq + 'static>(
             cx.propagate_remaining(scroll.borrow_mut().accumulate_scroll(event))
         });
     }
-    if input.borrow().bindings.is_empty() {
+    if input.borrow().bindings.is_empty() && relative_pointer.is_none() {
         return node;
+    }
+    if let Some(subscribe) = relative_pointer {
+        let motion = input.clone();
+        let subscription = Cell::new(None);
+        node = node.on_focus_within(move |focused, _| {
+            subscription.set(focused.then(|| {
+                let motion = motion.clone();
+                subscribe(Box::new(move |[dx, dy]| {
+                    let mut input = motion.borrow_mut();
+                    input.pointer_delta[0] += dx;
+                    input.pointer_delta[1] += dy;
+                }))
+            }));
+            Ok(())
+        });
     }
     let blur = input.clone();
     node = node
