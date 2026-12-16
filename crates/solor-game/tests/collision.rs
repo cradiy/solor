@@ -3,7 +3,11 @@ use solor::{
     layout::{Origin, Size},
     px,
 };
-use solor_game::{CollisionIndex, Contact, Hitbox, Tilemap};
+use solor_game::{
+    CollisionIndex, Contact,
+    ContactEvent::{Enter, Exit, Stay},
+    ContactTracker, Hitbox, Tilemap,
+};
 
 fn at(x: f32, y: f32) -> Origin {
     Origin { x: px(x), y: px(y) }
@@ -219,4 +223,72 @@ fn rebuilding_the_index_preserves_pair_orientation_and_reports_each_contact_once
         actual.sort_unstable_by_key(|&(a, b, _)| std::cmp::Reverse((a, b)));
         assert_eq!(actual, expected);
     }
+}
+
+#[test]
+fn tracker_orders_crossings_by_time_and_keeps_normals_relative_to_the_lower_id() {
+    let body = |x| Hitbox::new(at(x, 0.), size(4., 4.));
+    let mut index = CollisionIndex::default();
+    let mut tracker = ContactTracker::default();
+    index.rebuild([
+        (2, body(8.)),
+        (3, body(24.)),
+        (1, body(32.).moving_by(at(-32., 0.))),
+    ]);
+    let enter = |time| {
+        Enter(Contact {
+            time,
+            normal: [1, 0],
+        })
+    };
+    assert_eq!(
+        tracker.update(&index).collect::<Vec<_>>(),
+        [
+            (1, 3, enter(0.125)),
+            (1, 3, Exit { time: 0.375 }),
+            (1, 2, enter(0.625)),
+            (1, 2, Exit { time: 0.875 }),
+        ]
+    );
+    index.rebuild([]);
+    assert_eq!(tracker.update(&index).next(), None);
+}
+
+#[test]
+fn tracker_follows_ids_through_reordering_filter_changes_and_removal() {
+    let body = Hitbox::new(at(0., 0.), size(4., 4.));
+    let player = (1, body.belongs_to(1).collides_with(2));
+    let zone = body.belongs_to(2).collides_with(1);
+    let mut index = CollisionIndex::default();
+    let mut tracker = ContactTracker::default();
+    index.rebuild([(3, zone), player, (2, zone)]);
+    assert!(matches!(
+        tracker.update(&index).next(),
+        Some((1, 2, Enter(_)))
+    ));
+    index.rebuild([player, (2, zone), (3, zone)]);
+    assert_eq!(
+        tracker.update(&index).collect::<Vec<_>>(),
+        [(1, 2, Stay), (1, 3, Stay)]
+    );
+    index.rebuild([
+        (3, zone.collides_with(0)),
+        player,
+        (2, zone.moving_by(at(8., 0.))),
+    ]);
+    assert_eq!(
+        tracker.update(&index).collect::<Vec<_>>(),
+        [(1, 3, Exit { time: 0. }), (1, 2, Exit { time: 0.5 })]
+    );
+    index.rebuild([player, (3, zone)]);
+    assert!(matches!(
+        tracker.update(&index).next(),
+        Some((1, 3, Enter(_)))
+    ));
+    index.rebuild([player]);
+    assert_eq!(
+        tracker.update(&index).collect::<Vec<_>>(),
+        [(1, 3, Exit { time: 0. })]
+    );
+    assert_eq!(tracker.update(&index).next(), None);
 }

@@ -3,6 +3,9 @@ use solor::{
     px,
 };
 
+mod tracker;
+pub use tracker::{ContactEvent, ContactTracker};
+
 /// An axis-aligned world rectangle moving linearly during one simulation step.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Hitbox {
@@ -21,6 +24,11 @@ pub struct Contact {
     /// Signs pointing away from the second box on each blocking axis.
     /// Both axes are set on a corner hit and neither on an initial overlap.
     pub normal: [i8; 2],
+}
+
+struct Interval {
+    enter: Contact,
+    exit: f64,
 }
 
 impl Hitbox {
@@ -63,7 +71,7 @@ impl Hitbox {
         if !self.valid() || !other.valid() {
             return None;
         }
-        self.sweep(&other)
+        Some(self.sweep(&other)?.enter)
     }
 
     fn valid(self) -> bool {
@@ -81,7 +89,7 @@ impl Hitbox {
             .all(|v| v.get().is_finite())
     }
 
-    fn sweep(&self, other: &Self) -> Option<Contact> {
+    fn sweep(&self, other: &Self) -> Option<Interval> {
         if self.mask & other.groups == 0 || other.mask & self.groups == 0 {
             return None;
         }
@@ -118,15 +126,19 @@ impl Hitbox {
             other.size.height,
         )?;
         let entry = x.max(y);
-        if entry > 1. || entry.max(0.) >= exit_x.min(exit_y) {
+        let exit = exit_x.min(exit_y);
+        if entry > 1. || entry.max(0.) >= exit {
             return None;
         }
-        Some(Contact {
-            time: entry.max(0.) as f32,
-            normal: [
-                if x == entry && x >= 0. { nx } else { 0 },
-                if y == entry && y >= 0. { ny } else { 0 },
-            ],
+        Some(Interval {
+            enter: Contact {
+                time: if entry > 0. { entry as f32 } else { 0. },
+                normal: [
+                    if x == entry && x >= 0. { nx } else { 0 },
+                    if y == entry && y >= 0. { ny } else { 0 },
+                ],
+            },
+            exit,
         })
     }
 }
@@ -203,6 +215,10 @@ impl<Id: Copy> CollisionIndex<Id> {
     /// Yields each colliding pair once, with the first supplied ID first.
     /// The traversal is spatial, not ordered by time of impact.
     pub fn contacts(&self) -> impl Iterator<Item = (Id, Id, Contact)> + '_ {
+        self.intervals().map(|(a, b, hit)| (a, b, hit.enter))
+    }
+
+    fn intervals(&self) -> impl Iterator<Item = (Id, Id, Interval)> + '_ {
         let axis = self.axis;
         let cross = 1 - axis;
         self.spans.iter().enumerate().flat_map(move |(i, a)| {
