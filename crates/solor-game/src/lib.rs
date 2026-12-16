@@ -4,6 +4,7 @@ mod clock;
 mod collision;
 mod input;
 mod particles;
+mod platformer;
 mod sprite;
 mod tilemap;
 mod trail;
@@ -13,8 +14,9 @@ pub use clock::{GameClock, GameFrame};
 pub use collision::{CollisionIndex, Contact, ContactEvent, ContactTracker, Hitbox};
 pub use input::{Button, GameGesture, GameInput, GamePointer};
 pub use particles::{Particle, ParticleSystem};
+pub use platformer::{PlatformerConfig, PlatformerController, PlatformerInput};
 pub use sprite::{SpriteAnimation, SpriteAtlas};
-pub use tilemap::{PathSearch, PathStatus, TileMotion, Tilemap};
+pub use tilemap::{PathSearch, PathStatus, TileCollision, TileMotion, Tilemap};
 pub use trail::{ParticleTrail, TrailParticle};
 
 use anyhow::Result;

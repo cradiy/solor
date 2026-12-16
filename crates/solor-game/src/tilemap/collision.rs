@@ -6,7 +6,31 @@ use solor::{
 };
 use std::ops::Range;
 
-/// Result of sweeping an axis-aligned rectangle against solid cells.
+/// Faces of a map cell that block motion.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TileCollision {
+    /// Motion passes through this cell.
+    #[default]
+    Empty,
+    /// All four faces block motion.
+    Solid,
+    /// Only a downward crossing of the top face blocks motion.
+    OneWay,
+}
+
+impl From<bool> for TileCollision {
+    fn from(solid: bool) -> Self {
+        if solid { Self::Solid } else { Self::Empty }
+    }
+}
+
+impl TileCollision {
+    fn blocks_vertical(self, downward: bool) -> bool {
+        self == Self::Solid || (downward && self == Self::OneWay)
+    }
+}
+
+/// Result of sweeping an axis-aligned rectangle against map cells.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TileMotion {
     /// Final top-left corner in world coordinates.
@@ -18,17 +42,18 @@ pub struct TileMotion {
 }
 
 impl Tilemap {
-    /// Moves a rectangle by a world-space displacement and slides along solid cells.
-    /// Outside the grid is empty. A direct hit on an isolated corner stops both axes.
+    /// Moves a rectangle by a world-space displacement and slides along blocking faces.
+    /// Supply a solid-cell predicate or return [`TileCollision`] for one-way platforms.
+    /// Outside the grid is empty. A direct hit on an isolated solid corner stops both axes.
     ///
     /// Returns `None` if the rectangle starts inside a solid cell, has nonpositive
     /// dimensions or the motion is not finite. Touching an edge is a valid start.
-    pub fn move_and_slide(
+    pub fn move_and_slide<C: Into<TileCollision>>(
         self,
         origin: Origin,
         size: Size,
         delta: Origin,
-        mut solid: impl FnMut(u32, u32) -> bool,
+        mut cell: impl FnMut(u32, u32) -> C,
     ) -> Option<TileMotion> {
         let mut x = Sweep::new(
             self.origin.x,
@@ -58,8 +83,11 @@ impl Tilemap {
         }
         let columns = x.initial_span();
         if !columns.is_empty()
-            && y.initial_span()
-                .any(|row| columns.clone().any(|col| solid(col, row)))
+            && y.initial_span().any(|row| {
+                columns
+                    .clone()
+                    .any(|col| cell(col, row).into() == TileCollision::Solid)
+            })
         {
             return None;
         }
@@ -74,16 +102,29 @@ impl Tilemap {
             let cross_y = y.time == t;
             let col = x.cell as u32;
             let row = y.cell as u32;
-            if cross_x && let Some(r) = y.span_at(&x).find(|&r| solid(col, r)) {
+            if cross_x
+                && let Some(r) = y
+                    .span_at(&x)
+                    .find(|&r| cell(col, r).into() == TileCollision::Solid)
+            {
                 x.hit = Some((col, r));
             }
-            if cross_y && let Some(c) = x.span_at(&y).find(|&c| solid(c, row)) {
+            if cross_y
+                && let Some(c) = x
+                    .span_at(&y)
+                    .find(|&c| cell(c, row).into().blocks_vertical(y.delta > 0.))
+            {
                 y.hit = Some((c, row));
             }
             // A face takes precedence over the diagonal cell at a wall seam.
-            if cross_x && cross_y && x.hit.is_none() && y.hit.is_none() && solid(col, row) {
-                x.hit = Some((col, row));
-                y.hit = Some((col, row));
+            if cross_x && cross_y && x.hit.is_none() && y.hit.is_none() {
+                let corner = cell(col, row).into();
+                if corner == TileCollision::Solid {
+                    x.hit = Some((col, row));
+                }
+                if corner.blocks_vertical(y.delta > 0.) {
+                    y.hit = Some((col, row));
+                }
             }
             if cross_x {
                 x.advance();

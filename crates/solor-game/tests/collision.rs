@@ -6,7 +6,7 @@ use solor::{
 use solor_game::{
     CollisionIndex, Contact,
     ContactEvent::{Enter, Exit, Stay},
-    ContactTracker, Hitbox, Tilemap,
+    ContactTracker, Hitbox, TileCollision, Tilemap,
 };
 
 fn at(x: f32, y: f32) -> Origin {
@@ -18,6 +18,29 @@ fn size(w: f32, h: f32) -> Size {
         width: px(w),
         height: px(h),
     }
+}
+
+#[test]
+fn one_way_tiles_catch_a_fall_but_leave_the_sides_and_underside_open() {
+    let map = Tilemap::new(8, 8, size(10., 10.)).unwrap();
+    let move_body = |from, delta| {
+        map.move_and_slide(from, size(4., 4.), delta, |x, y| match (x, y) {
+            (2..=4, 3) => TileCollision::OneWay,
+            (_, 6) => TileCollision::Solid,
+            _ => TileCollision::Empty,
+        })
+        .unwrap()
+    };
+    let up = move_body(at(24., 52.), at(0., -50.));
+    assert_eq!(up.origin, at(24., 2.));
+    let down = move_body(up.origin, at(0., 100.));
+    assert_eq!(down.origin, at(24., 26.));
+    assert_eq!(down.hit_y, Some((2, 3)));
+    assert_eq!(move_body(at(10., 32.), at(14., 0.)).origin, at(24., 32.));
+    assert_eq!(move_body(at(24., 32.), at(0., 80.)).origin, at(24., 56.));
+    let corner = move_body(at(10., 20.), at(12., 12.));
+    assert_eq!(corner.origin, at(22., 26.));
+    assert_eq!(corner.hit_x, None);
 }
 
 #[test]

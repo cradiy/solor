@@ -1,0 +1,152 @@
+use anyhow::Result;
+use solor::{ImageAsset, ImageSampling};
+use solor_game::SpriteAtlas;
+
+pub const GRASS: usize = 0;
+pub const ROCK: usize = 1;
+pub const PLANK: usize = 2;
+pub const MEADOW: usize = 3;
+pub const FLAG: usize = 4;
+pub const LIT_FLAG: usize = 5;
+pub const GATE: usize = 6;
+pub const CAT: usize = 7;
+
+const COURIER: [&str; 16] = [
+    "    ##     ##   ",
+    "    #W#   #W#   ",
+    "    #WR###RW#   ",
+    "   #WWWWWWWWW#  ",
+    "   #WWWWWWWWWW# ",
+    "   #SWW#######S#",
+    "   #SW##T##T####",
+    "   #SS##T##T### ",
+    "    #SSSWWWWW#  ",
+    " RR#RRRRRRRR#   ",
+    "RYYRRYYYYYYR#   ",
+    " RR #SSWWW#S#   ",
+    "   #WW#SSS#W#   ",
+    "    ##SSSS##    ",
+    "     #WW##WW#   ",
+    "     #######    ",
+];
+
+const FLOWERS: [&str; 8] = [
+    "                ",
+    "      W         ",
+    "     WYW    R   ",
+    "  G   W    RYR  ",
+    "  GG  g     R   ",
+    " GggG gG  G g G ",
+    "  ggGgg  GgggGG ",
+    "GggggggGgggggggG",
+];
+
+const ARCH: [&str; 16] = [
+    "       YW       ",
+    "      YWWY      ",
+    "    YYRYYRYY    ",
+    "   YR######RY   ",
+    "  YR##TTTT##RY  ",
+    "  Y##TBBBBT##Y  ",
+    "  R#TBBAAAAT#R  ",
+    "  R#TBAWWAAT#R  ",
+    " YWYTAWWWWATYWY ",
+    "  Y#TAAWWAAT#Y  ",
+    "  R#TAABBBAA#R  ",
+    "  R#TABBBBAA#R  ",
+    "  R#TBBBBBBA#R  ",
+    " YYYTBBBBBBTYYY ",
+    " RRRYYYYYYYYRRR ",
+    "################",
+];
+
+fn symbol(tile: usize, x: usize, y: usize) -> u8 {
+    match tile {
+        GRASS | ROCK => {
+            let z = (x * 13 + y * 7) % 17;
+            match y {
+                0 if tile == GRASS => b'L',
+                1..=2 if tile == GRASS => b'G',
+                3..=6 if tile == GRASS && y <= 3 + (x / 2 * 7 % 4) => b'g',
+                3..=7 if tile == GRASS => b'#',
+                _ if ((x + y / 2) / 5 + y / 6).is_multiple_of(3) => b'P',
+                _ if z < 2 => b'p',
+                _ => b'V',
+            }
+        }
+        PLANK => match (x, y) {
+            (0 | 15, 0..=5) | (_, 5) => b'#',
+            (_, 0) => b'W',
+            (2 | 13, 2) => b'#',
+            (_, 1..=2) => b'Y',
+            (_, 3..=4) => b'O',
+            (2..=3 | 12..=13, 6..=8) => b'P',
+            (4..=11, 6..=10) if x.abs_diff(7) + y == 10 => b'O',
+            _ => b' ',
+        },
+        MEADOW if y < 8 => b' ',
+        MEADOW => FLOWERS[y - 8].as_bytes()[x],
+        FLAG | LIT_FLAG => match (x, y) {
+            (2..=4, 0..=2) => b'Y',
+            (3, _) => b'#',
+            (4..=14, 3..=9) if x + 2 < 16 + y.abs_diff(6) => {
+                if x.abs_diff(8) + y.abs_diff(6) <= 1 {
+                    b'W'
+                } else if tile == FLAG {
+                    b'P'
+                } else {
+                    b'R'
+                }
+            }
+            _ => b' ',
+        },
+        GATE => ARCH[y].as_bytes()[x],
+        _ => {
+            let x = if tile >= CAT + 3 { 15 - x } else { x };
+            match ((tile - CAT) % 3, y) {
+                (1, 14) => b"  #WW#     #WW# "[x],
+                (1, 15) => b"  ###       ### "[x],
+                (2, 14) => b"   ##     ##    "[x],
+                (2, 15) => b' ',
+                _ => COURIER[y].as_bytes()[x],
+            }
+        }
+    }
+}
+
+pub fn atlas() -> Result<SpriteAtlas> {
+    let count = CAT + 6;
+    let mut pixels = Vec::with_capacity(16 * 16 * count * 4);
+    for y in 0..16 {
+        for x in 0..16 * count {
+            let rgb: u32 = match symbol(x / 16, x % 16, y) {
+                b'#' => 0x211837,
+                b'P' => 0x49315d,
+                b'V' => 0x392654,
+                b'p' => 0x64406b,
+                b'L' => 0xf9f693,
+                b'G' => 0x95de85,
+                b'g' => 0x389885,
+                b'Y' => 0xffc544,
+                b'O' => 0xbf5945,
+                b'R' => 0xf3435e,
+                b'W' => 0xfffbe2,
+                b'S' => 0xc5bce4,
+                b'T' => 0x5afaea,
+                b'B' => 0x4546a4,
+                b'A' => 0x8570e8,
+                _ => {
+                    pixels.extend_from_slice(&[0; 4]);
+                    continue;
+                }
+            };
+            pixels.extend_from_slice(&((rgb << 8) | 255).to_be_bytes());
+        }
+    }
+    Ok(SpriteAtlas::grid(
+        ImageAsset::from_rgba8(16 * count as u32, 16, pixels)?,
+        count as u32,
+        1,
+    )?
+    .with_sampling(ImageSampling::Nearest))
+}
