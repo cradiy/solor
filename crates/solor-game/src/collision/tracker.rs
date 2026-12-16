@@ -56,7 +56,7 @@ impl<Id: Copy + Ord + Hash> ContactTracker<Id> {
         for (mut a, mut b, mut hit) in index.intervals() {
             if a > b {
                 std::mem::swap(&mut a, &mut b);
-                hit.enter.normal = hit.enter.normal.map(|v| -v);
+                hit.normal = hit.normal.map(|v| -v);
             }
             let leaving = hit.exit <= 1.;
             let was_active = if leaving {
@@ -65,12 +65,12 @@ impl<Id: Copy + Ord + Hash> ContactTracker<Id> {
                 self.active.insert((a, b), true).is_some()
             };
 
-            if !was_active || hit.enter.time > 0. {
+            if !was_active || hit.entry > 0. {
                 // A discontinuous move can break contact before the pair meets again.
                 if was_active {
                     self.events.push((a, b, Exit { time: 0. }));
                 }
-                self.events.push((a, b, Enter(hit.enter)));
+                self.events.push((a, b, Enter(hit.contact())));
             } else if !leaving {
                 self.events.push((a, b, Stay));
             }

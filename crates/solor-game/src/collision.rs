@@ -3,6 +3,7 @@ use solor::{
     px,
 };
 
+mod query;
 mod tracker;
 pub use tracker::{ContactEvent, ContactTracker};
 
@@ -16,10 +17,10 @@ pub struct Hitbox {
     mask: u32,
 }
 
-/// First contact between two hitboxes during one simulation step.
+/// First contact along a motion or ray.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Contact {
-    /// Fraction of the step in `0..=1`. An initial overlap has time zero.
+    /// Fraction of the step or ray in `0..=1`. An initial overlap has time zero.
     pub time: f32,
     /// Signs pointing away from the second box on each blocking axis.
     /// Both axes are set on a corner hit and neither on an initial overlap.
@@ -27,8 +28,9 @@ pub struct Contact {
 }
 
 struct Interval {
-    enter: Contact,
+    entry: f64,
     exit: f64,
+    normal: [i8; 2],
 }
 
 impl Hitbox {
@@ -71,7 +73,7 @@ impl Hitbox {
         if !self.valid() || !other.valid() {
             return None;
         }
-        Some(self.sweep(&other)?.enter)
+        Some(self.sweep(&other)?.contact())
     }
 
     fn valid(self) -> bool {
@@ -93,6 +95,33 @@ impl Hitbox {
         if self.mask & other.groups == 0 || other.mask & self.groups == 0 {
             return None;
         }
+        Interval::sweep(
+            self.start,
+            self.end,
+            self.size,
+            other.start,
+            other.end,
+            other.size,
+        )
+    }
+}
+
+impl Interval {
+    fn contact(&self) -> Contact {
+        Contact {
+            time: self.entry as f32,
+            normal: self.normal,
+        }
+    }
+
+    fn sweep(
+        start: Origin,
+        end: Origin,
+        size: Size,
+        other_start: Origin,
+        other_end: Origin,
+        other_size: Size,
+    ) -> Option<Self> {
         // Intersect the open intervals during which the projections overlap.
         // Equal entry and exit times describe a graze, not a corner impact.
         let axis = |start, end, size, other_start, other_end, other_size| {
@@ -110,35 +139,33 @@ impl Hitbox {
             }
         };
         let (x, exit_x, nx) = axis(
-            self.start.x,
-            self.end.x,
-            self.size.width,
-            other.start.x,
-            other.end.x,
-            other.size.width,
+            start.x,
+            end.x,
+            size.width,
+            other_start.x,
+            other_end.x,
+            other_size.width,
         )?;
         let (y, exit_y, ny) = axis(
-            self.start.y,
-            self.end.y,
-            self.size.height,
-            other.start.y,
-            other.end.y,
-            other.size.height,
+            start.y,
+            end.y,
+            size.height,
+            other_start.y,
+            other_end.y,
+            other_size.height,
         )?;
         let entry = x.max(y);
         let exit = exit_x.min(exit_y);
         if entry > 1. || entry.max(0.) >= exit {
             return None;
         }
-        Some(Interval {
-            enter: Contact {
-                time: if entry > 0. { entry as f32 } else { 0. },
-                normal: [
-                    if x == entry && x >= 0. { nx } else { 0 },
-                    if y == entry && y >= 0. { ny } else { 0 },
-                ],
-            },
+        Some(Self {
+            entry: if entry > 0. { entry } else { 0. },
             exit,
+            normal: [
+                if x == entry && x >= 0. { nx } else { 0 },
+                if y == entry && y >= 0. { ny } else { 0 },
+            ],
         })
     }
 }
@@ -148,6 +175,14 @@ pub struct CollisionIndex<Id> {
     boxes: Vec<(Id, Hitbox)>,
     spans: Vec<Span>,
     axis: usize,
+    blocks: Vec<Block>,
+}
+
+const BLOCK_SIZE: usize = 32;
+
+struct Block {
+    end: f64,
+    prefix_end: f64,
 }
 
 struct Span {
@@ -162,16 +197,19 @@ impl<Id> Default for CollisionIndex<Id> {
             boxes: Vec::new(),
             spans: Vec::new(),
             axis: 0,
+            blocks: Vec::new(),
         }
     }
 }
 
 impl<Id: Copy> CollisionIndex<Id> {
     /// Replaces the snapshot while reusing its storage. Supply one entry per
-    /// object with a unique ID. Empty or non-finite hitboxes are skipped.
+    /// object with a unique ID. Empty, non-finite and disabled boxes (zero group
+    /// or mask) are excluded from both contacts and spatial queries.
     pub fn rebuild(&mut self, bodies: impl IntoIterator<Item = (Id, Hitbox)>) {
         self.boxes.clear();
         self.spans.clear();
+        self.blocks.clear();
         let mut lo = [f64::INFINITY; 2];
         let mut hi = [f64::NEG_INFINITY; 2];
         let mut total = [0.; 2];
@@ -199,7 +237,7 @@ impl<Id: Copy> CollisionIndex<Id> {
             });
             self.boxes.push((id, body));
         }
-        if self.spans.len() < 2 {
+        if self.spans.is_empty() {
             return;
         }
         // Prefer the axis with less total coverage relative to its world span.
@@ -210,12 +248,21 @@ impl<Id: Copy> CollisionIndex<Id> {
                 .total_cmp(&b.min[axis])
                 .then(a.index.cmp(&b.index))
         });
+        let mut prefix_end = f64::NEG_INFINITY;
+        for spans in self.spans.chunks(BLOCK_SIZE) {
+            let end = spans
+                .iter()
+                .map(|s| s.max[axis])
+                .fold(f64::NEG_INFINITY, f64::max);
+            prefix_end = prefix_end.max(end);
+            self.blocks.push(Block { end, prefix_end });
+        }
     }
 
     /// Yields each colliding pair once, with the first supplied ID first.
     /// The traversal is spatial, not ordered by time of impact.
     pub fn contacts(&self) -> impl Iterator<Item = (Id, Id, Contact)> + '_ {
-        self.intervals().map(|(a, b, hit)| (a, b, hit.enter))
+        self.intervals().map(|(a, b, hit)| (a, b, hit.contact()))
     }
 
     fn intervals(&self) -> impl Iterator<Item = (Id, Id, Interval)> + '_ {

@@ -292,3 +292,76 @@ fn tracker_follows_ids_through_reordering_filter_changes_and_removal() {
     );
     assert_eq!(tracker.update(&index).next(), None);
 }
+
+#[test]
+fn spatial_queries_pick_the_final_pose_and_respect_shared_edges_and_groups() {
+    let mut index = CollisionIndex::default();
+    let body = |x| Hitbox::new(at(x, -4.), size(8., 8.));
+    index.rebuild([
+        (1, body(-100.).moving_by(at(100., 0.))),
+        (2, body(8.).belongs_to(2).collides_with(2)),
+        (3, body(4.).belongs_to(4 | 8)),
+    ]);
+
+    let pick = |x, y, mask| index.at_point(at(x, y), mask).collect::<Vec<_>>();
+    assert!(pick(-50., 0., u32::MAX).is_empty());
+    assert_eq!(pick(0., -4., u32::MAX), [1]);
+    assert_eq!(pick(8., 0., 1 | 2), [2]);
+    assert_eq!(pick(8., 0., 8), [3]);
+    assert!(pick(6., 4., u32::MAX).is_empty());
+    let area = |x, w| {
+        index
+            .in_rect(at(x, -2.), size(w, 4.), 1 | 2)
+            .collect::<Vec<_>>()
+    };
+    assert!(area(-50., 50.).is_empty());
+    assert!(area(1., 0.).is_empty());
+    assert_eq!(area(8., 0.25), [2]);
+    assert_eq!(area(7.75, 0.5).len(), 2);
+}
+
+#[test]
+fn raycast_uses_nearest_entry_with_input_order_for_ties() {
+    let body = |y| Hitbox::new(at(0., y), size(4., 4.));
+    let mut index = CollisionIndex::default();
+    index.rebuild([
+        ("far", body(4.)),
+        ("near", body(16.).belongs_to(2)),
+        ("tied", body(-32.).moving_by(at(0., 48.)).belongs_to(2)),
+    ]);
+    let cast = |x, y, groups| index.raycast(at(x, 28.), at(x, y), groups);
+    let hit = |time| Contact {
+        time,
+        normal: [0, 1],
+    };
+    assert_eq!(cast(2., -4., u32::MAX), Some(("near", hit(0.25))));
+    assert_eq!(cast(2., 8., 1), Some(("far", hit(1.))));
+    assert_eq!(cast(2., 9., 1), None);
+    assert_eq!(cast(0., -4., 2), None);
+    assert_eq!(index.raycast(at(2., 5.), at(2., 5.), 1), None);
+    assert_eq!(
+        index.raycast(at(2., 5.), at(2., 15.), 1),
+        Some((
+            "far",
+            Contact {
+                time: 0.,
+                normal: [0, 0]
+            }
+        ))
+    );
+}
+
+#[test]
+fn queries_find_long_spans_beyond_intervening_boxes_and_follow_rebuilds() {
+    let mut index = CollisionIndex::default();
+    let bridge = Hitbox::new(at(-5., 0.), size(1000., 4.));
+    let posts = (1..=150).map(|id| (id, Hitbox::new(at(id as f32 * 6., 0.), size(2., 4.))));
+    index.rebuild([(0, bridge)].into_iter().chain(posts));
+    let mut hits: Vec<_> = index.at_point(at(901., 1.), 1).collect();
+    hits.sort_unstable();
+    assert_eq!(hits, [0, 150]);
+    index.rebuild([(7, Hitbox::new(at(900., 0.), size(3., 4.)))]);
+    assert_eq!(index.at_point(at(901., 1.), 1).collect::<Vec<_>>(), [7]);
+    index.rebuild([]);
+    assert_eq!(index.at_point(at(901., 1.), 1).next(), None);
+}
