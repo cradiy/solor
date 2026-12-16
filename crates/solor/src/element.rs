@@ -2612,6 +2612,14 @@ enum FrameTiming {
 struct ActiveFrames {
     enabled: crate::style::Property<bool>,
     last: Cell<Option<std::time::Duration>>,
+    reset: Box<dyn Fn()>,
+}
+
+impl ActiveFrames {
+    fn reset(&self) {
+        self.last.set(None);
+        (self.reset)();
+    }
 }
 
 pub(super) struct FrameHandler {
@@ -2636,7 +2644,7 @@ impl FrameHandler {
 
     pub fn suspend(&self) -> bool {
         if let FrameTiming::Active(active) = &self.timing {
-            active.last.set(None);
+            active.reset();
             return true;
         }
         false
@@ -2660,7 +2668,7 @@ impl FrameHandler {
                         .clone()
                         .observe_value(cx.state, target, move |running| {
                             if !running {
-                                active.last.set(None);
+                                active.reset();
                             }
                         })
                 }))
@@ -3394,13 +3402,26 @@ impl<E: Element> Node<E> {
     /// The first callback after each interruption receives zero. Moving focus between
     /// elements in the same window keeps time running.
     pub fn on_active_frame(
+        self,
+        enabled: impl Into<crate::style::Property<bool>>,
+        handler: impl FnMut(std::time::Duration, &mut Context<'_>) -> Result<()> + 'static,
+    ) -> Self {
+        self.on_active_frame_with_reset(enabled, || {}, handler)
+    }
+
+    /// Like [`Self::on_active_frame`], with a callback to discard pending input
+    /// when disabled, hidden, or when the window loses or regains keyboard focus.
+    /// The callback can run multiple times between frames.
+    pub fn on_active_frame_with_reset(
         mut self,
         enabled: impl Into<crate::style::Property<bool>>,
+        reset: impl Fn() + 'static,
         mut handler: impl FnMut(std::time::Duration, &mut Context<'_>) -> Result<()> + 'static,
     ) -> Self {
         let active = Rc::new(ActiveFrames {
             enabled: enabled.into(),
             last: Cell::new(None),
+            reset: Box::new(reset),
         });
         self.on_frame = Some(FrameHandler {
             timing: FrameTiming::Active(active.clone()),

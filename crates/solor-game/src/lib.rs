@@ -243,9 +243,9 @@ impl<G: Game> Render for GameView<G> {
         let size = Rc::new(Cell::new(Size::default()));
         let viewport = size.clone();
         let mut listener = handler.map(|handler| (handler, Vec::new()));
-        let mut started = false;
+        let scroll = input.borrow().tracks_scroll().then(|| input.clone());
 
-        node.paint(move |paint| {
+        let node = node.paint(move |paint| {
             size.set(paint.size);
             let world = paint.read(world)?;
             let interpolation = *paint.read(interpolation)?;
@@ -253,13 +253,8 @@ impl<G: Game> Render for GameView<G> {
                 paint,
                 interpolation,
             })
-        })
-        .on_active_frame(running, move |elapsed, cx| {
-            // Scroll can arrive over an unfocused viewport while its clock is suspended.
-            if started && elapsed.is_zero() {
-                input.borrow_mut().clear_scroll();
-            }
-            started = true;
+        });
+        let advance = move |elapsed, cx: &mut Context<'_>| {
             let frame = clock.advance(elapsed);
             cx.set(interpolation, frame.interpolation)?;
             if frame.steps > 0 {
@@ -283,6 +278,14 @@ impl<G: Game> Render for GameView<G> {
                 }
             }
             Ok(())
-        })
+        };
+        match scroll {
+            Some(input) => node.on_active_frame_with_reset(
+                running,
+                move || input.borrow_mut().clear_scroll(),
+                advance,
+            ),
+            None => node.on_active_frame(running, advance),
+        }
     }
 }

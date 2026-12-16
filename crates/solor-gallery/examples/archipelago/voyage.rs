@@ -104,16 +104,14 @@ impl Voyage {
         &mut self,
         map: Tilemap,
         mut at: Origin,
-        dx: f32,
-        dy: f32,
+        [dx, dy]: [f32; 2],
         dt: f32,
         wake: &mut ParticleTrail,
     ) -> Origin {
         let mut remaining = SPEED * dt;
         if dx != 0. || dy != 0. {
             self.course = Course::Manual;
-            let scale = remaining / dx.hypot(dy);
-            let next = translate(at, dx * scale, dy * scale);
+            let next = translate(at, dx * remaining, dy * remaining);
             let end = map
                 .move_and_slide(hull(at), HULL, delta(at, next), terrain::land)
                 .map_or(at, |m| center(m.origin));

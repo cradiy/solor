@@ -326,7 +326,7 @@ impl Game for Skytrail {
             return;
         }
         let mut intent = PlatformerInput {
-            horizontal: f32::from(keys.held(Action::Right)) - f32::from(keys.held(Action::Left)),
+            horizontal: keys.axis(Action::Left, Action::Right),
             jump_pressed: keys.pressed(Action::Jump),
             jump_held: keys.held(Action::Jump),
             drop_through: keys.pressed(Action::Drop),

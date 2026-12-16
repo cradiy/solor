@@ -162,6 +162,24 @@ impl<A: Eq> GameInput<A> {
         self.actions.iter().any(|a| a.id == action && a.held != 0)
     }
 
+    /// Reads a digital axis as -1, 0, or 1. Opposing actions cancel each other.
+    pub fn axis(&self, negative: A, positive: A) -> f32 {
+        f32::from(self.held(positive)) - f32::from(self.held(negative))
+    }
+
+    /// Unit movement direction in screen coordinates, or zero when idle.
+    /// Diagonals have the same speed as single-axis movement.
+    pub fn direction(&self, left: A, right: A, up: A, down: A) -> [f32; 2] {
+        let x = self.axis(left, right);
+        let y = self.axis(up, down);
+        if x != 0. && y != 0. {
+            let scale = std::f32::consts::FRAC_1_SQRT_2;
+            [x * scale, y * scale]
+        } else {
+            [x, y]
+        }
+    }
+
     /// Whether the first input for this action went down since the previous step.
     pub fn pressed(&self, action: A) -> bool {
         self.actions
@@ -393,6 +411,10 @@ impl<A: Eq> GameInput<A> {
         }
     }
 
+    pub(crate) fn tracks_scroll(&self) -> bool {
+        !self.scrolls.is_empty()
+    }
+
     pub(crate) fn clear_scroll(&mut self) {
         for binding in &mut self.scrolls {
             binding.pending = None;
@@ -422,7 +444,7 @@ pub(crate) fn attach<A: Eq + 'static>(
             Ok(())
         });
     }
-    if !input.borrow().scrolls.is_empty() {
+    if input.borrow().tracks_scroll() {
         let scroll = input.clone();
         let running = running.clone();
         node = node.on_scroll(move |event, cx| {

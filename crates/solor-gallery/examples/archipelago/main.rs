@@ -271,14 +271,12 @@ impl Game for Chart {
             }
         }
         let blend = 1. - (-10. * dt).exp();
-        let axis = |negative, positive| {
-            f32::from(i8::from(cx.input.held(positive)) - i8::from(cx.input.held(negative)))
-        };
-        let dx = axis(Action::West, Action::East);
-        let dy = axis(Action::North, Action::South);
+        let [dx, dy] = cx
+            .input
+            .direction(Action::West, Action::East, Action::North, Action::South);
         self.update_zoom(cx, tap.is_some() || dx != 0. || dy != 0.);
         self.target = if let Some(voyage) = &mut self.voyage {
-            voyage.sail(self.coast, self.target, dx, dy, dt, &mut self.wake)
+            voyage.sail(self.coast, self.target, [dx, dy], dt, &mut self.wake)
         } else {
             let step = 420. * dt / self.zoom;
             translate(self.target, dx * step, dy * step)

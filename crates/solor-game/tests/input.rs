@@ -397,6 +397,7 @@ fn scroll_routes_bound_axes_once_per_step_and_passes_the_rest_to_the_parent() ->
     let chart = ui.context().signal(Chart::default());
     let parent = ui.context().signal(Vec::new());
     let running = ui.context().signal(true);
+    let visible = ui.context().signal(true);
     let view = ui.mount(component(move |_| {
         div()
             .on_scroll(move |event, cx| cx.update_in_place(parent, |log| log.push(event.delta)))
@@ -406,6 +407,7 @@ fn scroll_routes_bound_axes_once_per_step_and_passes_the_rest_to_the_parent() ->
                     .h_full()
                     .p(px(10.))
                     .running(running)
+                    .visible_when(visible)
                     .tick_rate(100)
                     .bind_scroll(ScrollAxis::Vertical, ()),
             )
@@ -429,6 +431,7 @@ fn scroll_routes_bound_axes_once_per_step_and_passes_the_rest_to_the_parent() ->
     };
     ui.dispatch_pointer(view, wheel(30., delta(4., -3.25)))?;
     ui.dispatch_frame(view, Duration::from_millis(5))?;
+    ui.dispatch_frame(view, Duration::from_millis(5))?;
     ui.dispatch_pointer(view, wheel(50., delta(0., 1.5)))?;
     ui.dispatch_pointer(view, wheel(90., delta(6., 0.)))?;
     ui.dispatch_frame(view, Duration::from_millis(20))?;
@@ -438,22 +441,36 @@ fn scroll_routes_bound_axes_once_per_step_and_passes_the_rest_to_the_parent() ->
     ui.dispatch_pointer(view, wheel(60., delta(1., 3.)))?;
     ui.context().set(running, true)?;
     submit(&mut ui, view)?;
+    ui.dispatch_pointer(view, wheel(70., delta(0., 2.)))?;
     ui.dispatch_frame(view, Duration::from_millis(100))?;
     ui.dispatch_frame(view, Duration::from_millis(110))?;
+    ui.set_window_keyboard_focus(view, false)?;
+    ui.dispatch_pointer(view, wheel(80., delta(0., 5.)))?;
+    ui.set_window_keyboard_focus(view, true)?;
+    ui.dispatch_pointer(view, wheel(90., delta(0., -1.)))?;
+    ui.dispatch_frame(view, Duration::from_millis(200))?;
+    ui.dispatch_frame(view, Duration::from_millis(210))?;
 
+    ui.dispatch_pointer(view, wheel(100., delta(0., 8.)))?;
+    ui.context().set(visible, false)?;
+    submit(&mut ui, view)?;
+    ui.context().set(visible, true)?;
+    submit(&mut ui, view)?;
+    ui.dispatch_frame(view, Duration::from_millis(300))?;
+    ui.dispatch_frame(view, Duration::from_millis(310))?;
+
+    let zoom = |x, y| {
+        Some((
+            Origin {
+                x: px(x),
+                y: px(30.),
+            },
+            delta(0., y),
+        ))
+    };
     assert_eq!(
         ui.context().read(chart)?.0,
-        [
-            Some((
-                Origin {
-                    x: px(40.),
-                    y: px(30.)
-                },
-                delta(0., -1.75)
-            )),
-            None,
-            None
-        ]
+        [zoom(40., -1.75), None, zoom(60., 2.), zoom(80., -1.), None]
     );
     assert_eq!(
         *ui.context().read(parent)?,
@@ -538,5 +555,54 @@ fn relative_motion_accumulates_for_one_tick_and_follows_viewport_focus() -> Resu
     ui.dispatch_frame(view, Duration::from_millis(200))?;
     ui.dispatch_frame(view, Duration::from_millis(210))?;
     assert_eq!(ui.context().read(right)?.0.last(), Some(&[0.; 2]));
+    Ok(())
+}
+
+#[test]
+fn movement_keeps_unit_speed_when_bindings_overlap_or_cancel() -> Result<()> {
+    #[derive(Default)]
+    struct Direction([f32; 2]);
+
+    impl Game for Direction {
+        type Action = Key;
+        type Event = ();
+
+        fn update(&mut self, cx: &mut UpdateContext<Self>) {
+            self.0 = cx.input.direction(Key::A, Key::D, Key::W, Key::S);
+        }
+
+        fn draw(&self, _: &mut DrawContext) -> Result<()> {
+            Ok(())
+        }
+    }
+
+    let mut ui = Ui::new();
+    let world = ui.context().signal(Direction::default());
+    let view = ui.mount(
+        game(world)
+            .auto_focus()
+            .tick_rate(100)
+            .bind(Key::A, Key::A)
+            .bind(Key::D, Key::D)
+            .bind(Key::W, Key::W)
+            .bind(Key::ArrowUp, Key::W)
+            .bind(Key::S, Key::S),
+    )?;
+    submit(&mut ui, view)?;
+    ui.dispatch_frame(view, Duration::ZERO)?;
+    for k in [Key::W, Key::ArrowUp, Key::D] {
+        ui.dispatch_key(view, &key(k, KeyState::Down))?;
+    }
+    ui.dispatch_frame(view, Duration::from_millis(10))?;
+    let [x, y] = ui.context().read(world)?.0;
+    assert!(x > 0. && y == -x && (x.hypot(y) - 1.).abs() <= f32::EPSILON);
+
+    ui.dispatch_key(view, &key(Key::W, KeyState::Up))?;
+    ui.dispatch_key(view, &key(Key::A, KeyState::Down))?;
+    ui.dispatch_frame(view, Duration::from_millis(20))?;
+    assert_eq!(ui.context().read(world)?.0, [0., -1.]);
+    ui.dispatch_key(view, &key(Key::S, KeyState::Down))?;
+    ui.dispatch_frame(view, Duration::from_millis(30))?;
+    assert_eq!(ui.context().read(world)?.0, [0., 0.]);
     Ok(())
 }
