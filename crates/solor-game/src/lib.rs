@@ -131,7 +131,7 @@ pub struct GameView<G: Game> {
     clock: GameClock,
     running: Property<bool>,
     handler: Option<EventHandler<G::Event>>,
-    source_handler: Option<EventHandler<InputSource>>,
+    source_handler: Option<EventHandler<Option<InputSource>>>,
 }
 
 /// Mounts a game value or signal. Each viewport drives its world at 60 Hz by default.
@@ -226,10 +226,11 @@ impl<G: Game> GameView<G> {
     }
 
     /// Reports the first input source and subsequent changes after simulation.
-    /// The last bound press, scroll or stick leaving its dead zone wins each frame.
+    /// Follows [`GameInput::active_source`], including a return to `None` when
+    /// the only device used was a gamepad and it disconnects.
     pub fn on_input_source_change(
         mut self,
-        handler: impl FnMut(InputSource, &mut Context<'_>) -> Result<()> + 'static,
+        handler: impl FnMut(Option<InputSource>, &mut Context<'_>) -> Result<()> + 'static,
     ) -> Self {
         self.source_handler = Some(Box::new(handler));
         self
@@ -293,7 +294,6 @@ impl<G: Game> Render for GameView<G> {
             if frame.steps > 0 {
                 let activity = cx.update_in_place(world, |world| {
                     let mut input = input.borrow_mut();
-                    let activity = input.pending_source();
                     for _ in 0..frame.steps {
                         let mut tick = UpdateContext {
                             input: &input,
@@ -304,13 +304,13 @@ impl<G: Game> Render for GameView<G> {
                         world.update(&mut tick);
                         input.finish_step();
                     }
-                    activity
+                    input.active_source()
                 })?;
-                if let (Some(source), Some(handler)) = (activity, &mut source_handler)
-                    && last_source != Some(source)
+                if let Some(handler) = &mut source_handler
+                    && last_source != activity
                 {
-                    handler(source, cx)?;
-                    last_source = Some(source);
+                    handler(activity, cx)?;
+                    last_source = activity;
                 }
                 if let Some((handler, events)) = &mut listener {
                     for event in events.drain(..) {

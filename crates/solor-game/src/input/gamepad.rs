@@ -74,6 +74,12 @@ impl<A: Eq> GameInput<A> {
         }
         DRIVER.with_borrow_mut(|driver| {
             if let Some(driver) = driver {
+                // Another viewport may have drained hotplug events while we were unfocused.
+                if let Some(pads) = self.gamepads.as_mut().filter(|p| p.discard_pending) {
+                    pads.connected.clear();
+                    pads.connected
+                        .extend(driver.gamepads().map(|(id, _)| usize::from(id)));
+                }
                 self.consume_gamepads(std::iter::from_fn(|| next_event(driver)));
             }
         });
@@ -84,11 +90,26 @@ impl<A: Eq> GameInput<A> {
             return;
         };
         let discard = std::mem::take(&mut pads.discard_pending);
+        if discard && pads.connected.is_empty() {
+            self.sources.activity = self.sources.fallback;
+            self.sampled.activity = self.sampled.fallback;
+        }
         for (id, event) in events {
-            if discard {
-                continue;
-            }
             match event {
+                EventType::Connected => {
+                    if !pads.connected.contains(&id) {
+                        pads.connected.push(id);
+                    }
+                }
+                EventType::Disconnected => {
+                    pads.release(id, None, &mut self.actions);
+                    pads.connected.retain(|&device| device != id);
+                    if pads.connected.is_empty() {
+                        self.sources.activity = self.sources.fallback;
+                        self.sampled.activity = self.sampled.fallback;
+                    }
+                }
+                _ if discard => continue,
                 EventType::ButtonPressed(button, _) => {
                     if pads.press(id, button, &mut self.actions) {
                         self.sources.press(InputSource::Gamepad);
@@ -97,9 +118,8 @@ impl<A: Eq> GameInput<A> {
                 EventType::ButtonReleased(button, _) => {
                     pads.release(id, Some(button), &mut self.actions)
                 }
-                EventType::Disconnected => pads.release(id, None, &mut self.actions),
                 EventType::AxisChanged(axis, value, _) if pads.axis(id, axis, value) => {
-                    self.sources.activity = Some(InputSource::Gamepad);
+                    self.sources.activate(InputSource::Gamepad);
                 }
                 _ => {}
             }
@@ -116,6 +136,7 @@ struct Axes {
 pub(super) struct Gamepads<A> {
     buttons: Vec<(GamepadButton, usize)>,
     sticks: Vec<(GamepadStick, A)>,
+    connected: Vec<usize>,
     held: Vec<(usize, GamepadButton)>,
     axes: Vec<Axes>,
     dead_zone: f32,
@@ -128,6 +149,7 @@ impl<A> Default for Gamepads<A> {
         Self {
             buttons: Vec::new(),
             sticks: Vec::new(),
+            connected: Vec::new(),
             held: Vec::new(),
             axes: Vec::new(),
             dead_zone: 0.15,

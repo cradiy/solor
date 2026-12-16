@@ -9,7 +9,7 @@ fn bound_input() -> GameInput<()> {
     input.bind(Key::Space.into(), ());
     let pads = input.gamepads.as_mut().unwrap();
     pads.sticks.push((GamepadStick::Left, ()));
-    input.consume_gamepads([]);
+    input.consume_gamepads([(0, EventType::Connected), (1, EventType::Connected)]);
     input
 }
 
@@ -72,16 +72,59 @@ fn only_a_bound_stick_leaving_the_dead_zone_switches_control_hints() {
     };
     input.key_down(&Key::Space, false);
     input.consume_gamepads([axis(Axis::RightStickX, 1.), axis(Axis::LeftStickX, 0.12)]);
-    assert_eq!(input.pending_source(), Some(InputSource::Keyboard));
+    assert_eq!(input.active_source(), Some(InputSource::Keyboard));
     input.finish_step();
 
     input.consume_gamepads([axis(Axis::LeftStickY, 0.12)]);
-    assert_eq!(input.pending_source(), Some(InputSource::Gamepad));
+    assert_eq!(input.active_source(), Some(InputSource::Gamepad));
     assert_eq!(input.last_press_source(), Some(InputSource::Keyboard));
     input.finish_step();
 
+    input.key_up(&Key::Space);
+    input.key_down(&Key::Space, false);
     input.consume_gamepads([axis(Axis::LeftStickY, 0.6), axis(Axis::LeftStickY, 0.)]);
-    assert_eq!(input.pending_source(), None);
+    assert_eq!(input.active_source(), Some(InputSource::Keyboard));
+}
+
+#[test]
+fn the_last_disconnect_restores_keyboard_hints_until_a_new_gamepad_gesture() {
+    let mut input = bound_input();
+    let down = EventType::ButtonPressed(BUTTON, BUTTON.to_nec().unwrap());
+    input.key_down(&Key::Space, false);
+    input.key_up(&Key::Space);
+    input.consume_gamepads([(0, down), (1, down)]);
+    input.finish_step();
+    input.consume_gamepads([(0, EventType::Disconnected)]);
+    assert_eq!(input.active_source(), Some(InputSource::Gamepad));
+    assert!(input.held(()));
+
+    input.consume_gamepads([(1, EventType::Disconnected), (1, EventType::Connected)]);
+    assert_eq!(input.active_source(), Some(InputSource::Keyboard));
+    assert_eq!(input.last_press_source(), Some(InputSource::Gamepad));
+    assert!(!input.held(()) && !input.pressed(()) && !input.released(()));
+    input.finish_step();
+    input.consume_gamepads([(1, down)]);
+    assert!(input.pressed(()));
+    assert_eq!(input.active_source(), Some(InputSource::Gamepad));
+}
+
+#[test]
+fn resuming_after_unplugging_the_only_input_source_clears_hints() {
+    let mut input = bound_input();
+    let down = EventType::ButtonPressed(BUTTON, BUTTON.to_nec().unwrap());
+    input.consume_gamepads([(0, down)]);
+    input.finish_step();
+    input.reset();
+    input.consume_gamepads([
+        (0, EventType::Disconnected),
+        (1, EventType::Disconnected),
+        (1, EventType::Connected),
+        (1, down),
+    ]);
+    assert_eq!(input.active_source(), None);
+    assert!(!input.held(()) && !input.pressed(()));
+    input.reset();
+    assert_eq!(input.active_source(), None);
 }
 
 #[test]

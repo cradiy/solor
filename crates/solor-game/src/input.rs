@@ -175,24 +175,34 @@ struct ScrollBinding<A> {
     pending: Option<ScrollEvent>,
 }
 
-#[derive(Default)]
-struct PendingSources {
+#[derive(Clone, Copy, Default)]
+struct InputSources {
     press: Option<InputSource>,
     activity: Option<InputSource>,
+    #[cfg(feature = "gamepad")]
+    fallback: Option<InputSource>,
 }
 
-impl PendingSources {
+impl InputSources {
+    fn activate(&mut self, source: InputSource) {
+        self.activity = Some(source);
+        #[cfg(feature = "gamepad")]
+        if source != InputSource::Gamepad {
+            self.fallback = Some(source);
+        }
+    }
+
     fn press(&mut self, source: InputSource) {
         self.press = Some(source);
-        self.activity = Some(source);
+        self.activate(source);
     }
 }
 
 /// Actions sampled for one simulation step. A tap between steps can set both edges.
 pub struct GameInput<A> {
     actions: Vec<Action<A>>,
-    last_press: Option<InputSource>,
-    sources: PendingSources,
+    sampled: InputSources,
+    sources: InputSources,
     was_reset: bool,
     key_bindings: Vec<(Key, usize)>,
     pointer_bindings: Vec<PointerBinding>,
@@ -210,8 +220,8 @@ impl<A: Eq> GameInput<A> {
     pub(crate) fn new() -> Self {
         Self {
             actions: Vec::new(),
-            last_press: None,
-            sources: PendingSources::default(),
+            sampled: InputSources::default(),
+            sources: InputSources::default(),
             was_reset: false,
             key_bindings: Vec::new(),
             pointer_bindings: Vec::new(),
@@ -235,10 +245,13 @@ impl<A: Eq> GameInput<A> {
     /// Source of the most recent bound press sampled by the simulation,
     /// retained across releases and focus changes.
     pub fn last_press_source(&self) -> Option<InputSource> {
-        self.sources.press.or(self.last_press)
+        self.sources.press
     }
 
-    pub(crate) fn pending_source(&self) -> Option<InputSource> {
+    /// The device used for control hints, including scroll and stick gestures.
+    /// When the last gamepad disconnects this returns the previous keyboard
+    /// or pointer source, or `None` if neither has been used.
+    pub fn active_source(&self) -> Option<InputSource> {
         self.sources.activity
     }
 
@@ -349,7 +362,8 @@ impl<A: Eq> GameInput<A> {
             if delta == ScrollDelta::default() {
                 continue;
             }
-            self.sources.activity = Some(InputSource::Pointer(event.pointer.sample.kind));
+            self.sources
+                .activate(InputSource::Pointer(event.pointer.sample.kind));
             if let Some(last) = &binding.pending {
                 delta.x += last.delta.x;
                 delta.y += last.delta.y;
@@ -538,7 +552,7 @@ impl<A: Eq> GameInput<A> {
 
     pub(crate) fn finish_step(&mut self) {
         self.was_reset = false;
-        self.last_press = self.last_press_source();
+        self.sampled = self.sources;
         self.pointers.retain_mut(|contact| {
             let p = &mut contact.pointer;
             contact.tracking.finish_step(p);
@@ -551,6 +565,7 @@ impl<A: Eq> GameInput<A> {
 
     pub(crate) fn reset(&mut self) {
         self.was_reset = true;
+        self.sources = self.sampled;
         self.keys.clear();
         #[cfg(feature = "gamepad")]
         if let Some(pads) = &mut self.gamepads {
@@ -564,7 +579,6 @@ impl<A: Eq> GameInput<A> {
     }
 
     fn clear_pending(&mut self) {
-        self.sources = PendingSources::default();
         self.pointer_delta = [0.; 2];
         for binding in &mut self.scrolls {
             binding.pending = None;

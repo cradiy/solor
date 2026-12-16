@@ -114,8 +114,8 @@ fn control_hints_follow_simulation_steps_and_only_change_with_the_source() -> Re
     assert_eq!(
         *ui.context().read(sources)?,
         [
-            InputSource::Keyboard,
-            InputSource::Pointer(PointerKind::Touch)
+            Some(InputSource::Keyboard),
+            Some(InputSource::Pointer(PointerKind::Touch))
         ]
     );
     Ok(())
