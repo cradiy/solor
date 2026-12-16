@@ -45,7 +45,7 @@ impl<Id> Default for ContactTracker<Id> {
 impl<Id: Copy + Ord + Hash> ContactTracker<Id> {
     /// Call once per simulation step after rebuilding the index. Events are ordered
     /// by time, then by ascending ID pair. Enter normals refer to the smaller ID.
-    /// A pass through a box produces both enter and exit in this step.
+    /// A pass through a shape produces both enter and exit in this step.
     /// History advances even if the caller stops reading events early.
     pub fn update<'a>(
         &'a mut self,

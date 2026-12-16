@@ -29,7 +29,7 @@ impl Tilemap {
                     cell,
                     Contact {
                         time: time as f32,
-                        normal,
+                        normal: normal.map(f32::from),
                     },
                 ));
             }

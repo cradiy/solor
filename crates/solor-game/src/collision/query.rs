@@ -1,23 +1,29 @@
-use super::{BLOCK_SIZE, CollisionIndex, Contact, Hitbox, Interval};
+use super::{
+    BLOCK_SIZE, CollisionIndex, Contact, Hitbox, Interval, Shape, coordinates, difference,
+};
 use solor::layout::{Origin, Size};
 
 impl<Id: Copy> CollisionIndex<Id> {
-    /// Finds boxes under a world point at the end of the step. Left and top edges
-    /// are included. Pass `u32::MAX` to match all groups.
+    /// Finds shapes under a world point at the end of the step. Includes circle
+    /// boundaries and the left and top edges of rectangles.
     pub fn at_point(&self, point: Origin, groups: u32) -> impl Iterator<Item = Id> + '_ {
         let p = coordinates(point);
         self.candidates(p, p, groups)
             .filter_map(move |(_, id, body)| {
-                let x = p[0] - f64::from(body.end.x);
-                let y = p[1] - f64::from(body.end.y);
-                ((0.0..f64::from(body.size.width)).contains(&x)
-                    && (0.0..f64::from(body.size.height)).contains(&y))
-                .then_some(id)
+                let [x, y] = difference(p, body.end());
+                let inside = match body.shape {
+                    Shape::Rect(size) => {
+                        (0.0..f64::from(size.width)).contains(&x)
+                            && (0.0..f64::from(size.height)).contains(&y)
+                    }
+                    Shape::Circle(r) => x * x + y * y <= f64::from(r).powi(2),
+                };
+                inside.then_some(id)
             })
     }
 
-    /// Finds boxes sharing positive area with a world rectangle at the end of the
-    /// step. A box matches if any of its groups are in `groups`.
+    /// Finds shapes sharing positive area with a world rectangle at the end of
+    /// the step. A shape matches if any of its groups are in `groups`.
     pub fn in_rect(
         &self,
         origin: Origin,
@@ -30,38 +36,72 @@ impl<Id: Copy> CollisionIndex<Id> {
             min[1] + f64::from(size.height),
         ];
         let valid = max[0] > min[0] && max[1] > min[1];
-        self.candidates(min, max, groups)
+        self.candidates(min, max, if valid { groups } else { 0 })
             .filter_map(move |(_, id, body)| {
-                let [x, y] = coordinates(body.end);
-                (valid
-                    && x < max[0]
-                    && y < max[1]
-                    && x + f64::from(body.size.width) > min[0]
-                    && y + f64::from(body.size.height) > min[1])
-                    .then_some(id)
+                let [x, y] = body.end();
+                let overlap = match body.shape {
+                    Shape::Rect(size) => {
+                        x < max[0]
+                            && y < max[1]
+                            && x + f64::from(size.width) > min[0]
+                            && y + f64::from(size.height) > min[1]
+                    }
+                    Shape::Circle(r) => {
+                        let dx = x - x.clamp(min[0], max[0]);
+                        let dy = y - y.clamp(min[1], max[1]);
+                        dx * dx + dy * dy < f64::from(r).powi(2)
+                    }
+                };
+                overlap.then_some(id)
             })
     }
 
-    /// Casts a finite ray from `from` to `to` against matching boxes at the end of
-    /// the step. Returns the nearest entry, breaking ties by rebuild order.
-    /// Starting inside hits immediately. Grazing and zero-length rays miss.
-    pub fn raycast(&self, from: Origin, to: Origin, groups: u32) -> Option<(Id, Contact)> {
-        let [x, y] = coordinates(from);
-        let [u, v] = coordinates(to);
-        if from == to || ![x, y, u, v].into_iter().all(f64::is_finite) {
+    /// Returns the first shape hit during this step, accounting for both
+    /// motions and collision masks. Rebuild order breaks ties.
+    pub fn sweep(&self, body: Hitbox) -> Option<(Id, Contact)> {
+        if !body.valid() {
             return None;
         }
-        self.candidates([x.min(u), y.min(v)], [x.max(u), y.max(v)], groups)
-            .filter_map(|(index, id, body)| {
-                let hit =
-                    Interval::sweep(from, to, Size::default(), body.end, body.end, body.size)?;
-                Some((index, id, hit))
-            })
+        let (min, max) = body.bounds();
+        self.nearest(min, max, body.mask, |other| body.sweep(other))
+    }
+
+    /// Casts a finite ray against matching shapes at the end of the step.
+    /// Rebuild order breaks ties. Starting inside hits immediately.
+    /// Grazing and zero-length rays miss.
+    pub fn raycast(&self, from: Origin, to: Origin, groups: u32) -> Option<(Id, Contact)> {
+        if from == to {
+            return None;
+        }
+        let [x, y] = coordinates(from);
+        let [u, v] = coordinates(to);
+        if ![x, y, u, v].into_iter().all(f64::is_finite) {
+            return None;
+        }
+        let delta = [u - x, v - y];
+        self.nearest([x.min(u), y.min(v)], [x.max(u), y.max(v)], groups, |body| {
+            let offset = difference([x, y], body.end());
+            match body.shape {
+                Shape::Rect(size) => Interval::rect(offset, delta, Size::default(), size),
+                Shape::Circle(radius) => Interval::disk(offset, delta, radius.into()),
+            }
+        })
+    }
+
+    fn nearest(
+        &self,
+        min: [f64; 2],
+        max: [f64; 2],
+        groups: u32,
+        test: impl Fn(&Hitbox) -> Option<Interval>,
+    ) -> Option<(Id, Contact)> {
+        self.candidates(min, max, groups)
+            .filter_map(|(index, id, body)| Some((index, id, test(body)?)))
             .min_by(|a, b| a.2.entry.total_cmp(&b.2.entry).then(a.0.cmp(&b.0)))
             .map(|(_, id, hit)| (id, hit.contact()))
     }
 
-    pub(super) fn candidates(
+    fn candidates(
         &self,
         min: [f64; 2],
         max: [f64; 2],
@@ -93,8 +133,4 @@ impl<Id: Copy> CollisionIndex<Id> {
                 (body.groups & groups != 0).then_some((s.index, *id, body))
             })
     }
-}
-
-fn coordinates(point: Origin) -> [f64; 2] {
-    [point.x.into(), point.y.into()]
 }

@@ -1,6 +1,6 @@
 use smallvec::SmallVec;
 use solor::{layout::Origin, px};
-use solor_game::CircleHitbox;
+use solor_game::Hitbox;
 use std::cmp::Ordering;
 
 const MAX_IMPACTS_PER_TICK: u32 = 32;
@@ -20,9 +20,9 @@ pub(super) fn limited([x, y]: [f32; 2]) -> [f32; 2] {
 }
 
 impl Body {
-    fn path(&self, radius: f32, dt: f32) -> CircleHitbox {
+    fn path(&self, radius: f32, dt: f32) -> Hitbox {
         let point = |[x, y]: [f32; 2]| Origin { x: px(x), y: px(y) };
-        CircleHitbox::new(point(self.center), px(radius))
+        Hitbox::circle(point(self.center), px(radius))
             .moving_by(point(self.velocity.map(|v| v * dt)))
     }
 }

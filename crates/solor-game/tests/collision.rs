@@ -4,7 +4,7 @@ use solor::{
     px,
 };
 use solor_game::{
-    CircleHitbox, CollisionIndex, Contact,
+    CollisionIndex, Contact,
     ContactEvent::{Enter, Exit, Stay},
     ContactTracker, Hitbox, TileCollision, Tilemap,
 };
@@ -22,8 +22,8 @@ fn size(w: f32, h: f32) -> Size {
 
 #[test]
 fn circles_cross_between_steps_with_opposite_contact_normals() {
-    let a = CircleHitbox::new(at(-10., 3.), px(2.)).moving_by(at(16., 4.));
-    let b = CircleHitbox::new(at(0., 0.), px(3.)).moving_by(at(-8., 4.));
+    let a = Hitbox::circle(at(-10., 3.), px(2.)).moving_by(at(16., 4.));
+    let b = Hitbox::circle(at(0., 0.), px(3.)).moving_by(at(-8., 4.));
     let hit = a.contact(b).unwrap();
     assert_eq!(hit.time, 0.25);
     assert_eq!(hit.normal, [-0.8, 0.6]);
@@ -31,8 +31,8 @@ fn circles_cross_between_steps_with_opposite_contact_normals() {
     assert_eq!(reverse.time, hit.time);
     assert_eq!(reverse.normal, [0.8, -0.6]);
 
-    let sweep = |y| CircleHitbox::new(at(-1e9, y), px(2.)).moving_by(at(2e9, 0.));
-    let target = CircleHitbox::new(at(0., 0.), px(3.));
+    let sweep = |y| Hitbox::circle(at(-1e9, y), px(2.)).moving_by(at(2e9, 0.));
+    let target = Hitbox::circle(at(0., 0.), px(3.));
     assert_eq!(sweep(3.).contact(target).unwrap().normal, [-0.8, 0.6]);
     assert!(sweep(5.).contact(target).is_none());
     assert!(sweep(5.01).contact(target).is_none());
@@ -40,7 +40,7 @@ fn circles_cross_between_steps_with_opposite_contact_normals() {
 
 #[test]
 fn circle_contacts_distinguish_approach_from_separation_and_overlap() {
-    let circle = |x| CircleHitbox::new(at(x, 0.), px(1.));
+    let circle = |x| Hitbox::circle(at(x, 0.), px(1.));
     let target = circle(2.);
     assert!(circle(0.).moving_by(at(-1., 0.)).contact(target).is_none());
     assert!(circle(0.).moving_by(at(0., 1.)).contact(target).is_none());
@@ -58,18 +58,18 @@ fn circle_contacts_distinguish_approach_from_separation_and_overlap() {
 fn a_swept_circle_hits_the_corner_arc_and_misses_its_empty_margin() {
     let wall = Hitbox::new(at(10., 10.), size(8., 4.));
     let sweep = |y, dx| {
-        CircleHitbox::new(at(0., y), px(5.))
+        Hitbox::circle(at(0., y), px(5.))
             .moving_by(at(dx, 0.))
-            .contact_rect(wall)
+            .contact(wall)
     };
     assert!(sweep(6., 6.).is_none());
     assert!(sweep(5., 25.).is_none());
     let hit = sweep(7., 12.).unwrap();
     assert_eq!(hit.time, 0.5);
     assert_eq!(hit.normal, [-0.8, -0.6]);
-    let hit = CircleHitbox::new(at(21., 20.), px(5.))
+    let hit = Hitbox::circle(at(21., 20.), px(5.))
         .moving_by(at(0., -2.))
-        .contact_rect(wall)
+        .contact(wall)
         .unwrap();
     assert_eq!(hit.time, 1.);
     assert_eq!(hit.normal, [0.6, 0.8]);
@@ -77,24 +77,26 @@ fn a_swept_circle_hits_the_corner_arc_and_misses_its_empty_margin() {
 
 #[test]
 fn a_platform_can_cross_a_circle_between_ticks() {
-    let ball = CircleHitbox::new(at(8., 6.), px(2.));
+    let ball = Hitbox::circle(at(8., 6.), px(2.));
     let platform = Hitbox::new(at(4., 14.), size(12., 1.)).moving_by(at(2., -20.));
-    let hit = ball.moving_by(at(2., 4.)).contact_rect(platform).unwrap();
+    let hit = ball.moving_by(at(2., 4.)).contact(platform).unwrap();
     assert_eq!(hit.time, 0.25);
     assert_eq!(hit.normal, [0., -1.]);
 
     let ledge = Hitbox::new(at(4., 8.), size(12., 4.));
-    assert!(ball.moving_by(at(3., -1.)).contact_rect(ledge).is_none());
-    let inside = CircleHitbox::new(at(8., 11.), px(2.))
-        .contact_rect(ledge)
-        .unwrap();
+    assert!(ball.moving_by(at(3., -1.)).contact(ledge).is_none());
+    let inside = Hitbox::circle(at(8., 11.), px(2.)).contact(ledge).unwrap();
     assert_eq!(inside.time, 0.);
     assert_eq!(inside.normal, [0., 1.]);
+
+    let vertex = Hitbox::circle(at(16., 8.), px(2.));
+    let normal = vertex.contact(ledge).unwrap().normal;
+    assert_eq!(ledge.contact(vertex).unwrap().normal, normal.map(|n| -n));
 }
 
 #[test]
 fn sweeping_the_index_filters_both_groups_and_orders_hits_before_rounding() {
-    let ball = CircleHitbox::new(at(-1e9, 0.), px(2.))
+    let ball = Hitbox::circle(at(-1e9, 0.), px(2.))
         .moving_by(at(2e9, 0.))
         .belongs_to(2)
         .collides_with(4);
@@ -111,14 +113,105 @@ fn sweeping_the_index_filters_both_groups_and_orders_hits_before_rounding() {
         ("near", wall(1.)),
         ("tie", wall(1.)),
     ]);
-    let (id, hit) = index.sweep_circle(ball).unwrap();
+    let (id, hit) = index.sweep(ball).unwrap();
     assert_eq!(id, "near");
     assert_eq!(hit.normal, [-1., 0.]);
     assert_eq!(hit.time, 0.5);
 
-    let pickup = CircleHitbox::new(at(0., 0.), px(2.)).belongs_to(4);
+    let pickup = Hitbox::circle(at(0., 0.), px(2.)).belongs_to(4);
     assert!(ball.contact(pickup).is_some());
     assert!(ball.contact(pickup.collides_with(1)).is_none());
+}
+
+#[test]
+fn a_mixed_index_uses_the_circle_outline_and_final_pose_for_queries() {
+    let mut index = CollisionIndex::default();
+    let circle = Hitbox::circle(at(-30., 10.), px(5.)).moving_by(at(40., 0.));
+    let wall = Hitbox::new(at(18., 0.), size(2., 20.));
+    index.rebuild([("wall", wall), ("ball", circle)]);
+    let all = u32::MAX;
+    assert_eq!(index.at_point(at(7., 6.), all).next(), Some("ball"));
+    assert_eq!(index.at_point(at(6., 6.), all).next(), None);
+    assert_eq!(index.at_point(at(-30., 10.), all).next(), None);
+    assert_eq!(index.in_rect(at(4., 4.), size(3., 2.), all).next(), None);
+    assert_eq!(
+        index.in_rect(at(4., 4.), size(3., 3.), all).next(),
+        Some("ball")
+    );
+    let (id, hit) = index.raycast(at(0., 7.), at(24., 7.), all).unwrap();
+    assert_eq!(id, "ball");
+    assert_eq!(hit.time, 0.25);
+    assert_eq!(hit.normal, [-0.8, -0.6]);
+    assert_eq!(
+        index.raycast(at(0., 5.), at(24., 5.), all).unwrap().0,
+        "wall"
+    );
+
+    for probe in [
+        Hitbox::new(at(0., 10.), size(1., 1.)),
+        Hitbox::circle(at(0., 10.), px(1.)),
+    ] {
+        assert_eq!(
+            index.sweep(probe),
+            Some(("ball", probe.contact(circle).unwrap()))
+        );
+    }
+}
+
+#[test]
+fn tracker_reports_arc_entry_and_exit_on_a_single_pass() {
+    let mut index = CollisionIndex::default();
+    let mut tracker = ContactTracker::default();
+    let wall = Hitbox::new(at(10., 10.), size(4., 8.));
+    let ball = Hitbox::circle(at(0., 7.), px(5.)).moving_by(at(24., 0.));
+    index.rebuild([(2, wall), (1, ball)]);
+    let hit = index.contacts().next().unwrap().2;
+    assert_eq!(hit.normal, [0.8, 0.6]);
+    assert_eq!(
+        tracker.update(&index).collect::<Vec<_>>(),
+        [
+            (
+                1,
+                2,
+                Enter(Contact {
+                    time: 0.25,
+                    normal: [-0.8, -0.6]
+                })
+            ),
+            (1, 2, Exit { time: 0.75 }),
+        ]
+    );
+    assert_eq!(tracker.update(&CollisionIndex::default()).next(), None);
+}
+
+#[test]
+fn tracker_keeps_an_endpoint_hit_across_reordering_and_shape_changes() {
+    let mut index = CollisionIndex::default();
+    let mut tracker = ContactTracker::default();
+    let ball = |x| Hitbox::circle(at(x, 7.), px(5.));
+    let wall = (2, Hitbox::new(at(10., 10.), size(4., 8.)));
+    index.rebuild([(1, ball(0.).moving_by(at(6., 0.))), wall]);
+    assert_eq!(
+        tracker.update(&index).collect::<Vec<_>>(),
+        [(
+            1,
+            2,
+            Enter(Contact {
+                time: 1.,
+                normal: [-0.8, -0.6]
+            })
+        ),]
+    );
+    index.rebuild([wall, (1, ball(6.).moving_by(at(4., 0.)))]);
+    assert_eq!(tracker.update(&index).collect::<Vec<_>>(), [(1, 2, Stay)]);
+    index.rebuild([
+        (1, ball(10.)),
+        (2, Hitbox::circle(at(8., 7.), px(1.)).moving_by(at(-8., 0.))),
+    ]);
+    assert_eq!(
+        tracker.update(&index).collect::<Vec<_>>(),
+        [(1, 2, Exit { time: 0.5 })]
+    );
 }
 
 #[test]
@@ -230,21 +323,21 @@ fn moving_boxes_can_cross_and_separate_between_steps() {
         left.contact(right),
         Some(Contact {
             time: 0.5,
-            normal: [-1, 0]
+            normal: [-1., 0.]
         })
     );
     assert_eq!(
         right.contact(left),
         Some(Contact {
             time: 0.5,
-            normal: [1, 0]
+            normal: [1., 0.]
         })
     );
     assert_eq!(
         left.contact(body(18.)),
         Some(Contact {
             time: 1.,
-            normal: [-1, 0]
+            normal: [-1., 0.]
         })
     );
     assert_eq!(left.contact(body(10.).moving_by(at(24., 2.))), None);
@@ -258,14 +351,14 @@ fn contact_distinguishes_penetration_approach_and_grazing() {
         body(19., 22.).contact(target),
         Some(Contact {
             time: 0.,
-            normal: [0, 0]
+            normal: [0., 0.]
         })
     );
     assert_eq!(
         body(15., 20.).moving_by(at(3., 0.)).contact(target),
         Some(Contact {
             time: 0.,
-            normal: [-1, 0]
+            normal: [-1., 0.]
         })
     );
     assert_eq!(body(15., 20.).moving_by(at(-3., 0.)).contact(target), None);
@@ -275,7 +368,7 @@ fn contact_distinguishes_penetration_approach_and_grazing() {
         body(35., 35.).moving_by(at(-20., -20.)).contact(target),
         Some(Contact {
             time: 0.5,
-            normal: [1, 1]
+            normal: [1., 1.]
         })
     );
 }
@@ -304,7 +397,7 @@ fn pickup_requires_mutual_group_access_on_each_step() {
 
     let pickup = star.contact(player).unwrap();
     assert_eq!(pickup.time, 0.25);
-    assert_eq!(pickup.normal, [1, 0]);
+    assert_eq!(pickup.normal, [1., 0.]);
     let stop = ("player", "wall", player.contact(wall).unwrap());
     assert_eq!(contacts(star), [("star", "player", pickup), stop]);
 
@@ -330,7 +423,12 @@ fn rebuilding_the_index_preserves_pair_orientation_and_reports_each_contact_once
                 let dy = (i * 17 % 31) as f32 - 15.;
                 (
                     1000 - i,
-                    Hitbox::new(at(x, y), size(7., 9.)).moving_by(at(dx, dy)),
+                    if i % 3 == 0 {
+                        Hitbox::circle(at(x, y), px(5.))
+                    } else {
+                        Hitbox::new(at(x, y), size(7., 9.))
+                    }
+                    .moving_by(at(dx, dy)),
                 )
             })
             .collect();
@@ -362,7 +460,7 @@ fn tracker_orders_crossings_by_time_and_keeps_normals_relative_to_the_lower_id()
     let enter = |time| {
         Enter(Contact {
             time,
-            normal: [1, 0],
+            normal: [1., 0.],
         })
     };
     assert_eq!(
@@ -456,7 +554,7 @@ fn raycast_uses_nearest_entry_with_input_order_for_ties() {
     let cast = |x, y, groups| index.raycast(at(x, 28.), at(x, y), groups);
     let hit = |time| Contact {
         time,
-        normal: [0, 1],
+        normal: [0., 1.],
     };
     assert_eq!(cast(2., -4., u32::MAX), Some(("near", hit(0.25))));
     assert_eq!(cast(2., 8., 1), Some(("far", hit(1.))));
@@ -469,7 +567,7 @@ fn raycast_uses_nearest_entry_with_input_order_for_ties() {
             "far",
             Contact {
                 time: 0.,
-                normal: [0, 0]
+                normal: [0., 0.]
             }
         ))
     );
@@ -505,7 +603,7 @@ fn tile_rays_clip_to_the_map_and_stop_at_the_first_solid_cell() {
             (2, 1),
             Contact {
                 time: 0.3125,
-                normal: [1, 0]
+                normal: [1., 0.]
             }
         ))
     );
@@ -515,21 +613,21 @@ fn tile_rays_clip_to_the_map_and_stop_at_the_first_solid_cell() {
         map.raycast(at(-4., -2.), at(2., -2.), solid).unwrap().1,
         Contact {
             time: 0.,
-            normal: [-1, 0]
+            normal: [-1., 0.]
         }
     );
     assert_eq!(
         map.raycast(at(-1., -2.), at(2., -2.), solid).unwrap().1,
         Contact {
             time: 0.,
-            normal: [0, 0]
+            normal: [0., 0.]
         }
     );
     assert_eq!(
         map.raycast(at(-1., 5.), at(-1., 0.), solid).unwrap().1,
         Contact {
             time: 1.,
-            normal: [0, 1]
+            normal: [0., 1.]
         }
     );
 }
@@ -549,7 +647,7 @@ fn tile_rays_cross_corners_without_visiting_grazed_neighbors() {
             (4, 4),
             Contact {
                 time: 0.5,
-                normal: [-1, -1]
+                normal: [-1., -1.]
             }
         ))
     );

@@ -1,4 +1,5 @@
 use solor::{
+    Pixels,
     layout::{Origin, Size},
     px,
 };
@@ -6,15 +7,28 @@ use solor::{
 mod circle;
 mod query;
 mod tracker;
-pub use circle::{CircleContact, CircleHitbox};
 pub use tracker::{ContactEvent, ContactTracker};
 
-/// An axis-aligned world rectangle moving linearly during one simulation step.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Shape {
+    Rect(Size),
+    Circle(Pixels),
+}
+
+fn coordinates(point: Origin) -> [f64; 2] {
+    [point.x.into(), point.y.into()]
+}
+
+fn difference(a: [f64; 2], b: [f64; 2]) -> [f64; 2] {
+    [a[0] - b[0], a[1] - b[1]]
+}
+
+/// A world-space rectangle or circle moving linearly during one simulation step.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Hitbox {
     start: Origin,
-    end: Origin,
-    size: Size,
+    delta: Origin,
+    shape: Shape,
     groups: u32,
     mask: u32,
 }
@@ -24,24 +38,34 @@ pub struct Hitbox {
 pub struct Contact {
     /// Fraction of the step or ray in `0..=1`. An initial overlap has time zero.
     pub time: f32,
-    /// Signs pointing away from the second box on each blocking axis.
-    /// Both axes are set on a corner hit and neither on an initial overlap.
-    pub normal: [i8; 2],
+    /// Points from the second shape toward the first. Curved surfaces return
+    /// a unit normal. Rectangle corners mark both blocking axes with ±1.
+    /// Overlapping rectangles and concentric circles return zero.
+    pub normal: [f32; 2],
 }
 
 struct Interval {
     entry: f64,
     exit: f64,
-    normal: [i8; 2],
+    normal: [f32; 2],
 }
 
 impl Hitbox {
     /// Creates a stationary rectangle in group `1` that accepts all groups.
     pub fn new(origin: Origin, size: Size) -> Self {
+        Self::stationary(origin, Shape::Rect(size))
+    }
+
+    /// Creates a stationary circle in group `1` that accepts all groups.
+    pub fn circle(center: Origin, radius: Pixels) -> Self {
+        Self::stationary(center, Shape::Circle(radius))
+    }
+
+    fn stationary(start: Origin, shape: Shape) -> Self {
         Self {
-            start: origin,
-            end: origin,
-            size,
+            start,
+            delta: Origin::default(),
+            shape,
             groups: 1,
             mask: u32::MAX,
         }
@@ -62,10 +86,7 @@ impl Hitbox {
 
     /// Sets the total displacement from the start of this step.
     pub fn moving_by(mut self, delta: Origin) -> Self {
-        self.end = Origin {
-            x: self.start.x + delta.x,
-            y: self.start.y + delta.y,
-        };
+        self.delta = delta;
         self
     }
 
@@ -79,32 +100,57 @@ impl Hitbox {
     }
 
     fn valid(self) -> bool {
-        self.size.width > px(0.)
-            && self.size.height > px(0.)
-            && [
-                self.start.x,
-                self.start.y,
-                self.end.x,
-                self.end.y,
-                self.size.width,
-                self.size.height,
-            ]
-            .into_iter()
-            .all(|v| v.get().is_finite())
+        let positive = |v: Pixels| v > px(0.) && v.get().is_finite();
+        let valid_size = match self.shape {
+            Shape::Rect(size) => positive(size.width) && positive(size.height),
+            Shape::Circle(radius) => positive(radius),
+        };
+        valid_size
+            && [self.start.x, self.start.y, self.delta.x, self.delta.y]
+                .into_iter()
+                .all(|v| v.get().is_finite())
+    }
+
+    fn end(&self) -> [f64; 2] {
+        let [x, y] = coordinates(self.start);
+        [x + f64::from(self.delta.x), y + f64::from(self.delta.y)]
+    }
+
+    fn bounds(&self) -> ([f64; 2], [f64; 2]) {
+        let [x, y] = coordinates(self.start);
+        let [u, v] = self.end();
+        let (left, top, right, bottom) = match self.shape {
+            Shape::Rect(size) => (0., 0., f64::from(size.width), f64::from(size.height)),
+            Shape::Circle(radius) => {
+                let r = f64::from(radius);
+                (-r, -r, r, r)
+            }
+        };
+        (
+            [x.min(u) + left, y.min(v) + top],
+            [x.max(u) + right, y.max(v) + bottom],
+        )
     }
 
     fn sweep(&self, other: &Self) -> Option<Interval> {
         if self.mask & other.groups == 0 || other.mask & self.groups == 0 {
             return None;
         }
-        Interval::sweep(
-            self.start,
-            self.end,
-            self.size,
-            other.start,
-            other.end,
-            other.size,
-        )
+        let offset = difference(coordinates(self.start), coordinates(other.start));
+        let delta = difference(coordinates(self.delta), coordinates(other.delta));
+        match (self.shape, other.shape) {
+            (Shape::Rect(a), Shape::Rect(b)) => Interval::rect(offset, delta, a, b),
+            (Shape::Circle(a), Shape::Circle(b)) => {
+                Interval::disk(offset, delta, f64::from(a) + f64::from(b))
+            }
+            (Shape::Circle(r), Shape::Rect(size)) => Interval::circle_rect(offset, delta, r, size),
+            (Shape::Rect(size), Shape::Circle(r)) => {
+                let mut hit =
+                    Interval::circle_rect(offset.map(|x| -x), delta.map(|v| -v), r, size)?;
+                hit.normal = hit.normal.map(|v| -v);
+                Some(hit)
+            }
+        }
     }
 }
 
@@ -116,46 +162,23 @@ impl Interval {
         }
     }
 
-    fn sweep(
-        start: Origin,
-        end: Origin,
-        size: Size,
-        other_start: Origin,
-        other_end: Origin,
-        other_size: Size,
-    ) -> Option<Self> {
+    fn rect(offset: [f64; 2], delta: [f64; 2], a: Size, b: Size) -> Option<Self> {
         // Intersect the open intervals during which the projections overlap.
         // Equal entry and exit times describe a graze, not a corner impact.
-        let axis = |start, end, size, other_start, other_end, other_size| {
-            let gap = f64::from(other_start) - f64::from(start);
-            let speed = (f64::from(end) - f64::from(start))
-                - (f64::from(other_end) - f64::from(other_start));
-            let near = gap - f64::from(size);
-            let far = gap + f64::from(other_size);
+        let axis = |k: usize, size: Pixels, other: Pixels| {
+            let speed = delta[k];
+            let near = -offset[k] - f64::from(size);
+            let far = f64::from(other) - offset[k];
             if speed > 0. {
-                Some((near / speed, far / speed, -1))
+                Some((near / speed, far / speed, -1.))
             } else if speed < 0. {
-                Some((far / speed, near / speed, 1))
+                Some((far / speed, near / speed, 1.))
             } else {
-                (near < 0. && far > 0.).then_some((f64::NEG_INFINITY, f64::INFINITY, 0))
+                (near < 0. && far > 0.).then_some((f64::NEG_INFINITY, f64::INFINITY, 0.))
             }
         };
-        let (x, exit_x, nx) = axis(
-            start.x,
-            end.x,
-            size.width,
-            other_start.x,
-            other_end.x,
-            other_size.width,
-        )?;
-        let (y, exit_y, ny) = axis(
-            start.y,
-            end.y,
-            size.height,
-            other_start.y,
-            other_end.y,
-            other_size.height,
-        )?;
+        let (x, exit_x, nx) = axis(0, a.width, b.width)?;
+        let (y, exit_y, ny) = axis(1, a.height, b.height)?;
         let entry = x.max(y);
         let exit = exit_x.min(exit_y);
         if entry > 1. || entry.max(0.) >= exit {
@@ -165,8 +188,8 @@ impl Interval {
             entry: if entry > 0. { entry } else { 0. },
             exit,
             normal: [
-                if x == entry && x >= 0. { nx } else { 0 },
-                if y == entry && y >= 0. { ny } else { 0 },
+                if x == entry && x >= 0. { nx } else { 0. },
+                if y == entry && y >= 0. { ny } else { 0. },
             ],
         })
     }
@@ -219,14 +242,7 @@ impl<Id: Copy> CollisionIndex<Id> {
             if body.groups == 0 || body.mask == 0 || !body.valid() {
                 continue;
             }
-            let min = [
-                f64::from(body.start.x.min(body.end.x)),
-                f64::from(body.start.y.min(body.end.y)),
-            ];
-            let max = [
-                f64::from(body.start.x.max(body.end.x)) + f64::from(body.size.width),
-                f64::from(body.start.y.max(body.end.y)) + f64::from(body.size.height),
-            ];
+            let (min, max) = body.bounds();
             for d in 0..2 {
                 lo[d] = lo[d].min(min[d]);
                 hi[d] = hi[d].max(max[d]);

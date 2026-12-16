@@ -11,9 +11,7 @@ mod trail;
 
 pub use camera::{Camera2D, CameraAnchor, CameraView, WorldDrawContext};
 pub use clock::{GameClock, GameFrame};
-pub use collision::{
-    CircleContact, CircleHitbox, CollisionIndex, Contact, ContactEvent, ContactTracker, Hitbox,
-};
+pub use collision::{CollisionIndex, Contact, ContactEvent, ContactTracker, Hitbox};
 pub use input::{Button, GameGesture, GameInput, GamePointer, InputSource};
 pub use particles::{Particle, ParticleSystem};
 pub use platformer::{PlatformerConfig, PlatformerController, PlatformerInput};
