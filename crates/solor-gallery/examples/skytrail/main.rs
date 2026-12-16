@@ -124,6 +124,14 @@ fn touch_action(pointer: &GamePointer) -> Option<Action> {
     })
 }
 
+fn steering_axis(point: Origin) -> f32 {
+    const DEAD_ZONE: f32 = 4.;
+    const FULL_SPEED: f32 = 24.;
+    let offset = point.x.get() - WIDTH * 0.25;
+    let strength = (offset.abs() - DEAD_ZONE) / (FULL_SPEED - DEAD_ZONE);
+    offset.signum() * strength.clamp(0., 1.)
+}
+
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 struct Progress {
     collected: [bool; STARS.len()],
@@ -358,9 +366,9 @@ impl Game for Skytrail {
             .pointers(Action::Steer)
             .rev()
             .filter(|p| !p.released)
-            .find_map(|p| p.world_position(CAMERA))
+            .find_map(|p| p.world_position_unclipped(CAMERA))
         {
-            intent.horizontal = if p.x < px(WIDTH * 0.25) { -1. } else { 1. };
+            intent.horizontal = steering_axis(p);
         }
         self.tick(cx.delta_seconds(), intent);
         if previous != self.progress {

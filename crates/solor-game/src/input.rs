@@ -115,6 +115,16 @@ impl GamePointer {
         camera.view(self.size)?.screen_to_world(self.position)
     }
 
+    /// Follows a captured drag beyond the camera edges. Returns `None` only
+    /// when the camera cannot project the sampled content size.
+    pub fn world_position_unclipped(&self, camera: Camera2D) -> Option<Origin> {
+        Some(
+            camera
+                .view(self.size)?
+                .screen_to_world_unclipped(self.position),
+        )
+    }
+
     fn update(&mut self, event: &PointerEvent) {
         self.position = event.content_position();
         self.size = event.content_size();

@@ -320,7 +320,17 @@ fn captured_contacts_coalesce_motion_and_consume_release_once() -> Result<()> {
     assert_eq!(frames[1].len(), 1);
     assert!(!frames[1][0].pressed);
     assert_eq!(frames[1][0].previous, drag.position);
-    assert_eq!(frames[2][0].position.x, px(290.));
+    let outside = frames[2][0];
+    assert_eq!(outside.position.x, px(290.));
+    let camera = Camera2D::fit(px(70.), px(70.)).zoom(2.);
+    assert_eq!(outside.world_position(camera), None);
+    assert_eq!(
+        outside.world_position_unclipped(camera),
+        Some(Origin {
+            x: px(80.),
+            y: px(25.)
+        })
+    );
     assert!(frames[3].is_empty());
     Ok(())
 }

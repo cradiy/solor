@@ -126,13 +126,17 @@ impl CameraView {
     pub fn screen_to_world(self, point: Origin) -> Option<Origin> {
         let x = point.x - self.offset.x;
         let y = point.y - self.offset.y;
-        (x.is_extent() && y.is_extent() && x < self.size.width && y < self.size.height).then(|| {
-            let [x, y] = self.anchor_at(point).world;
-            Origin {
-                x: px(x as f32),
-                y: px(y as f32),
-            }
-        })
+        (x.is_extent() && y.is_extent() && x < self.size.width && y < self.size.height)
+            .then(|| self.screen_to_world_unclipped(point))
+    }
+
+    /// Extends the inverse projection through letterbox bars and beyond the viewport.
+    pub fn screen_to_world_unclipped(self, point: Origin) -> Origin {
+        let [x, y] = self.anchor_at(point).world;
+        Origin {
+            x: px(x as f32),
+            y: px(y as f32),
+        }
     }
 
     /// Pins the world point under a cursor or gesture. Captured drags can
