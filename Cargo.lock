@@ -3489,6 +3489,7 @@ dependencies = [
  "anyhow",
  "clap",
  "log",
+ "smallvec",
  "solor",
  "solor-effects",
  "solor-game",

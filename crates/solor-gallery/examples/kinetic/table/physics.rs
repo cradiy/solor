@@ -1,3 +1,4 @@
+use smallvec::SmallVec;
 use solor::{layout::Origin, px};
 use solor_game::CircleHitbox;
 
@@ -22,39 +23,102 @@ impl Body {
         CircleHitbox::new(point(self.center), px(radius))
             .moving_by(point(self.velocity.map(|v| v * dt)))
     }
+}
 
-    fn approach(&self, other: &Self, normal: [f32; 2]) -> f32 {
-        let along = |k: usize| (self.velocity[k] - other.velocity[k]) * normal[k];
-        along(0) + along(1)
+enum Target {
+    Rail(usize),
+    Ball(usize),
+}
+
+struct Impact {
+    time: f32,
+    ball: usize,
+    target: Target,
+    normal: [f32; 2],
+    closing: f32,
+    impulse: f32,
+}
+
+impl Impact {
+    fn relative_velocity(&self, bodies: &[Body]) -> [f32; 2] {
+        let [x, y] = bodies[self.ball].velocity;
+        match self.target {
+            Target::Rail(_) => [x, y],
+            Target::Ball(b) => [x - bodies[b].velocity[0], y - bodies[b].velocity[1]],
+        }
+    }
+
+    fn approach(&self, bodies: &[Body]) -> f32 {
+        let [x, y] = self.relative_velocity(bodies);
+        x * self.normal[0] + y * self.normal[1]
+    }
+
+    // Project the accumulated impulse onto the nonnegative range so a contact
+    // can give back an earlier correction but never pull two balls together.
+    fn solve(&mut self, bodies: &mut [Body]) -> bool {
+        let movable = match self.target {
+            Target::Ball(b) if !bodies[b].dragged => Some(b),
+            _ => None,
+        };
+        let error = self.approach(bodies) + self.closing;
+        let correction = if movable.is_some() {
+            error * 0.5
+        } else {
+            error
+        };
+        let next = (self.impulse + correction).max(0.);
+        let change = next - self.impulse;
+        if change == 0. {
+            return false;
+        }
+        self.impulse = next;
+        for (k, n) in self.normal.into_iter().enumerate() {
+            bodies[self.ball].velocity[k] -= n * change;
+            if let Some(b) = movable {
+                bodies[b].velocity[k] += n * change;
+            }
+        }
+        true
     }
 }
 
-enum Impact {
-    Rail {
-        ball: usize,
-        axis: usize,
-    },
-    Pair {
-        a: usize,
-        b: usize,
-        normal: [f32; 2],
-    },
-}
-
-fn next_impact<const N: usize>(
+fn next_impacts<const N: usize>(
     bodies: &[Body; N],
     order: &[usize; N],
     pushed: &[[bool; N]; N],
     extent: [f32; 2],
     radius: f32,
     dt: f32,
-) -> Option<(f32, Impact)> {
+    impacts: &mut SmallVec<[Impact; 4]>,
+) -> f32 {
     let paths = bodies.each_ref().map(|body| body.path(radius, dt));
-    let mut first = None;
-    let mut consider = |time: f32, hit| {
-        if first.as_ref().is_none_or(|&(best, _)| time < best) {
-            first = Some((time, hit));
+    impacts.clear();
+    let mut first = dt;
+    // Converting table-relative positions back to pixels can shift a contact
+    // by a rounding unit. Compare relative travel so fast drags stay distinct.
+    let tolerance = extent[0].max(extent[1]) * f32::EPSILON;
+    let simultaneous = |hit: &Impact, at: f32| {
+        let [x, y] = hit.relative_velocity(bodies);
+        (hit.time - at) * x.abs().max(y.abs()) <= tolerance
+    };
+    let mut consider = |time: f32, ball, target, normal| {
+        let mut hit = Impact {
+            time,
+            ball,
+            target,
+            normal,
+            closing: 0.,
+            impulse: 0.,
+        };
+        hit.closing = hit.approach(bodies);
+        if hit.closing <= 0. || !simultaneous(&hit, first) {
+            return;
         }
+        if time < first {
+            first = time;
+            impacts.retain(|old| simultaneous(old, first));
+        }
+        impacts.push(hit);
     };
     for (i, &a) in order.iter().enumerate() {
         let body = &bodies[a];
@@ -67,7 +131,9 @@ fn next_impact<const N: usize>(
                 let rail = if speed < 0. { radius } else { edge - radius };
                 let time = (rail - body.center[axis]) / speed;
                 if time <= dt {
-                    consider(time.max(0.), Impact::Rail { ball: a, axis });
+                    let mut normal = [0.; 2];
+                    normal[axis] = speed.signum();
+                    consider(time.max(0.), a, Target::Rail(axis), normal);
                 }
             }
         }
@@ -75,45 +141,73 @@ fn next_impact<const N: usize>(
             if pushed[a][b] || (body.dragged && bodies[b].dragged) {
                 continue;
             }
-            if let Some(hit) = paths[b].contact(paths[a])
-                && body.approach(&bodies[b], hit.normal) > 0.
-            {
-                consider(
-                    hit.time * dt,
-                    Impact::Pair {
-                        a,
-                        b,
-                        normal: hit.normal,
-                    },
-                );
+            if let Some(hit) = paths[b].contact(paths[a]) {
+                if body.dragged {
+                    consider(hit.time * dt, b, Target::Ball(a), hit.normal.map(|n| -n));
+                } else {
+                    consider(hit.time * dt, a, Target::Ball(b), hit.normal);
+                }
             }
         }
     }
     first
 }
 
-fn bounce(a: &mut Body, b: &mut Body, normal: [f32; 2], remaining: f32) {
-    let closing = a.approach(b, normal);
-    if !a.dragged && !b.dragged {
-        // Equal masses exchange the normal component of velocity.
-        for (k, n) in normal.into_iter().enumerate() {
-            a.velocity[k] -= closing * n;
-            b.velocity[k] += closing * n;
+fn resolve_impacts<const N: usize>(
+    impacts: &mut [Impact],
+    bodies: &mut [Body; N],
+    pushed: &mut [[bool; N]; N],
+    extent: [f32; 2],
+    radius: f32,
+    remaining: f32,
+) -> u32 {
+    // Each contact aims to reverse its pre-impact closing speed. A shared ball
+    // couples the impulses, so revisit contacts until their corrections settle.
+    for _ in 0..24 {
+        let mut changed = false;
+        for hit in &mut *impacts {
+            changed |= hit.solve(bodies);
         }
-        return;
+        if !changed || impacts.len() == 1 {
+            break;
+        }
     }
-    let (held, free, outward) = if a.dragged {
-        (a, b, normal)
-    } else {
-        (b, a, normal.map(|n| -n))
-    };
-    free.velocity = limited(std::array::from_fn(|k| {
-        free.velocity[k] + 2. * closing * outward[k]
-    }));
-    // A fast pointer can outrun the speed cap. Carry the ball clear of its path.
-    let push = held.approach(free, outward).max(0.) * remaining;
-    for (k, n) in outward.into_iter().enumerate() {
-        free.center[k] += n * push;
+    let mut hits = 0;
+    for hit in impacts {
+        if hit.impulse == 0. {
+            continue;
+        }
+        hits += 1;
+        let a = hit.ball;
+        match hit.target {
+            Target::Rail(axis) => {
+                bodies[a].center[axis] = if hit.normal[axis] < 0. {
+                    radius
+                } else {
+                    extent[axis] - radius
+                };
+            }
+            Target::Ball(b) if bodies[b].dragged => {
+                // A fast pointer can outrun the speed cap. Carry the ball clear of its path.
+                pushed[a][b] = true;
+                pushed[b][a] = true;
+                bodies[a].velocity = limited(bodies[a].velocity);
+                let push = hit.approach(bodies).max(0.) * remaining;
+                for (k, n) in hit.normal.into_iter().enumerate() {
+                    bodies[a].center[k] -= n * push;
+                }
+            }
+            Target::Ball(_) => {}
+        }
+    }
+    hits
+}
+
+fn advance(bodies: &mut [Body], dt: f32) {
+    for body in bodies {
+        for k in 0..2 {
+            body.center[k] += body.velocity[k] * dt;
+        }
     }
 }
 
@@ -123,7 +217,7 @@ pub(super) fn step<const N: usize>(
     radius: f32,
     dt: f32,
 ) -> u32 {
-    // Break ties by initial position, independently of drawing order.
+    // Keep solver iteration order independent of drawing order.
     let mut order: [usize; N] = std::array::from_fn(|i| i);
     order.sort_unstable_by(|&a, &b| {
         let [x, y] = bodies[a].center;
@@ -133,39 +227,30 @@ pub(super) fn step<const N: usize>(
     let mut remaining = dt;
     let mut hits = 0;
     let mut pushed = [[false; N]; N];
-    // Bound zero-time impacts while allowing unrelated balls to finish the tick.
-    while remaining > 0. {
-        let impact = if hits < MAX_IMPACTS_PER_TICK {
-            next_impact(bodies, &order, &pushed, extent, radius, remaining)
-        } else {
-            None
-        };
-        let advance = impact.as_ref().map_or(remaining, |&(time, _)| time);
-        for body in &mut *bodies {
-            for k in 0..2 {
-                body.center[k] += body.velocity[k] * advance;
-            }
+    let mut impacts = SmallVec::new();
+    while remaining > 0. && hits < MAX_IMPACTS_PER_TICK {
+        let time = next_impacts(
+            bodies,
+            &order,
+            &pushed,
+            extent,
+            radius,
+            remaining,
+            &mut impacts,
+        );
+        if impacts.is_empty() {
+            break;
         }
-        remaining -= advance;
-        match impact {
-            None => break,
-            Some((_, Impact::Rail { ball, axis })) => {
-                let body = &mut bodies[ball];
-                body.center[axis] = if body.velocity[axis] < 0. {
-                    radius
-                } else {
-                    extent[axis] - radius
-                };
-                body.velocity[axis] *= -1.;
-            }
-            Some((_, Impact::Pair { a, b, normal })) => {
-                // A continuous drag supplies one impulse per ball over its sampled path.
-                pushed[a][b] = bodies[a].dragged || bodies[b].dragged;
-                let [a, b] = bodies.get_disjoint_mut([a, b]).unwrap();
-                bounce(a, b, normal, remaining);
-            }
+        advance(bodies, time);
+        remaining -= time;
+        let count = resolve_impacts(&mut impacts, bodies, &mut pushed, extent, radius, remaining);
+        if count == 0 {
+            break;
         }
-        hits += 1;
+        hits += count;
+    }
+    if remaining > 0. {
+        advance(bodies, remaining);
     }
     resolve_overlaps(bodies, &order, extent, radius);
     hits

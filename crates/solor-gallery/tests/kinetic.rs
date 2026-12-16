@@ -35,3 +35,43 @@ fn pinning_a_ball_against_a_rail_leaves_other_balls_in_motion() {
     assert_eq!(balls[1].velocity, [0.; 2]);
     assert_eq!(balls[2].center, [22., 50.]);
 }
+
+#[test]
+fn a_symmetric_split_preserves_momentum_and_energy() {
+    let mut balls = [ball(30., 300.), ball(40., 0.), ball(40., 0.)];
+    balls[1].center[1] -= 6.;
+    balls[2].center[1] += 6.;
+    assert_eq!(step(&mut balls, [100.; 2], 5., 0.01), 2);
+    let [[vx, vy], [ax, ay], [bx, by]] = balls.map(|b| b.velocity);
+    assert!(vy.abs() < 0.001, "striker drifted by {vy} px/s");
+    assert!(ay < 0. && (ay + by).abs() < 0.001 && (ax - bx).abs() < 0.001);
+    assert!((vx + ax + bx - 300.).abs() < 0.001);
+    let energy: f32 = balls.iter().flat_map(|b| b.velocity).map(|v| v * v).sum();
+    assert!((energy - 300. * 300.).abs() < 0.1);
+}
+
+#[test]
+fn both_rails_bounce_at_the_end_of_a_tick() {
+    let mut balls = [Body {
+        center: [90.; 2],
+        velocity: [100.; 2],
+        dragged: false,
+    }];
+    assert_eq!(step(&mut balls, [100.; 2], 5., 0.05), 2);
+    assert_eq!(balls[0].velocity, [-100.; 2]);
+}
+
+#[test]
+fn table_coordinates_preserve_simultaneous_and_sequential_hits() {
+    let width = 780.;
+    let position = |x: f32| x / width * width;
+    for (right, hits) in [(208., 2), (208.01, 3)] {
+        let mut balls = [
+            ball(position(100.), 360.),
+            ball(position(154.), 0.),
+            ball(position(right), -360.),
+        ];
+        assert_eq!(step(&mut balls, [width, 400.], 26., 1. / 120.), hits);
+        assert_eq!(balls.map(|b| b.velocity[0]), [-360., 0., 360.]);
+    }
+}
