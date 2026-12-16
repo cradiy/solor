@@ -1,4 +1,5 @@
 mod collision;
+mod ray;
 
 pub use collision::TileMotion;
 

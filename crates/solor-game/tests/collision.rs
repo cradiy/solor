@@ -365,3 +365,72 @@ fn queries_find_long_spans_beyond_intervening_boxes_and_follow_rebuilds() {
     index.rebuild([]);
     assert_eq!(index.at_point(at(901., 1.), 1).next(), None);
 }
+
+#[test]
+fn tile_rays_clip_to_the_map_and_stop_at_the_first_solid_cell() {
+    let map = Tilemap::new(4, 3, size(8., 5.)).unwrap().at(at(-20., -10.));
+    let mut visits = Vec::new();
+    let hit = map.raycast(at(44., -2.), at(-84., -2.), |x, y| {
+        visits.push((x, y));
+        x <= 2
+    });
+    assert_eq!(visits, [(3, 1), (2, 1)]);
+    assert_eq!(
+        hit,
+        Some((
+            (2, 1),
+            Contact {
+                time: 0.3125,
+                normal: [1, 0]
+            }
+        ))
+    );
+
+    let solid = |x, y| (x, y) == (2, 1);
+    assert_eq!(
+        map.raycast(at(-4., -2.), at(2., -2.), solid).unwrap().1,
+        Contact {
+            time: 0.,
+            normal: [-1, 0]
+        }
+    );
+    assert_eq!(
+        map.raycast(at(-1., -2.), at(2., -2.), solid).unwrap().1,
+        Contact {
+            time: 0.,
+            normal: [0, 0]
+        }
+    );
+    assert_eq!(
+        map.raycast(at(-1., 5.), at(-1., 0.), solid).unwrap().1,
+        Contact {
+            time: 1.,
+            normal: [0, 1]
+        }
+    );
+}
+
+#[test]
+fn tile_rays_cross_corners_without_visiting_grazed_neighbors() {
+    let map = Tilemap::new(100_000, 100_000, size(1.5, 0.75)).unwrap();
+    let mut visits = Vec::new();
+    let hit = map.raycast(at(-6., -3.), at(18., 9.), |x, y| {
+        visits.push((x, y));
+        x != y || x == 4
+    });
+    assert_eq!(visits, [(0, 0), (1, 1), (2, 2), (3, 3), (4, 4)]);
+    assert_eq!(
+        hit,
+        Some((
+            (4, 4),
+            Contact {
+                time: 0.5,
+                normal: [-1, -1]
+            }
+        ))
+    );
+    let all = |_, _| true;
+    assert_eq!(map.raycast(at(1.5, 1.), at(1.5, 14.), all), None);
+    assert_eq!(map.raycast(at(-1., 1.), at(1., -1.), all), None);
+    assert_eq!(map.raycast(at(1., 1.), at(1., 1.), all), None);
+}
