@@ -91,14 +91,16 @@ impl<A: Eq> GameInput<A> {
             match event {
                 EventType::ButtonPressed(button, _) => {
                     if pads.press(id, button, &mut self.actions) {
-                        self.pending_source = Some(InputSource::Gamepad);
+                        self.sources.press(InputSource::Gamepad);
                     }
                 }
                 EventType::ButtonReleased(button, _) => {
                     pads.release(id, Some(button), &mut self.actions)
                 }
                 EventType::Disconnected => pads.release(id, None, &mut self.actions),
-                EventType::AxisChanged(axis, value, _) => pads.axis(id, axis, value),
+                EventType::AxisChanged(axis, value, _) if pads.axis(id, axis, value) => {
+                    self.sources.activity = Some(InputSource::Gamepad);
+                }
                 _ => {}
             }
         }
@@ -182,32 +184,35 @@ impl<A> Gamepads<A> {
         }
     }
 
-    fn axis(&mut self, id: usize, axis: Axis, value: f32) {
+    // Only crossing the radial dead zone starts a new gesture.
+    fn axis(&mut self, id: usize, axis: Axis, value: f32) -> bool {
         let (stick, component, value) = match axis {
             Axis::LeftStickX => (GamepadStick::Left, 0, value),
             Axis::LeftStickY => (GamepadStick::Left, 1, -value),
             Axis::RightStickX => (GamepadStick::Right, 0, value),
             Axis::RightStickY => (GamepadStick::Right, 1, -value),
-            _ => return,
+            _ => return false,
         };
         if !self.sticks.iter().any(|(s, _)| *s == stick) {
-            return;
+            return false;
         }
-        if let Some(axes) = self
+        let axes = if let Some(axes) = self
             .axes
             .iter_mut()
             .find(|a| a.id == id && a.stick == stick)
         {
-            axes.value[component] = value;
+            axes
         } else {
-            let mut axes = Axes {
+            self.axes.push_mut(Axes {
                 id,
                 stick,
                 value: [0.; 2],
-            };
-            axes.value[component] = value;
-            self.axes.push(axes);
-        }
+            })
+        };
+        let active = |[x, y]: [f32; 2]| x.hypot(y).min(1.) > self.dead_zone;
+        let was_active = active(axes.value);
+        axes.value[component] = value;
+        !was_active && active(axes.value)
     }
 }
 

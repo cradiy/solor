@@ -131,6 +131,7 @@ pub struct GameView<G: Game> {
     clock: GameClock,
     running: Property<bool>,
     handler: Option<EventHandler<G::Event>>,
+    source_handler: Option<EventHandler<InputSource>>,
 }
 
 /// Mounts a game value or signal. Each viewport drives its world at 60 Hz by default.
@@ -143,6 +144,7 @@ pub fn game<G: Game>(world: impl Into<GameSource<G>>) -> GameView<G> {
         clock: GameClock::fixed(60),
         running: true.into(),
         handler: None,
+        source_handler: None,
     }
 }
 
@@ -223,6 +225,16 @@ impl<G: Game> GameView<G> {
         self
     }
 
+    /// Reports the first input source and subsequent changes after simulation.
+    /// The last bound press, scroll or stick leaving its dead zone wins each frame.
+    pub fn on_input_source_change(
+        mut self,
+        handler: impl FnMut(InputSource, &mut Context<'_>) -> Result<()> + 'static,
+    ) -> Self {
+        self.source_handler = Some(Box::new(handler));
+        self
+    }
+
     /// Handles messages in emission order after the frame's simulation steps.
     pub fn on_event(
         mut self,
@@ -249,6 +261,7 @@ impl<G: Game> Render for GameView<G> {
             mut clock,
             running,
             handler,
+            mut source_handler,
         } = self;
         let input = Rc::new(RefCell::new(input));
         let node = input::attach(node, &input, &running, relative_pointer);
@@ -260,6 +273,7 @@ impl<G: Game> Render for GameView<G> {
         let size = Rc::new(Cell::new(Size::default()));
         let viewport = size.clone();
         let mut listener = handler.map(|handler| (handler, Vec::new()));
+        let mut last_source = None;
         let reset_input = input.clone();
 
         let node = node.paint(move |paint| {
@@ -277,8 +291,9 @@ impl<G: Game> Render for GameView<G> {
             let frame = clock.advance(elapsed);
             cx.set(interpolation, frame.interpolation)?;
             if frame.steps > 0 {
-                cx.update_in_place(world, |world| {
+                let activity = cx.update_in_place(world, |world| {
                     let mut input = input.borrow_mut();
+                    let activity = input.pending_source();
                     for _ in 0..frame.steps {
                         let mut tick = UpdateContext {
                             input: &input,
@@ -289,7 +304,14 @@ impl<G: Game> Render for GameView<G> {
                         world.update(&mut tick);
                         input.finish_step();
                     }
+                    activity
                 })?;
+                if let (Some(source), Some(handler)) = (activity, &mut source_handler)
+                    && last_source != Some(source)
+                {
+                    handler(source, cx)?;
+                    last_source = Some(source);
+                }
                 if let Some((handler, events)) = &mut listener {
                     for event in events.drain(..) {
                         handler(event, cx)?;

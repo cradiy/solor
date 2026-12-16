@@ -62,6 +62,29 @@ fn sticks_keep_direction_speed_and_device_identity_across_disconnects() {
 }
 
 #[test]
+fn only_a_bound_stick_leaving_the_dead_zone_switches_control_hints() {
+    let mut input = bound_input();
+    let axis = |axis, value| {
+        (
+            0,
+            EventType::AxisChanged(axis, value, BUTTON.to_nec().unwrap()),
+        )
+    };
+    input.key_down(&Key::Space, false);
+    input.consume_gamepads([axis(Axis::RightStickX, 1.), axis(Axis::LeftStickX, 0.12)]);
+    assert_eq!(input.pending_source(), Some(InputSource::Keyboard));
+    input.finish_step();
+
+    input.consume_gamepads([axis(Axis::LeftStickY, 0.12)]);
+    assert_eq!(input.pending_source(), Some(InputSource::Gamepad));
+    assert_eq!(input.last_press_source(), Some(InputSource::Keyboard));
+    input.finish_step();
+
+    input.consume_gamepads([axis(Axis::LeftStickY, 0.6), axis(Axis::LeftStickY, 0.)]);
+    assert_eq!(input.pending_source(), None);
+}
+
+#[test]
 fn resuming_drops_stale_presses_and_motion_before_accepting_new_events() {
     let mut input = bound_input();
     let down = EventType::ButtonPressed(BUTTON, BUTTON.to_nec().unwrap());

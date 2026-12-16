@@ -87,6 +87,41 @@ fn touch(id: u64, x: f32) -> PointerSample {
 }
 
 #[test]
+fn control_hints_follow_simulation_steps_and_only_change_with_the_source() -> Result<()> {
+    let mut ui = Ui::new();
+    let log = ui.context().signal(Log::default());
+    let sources = ui.context().signal(Vec::new());
+    let view = ui.mount(
+        player(log)
+            .auto_focus()
+            .on_input_source_change(move |source, cx| {
+                cx.update_in_place(sources, |history| history.push(source))
+            }),
+    )?;
+    submit(&mut ui, view)?;
+    ui.dispatch_frame(view, Duration::ZERO)?;
+    ui.dispatch_key(view, &key(Key::W, KeyState::Down))?;
+    ui.dispatch_frame(view, Duration::from_millis(4))?;
+    assert!(ui.context().read(sources)?.is_empty());
+    ui.dispatch_frame(view, Duration::from_millis(30))?;
+    ui.dispatch_key(view, &key(Key::ArrowUp, KeyState::Down))?;
+    ui.dispatch_frame(view, Duration::from_millis(40))?;
+    ui.dispatch_pointer(
+        view,
+        PointerInput::Down(touch(1, 30.), PointerButton::Primary),
+    )?;
+    ui.dispatch_frame(view, Duration::from_millis(50))?;
+    assert_eq!(
+        *ui.context().read(sources)?,
+        [
+            InputSource::Keyboard,
+            InputSource::Pointer(PointerKind::Touch)
+        ]
+    );
+    Ok(())
+}
+
+#[test]
 fn taps_wait_for_a_tick_and_edges_are_consumed_by_only_one_step() -> Result<()> {
     let mut ui = Ui::new();
     let log = ui.context().signal(Log::default());

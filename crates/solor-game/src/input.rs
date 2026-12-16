@@ -24,14 +24,14 @@ use gesture::Tracking;
 
 pub(crate) type RelativePointerSource = Box<dyn Fn(Box<dyn FnMut([f64; 2])>) -> WindowSubscription>;
 
-/// Device responsible for a game button press.
+/// Device responsible for a bound game input.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InputSource {
     /// A logical keyboard key.
     Keyboard,
-    /// A mapped gamepad button, including the directional pad.
+    /// A mapped gamepad button or analog stick.
     Gamepad,
-    /// A mouse button, touch contact or pen button.
+    /// A mouse, touch contact or pen.
     Pointer(PointerKind),
 }
 
@@ -175,11 +175,24 @@ struct ScrollBinding<A> {
     pending: Option<ScrollEvent>,
 }
 
+#[derive(Default)]
+struct PendingSources {
+    press: Option<InputSource>,
+    activity: Option<InputSource>,
+}
+
+impl PendingSources {
+    fn press(&mut self, source: InputSource) {
+        self.press = Some(source);
+        self.activity = Some(source);
+    }
+}
+
 /// Actions sampled for one simulation step. A tap between steps can set both edges.
 pub struct GameInput<A> {
     actions: Vec<Action<A>>,
     last_press: Option<InputSource>,
-    pending_source: Option<InputSource>,
+    sources: PendingSources,
     was_reset: bool,
     key_bindings: Vec<(Key, usize)>,
     pointer_bindings: Vec<PointerBinding>,
@@ -198,7 +211,7 @@ impl<A: Eq> GameInput<A> {
         Self {
             actions: Vec::new(),
             last_press: None,
-            pending_source: None,
+            sources: PendingSources::default(),
             was_reset: false,
             key_bindings: Vec::new(),
             pointer_bindings: Vec::new(),
@@ -222,7 +235,11 @@ impl<A: Eq> GameInput<A> {
     /// Source of the most recent bound press sampled by the simulation,
     /// retained across releases and focus changes.
     pub fn last_press_source(&self) -> Option<InputSource> {
-        self.pending_source.or(self.last_press)
+        self.sources.press.or(self.last_press)
+    }
+
+    pub(crate) fn pending_source(&self) -> Option<InputSource> {
+        self.sources.activity
     }
 
     /// Whether at least one bound input is down.
@@ -332,6 +349,7 @@ impl<A: Eq> GameInput<A> {
             if delta == ScrollDelta::default() {
                 continue;
             }
+            self.sources.activity = Some(InputSource::Pointer(event.pointer.sample.kind));
             if let Some(last) = &binding.pending {
                 delta.x += last.delta.x;
                 delta.y += last.delta.y;
@@ -410,7 +428,7 @@ impl<A: Eq> GameInput<A> {
             if *button == source {
                 matched = true;
                 if !repeat && !self.keys.contains(&binding) {
-                    self.pending_source = Some(InputSource::Keyboard);
+                    self.sources.press(InputSource::Keyboard);
                     self.keys.push(binding);
                     self.actions[*index].down(Press::Button);
                 }
@@ -469,7 +487,7 @@ impl<A: Eq> GameInput<A> {
             }) {
                 continue;
             }
-            self.pending_source = Some(InputSource::Pointer(pointer.kind));
+            self.sources.press(InputSource::Pointer(pointer.kind));
             let tracking = Tracking::begin(&mut self.pointers, index, position);
             self.pointers.push(Contact {
                 action: index,
@@ -546,7 +564,7 @@ impl<A: Eq> GameInput<A> {
     }
 
     fn clear_pending(&mut self) {
-        self.pending_source = None;
+        self.sources = PendingSources::default();
         self.pointer_delta = [0.; 2];
         for binding in &mut self.scrolls {
             binding.pending = None;
