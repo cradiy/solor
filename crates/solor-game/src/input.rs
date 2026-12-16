@@ -155,6 +155,7 @@ impl GamePointer {
 
 struct Contact {
     action: usize,
+    touch_slot: Option<usize>,
     pointer: GamePointer,
     tracking: Tracking,
     motion: PointerVelocityTracker,
@@ -209,6 +210,7 @@ pub struct GameInput<A> {
     was_reset: bool,
     key_bindings: Vec<(Key, usize)>,
     pointer_bindings: Vec<PointerBinding>,
+    touch_bindings: Vec<usize>,
     keys: Vec<usize>,
     #[cfg(feature = "gamepad")]
     gamepads: Option<Box<gamepad::Gamepads<A>>>,
@@ -231,6 +233,7 @@ impl<A: Eq> GameInput<A> {
             was_reset: false,
             key_bindings: Vec::new(),
             pointer_bindings: Vec::new(),
+            touch_bindings: Vec::new(),
             keys: Vec::new(),
             #[cfg(feature = "gamepad")]
             gamepads: None,
@@ -449,6 +452,13 @@ impl<A: Eq> GameInput<A> {
         }
     }
 
+    pub(crate) fn bind_touches(&mut self, actions: impl IntoIterator<Item = A>) {
+        for action in actions {
+            let index = self.action_index(action);
+            self.touch_bindings.push(index);
+        }
+    }
+
     pub(crate) fn bind_pointer_when(
         &mut self,
         button: PointerButton,
@@ -546,19 +556,32 @@ impl<A: Eq> GameInput<A> {
             size,
             max_distance_sq: 0.,
         };
-        let now = Instant::now();
-        let mut matched = false;
-        for binding in &self.pointer_bindings {
-            if binding.button != button
-                || binding
+        let touch = if pointer.kind == PointerKind::Touch && button == PointerButton::Primary {
+            self.touch_bindings
+                .iter()
+                .enumerate()
+                .find(|(slot, _)| {
+                    !self
+                        .pointers
+                        .iter()
+                        .any(|c| c.touch_slot == Some(*slot) && !c.pointer.released)
+                })
+                .map(|(slot, &index)| (index, Some(slot)))
+        } else {
+            None
+        };
+        let bindings = self.pointer_bindings.iter().filter_map(|binding| {
+            (binding.button == button
+                && binding
                     .accepts
                     .as_ref()
-                    .is_some_and(|accept| !accept(&pointer))
-            {
-                continue;
-            }
+                    .is_none_or(|accept| accept(&pointer)))
+            .then_some((binding.action, None))
+        });
+        let now = Instant::now();
+        let mut matched = false;
+        for (index, touch_slot) in touch.into_iter().chain(bindings) {
             matched = true;
-            let index = binding.action;
             if self.pointers.iter().any(|c| {
                 c.action == index
                     && c.pointer.id == id
@@ -571,6 +594,7 @@ impl<A: Eq> GameInput<A> {
             let tracking = Tracking::begin(&mut self.pointers, index, position);
             self.pointers.push(Contact {
                 action: index,
+                touch_slot,
                 pointer,
                 tracking,
                 motion: PointerVelocityTracker::new(position, now),
@@ -690,7 +714,10 @@ pub(crate) fn attach<A: Eq + 'static>(
         });
     }
     let keyboard = !input.borrow().key_bindings.is_empty();
-    let pointer = !input.borrow().pointer_bindings.is_empty();
+    let pointer = {
+        let input = input.borrow();
+        !input.pointer_bindings.is_empty() || !input.touch_bindings.is_empty()
+    };
     #[cfg(feature = "gamepad")]
     let gamepad = input.borrow().gamepads.is_some();
     #[cfg(not(feature = "gamepad"))]

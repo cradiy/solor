@@ -418,7 +418,7 @@ fn captured_contacts_coalesce_motion_and_consume_release_once() -> Result<()> {
 }
 
 #[test]
-fn drag_stick_shares_a_touch_with_tap_navigation_and_releases_capture() -> Result<()> {
+fn drag_stick_and_tap_navigation_keep_their_touch_independent_of_jump() -> Result<()> {
     use solor::pointer::PointerInput::{Cancel, Down, Move, Up};
     use solor_game::{DragStick, GameGesture};
 
@@ -427,16 +427,18 @@ fn drag_stick_shares_a_touch_with_tap_navigation_and_releases_capture() -> Resul
         movement: [f32; 2],
         stick: Option<DragStick>,
         taps: usize,
+        jump: f32,
     }
 
     impl Game for Steering {
-        type Action = ();
+        type Action = Action;
         type Event = ();
 
         fn update(&mut self, cx: &mut UpdateContext<Self>) {
-            self.movement = cx.input.vector(());
-            self.stick = cx.input.drag_stick(());
-            if let Some(GameGesture::Tap(_)) = cx.input.gesture((), px(5.)) {
+            self.movement = cx.input.vector(Action::Steer);
+            self.stick = cx.input.drag_stick(Action::Steer);
+            self.jump = cx.input.strength(Action::Jump);
+            if let Some(GameGesture::Tap(_)) = cx.input.gesture(Action::Steer, px(5.)) {
                 self.taps += 1;
             }
         }
@@ -452,8 +454,8 @@ fn drag_stick_shares_a_touch_with_tap_navigation_and_releases_capture() -> Resul
     let view = ui.mount(
         game(world)
             .tick_rate(100)
-            .bind_pointer_when(primary, (), |p| p.kind == PointerKind::Touch)
-            .drag_stick((), px(5.), px(45.)),
+            .bind_touches([Action::Steer, Action::Jump])
+            .drag_stick(Action::Steer, px(5.), px(45.)),
     )?;
     submit(&mut ui, view)?;
     ui.dispatch_frame(view, Duration::ZERO)?;
@@ -486,8 +488,25 @@ fn drag_stick_shares_a_touch_with_tap_navigation_and_releases_capture() -> Resul
     let end = step(&[Up(start, primary)])?;
     assert_eq!(end.taps, 1);
     assert!(end.stick.is_none());
-    step(&[Down(start, primary), Move(diagonal)])?;
-    let cancelled = step(&[Cancel(start.id)])?;
+    let second = touch(9, 180.);
+    let both = step(&[
+        Down(start, primary),
+        Move(diagonal),
+        Down(second, primary),
+        Move(touch(9, 35.)),
+    ])?;
+    assert_eq!(both.movement, half.movement);
+    assert_eq!(both.jump, 1.);
+    let jumping = step(&[Up(diagonal, primary), Move(touch(9, 90.))])?;
+    assert!(jumping.stick.is_none());
+    assert_eq!(jumping.movement, [0.; 2]);
+    assert_eq!(jumping.jump, 1.);
+    let next = touch(42, 60.);
+    let steering = step(&[Down(next, primary), Move(touch(42, 85.)), Cancel(second.id)])?;
+    assert_eq!(steering.movement, [0.5, 0.]);
+    assert_eq!(steering.jump, 0.);
+    let cancelled = step(&[Cancel(next.id)])?;
+    assert_eq!(cancelled.taps, 1);
     assert_eq!(cancelled.movement, [0.; 2]);
     assert!(cancelled.stick.is_none());
     Ok(())

@@ -187,6 +187,14 @@ impl<G: Game> GameView<G> {
         self
     }
 
+    /// Assigns each new touch to the first free action slot in declaration order.
+    /// A contact keeps its slot until release or cancellation. Extra touches
+    /// can still match independent pointer bindings.
+    pub fn bind_touches(mut self, actions: impl IntoIterator<Item = G::Action>) -> Self {
+        self.input.bind_touches(actions);
+        self
+    }
+
     /// Tests a contact at button down. Matching actions stay bound until release
     /// or cancellation, even if the pointer leaves the initial hit area.
     /// Overlapping bindings can activate multiple actions.
