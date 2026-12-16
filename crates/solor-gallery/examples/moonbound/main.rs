@@ -5,14 +5,18 @@ use solor::{
     keyboard::Key,
     layout::{Origin, Size},
     pointer::PointerButton,
-    px, rgb,
+    px,
+    raster::Clip,
+    rgb, rgba,
     style::PointerEvents,
     text,
 };
 use solor_game::{
-    Camera2D, DrawContext, Game, Hitbox, SpriteAnimation, SpriteAtlas, UpdateContext, game,
+    Camera2D, DrawContext, Game, Hitbox, ParticleSystem, SpriteAnimation, SpriteAtlas,
+    UpdateContext, WorldDrawContext, game,
 };
 use solor_platform::{WindowOptions, run_window};
+use std::{f32::consts::TAU, time::Duration};
 
 const WIDTH: f32 = 320.;
 const HEIGHT: f32 = 180.;
@@ -21,6 +25,7 @@ const RUNNER_X: f32 = 68.;
 const RUNNER_Y: f32 = 132.;
 const STAR_Y: f32 = 91.;
 const JUMP_TIME: f32 = 0.8;
+const MOTE_GRAVITY: f32 = 290.;
 
 fn main() -> Result<()> {
     run_window(
@@ -42,10 +47,10 @@ fn size(width: f32, height: f32) -> Size {
 }
 
 fn view() -> Result<impl Render> {
-    let atlas = SpriteAtlas::grid(ImageAsset::from_bytes(include_bytes!("sprites.png"))?, 6, 3)?
-        .with_sampling(ImageSampling::Nearest);
+    let sprites = ImageAsset::from_bytes(include_bytes!("sprites.png"))?;
+    let atlas = SpriteAtlas::grid(sprites.clone(), 6, 3)?.with_sampling(ImageSampling::Nearest);
     let icon = atlas.frame(9)?;
-    let runner = Runner::new(&atlas)?;
+    let runner = Runner::new(&atlas, &sprites)?;
     Ok(component(move |cx| {
         let score = cx.signal(SharedString::from("000"));
         div()
@@ -101,6 +106,11 @@ enum Action {
     Tap,
 }
 
+enum Mote {
+    Glint,
+    Dust,
+}
+
 struct Runner {
     sky: ImageFill,
     pines: ImageFill,
@@ -109,6 +119,8 @@ struct Runner {
     jump: SpriteAnimation,
     star: SpriteAnimation,
     burst: SpriteAnimation,
+    glint: ImageFill,
+    motes: ParticleSystem<Mote>,
     distance: f32,
     stride: f32,
     air: f32,
@@ -119,7 +131,7 @@ struct Runner {
 }
 
 impl Runner {
-    fn new(atlas: &SpriteAtlas) -> Result<Self> {
+    fn new(atlas: &SpriteAtlas, sprites: &ImageAsset) -> Result<Self> {
         fn layer(bytes: &[u8]) -> Result<ImageFill> {
             Ok(ImageFill::from(ImageAsset::from_bytes(bytes)?)
                 .with_sampling(ImageSampling::Nearest))
@@ -132,6 +144,15 @@ impl Runner {
             jump: atlas.animation(6..9, 4)?.once(),
             star: atlas.animation([9, 10, 11, 10], 9)?,
             burst: atlas.animation(12..18, 16)?.once(),
+            glint: sprites
+                .region(Clip {
+                    left: 100,
+                    top: 37,
+                    right: 105,
+                    bottom: 42,
+                })?
+                .with_sampling(ImageSampling::Nearest),
+            motes: ParticleSystem::new(24)?.with_acceleration(point(0., MOTE_GRAVITY)),
             distance: 0.,
             stride: 0.,
             air: JUMP_TIME,
@@ -158,6 +179,54 @@ impl Runner {
         let t = self.air / JUMP_TIME;
         RUNNER_Y - 4. * 52. * t * (1. - t)
     }
+
+    fn sparkle(&mut self) {
+        for i in 0..12 {
+            let (sin, cos) = (TAU * i as f32 / 12.).sin_cos();
+            let speed = if i % 2 == 0 { 96. } else { 62. };
+            self.motes.emit(
+                point(self.star_x, STAR_Y),
+                point(speed * cos - 45., speed * sin - 55.),
+                Duration::from_millis(360 + (i * 73) % 240),
+                Mote::Glint,
+            );
+        }
+    }
+
+    fn land(&mut self) {
+        for i in 0..7 {
+            let lift = 28. + ((i * 17) % 31) as f32;
+            self.motes.emit(
+                point(RUNNER_X - 5., RUNNER_Y + 14.),
+                point(-60. - i as f32 * 17., -lift),
+                Duration::from_secs_f32(2. * lift / MOTE_GRAVITY),
+                Mote::Dust,
+            );
+        }
+    }
+
+    fn draw_motes(&self, world: &mut WorldDrawContext<'_, '_>, t: f32) -> Result<()> {
+        for particle in self.motes.particles(t) {
+            let x = particle.position.x.get();
+            let y = particle.position.y.get();
+            let fade = 1. - particle.progress;
+            match particle.data {
+                Mote::Glint => {
+                    let side = (6. * fade).ceil();
+                    world.sprite(
+                        point(x - side * 0.5, y - side * 0.5),
+                        size(side, side),
+                        &self.glint,
+                    )?;
+                }
+                Mote::Dust => {
+                    let color = rgba(0xffe4b300 | (fade * 220.) as u32);
+                    world.fill_rect(point(x, y), size(1. + 3. * fade, 2.), color)?;
+                }
+            }
+        }
+        Ok(())
+    }
 }
 
 impl Game for Runner {
@@ -166,6 +235,7 @@ impl Game for Runner {
 
     fn update(&mut self, cx: &mut UpdateContext<Self>) {
         let dt = cx.delta_seconds();
+        self.motes.advance(dt);
         self.previous_y = self.y();
         let jump =
             cx.input.pressed(Action::Jump) || cx.input.pressed_at(Action::Tap, CAMERA).is_some();
@@ -176,6 +246,9 @@ impl Game for Runner {
         if self.air < JUMP_TIME {
             self.air = (self.air + dt).min(JUMP_TIME);
             self.jump.advance(dt);
+            if self.air == JUMP_TIME {
+                self.land();
+            }
         } else {
             self.run.advance(dt);
         }
@@ -193,6 +266,7 @@ impl Game for Runner {
         } else if self.touches_star() {
             self.picked = true;
             self.burst.restart();
+            self.sparkle();
             self.stars += 1;
             cx.emit(self.stars);
         }
@@ -222,6 +296,7 @@ impl Game for Runner {
                     pickup.frame(),
                 )?;
             }
+            self.draw_motes(world, t)?;
             let pose = if self.air < JUMP_TIME {
                 &self.jump
             } else {
