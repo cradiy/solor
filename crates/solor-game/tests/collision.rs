@@ -55,6 +55,73 @@ fn circle_contacts_distinguish_approach_from_separation_and_overlap() {
 }
 
 #[test]
+fn a_swept_circle_hits_the_corner_arc_and_misses_its_empty_margin() {
+    let wall = Hitbox::new(at(10., 10.), size(8., 4.));
+    let sweep = |y, dx| {
+        CircleHitbox::new(at(0., y), px(5.))
+            .moving_by(at(dx, 0.))
+            .contact_rect(wall)
+    };
+    assert!(sweep(6., 6.).is_none());
+    assert!(sweep(5., 25.).is_none());
+    let hit = sweep(7., 12.).unwrap();
+    assert_eq!(hit.time, 0.5);
+    assert_eq!(hit.normal, [-0.8, -0.6]);
+    let hit = CircleHitbox::new(at(21., 20.), px(5.))
+        .moving_by(at(0., -2.))
+        .contact_rect(wall)
+        .unwrap();
+    assert_eq!(hit.time, 1.);
+    assert_eq!(hit.normal, [0.6, 0.8]);
+}
+
+#[test]
+fn a_platform_can_cross_a_circle_between_ticks() {
+    let ball = CircleHitbox::new(at(8., 6.), px(2.));
+    let platform = Hitbox::new(at(4., 14.), size(12., 1.)).moving_by(at(2., -20.));
+    let hit = ball.moving_by(at(2., 4.)).contact_rect(platform).unwrap();
+    assert_eq!(hit.time, 0.25);
+    assert_eq!(hit.normal, [0., -1.]);
+
+    let ledge = Hitbox::new(at(4., 8.), size(12., 4.));
+    assert!(ball.moving_by(at(3., -1.)).contact_rect(ledge).is_none());
+    let inside = CircleHitbox::new(at(8., 11.), px(2.))
+        .contact_rect(ledge)
+        .unwrap();
+    assert_eq!(inside.time, 0.);
+    assert_eq!(inside.normal, [0., 1.]);
+}
+
+#[test]
+fn sweeping_the_index_filters_both_groups_and_orders_hits_before_rounding() {
+    let ball = CircleHitbox::new(at(-1e9, 0.), px(2.))
+        .moving_by(at(2e9, 0.))
+        .belongs_to(2)
+        .collides_with(4);
+    let wall = |x| {
+        Hitbox::new(at(x, -2.), size(1., 4.))
+            .belongs_to(4)
+            .collides_with(2)
+    };
+    let mut index = CollisionIndex::default();
+    index.rebuild([
+        ("hidden", wall(-20.).belongs_to(8)),
+        ("ignored", wall(-10.).collides_with(1)),
+        ("far", wall(2.)),
+        ("near", wall(1.)),
+        ("tie", wall(1.)),
+    ]);
+    let (id, hit) = index.sweep_circle(ball).unwrap();
+    assert_eq!(id, "near");
+    assert_eq!(hit.normal, [-1., 0.]);
+    assert_eq!(hit.time, 0.5);
+
+    let pickup = CircleHitbox::new(at(0., 0.), px(2.)).belongs_to(4);
+    assert!(ball.contact(pickup).is_some());
+    assert!(ball.contact(pickup.collides_with(1)).is_none());
+}
+
+#[test]
 fn one_way_tiles_catch_a_fall_but_leave_the_sides_and_underside_open() {
     let map = Tilemap::new(8, 8, size(10., 10.)).unwrap();
     let move_body = |from, delta| {

@@ -61,7 +61,7 @@ impl<Id: Copy> CollisionIndex<Id> {
             .map(|(_, id, hit)| (id, hit.contact()))
     }
 
-    fn candidates(
+    pub(super) fn candidates(
         &self,
         min: [f64; 2],
         max: [f64; 2],
