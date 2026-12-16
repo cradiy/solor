@@ -8,7 +8,7 @@ mod sprite;
 mod tilemap;
 mod trail;
 
-pub use camera::{Camera2D, CameraView, WorldDrawContext};
+pub use camera::{Camera2D, CameraAnchor, CameraView, WorldDrawContext};
 pub use clock::{GameClock, GameFrame};
 pub use collision::{CollisionIndex, Contact, ContactEvent, ContactTracker, Hitbox};
 pub use input::{Button, GameGesture, GameInput, GamePointer};

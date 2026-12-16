@@ -47,6 +47,45 @@ fn panning_and_zoom_preserve_the_frame_and_exclude_letterbox_bars() {
     assert!(tall.screen_to_world(point(0., 131.75)).is_none());
 }
 
+#[test]
+fn zoom_reuses_the_cursor_anchor_across_changes_in_fit_and_letterboxing() {
+    let start = camera().view(size(300., 100.)).unwrap();
+    let cursor = point(90.25, 75.5);
+    let world = start.screen_to_world(cursor).unwrap();
+    let anchor = start.anchor_at(cursor);
+    let mut camera = camera();
+    for (content, zoom) in [
+        (size(300., 100.), 2.25),
+        (size(125., 161.), 2.75),
+        (size(220., 110.), 3.),
+    ] {
+        camera = camera.zoom(zoom);
+        let center = camera.view(content).unwrap().center_for(anchor);
+        camera = camera.centered_at(center);
+        let projected = camera.view(content).unwrap().world_to_screen(world);
+        assert!((projected.x - cursor.x).get().abs() < 0.0001);
+        assert!((projected.y - cursor.y).get().abs() < 0.0001);
+    }
+}
+
+#[test]
+fn captured_drag_can_leave_the_viewport_and_return_at_a_different_zoom() {
+    let content = size(300., 100.);
+    let start = camera().view(content).unwrap();
+    let grab = point(100., 70.);
+    let world = start.screen_to_world(grab).unwrap();
+    let outside = point(-30., 120.);
+    let center = start.center_for(start.anchor_at(grab).moved_to(outside));
+    let dragged = camera().centered_at(center).view(content).unwrap();
+    assert_eq!(dragged.world_to_screen(world), outside);
+    let target = point(160., 40.);
+    let zoomed = camera().zoom(4.);
+    let anchor = dragged.anchor_at(outside).moved_to(target);
+    let center = zoomed.view(content).unwrap().center_for(anchor);
+    let end = zoomed.centered_at(center).view(content).unwrap();
+    assert_eq!(end.screen_to_world(target), Some(world));
+}
+
 #[derive(Default)]
 struct Picking(Vec<Option<Origin>>);
 

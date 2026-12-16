@@ -97,6 +97,21 @@ pub struct CameraView {
     pub(crate) scale: f32,
 }
 
+/// A world point pinned to a content-local position across camera changes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CameraAnchor {
+    world: [f64; 2],
+    screen: Origin,
+}
+
+impl CameraAnchor {
+    /// Moves the pin to the new drag position or pinch midpoint.
+    pub const fn moved_to(mut self, screen: Origin) -> Self {
+        self.screen = screen;
+        self
+    }
+}
+
 impl CameraView {
     /// Projects a world point, including points outside the visible rectangle.
     pub fn world_to_screen(self, point: Origin) -> Origin {
@@ -112,11 +127,42 @@ impl CameraView {
         let x = point.x - self.offset.x;
         let y = point.y - self.offset.y;
         (x.is_extent() && y.is_extent() && x < self.size.width && y < self.size.height).then(|| {
+            let [x, y] = self.anchor_at(point).world;
             Origin {
-                x: self.center.x + (x - self.size.width * 0.5) / self.scale,
-                y: self.center.y + (y - self.size.height * 0.5) / self.scale,
+                x: px(x as f32),
+                y: px(y as f32),
             }
         })
+    }
+
+    /// Pins the world point under a cursor or gesture. Captured drags can
+    /// continue beyond the viewport, so this also projects outside its edges.
+    pub fn anchor_at(self, screen: Origin) -> CameraAnchor {
+        let [dx, dy] = self.world_offset(screen);
+        CameraAnchor {
+            world: [f64::from(self.center.x) + dx, f64::from(self.center.y) + dy],
+            screen,
+        }
+    }
+
+    /// Computes the center that keeps an anchor in place at this view's scale
+    /// and size. Reuse the same anchor throughout an animated zoom.
+    pub fn center_for(self, anchor: CameraAnchor) -> Origin {
+        let [dx, dy] = self.world_offset(anchor.screen);
+        Origin {
+            x: px((anchor.world[0] - dx) as f32),
+            y: px((anchor.world[1] - dy) as f32),
+        }
+    }
+
+    fn world_offset(self, screen: Origin) -> [f64; 2] {
+        let axis = |p: Pixels, start: Pixels, extent: Pixels| {
+            (f64::from(p) - f64::from(start) - f64::from(extent) * 0.5) / f64::from(self.scale)
+        };
+        [
+            axis(screen.x, self.offset.x, self.size.width),
+            axis(screen.y, self.offset.y, self.size.height),
+        ]
     }
 
     fn project_size(self, size: Size) -> Size {
