@@ -221,3 +221,68 @@ fn window_blur_drops_pending_taps_and_held_keys_before_resume() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn captured_contacts_coalesce_motion_and_consume_release_once() -> Result<()> {
+    #[derive(Default)]
+    struct Gestures(Vec<Vec<solor_game::GamePointer>>);
+    impl Game for Gestures {
+        type Action = ();
+        type Event = ();
+
+        fn update(&mut self, cx: &mut UpdateContext<Self>) {
+            self.0.push(cx.input.pointers(()).copied().collect());
+        }
+
+        fn draw(&self, _: &mut DrawContext) -> Result<()> {
+            Ok(())
+        }
+    }
+
+    let mut ui = Ui::new();
+    let log = ui.context().signal(Gestures::default());
+    let primary = PointerButton::Primary;
+    let view = ui.mount(game(log).tick_rate(100).p(px(10.)).bind(primary, ()))?;
+    submit(&mut ui, view)?;
+    ui.dispatch_frame(view, Duration::ZERO)?;
+    let touch = |id, x| PointerSample {
+        id: PointerId(id),
+        kind: PointerKind::Touch,
+        position: Origin {
+            x: px(x),
+            y: px(40.),
+        },
+        modifiers: Default::default(),
+    };
+    for event in [
+        PointerInput::Down(touch(1, 40.), primary),
+        PointerInput::Down(touch(2, 80.), primary),
+        PointerInput::Move(touch(2, 120.)),
+        PointerInput::Move(touch(1, 10.)),
+        PointerInput::Up(touch(1, 40.), primary),
+    ] {
+        ui.dispatch_pointer(view, event)?;
+    }
+    ui.dispatch_frame(view, Duration::from_millis(20))?;
+    ui.dispatch_pointer(view, PointerInput::Move(touch(2, 300.)))?;
+    ui.dispatch_frame(view, Duration::from_millis(30))?;
+    ui.dispatch_pointer(view, PointerInput::Cancel(PointerId(2)))?;
+    ui.dispatch_frame(view, Duration::from_millis(40))?;
+
+    let cx = ui.context();
+    let frames = &cx.read(log)?.0;
+    let tap = frames[0][0];
+    assert!(tap.pressed && tap.released);
+    assert_eq!(tap.position, tap.start);
+    assert_eq!(tap.max_distance(), px(30.));
+    let drag = frames[0][1];
+    assert_eq!(drag.id, PointerId(2));
+    assert_eq!(drag.previous.x, px(70.));
+    assert_eq!(drag.position.x, px(110.));
+    assert_eq!(frames[1].len(), 1);
+    assert!(!frames[1][0].pressed);
+    assert_eq!(frames[1][0].previous, drag.position);
+    assert_eq!(frames[2][0].position.x, px(290.));
+    assert!(frames[3].is_empty());
+    Ok(())
+}

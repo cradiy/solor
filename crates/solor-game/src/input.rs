@@ -1,9 +1,10 @@
 use crate::Camera2D;
 use solor::{
-    Div,
+    Div, Pixels,
     keyboard::Key,
     layout::{Origin, Size},
-    pointer::{PointerButton, PointerEvent, PointerId},
+    pointer::{PointerButton, PointerEvent, PointerId, PointerKind},
+    px,
     style::Property,
 };
 use std::{cell::RefCell, rc::Rc};
@@ -48,12 +49,74 @@ struct Action<A> {
     released: bool,
 }
 
+impl<A> Action<A> {
+    fn down(&mut self, press: Press) {
+        if self.held == 0 && self.press.is_none() {
+            self.press = Some(press);
+        }
+        self.held += 1;
+    }
+
+    fn up(&mut self, cancelled: bool) {
+        self.held -= 1;
+        if self.held == 0 {
+            self.released = !cancelled;
+            if cancelled {
+                self.press = None;
+            }
+        }
+    }
+}
+
+/// One captured button or touch contact in content-local logical pixels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GamePointer {
+    /// Identifies the pointer for the duration of the contact.
+    pub id: PointerId,
+    /// Mouse, pen or touch.
+    pub kind: PointerKind,
+    /// Button that started this contact.
+    pub button: PointerButton,
+    /// Position at button down.
+    pub start: Origin,
+    /// Position at the previous simulation step, or the initial press for a new contact.
+    pub previous: Origin,
+    /// Latest position, including the final position on release.
+    pub position: Origin,
+    /// Whether the contact began during this step.
+    pub pressed: bool,
+    /// Whether the contact ended during this step.
+    pub released: bool,
+    size: Size,
+    max_distance_sq: f32,
+}
+
+impl GamePointer {
+    /// Furthest distance from the press, including movement between simulation steps.
+    pub fn max_distance(&self) -> Pixels {
+        px(self.max_distance_sq.sqrt())
+    }
+
+    /// Projects the latest sample through the camera, excluding letterbox bars.
+    pub fn world_position(&self, camera: Camera2D) -> Option<Origin> {
+        camera.view(self.size)?.screen_to_world(self.position)
+    }
+
+    fn update(&mut self, event: &PointerEvent) {
+        self.position = event.content_position();
+        self.size = event.content_size();
+        let x = (self.position.x - self.start.x).get();
+        let y = (self.position.y - self.start.y).get();
+        self.max_distance_sq = self.max_distance_sq.max(x * x + y * y);
+    }
+}
+
 /// Actions sampled for one simulation step. A tap between steps can set both edges.
 pub struct GameInput<A> {
     actions: Vec<Action<A>>,
     bindings: Vec<(Button, usize)>,
-    // A button can have several simultaneous touch contacts.
-    active: Vec<(usize, Option<PointerId>)>,
+    keys: Vec<usize>,
+    pointers: Vec<(usize, GamePointer)>,
 }
 
 impl<A: Eq> GameInput<A> {
@@ -61,7 +124,8 @@ impl<A: Eq> GameInput<A> {
         Self {
             actions: Vec::new(),
             bindings: Vec::new(),
-            active: Vec::new(),
+            keys: Vec::new(),
+            pointers: Vec::new(),
         }
     }
 
@@ -92,6 +156,14 @@ impl<A: Eq> GameInput<A> {
         }
     }
 
+    /// Contacts bound to this action in press order. Releases last one step.
+    /// Cancelled contacts disappear immediately.
+    pub fn pointers(&self, action: A) -> impl DoubleEndedIterator<Item = &GamePointer> {
+        self.pointers.iter().filter_map(move |(index, pointer)| {
+            (self.actions[*index].id == action).then_some(pointer)
+        })
+    }
+
     /// Whether the last input for this action went up since the previous step.
     pub fn released(&self, action: A) -> bool {
         self.actions.iter().any(|a| a.id == action && a.released)
@@ -120,52 +192,99 @@ impl<A: Eq> GameInput<A> {
         }
     }
 
-    fn down(&mut self, source: Button, event: Option<&PointerEvent>, repeat: bool) -> bool {
-        let pointer = event.map(PointerEvent::pointer_id);
+    fn key_down(&mut self, key: &Key, repeat: bool) -> bool {
+        let source = Button::Key(normalized(key));
         let mut matched = false;
         for (binding, (button, index)) in self.bindings.iter().enumerate() {
-            if *button != source {
-                continue;
+            if *button == source {
+                matched = true;
+                if !repeat && !self.keys.contains(&binding) {
+                    self.keys.push(binding);
+                    self.actions[*index].down(Press::Key);
+                }
             }
-            matched = true;
-            if repeat || self.active.contains(&(binding, pointer)) {
-                continue;
-            }
-            self.active.push((binding, pointer));
-            let action = &mut self.actions[*index];
-            if action.held == 0 && action.press.is_none() {
-                action.press = Some(match event {
-                    Some(event) => Press::Pointer {
-                        position: event.content_position(),
-                        size: event.content_size(),
-                    },
-                    None => Press::Key,
-                });
-            }
-            action.held += 1;
         }
         matched
     }
 
-    fn up(&mut self, source: Option<Button>, pointer: Option<PointerId>) {
-        self.active.retain(|&(binding, id)| {
+    fn key_up(&mut self, key: &Key) {
+        let source = Button::Key(normalized(key));
+        self.keys.retain(|&binding| {
             let (button, index) = &self.bindings[binding];
-            if id != pointer || source.as_ref().is_some_and(|s| s != button) {
+            if *button != source {
                 return true;
             }
-            let action = &mut self.actions[*index];
-            action.held -= 1;
-            if action.held == 0 {
-                action.released = source.is_some();
-                if source.is_none() {
-                    action.press = None;
-                }
+            self.actions[*index].up(false);
+            false
+        });
+    }
+
+    fn pointer_down(&mut self, event: &PointerEvent, button: PointerButton) -> bool {
+        let id = event.pointer_id();
+        let mut matched = false;
+        for (source, index) in &self.bindings {
+            if *source != Button::Pointer(button) {
+                continue;
             }
+            matched = true;
+            if self
+                .pointers
+                .iter()
+                .any(|(key, p)| key == index && p.id == id && p.button == button && !p.released)
+            {
+                continue;
+            }
+            let position = event.content_position();
+            let size = event.content_size();
+            self.pointers.push((
+                *index,
+                GamePointer {
+                    id,
+                    kind: event.sample.kind,
+                    button,
+                    start: position,
+                    previous: position,
+                    position,
+                    pressed: true,
+                    released: false,
+                    size,
+                    max_distance_sq: 0.,
+                },
+            ));
+            self.actions[*index].down(Press::Pointer { position, size });
+        }
+        matched
+    }
+
+    fn pointer_update(&mut self, event: &PointerEvent) {
+        for (index, p) in &mut self.pointers {
+            if p.id != event.pointer_id() || p.released {
+                continue;
+            }
+            p.update(event);
+            if event.button == Some(p.button) {
+                p.released = true;
+                self.actions[*index].up(false);
+            }
+        }
+    }
+
+    fn cancel(&mut self, id: PointerId) {
+        self.pointers.retain(|(index, p)| {
+            if p.id != id || p.released {
+                return true;
+            }
+            self.actions[*index].up(true);
             false
         });
     }
 
     pub(crate) fn finish_step(&mut self) {
+        self.pointers.retain_mut(|(_, p)| {
+            p.pressed = false;
+            p.previous = p.position;
+            !p.released
+        });
         for action in &mut self.actions {
             action.press = None;
             action.released = false;
@@ -173,7 +292,8 @@ impl<A: Eq> GameInput<A> {
     }
 
     fn clear(&mut self) {
-        self.active.clear();
+        self.keys.clear();
+        self.pointers.clear();
         for action in &mut self.actions {
             action.held = 0;
         }
@@ -211,19 +331,14 @@ pub(crate) fn attach<A: Eq + 'static>(
                 if !m.control
                     && !m.meta
                     && !m.alt
-                    && down.borrow_mut().down(
-                        Button::Key(normalized(&event.key)),
-                        None,
-                        event.repeat,
-                    )
+                    && down.borrow_mut().key_down(&event.key, event.repeat)
                 {
                     cx.prevent_default();
                 }
                 Ok(())
             })
             .on_key_up(move |event, _| {
-                up.borrow_mut()
-                    .up(Some(Button::Key(normalized(&event.key))), None);
+                up.borrow_mut().key_up(&event.key);
                 Ok(())
             });
     }
@@ -235,25 +350,27 @@ pub(crate) fn attach<A: Eq + 'static>(
     {
         let down = input.clone();
         let up = input.clone();
+        let moved = input.clone();
         let cancel = input.clone();
         node = node
             .on_pointer_down(move |event, cx| {
                 if let Some(button) = event.button
-                    && down.borrow_mut().down(button.into(), Some(event), false)
+                    && down.borrow_mut().pointer_down(event, button)
                 {
                     cx.capture_pointer();
                 }
                 Ok(())
             })
+            .on_pointer_move(move |event, _| {
+                moved.borrow_mut().pointer_update(event);
+                Ok(())
+            })
             .on_pointer_up(move |event, _| {
-                if let Some(button) = event.button {
-                    up.borrow_mut()
-                        .up(Some(button.into()), Some(event.pointer_id()));
-                }
+                up.borrow_mut().pointer_update(event);
                 Ok(())
             })
             .on_pointer_cancel(move |id, _| {
-                cancel.borrow_mut().up(None, Some(id));
+                cancel.borrow_mut().cancel(id);
                 Ok(())
             });
     }

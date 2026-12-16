@@ -13,14 +13,14 @@ use solor::{
     text,
 };
 use solor_game::{
-    Camera2D, DrawContext, Game, GameClock, SpriteAtlas, Tilemap, UpdateContext, game,
+    Camera2D, DrawContext, Game, GameClock, GameInput, SpriteAtlas, Tilemap, UpdateContext, game,
 };
 use solor_platform::{WindowOptions, run_window};
 use std::time::Duration;
 use terrain::{BOAT, SUBDIVISIONS};
 use voyage::Voyage;
 
-const EXPLORE: &str = "Tap a boat to sail   ·   Arrows to pan   ·   Space to zoom";
+const EXPLORE: &str = "Tap a boat to sail   ·   Drag to pan   ·   Pinch or Space to zoom";
 
 const SIDE: u32 = 100_000;
 const TILE: f32 = 16.;
@@ -59,7 +59,8 @@ fn view() -> Result<impl Render> {
         center: Origin::default(),
         target: Origin::default(),
         zoom: 2.,
-        detail: false,
+        zoom_target: 2.,
+        dragging: false,
     };
     Ok(component(move |cx| {
         let help = cx.signal(solor::SharedString::from(EXPLORE));
@@ -133,12 +134,69 @@ struct Chart {
     center: Origin,
     target: Origin,
     zoom: f32,
-    detail: bool,
+    zoom_target: f32,
+    dragging: bool,
 }
 
 impl Chart {
     fn camera(&self) -> Camera2D {
         Camera2D::default().centered_at(self.center).zoom(self.zoom)
+    }
+
+    fn gesture(&mut self, input: &GameInput<Action>, size: Size) -> Option<Origin> {
+        // Only live contacts form a pinch. Use the last release to finish a drag or tap.
+        let mut contacts = input.pointers(Action::Go).filter(|p| !p.released);
+        let Some(first) = contacts
+            .next()
+            .or_else(|| input.pointers(Action::Go).next_back())
+        else {
+            self.dragging = false;
+            return None;
+        };
+        let mut from = first.previous;
+        let mut to = first.position;
+        let mut zoom = self.zoom;
+        if let Some(second) = contacts.next() {
+            let middle = |a: Origin, b: Origin| Origin {
+                x: (a.x + b.x) * 0.5,
+                y: (a.y + b.y) * 0.5,
+            };
+            let span = |a: Origin, b: Origin| (a.x - b.x).get().hypot((a.y - b.y).get());
+            let previous = span(from, second.previous);
+            if previous > 1. {
+                zoom = (zoom * span(to, second.position) / previous).clamp(1., 6.);
+            }
+            from = middle(from, second.previous);
+            to = middle(to, second.position);
+        } else if !self.dragging || first.pressed {
+            self.dragging = false;
+            if first.max_distance() < px(5.) {
+                return if first.released {
+                    first.world_position(self.camera())
+                } else {
+                    None
+                };
+            }
+            from = first.start;
+        }
+
+        // Keep the world point under the midpoint fixed as the fingers move apart.
+        let offset = |p: Origin, scale: f32| {
+            (
+                (p.x - size.width * 0.5).get() / scale,
+                (p.y - size.height * 0.5).get() / scale,
+            )
+        };
+        let before = offset(from, self.zoom);
+        let after = offset(to, zoom);
+        self.center = translate(self.center, before.0 - after.0, before.1 - after.1);
+        self.zoom = zoom;
+        self.zoom_target = zoom;
+        self.dragging = true;
+        if self.voyage.is_none() {
+            self.target = self.center;
+        }
+        None
     }
 }
 
@@ -149,7 +207,7 @@ impl Game for Chart {
     fn update(&mut self, cx: &mut UpdateContext<Self>) {
         let dt = cx.delta_seconds();
         let hint = self.voyage.as_ref().map(Voyage::hint);
-        let tap = cx.input.pressed_at(Action::Go, self.camera());
+        let tap = self.gesture(cx.input, cx.size);
         if let Some(voyage) = &mut self.voyage {
             if cx.input.pressed(Action::Leave)
                 || tap.is_some_and(|p| {
@@ -172,11 +230,10 @@ impl Game for Chart {
             }
         }
         if cx.input.pressed(Action::Zoom) {
-            self.detail = !self.detail;
+            self.zoom_target = if self.zoom_target < 3. { 4. } else { 2. };
         }
         let blend = 1. - (-10. * dt).exp();
-        let goal = if self.detail { 4. } else { 2. };
-        self.zoom += (goal - self.zoom) * blend;
+        self.zoom += (self.zoom_target - self.zoom) * blend;
 
         let axis = |negative, positive| {
             f32::from(i8::from(cx.input.held(positive)) - i8::from(cx.input.held(negative)))
@@ -193,8 +250,10 @@ impl Game for Chart {
         if hint != next_hint {
             cx.emit(next_hint.unwrap_or(EXPLORE));
         }
-        self.center.x += (self.target.x - self.center.x) * blend;
-        self.center.y += (self.target.y - self.center.y) * blend;
+        if !self.dragging {
+            self.center.x += (self.target.x - self.center.x) * blend;
+            self.center.y += (self.target.y - self.center.y) * blend;
+        }
     }
 
     fn draw(&self, cx: &mut DrawContext) -> Result<()> {
