@@ -286,3 +286,95 @@ fn captured_contacts_coalesce_motion_and_consume_release_once() -> Result<()> {
     assert!(frames[3].is_empty());
     Ok(())
 }
+
+#[test]
+fn scroll_routes_bound_axes_once_per_step_and_passes_the_rest_to_the_parent() -> Result<()> {
+    use solor::{ScrollAxis, pointer::ScrollDelta};
+
+    #[derive(Default)]
+    struct Chart(Vec<Option<(Origin, ScrollDelta)>>);
+    impl Game for Chart {
+        type Action = ();
+        type Event = ();
+
+        fn update(&mut self, cx: &mut UpdateContext<Self>) {
+            self.0.push(
+                cx.input
+                    .scroll(())
+                    .map(|s| (s.pointer.content_position(), s.delta)),
+            );
+        }
+
+        fn draw(&self, _: &mut DrawContext) -> Result<()> {
+            Ok(())
+        }
+    }
+
+    let mut ui = Ui::new();
+    let chart = ui.context().signal(Chart::default());
+    let parent = ui.context().signal(Vec::new());
+    let running = ui.context().signal(true);
+    let view = ui.mount(component(move |_| {
+        div()
+            .on_scroll(move |event, cx| cx.update_in_place(parent, |log| log.push(event.delta)))
+            .child(
+                game(chart)
+                    .w_full()
+                    .h_full()
+                    .p(px(10.))
+                    .running(running)
+                    .tick_rate(100)
+                    .bind_scroll(ScrollAxis::Vertical, ()),
+            )
+    }))?;
+    submit(&mut ui, view)?;
+    ui.dispatch_frame(view, Duration::ZERO)?;
+    let delta = |x, y| ScrollDelta { x: px(x), y: px(y) };
+    let wheel = |x, d| {
+        PointerInput::Scroll(
+            PointerSample {
+                id: PointerId(1),
+                kind: PointerKind::Mouse,
+                position: Origin {
+                    x: px(x),
+                    y: px(40.),
+                },
+                modifiers: Default::default(),
+            },
+            d,
+        )
+    };
+    ui.dispatch_pointer(view, wheel(30., delta(4., -3.25)))?;
+    ui.dispatch_frame(view, Duration::from_millis(5))?;
+    ui.dispatch_pointer(view, wheel(50., delta(0., 1.5)))?;
+    ui.dispatch_pointer(view, wheel(90., delta(6., 0.)))?;
+    ui.dispatch_frame(view, Duration::from_millis(20))?;
+    ui.dispatch_pointer(view, wheel(60., delta(0., 10.)))?;
+    ui.context().set(running, false)?;
+    submit(&mut ui, view)?;
+    ui.dispatch_pointer(view, wheel(60., delta(1., 3.)))?;
+    ui.context().set(running, true)?;
+    submit(&mut ui, view)?;
+    ui.dispatch_frame(view, Duration::from_millis(100))?;
+    ui.dispatch_frame(view, Duration::from_millis(110))?;
+
+    assert_eq!(
+        ui.context().read(chart)?.0,
+        [
+            Some((
+                Origin {
+                    x: px(40.),
+                    y: px(30.)
+                },
+                delta(0., -1.75)
+            )),
+            None,
+            None
+        ]
+    );
+    assert_eq!(
+        *ui.context().read(parent)?,
+        [delta(4., 0.), delta(6., 0.), delta(1., 3.)]
+    );
+    Ok(())
+}

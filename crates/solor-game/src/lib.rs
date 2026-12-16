@@ -15,8 +15,8 @@ pub use tilemap::{PathSearch, PathStatus, TileMotion, Tilemap};
 
 use anyhow::Result;
 use solor::{
-    Context, Div, FocusHandle, IntoElement, PaintContext, Render, Signal, StyleRefinement, Styled,
-    div, layout::Size, style::Property,
+    Context, Div, FocusHandle, IntoElement, PaintContext, Render, ScrollAxis, Signal,
+    StyleRefinement, Styled, div, layout::Size, style::Property,
 };
 use std::{
     cell::{Cell, RefCell},
@@ -144,6 +144,13 @@ impl<G: Game> GameView<G> {
         self
     }
 
+    /// Routes one scroll axis under the pointer to [`GameInput::scroll`].
+    /// Unbound axes pass to the parent. Bind both axes to one action for 2D input.
+    pub fn bind_scroll(mut self, axis: ScrollAxis, action: G::Action) -> Self {
+        self.input.bind_scroll(axis, action);
+        self
+    }
+
     /// Requests focus when the view mounts without another focused element.
     pub fn auto_focus(mut self) -> Self {
         self.node = self.node.auto_focus();
@@ -210,6 +217,7 @@ impl<G: Game> Render for GameView<G> {
         let size = Rc::new(Cell::new(Size::default()));
         let viewport = size.clone();
         let mut listener = handler.map(|handler| (handler, Vec::new()));
+        let mut started = false;
 
         node.paint(move |paint| {
             size.set(paint.size);
@@ -221,6 +229,11 @@ impl<G: Game> Render for GameView<G> {
             })
         })
         .on_active_frame(running, move |elapsed, cx| {
+            // Scroll can arrive over an unfocused viewport while its clock is suspended.
+            if started && elapsed.is_zero() {
+                input.borrow_mut().clear_scroll();
+            }
+            started = true;
             let frame = clock.advance(elapsed);
             cx.set(interpolation, frame.interpolation)?;
             if frame.steps > 0 {

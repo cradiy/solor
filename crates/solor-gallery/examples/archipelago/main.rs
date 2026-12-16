@@ -4,7 +4,7 @@ mod voyage;
 
 use anyhow::Result;
 use solor::{
-    Render, Styled, Ui, component, div,
+    Render, ScrollAxis, Styled, Ui, component, div,
     keyboard::Key,
     layout::{Origin, Size},
     pointer::PointerButton,
@@ -20,7 +20,7 @@ use std::time::Duration;
 use terrain::{BOAT, SUBDIVISIONS};
 use voyage::Voyage;
 
-const EXPLORE: &str = "Tap a boat to sail   ·   Drag to pan   ·   Pinch or Space to zoom";
+const EXPLORE: &str = "Tap a boat to sail   ·   Drag to pan   ·   Scroll or pinch to zoom";
 
 const SIDE: u32 = 100_000;
 const TILE: f32 = 16.;
@@ -60,6 +60,7 @@ fn view() -> Result<impl Render> {
         target: Origin::default(),
         zoom: 2.,
         zoom_target: 2.,
+        zoom_anchor: None,
         dragging: false,
     };
     Ok(component(move |cx| {
@@ -80,6 +81,7 @@ fn view() -> Result<impl Render> {
                     .bind(Key::ArrowUp, Action::North)
                     .bind(Key::ArrowDown, Action::South)
                     .bind(Key::Space, Action::Zoom)
+                    .bind_scroll(ScrollAxis::Vertical, Action::Zoom)
                     .bind(Key::Escape, Action::Leave)
                     .bind(PointerButton::Primary, Action::Go)
                     .on_event(move |hint, cx| cx.set(help, hint.into())),
@@ -126,6 +128,21 @@ fn translate(at: Origin, dx: f32, dy: f32) -> Origin {
     )
 }
 
+struct Anchor {
+    world: Origin,
+    offset: Origin,
+}
+
+impl Anchor {
+    fn center(&self, zoom: f32) -> Origin {
+        translate(
+            self.world,
+            -self.offset.x.get() / zoom,
+            -self.offset.y.get() / zoom,
+        )
+    }
+}
+
 struct Chart {
     grid: Tilemap,
     coast: Tilemap,
@@ -135,12 +152,28 @@ struct Chart {
     target: Origin,
     zoom: f32,
     zoom_target: f32,
+    zoom_anchor: Option<Anchor>,
     dragging: bool,
 }
 
 impl Chart {
     fn camera(&self) -> Camera2D {
         Camera2D::default().centered_at(self.center).zoom(self.zoom)
+    }
+
+    fn anchor(&self, size: Size, from: Origin, to: Origin) -> Anchor {
+        let offset = |p: Origin| Origin {
+            x: p.x - size.width * 0.5,
+            y: p.y - size.height * 0.5,
+        };
+        let start = offset(from);
+        Anchor {
+            world: point(
+                self.center.x.get() + start.x.get() / self.zoom,
+                self.center.y.get() + start.y.get() / self.zoom,
+            ),
+            offset: offset(to),
+        }
     }
 
     fn gesture(&mut self, input: &GameInput<Action>, size: Size) -> Option<Origin> {
@@ -180,16 +213,8 @@ impl Chart {
             from = first.start;
         }
 
-        // Keep the world point under the midpoint fixed as the fingers move apart.
-        let offset = |p: Origin, scale: f32| {
-            (
-                (p.x - size.width * 0.5).get() / scale,
-                (p.y - size.height * 0.5).get() / scale,
-            )
-        };
-        let before = offset(from, self.zoom);
-        let after = offset(to, zoom);
-        self.center = translate(self.center, before.0 - after.0, before.1 - after.1);
+        self.center = self.anchor(size, from, to).center(zoom);
+        self.zoom_anchor = None;
         self.zoom = zoom;
         self.zoom_target = zoom;
         self.dragging = true;
@@ -197,6 +222,37 @@ impl Chart {
             self.target = self.center;
         }
         None
+    }
+
+    fn update_zoom(&mut self, input: &GameInput<Action>, dt: f32, navigating: bool) {
+        if input.pressed(Action::Zoom) {
+            self.zoom_anchor = None;
+            self.zoom_target = if self.zoom_target < 3. { 4. } else { 2. };
+        } else if navigating {
+            self.zoom_anchor = None;
+        } else if !self.dragging
+            && let Some(scroll) = input.scroll(Action::Zoom)
+        {
+            let pos = scroll.pointer.content_position();
+            let factor = (-scroll.delta.y.get() * 0.0045).exp();
+            self.zoom_target = (self.zoom_target * factor).clamp(1., 6.);
+            self.zoom_anchor = Some(self.anchor(scroll.pointer.content_size(), pos, pos));
+        }
+        if self.zoom == self.zoom_target {
+            self.zoom_anchor = None;
+            return;
+        }
+        let speed = if self.zoom_anchor.is_some() { 20. } else { 10. };
+        self.zoom += (self.zoom_target - self.zoom) * (1. - (-speed * dt).exp());
+        if (self.zoom_target - self.zoom).abs() < 0.0001 {
+            self.zoom = self.zoom_target;
+        }
+        if let Some(anchor) = &self.zoom_anchor {
+            self.center = anchor.center(self.zoom);
+            if self.voyage.is_none() {
+                self.target = self.center;
+            }
+        }
     }
 }
 
@@ -229,17 +285,13 @@ impl Game for Chart {
                 self.voyage = Some(Voyage::new((x, y)));
             }
         }
-        if cx.input.pressed(Action::Zoom) {
-            self.zoom_target = if self.zoom_target < 3. { 4. } else { 2. };
-        }
         let blend = 1. - (-10. * dt).exp();
-        self.zoom += (self.zoom_target - self.zoom) * blend;
-
         let axis = |negative, positive| {
             f32::from(i8::from(cx.input.held(positive)) - i8::from(cx.input.held(negative)))
         };
         let dx = axis(Action::West, Action::East);
         let dy = axis(Action::North, Action::South);
+        self.update_zoom(cx.input, dt, tap.is_some() || dx != 0. || dy != 0.);
         self.target = if let Some(voyage) = &mut self.voyage {
             voyage.sail(self.coast, self.target, dx, dy, dt)
         } else {
@@ -250,7 +302,7 @@ impl Game for Chart {
         if hint != next_hint {
             cx.emit(next_hint.unwrap_or(EXPLORE));
         }
-        if !self.dragging {
+        if !self.dragging && self.zoom_anchor.is_none() {
             self.center.x += (self.target.x - self.center.x) * blend;
             self.center.y += (self.target.y - self.center.y) * blend;
         }

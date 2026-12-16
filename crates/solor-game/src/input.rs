@@ -1,9 +1,9 @@
 use crate::Camera2D;
 use solor::{
-    Div, Pixels,
+    Div, Pixels, ScrollAxis,
     keyboard::Key,
     layout::{Origin, Size},
-    pointer::{PointerButton, PointerEvent, PointerId, PointerKind},
+    pointer::{PointerButton, PointerEvent, PointerId, PointerKind, ScrollDelta, ScrollEvent},
     px,
     style::Property,
 };
@@ -111,12 +111,20 @@ impl GamePointer {
     }
 }
 
+struct ScrollBinding<A> {
+    action: A,
+    horizontal: bool,
+    vertical: bool,
+    pending: Option<ScrollEvent>,
+}
+
 /// Actions sampled for one simulation step. A tap between steps can set both edges.
 pub struct GameInput<A> {
     actions: Vec<Action<A>>,
     bindings: Vec<(Button, usize)>,
     keys: Vec<usize>,
     pointers: Vec<(usize, GamePointer)>,
+    scrolls: Vec<ScrollBinding<A>>,
 }
 
 impl<A: Eq> GameInput<A> {
@@ -126,6 +134,7 @@ impl<A: Eq> GameInput<A> {
             bindings: Vec::new(),
             keys: Vec::new(),
             pointers: Vec::new(),
+            scrolls: Vec::new(),
         }
     }
 
@@ -162,6 +171,58 @@ impl<A: Eq> GameInput<A> {
         self.pointers.iter().filter_map(move |(index, pointer)| {
             (self.actions[*index].id == action).then_some(pointer)
         })
+    }
+
+    /// Scroll distance accumulated since the last step, at the latest contributing
+    /// pointer position. Opposite deltas that cancel out produce no input.
+    pub fn scroll(&self, action: A) -> Option<&ScrollEvent> {
+        self.scrolls
+            .iter()
+            .find(|b| b.action == action)?
+            .pending
+            .as_ref()
+    }
+
+    pub(crate) fn bind_scroll(&mut self, axis: ScrollAxis, action: A) {
+        let horizontal = axis == ScrollAxis::Horizontal;
+        if let Some(binding) = self.scrolls.iter_mut().find(|b| b.action == action) {
+            binding.horizontal |= horizontal;
+            binding.vertical |= !horizontal;
+        } else {
+            self.scrolls.push(ScrollBinding {
+                action,
+                horizontal,
+                vertical: !horizontal,
+                pending: None,
+            });
+        }
+    }
+
+    fn accumulate_scroll(&mut self, event: &ScrollEvent) -> ScrollDelta {
+        let mut remaining = event.delta;
+        for binding in &mut self.scrolls {
+            let mut delta = ScrollDelta::default();
+            if binding.horizontal {
+                delta.x = event.delta.x;
+                remaining.x = px(0.);
+            }
+            if binding.vertical {
+                delta.y = event.delta.y;
+                remaining.y = px(0.);
+            }
+            if delta == ScrollDelta::default() {
+                continue;
+            }
+            if let Some(last) = &binding.pending {
+                delta.x += last.delta.x;
+                delta.y += last.delta.y;
+            }
+            binding.pending = (delta != ScrollDelta::default()).then_some(ScrollEvent {
+                pointer: event.pointer,
+                delta,
+            });
+        }
+        remaining
     }
 
     /// Whether the last input for this action went up since the previous step.
@@ -280,6 +341,7 @@ impl<A: Eq> GameInput<A> {
     }
 
     pub(crate) fn finish_step(&mut self) {
+        self.clear_scroll();
         self.pointers.retain_mut(|(_, p)| {
             p.pressed = false;
             p.previous = p.position;
@@ -288,6 +350,12 @@ impl<A: Eq> GameInput<A> {
         for action in &mut self.actions {
             action.press = None;
             action.released = false;
+        }
+    }
+
+    pub(crate) fn clear_scroll(&mut self) {
+        for binding in &mut self.scrolls {
+            binding.pending = None;
         }
     }
 
@@ -306,6 +374,17 @@ pub(crate) fn attach<A: Eq + 'static>(
     input: &Rc<RefCell<GameInput<A>>>,
     running: &Property<bool>,
 ) -> Div {
+    if !input.borrow().scrolls.is_empty() {
+        let scroll = input.clone();
+        let running = running.clone();
+        node = node.on_scroll(move |event, cx| {
+            if !running.read_in(cx)? {
+                cx.propagate();
+                return Ok(());
+            }
+            cx.propagate_remaining(scroll.borrow_mut().accumulate_scroll(event))
+        });
+    }
     if input.borrow().bindings.is_empty() {
         return node;
     }
