@@ -147,12 +147,14 @@ impl Geometry {
 
     #[inline]
     pub(crate) fn triangle(&self, number: usize) -> [&Vertex; 3] {
-        let indices = self.indices();
-        let vertices = self.vertices();
-        [0, 1, 2].map(|corner| {
-            let i = number * 3 + corner;
-            &vertices[indices.map_or(i, |ids| ids[i] as usize)]
-        })
+        if let Some(indices) = self.indices() {
+            let [a, b, c] = indices.as_chunks::<3>().0[number];
+            let vertex = |i: u32| &self.vertices[i as usize];
+            [vertex(a), vertex(b), vertex(c)]
+        } else {
+            let [a, b, c] = &self.vertices.as_chunks::<3>().0[number];
+            [a, b, c]
+        }
     }
 
     fn quads(count: usize) -> Self {

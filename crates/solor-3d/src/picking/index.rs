@@ -1,5 +1,6 @@
 use super::Query;
 use crate::{Geometry, Vec3};
+use glam::DVec3;
 use std::ops::Range;
 
 #[derive(Clone, Copy)]
@@ -76,11 +77,19 @@ impl PickIndex {
     }
 
     pub(super) fn visit(&self, query: &mut Query, geometry: &Geometry, range: Range<usize>) {
-        self.visit_node(0, query, geometry, range);
+        let inverse = query.direction.recip();
+        self.visit_node(0, query, geometry, range, &inverse);
     }
 
-    fn visit_node(&self, node: usize, query: &mut Query, geometry: &Geometry, range: Range<usize>) {
-        if !query.hits(self.nodes[node]) {
+    fn visit_node(
+        &self,
+        node: usize,
+        query: &mut Query,
+        geometry: &Geometry,
+        range: Range<usize>,
+        inverse: &DVec3,
+    ) {
+        if !query.hits(self.nodes[node], inverse) {
             return;
         }
         if range.len() <= Self::LEAF_SIZE {
@@ -89,18 +98,19 @@ impl PickIndex {
             // Preorder layout, with two nodes per leaf minus one in each subtree.
             let left = range.len().div_ceil(Self::LEAF_SIZE) / 2;
             let mid = range.start + left * Self::LEAF_SIZE;
-            self.visit_node(node + 1, query, geometry, range.start..mid);
-            self.visit_node(node + 2 * left, query, geometry, mid..range.end);
+            self.visit_node(node + 1, query, geometry, range.start..mid, inverse);
+            self.visit_node(node + 2 * left, query, geometry, mid..range.end, inverse);
         }
     }
 }
 
 impl Query {
-    fn hits(&self, bounds: Bounds) -> bool {
+    #[inline(always)]
+    fn hits(&self, bounds: Bounds, inverse: &DVec3) -> bool {
         let mut near = self.near;
         let mut far = self.far;
         for axis in 0..3 {
-            let d = self.direction[axis];
+            let inv = inverse[axis];
             let o = self.origin[axis];
             // Expand slabs for roundoff at grazing hits and shared edges.
             let min = f64::from(bounds.min[axis]);
@@ -108,13 +118,13 @@ impl Query {
             let pad = 8. * f64::EPSILON * (min.abs() + max.abs() + o.abs());
             let lo = min - o - pad;
             let hi = max - o + pad;
-            if d == 0. {
+            if inv.is_infinite() {
                 if lo > 0. || hi < 0. {
                     return false;
                 }
             } else {
-                let a = lo / d;
-                let b = hi / d;
+                let a = lo * inv;
+                let b = hi * inv;
                 near = near.max(a.min(b));
                 far = far.min(a.max(b));
                 if near > far {
