@@ -59,3 +59,19 @@ fn near_clip_skips_a_foreground_triangle_but_keeps_a_slanted_far_hit() -> anyhow
     assert!(hit.barycentric.abs_diff_eq(vec3(0.25, 0.25, 0.5), 1e-5));
     Ok(())
 }
+
+#[test]
+fn scattered_faces_preserve_draw_order_on_a_shared_edge_across_instances() -> anyhow::Result<()> {
+    let vertices = [[-1., -1., 0.], [1., -1., 0.], [1., 1., 0.], [-1., 1., 0.]].map(Vertex::new);
+    // The upper and lower faces meet along the diagonal. Their centers lie in different cells.
+    let mut indices = [0, 2, 3, 0, 1, 2].repeat(137);
+    indices.extend([0, 1, 2]);
+    let geometry = Geometry::indexed(vertices.to_vec(), indices)?;
+    geometry.prepare_picking();
+    let ray = Ray::new([0., 0., 3.], -Vec3::Z)?;
+    for (x, expected) in [(0., Some(0)), (-1., Some(1)), (2., None)] {
+        let hit = ray.cast(&geometry, Mat4::from_translation(vec3(x, 0., 0.)));
+        assert_eq!(hit.map(|h| h.triangle), expected);
+    }
+    Ok(())
+}

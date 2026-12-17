@@ -1,5 +1,6 @@
-use crate::{Vec2, Vec3};
+use crate::{Vec2, Vec3, picking::PickIndex};
 use anyhow::{Result, ensure};
+use std::sync::OnceLock;
 
 /// A mesh vertex. A zero normal selects flat shading in the built-in material.
 #[derive(Clone, Copy, Debug)]
@@ -46,6 +47,7 @@ impl Vertex {
 pub struct Geometry {
     vertices: Vec<Vertex>,
     indices: Vec<u32>,
+    picking: OnceLock<PickIndex>,
 }
 
 pub(crate) fn validate(vertices: &[Vertex], indices: Option<&[u32]>) -> Result<()> {
@@ -70,13 +72,18 @@ impl Geometry {
         Ok(Self {
             vertices,
             indices: Vec::new(),
+            picking: OnceLock::new(),
         })
     }
 
     /// Builds a triangle list from groups of three zero-based vertex indices.
     pub fn indexed(vertices: Vec<Vertex>, indices: Vec<u32>) -> Result<Self> {
         validate(&vertices, Some(&indices))?;
-        Ok(Self { vertices, indices })
+        Ok(Self {
+            vertices,
+            indices,
+            picking: OnceLock::new(),
+        })
     }
 
     /// An XY rectangle centered at the origin facing +Z. UV zero is at top left.
@@ -122,10 +129,37 @@ impl Geometry {
         (!self.indices.is_empty()).then_some(&self.indices)
     }
 
+    /// Builds the shared spatial index ahead of the first ray cast, for example
+    /// on a loading thread. Small meshes are tested directly.
+    pub fn prepare_picking(&self) {
+        self.pick_index();
+    }
+
+    pub(crate) fn pick_index(&self) -> Option<&PickIndex> {
+        let count = self.triangle_count();
+        (count > PickIndex::LEAF_SIZE)
+            .then(|| self.picking.get_or_init(|| PickIndex::build(self, count)))
+    }
+
+    pub(crate) fn triangle_count(&self) -> usize {
+        self.indices().map_or(self.vertices.len(), <[u32]>::len) / 3
+    }
+
+    #[inline]
+    pub(crate) fn triangle(&self, number: usize) -> [&Vertex; 3] {
+        let indices = self.indices();
+        let vertices = self.vertices();
+        [0, 1, 2].map(|corner| {
+            let i = number * 3 + corner;
+            &vertices[indices.map_or(i, |ids| ids[i] as usize)]
+        })
+    }
+
     fn quads(count: usize) -> Self {
         Self {
             vertices: Vec::with_capacity(count * 4),
             indices: Vec::with_capacity(count * 6),
+            picking: OnceLock::new(),
         }
     }
 
