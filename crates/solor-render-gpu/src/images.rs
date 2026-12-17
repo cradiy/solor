@@ -1,4 +1,6 @@
 use anyhow::{Result, ensure};
+#[cfg(not(target_arch = "wasm32"))]
+use solor::ImageSurface;
 use solor::{
     DisplayImage,
     raster::{DeviceSize, svg::SvgRaster},
@@ -37,6 +39,43 @@ impl ImageParams {
             ],
             nearest: f32::from(image.sampling() == solor::ImageSampling::Nearest),
         }))
+    }
+}
+
+pub(super) fn append_instances(
+    quads: &mut Vec<[[f32; 4]; 6]>,
+    batch: &solor::ImageBatch,
+    origin: solor::layout::Origin,
+    clip: Option<&solor::ContentClip>,
+    size: DeviceSize,
+    scale: solor::raster::RasterScale,
+) {
+    let sampling = f32::from(batch.sampling() == solor::ImageSampling::Nearest);
+    let viewport = [
+        size.width as f32,
+        size.height as f32,
+        scale.0 as f32,
+        sampling,
+    ];
+    let bounds = super::clip_to_logical(clip, viewport[0] / viewport[2], viewport[1] / viewport[2]);
+    for (at, extent, src) in batch.instances(origin, scale) {
+        if !super::intersects_bounds(at, extent, bounds) {
+            continue;
+        }
+        let [w, h] = [extent.width.get(), extent.height.get()];
+        quads.push([
+            [at.x.get(), at.y.get(), w, h],
+            [0.; 4],
+            bounds,
+            [0., 0., w, h],
+            viewport,
+            [
+                src.left as f32,
+                src.top as f32,
+                src.right as f32,
+                src.bottom as f32,
+            ],
+        ]);
     }
 }
 
@@ -222,11 +261,13 @@ impl Images {
         }
         let mut groups = Vec::with_capacity(frame.assets.len());
         for asset in frame.assets {
-            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            #[cfg(not(target_arch = "wasm32"))]
             if let TextureSource::Bitmap(DisplayImage::Surface(surface)) = &asset
-                && let Some(image) = (surface.as_ref() as &dyn std::any::Any)
-                    .downcast_ref::<crate::video::WindowTexture>()
+                && let Some(image) = surface
+                    .backing()
+                    .and_then(|b| b.downcast_ref::<crate::GpuTextureSurface>())
                 && image.device == *device
+                && image.dimensions() == surface.dimensions()
             {
                 groups.push(Some(self.bind(device, &image.texture)));
                 continue;

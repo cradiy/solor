@@ -129,7 +129,7 @@ pub use bitmap::{
     CustomImage, DisplayImage, ImageAsset, ImageCache, ImageFill, ImageRegion, ImageRenderer,
     ImageSampling, ImageSurface,
 };
-pub use element::image::{ImageSource, image};
+pub use element::image::{ImageBatch, ImageSource, image};
 pub use element::svg::{Svg, SvgAsset, SvgSource, svg};
 mod snapshot_transition;
 pub use element::{
@@ -621,6 +621,7 @@ struct Instance {
     tab_order: Option<keyboard::TabOrder>,
     active_focus_traps: Vec<NodeId>,
     pending_focus_restore: Vec<NodeId>,
+    pending_focus_request: Option<NodeId>,
     pending_auto_focus: Option<NodeId>,
     semantic_state: semantics::SemanticTracker,
     transitions: transition::Transitions,
@@ -1091,6 +1092,9 @@ impl Instance {
                     self.sync_focus_trap(id);
                 } else {
                     self.visible_nodes -= 1;
+                    if let Some(handler) = self.frame_handlers.get(&id) {
+                        handler.suspend();
+                    }
                     if body.restore_focus
                         && let Some(saved) = body.saved_focus.take()
                     {
@@ -1394,6 +1398,13 @@ impl Instance {
     ) {
         let restore = std::mem::take(&mut self.pending_focus_restore);
         let auto_focus = self.pending_auto_focus.take();
+        if let Some(target) = self.pending_focus_request.take()
+            && self.bodies.get(&target).is_some_and(MountedNode::can_focus)
+            && !self.blocked_by_modal(target)
+        {
+            self.set_focus(Some(target), true, state, engine, tasks);
+            return;
+        }
         if self.focused.is_none() && !restore.is_empty() {
             self.restore_focus_if_needed(&restore, state, engine, tasks);
         }
@@ -2218,6 +2229,7 @@ impl Ui {
             tab_order: None,
             active_focus_traps: Vec::new(),
             pending_focus_restore: Vec::new(),
+            pending_focus_request: None,
             pending_auto_focus: None,
             semantic_state: Default::default(),
             transitions: Default::default(),
@@ -2725,6 +2737,7 @@ impl Ui {
             .instances
             .get_mut(&view)
             .ok_or(tree::TreeError::InvalidNode(view.0))?;
+        instance.pending_focus_request = None;
         instance.set_focus(None, false, self.state.get_mut(), &self.engine, &self.tasks);
         Ok(())
     }

@@ -174,6 +174,4 @@ impl Nv12Converter {
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod window;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-pub(crate) use window::WindowTexture;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub use window::WindowVideoOutput;

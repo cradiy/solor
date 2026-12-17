@@ -1,5 +1,6 @@
 package dev.solor.android
 
+import android.view.InputDevice
 import android.view.KeyCharacterMap
 import android.view.KeyEvent
 
@@ -9,11 +10,19 @@ internal fun dispatchHardwareKey(event: KeyEvent): Boolean {
         KeyEvent.ACTION_UP -> false
         else -> return false
     }
+    val scanCode = if (event.isFromSource(InputDevice.SOURCE_KEYBOARD) &&
+        event.flags and KeyEvent.FLAG_SOFT_KEYBOARD == 0
+    ) event.scanCode else 0
     val name = namedKey(event.keyCode)
     val character = if (name == null) {
         // Resolve shortcut letters through the active layout without control characters.
         val meta = event.metaState and (KeyEvent.META_CTRL_MASK or KeyEvent.META_META_MASK).inv()
-        event.getUnicodeChar(meta)
+        val resolved = event.getUnicodeChar(meta)
+        if (scanCode != 0 && meta != 0 && (resolved == 0 || Character.isISOControl(resolved))) {
+            event.getUnicodeChar(0)
+        } else {
+            resolved
+        }
     } else {
         0
     }
@@ -25,7 +34,7 @@ internal fun dispatchHardwareKey(event: KeyEvent): Boolean {
         (if (event.isCtrlPressed) 2 else 0) or
         (if (event.isAltPressed) 4 else 0) or
         (if (event.isMetaPressed) 8 else 0)
-    return Bridge.key(named, character, modifiers, down, down && event.repeatCount > 0)
+    return Bridge.key(named, character, scanCode, modifiers, down, down && event.repeatCount > 0)
 }
 
 private fun namedKey(code: Int): String? = when (code) {

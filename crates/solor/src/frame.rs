@@ -460,6 +460,7 @@ fn translate_draws(draws: &mut [Draw], offset: Origin) -> Result<()> {
             | Draw::BackdropBlur { origin, .. }
             | Draw::Shadow { origin, .. }
             | Draw::Border { origin, .. }
+            | Draw::ImageBatch { origin, .. }
             | Draw::Fill { origin, .. }
             | Draw::Polygon { origin, .. }
             | Draw::Polyline { origin, .. }
@@ -549,6 +550,7 @@ pub fn shift_draws(draws: &mut [Draw], offset: Origin) -> Result<()> {
             | Draw::BackdropBlur { clip, origin, .. }
             | Draw::Shadow { clip, origin, .. }
             | Draw::Border { clip, origin, .. }
+            | Draw::ImageBatch { clip, origin, .. }
             | Draw::Fill { clip, origin, .. }
             | Draw::Polygon { clip, origin, .. }
             | Draw::Polyline { clip, origin, .. }
@@ -962,7 +964,7 @@ impl Ui {
             if let Some(handler) = instance.frame_handlers.get_mut(id)
                 && let Some(node) = instance.bodies.get_mut(id)
                 && node.visible
-                && handler.is_enabled(self.state.get_mut())?
+                && handler.is_enabled(self.state.get_mut(), instance.keyboard_active)?
             {
                 (handler.callback)(
                     now,
@@ -1016,7 +1018,7 @@ impl Ui {
         let mut next_frame =
             instance.transitions.is_active() || instance.pointer.has_active_fling();
         for id in pointer.frame_listeners() {
-            if instance.frame_handlers[id].is_enabled(&state)? {
+            if instance.frame_handlers[id].is_enabled(&state, instance.keyboard_active)? {
                 next_frame = true;
                 break;
             }

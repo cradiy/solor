@@ -54,14 +54,16 @@ mod system;
 pub use solor::platform::{
     AppLifecycle, AppMenu, AppMenuAction, AppMenuItem, AppMenuPresentation, AppMenuSubmenu,
     AppMenuToggle, ApplicationSender, AudioOutput, AudioOutputKind, AudioOutputState, ColorScheme,
-    DragSourceWindowPolicy, FileFilter, FilePickerOptions, GpuMemoryPolicy, HapticFeedback,
-    InsetHandling, MemoryTrimLevel, PendingContentSize, PickerOptions, PopupAdjustment,
-    PopupAnchor, PopupOptions, Renderer, ResizeEdge, ScreenOrientation, SurfaceRect,
-    SystemBarAppearance, SystemBarStyle, SystemDragEnd, SystemDragEvent, SystemDragId,
-    SystemDragOptions, SystemDragResponse, SystemDragSession, ThermalState, TitleBarControls,
-    WindowBackground, WindowContentSize, WindowControl, WindowHandle, WindowInsets, WindowOptions,
-    WindowState, WindowSubscription,
+    DragSourceWindowPolicy, FileFilter, FilePickerOptions, FramePacing, FrameRates, FrameStats,
+    GpuMemoryPolicy, HapticFeedback, InsetHandling, MemoryTrimLevel, PendingContentSize,
+    PickerOptions, PopupAdjustment, PopupAnchor, PopupOptions, Renderer, ResizeEdge,
+    ScreenOrientation, SurfaceRect, SystemBarAppearance, SystemBarStyle, SystemDragEnd,
+    SystemDragEvent, SystemDragId, SystemDragOptions, SystemDragResponse, SystemDragSession,
+    ThermalState, TitleBarControls, WindowBackground, WindowContentSize, WindowControl,
+    WindowHandle, WindowInsets, WindowOptions, WindowState, WindowSubscription,
 };
+#[cfg(all(target_os = "linux", feature = "gpu"))]
+pub use solor_linux::{GpuRequirements, WindowGpuContext};
 #[cfg(target_os = "linux")]
 pub use solor_linux::{WaylandWindowExt, layer_shell, popup, session_lock};
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
@@ -497,6 +499,14 @@ impl SystemPlatform {
     #[must_use]
     pub fn with_renderer(mut self, renderer: Renderer) -> Self {
         self.renderer = renderer;
+        self
+    }
+
+    /// Requires these capabilities when opening the first GPU window.
+    #[cfg(all(target_os = "linux", feature = "gpu"))]
+    #[must_use]
+    pub fn with_gpu_requirements(mut self, requirements: GpuRequirements) -> Self {
+        self.host.set_gpu_requirements(requirements);
         self
     }
 

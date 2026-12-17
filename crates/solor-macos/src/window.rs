@@ -26,10 +26,10 @@ use objc2::{
 use objc2_app_kit::{
     NSAccessibilityGroupRole, NSAccessibilityRole, NSAppearanceCustomization, NSApplication,
     NSAutoresizingMaskOptions, NSBackingStoreType, NSButton, NSColor, NSDragOperation,
-    NSDraggingDestination, NSDraggingInfo, NSEvent, NSEventModifierFlags, NSFloatingWindowLevel,
-    NSNormalWindowLevel, NSPasteboardReadingOptionKey, NSPasteboardTypeFileURL,
-    NSPopUpMenuWindowLevel, NSScreen, NSTextInputClient, NSTrackingArea, NSTrackingAreaOptions,
-    NSView, NSViewLayerContentsRedrawPolicy, NSVisualEffectBlendingMode, NSVisualEffectMaterial,
+    NSDraggingDestination, NSDraggingInfo, NSEvent, NSFloatingWindowLevel, NSNormalWindowLevel,
+    NSPasteboardReadingOptionKey, NSPasteboardTypeFileURL, NSPopUpMenuWindowLevel, NSScreen,
+    NSTextInputClient, NSTrackingArea, NSTrackingAreaOptions, NSView,
+    NSViewLayerContentsRedrawPolicy, NSVisualEffectBlendingMode, NSVisualEffectMaterial,
     NSVisualEffectState, NSVisualEffectView, NSWindow, NSWindowButton, NSWindowDelegate,
     NSWindowLevel, NSWindowOrderingMode, NSWindowStyleMask, NSWindowTitleVisibility,
 };
@@ -267,7 +267,6 @@ pub(crate) struct WindowRecord {
     start: Instant,
     cursor: CursorState,
     cursor_inside: bool,
-    last_modifiers: NSEventModifierFlags,
     last_key_equivalent: Option<solor::keyboard::KeyEvent>,
     ime_active_dispatch: bool,
     ime_consumed: bool,
@@ -666,17 +665,10 @@ define_class!(
             let Some(record) = self.ivars().record.borrow().upgrade() else {
                 return;
             };
-            let transition = {
-                let mut rec = record.borrow_mut();
-                if rec.life.blocked() {
-                    return;
-                }
-                let prev = rec.last_modifiers;
-                let curr = event.modifierFlags();
-                rec.last_modifiers = curr;
-                modifier_key_transition(prev, curr)
-            };
-            if let Some(key_event) = transition {
+            if record.borrow().life.blocked() {
+                return;
+            }
+            if let Some(key_event) = modifier_key_transition(event.keyCode(), event.modifierFlags()) {
                 WindowRecord::dispatch_event(&record, WindowEvent::Key(key_event));
                 invoke_main_tick();
             }
@@ -1643,7 +1635,6 @@ impl WindowRecord {
             start: Instant::now(),
             cursor: CursorState::default(),
             cursor_inside: false,
-            last_modifiers: NSEventModifierFlags::empty(),
             last_key_equivalent: None,
             ime_active_dispatch: false,
             ime_consumed: false,

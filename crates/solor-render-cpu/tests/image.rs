@@ -211,7 +211,7 @@ fn switching_to_nearest_preserves_atlas_texels_at_fractional_scale() -> Result<(
     let green = [0, 255, 0, 255];
     let blue = [0, 0, 255, 255];
     let white = [255; 4];
-    let pixels = [white, red, green, white, blue, white];
+    let pixels = [white, red, green, white, blue, [0, 0, 0, 128]];
     let atlas = ImageAsset::from_rgba8(3, 2, pixels.as_flattened().to_vec())?;
     let tile = atlas.region(Clip {
         left: 1,
@@ -232,7 +232,7 @@ fn switching_to_nearest_preserves_atlas_texels_at_fractional_scale() -> Result<(
     ui.flush()?;
     assert_eq!(ui.layout(view, extent)?, 0);
     let sharp = Surface::draw_view(&ui.record_frame(view)?, target, scale)?;
-    let colors = [[red, green], [blue, white]];
+    let colors = [[red, green], [blue, [127, 127, 127, 255]]];
     for y in 0..6 {
         for x in 0..6 {
             assert_eq!(pixel(&sharp, x, y), colors[y / 3][x / 3]);
@@ -395,5 +395,202 @@ fn clipped_scaled_bitmap_matches_individual_scanlines() -> Result<()> {
     assert_ne!(pixel(&whole, 10, 10), [0x27, 0x38, 0x51, 255]);
     assert_eq!(whole.rgba, draw(1)?.rgba);
     assert_eq!(whole.rgba, draw(4)?.rgba);
+    Ok(())
+}
+
+#[test]
+fn atlas_layers_preserve_clipping_and_order_during_local_repairs() -> Result<()> {
+    use solor::{
+        Draw,
+        layout::Origin,
+        platform::{ViewRenderer, WindowBackground},
+    };
+    use solor_render_cpu::CpuRenderer;
+
+    let atlas = ImageAsset::from_rgba8(
+        8,
+        4,
+        [[255, 32, 8, 180], [0, 64, 255, 100]]
+            .repeat(16)
+            .into_flattened(),
+    )?;
+    let cell = |left| {
+        atlas.region(Clip {
+            left,
+            top: 0,
+            right: left + 4,
+            bottom: 4,
+        })
+    };
+    let first = cell(0)?;
+    let next = cell(1)?;
+    let mut ui = Ui::new();
+    let x = ui.context().signal(Some(20.));
+    let scene = |batch: bool| {
+        let (first, next) = (first.clone(), next.clone());
+        component(move |_| {
+            div().paint(move |cx| {
+                let at = |x| Origin {
+                    x: px(x),
+                    y: px(2.),
+                };
+                cx.with_clip(at(1.), size(62., 8.), |cx| {
+                    let moving = *cx.read(x)?;
+                    let mut sprite = |pos, frame: &solor::ImageFill| {
+                        let draw = |cx: &mut solor::PaintContext| {
+                            cx.paint_image(at(pos), size(4., 4.), frame, ObjectFit::Fill)
+                        };
+                        if batch {
+                            draw(cx)
+                        } else {
+                            cx.with_offset(Origin::default(), draw)
+                        }
+                    };
+                    sprite(-1., &first)?;
+                    sprite(19., &first)?;
+                    if let Some(x) = moving {
+                        sprite(x, &next)?;
+                    }
+                    sprite(61., &next)?;
+                    cx.with_opacity(0.5, |cx| {
+                        cx.paint_image(at(22.), size(4., 4.), &first, ObjectFit::Fill)
+                    })
+                })
+            })
+        })
+    };
+    let grouped = ui.mount(scene(true))?;
+    let separate = ui.mount(scene(false))?;
+    let viewport = size(64., 12.);
+    for scale in [RasterScale::ONE, RasterScale(1.25)] {
+        let mut renderer = CpuRenderer::new(WindowBackground::Opaque, None);
+        for (i, next) in [Some(20.), Some(21.5), None, Some(22.)]
+            .into_iter()
+            .enumerate()
+        {
+            ui.context().set(x, next)?;
+            ui.flush()?;
+            ui.layout(grouped, viewport)?;
+            ui.layout(separate, viewport)?;
+            let frame = ui.record_frame(grouped)?;
+            assert!(matches!(
+                frame.draws(),
+                [Draw::ImageBatch { .. }, Draw::Group { .. }]
+            ));
+            let expected = Surface::draw_view(
+                &ui.record_frame(separate)?,
+                scale.buffer_size(viewport)?,
+                scale,
+            )?;
+            let result = renderer.render(frame, viewport, scale, false)?;
+            assert_eq!(result.rgba, expected.rgba);
+            if i != 0 {
+                let damage = result.damage.bounds().unwrap();
+                assert!(
+                    damage.left >= scale.edge(20.) && damage.right <= scale.edge(26.),
+                    "{damage:?}"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn nearest_atlas_matches_individual_sprites_across_subpixel_edges() -> Result<()> {
+    use solor::layout::Origin;
+    let pixels = (0..48u8)
+        .flat_map(|i| [i * 5, 255 - i, i * 3, [0, 128, 255][usize::from(i % 3)]])
+        .collect();
+    let atlas = ImageAsset::from_rgba8(8, 6, pixels)?;
+    let tile = atlas
+        .region(Clip {
+            left: 2,
+            top: 1,
+            right: 7,
+            bottom: 5,
+        })?
+        .with_sampling(ImageSampling::Nearest);
+    let viewport = size(28., 16.);
+    let draw = |batched, scale: RasterScale| -> Result<_> {
+        let tile = tile.clone();
+        let mut ui = Ui::new();
+        let view = ui.mount(component(move |_| {
+            div().bg(rgb(0x284059)).paint(move |cx| {
+                for (x, y, w, h) in [
+                    (-2.25, 0.5, 17.5, 16.25),
+                    (12.25, 3.75, 2.5, 3.),
+                    (13.25, 7.25, 0.5, 0.5),
+                    (17.5, -0.5, 12., 10.5),
+                ] {
+                    let sprite = |cx: &mut solor::PaintContext| {
+                        cx.paint_image(
+                            Origin { x: px(x), y: px(y) },
+                            size(w, h),
+                            &tile,
+                            ObjectFit::Fill,
+                        )
+                    };
+                    if batched {
+                        sprite(cx)?;
+                    } else {
+                        cx.with_offset(Origin::default(), sprite)?;
+                    }
+                }
+                Ok(())
+            })
+        }))?;
+        ui.layout(view, viewport)?;
+        Ok(Surface::draw_view(&ui.record_frame(view)?, scale.buffer_size(viewport)?, scale)?.rgba)
+    };
+    for scale in [RasterScale::ONE, RasterScale(1.25), RasterScale(1.5)] {
+        assert_eq!(draw(true, scale)?, draw(false, scale)?);
+    }
+    Ok(())
+}
+
+#[test]
+fn adjacent_translucent_tiles_cover_each_device_pixel_once() -> Result<()> {
+    use solor::{ImageFill, layout::Origin};
+
+    let tile = ImageFill::from(ImageAsset::from_rgba8(1, 1, vec![255, 0, 0, 128])?);
+    let mut ui = Ui::new();
+    let view = ui.mount(component(move |_| {
+        div().bg(rgb(0x000000)).paint(move |cx| {
+            for y in 0..4 {
+                for x in 0..5 {
+                    cx.paint_tile(
+                        Origin {
+                            x: px(x as f32 * 3.75 - 0.5),
+                            y: px(y as f32 * 4.25 - 0.25),
+                        },
+                        size(3.75, 4.25),
+                        &tile,
+                    )?;
+                }
+            }
+            Ok(())
+        })
+    }))?;
+    let viewport = size(16., 16.);
+    ui.layout(view, viewport)?;
+    let frame = ui.record_frame(view)?;
+    for scale in [
+        RasterScale::ONE,
+        RasterScale(1.25),
+        RasterScale(1.5),
+        RasterScale(2.),
+    ] {
+        let surface = Surface::draw_view(&frame, scale.buffer_size(viewport)?, scale)?;
+        assert!(
+            surface
+                .rgba
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .all(|&p| p == [128, 0, 0, 255]),
+            "{scale:?}"
+        );
+    }
     Ok(())
 }

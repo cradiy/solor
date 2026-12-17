@@ -4,7 +4,7 @@ use solor::{
     Draw, Fill, FocusHandle, Rgba, ScrollHandle, Styled, Ui, ViewId,
     clipboard::{ClipboardRead, PlatformClipboard},
     component, div,
-    keyboard::{Key, KeyEvent, KeyState, Modifiers, NamedKey},
+    keyboard::{Key, KeyEvent, KeyState, NamedKey},
     layout::{Origin, Size},
     pointer::{PointerButton::Primary, PointerId, PointerInput, PointerKind, PointerSample},
     px, rgba, text,
@@ -43,12 +43,7 @@ fn accept(ui: &mut Ui, view: ViewId, width: f32, height: f32) -> Result<()> {
 }
 
 fn key_down(key: Key) -> KeyEvent {
-    KeyEvent {
-        state: KeyState::Down,
-        repeat: false,
-        key,
-        modifiers: Modifiers::default(),
-    }
+    KeyEvent::new(key, KeyState::Down)
 }
 
 fn pointer_sample(x: f32, y: f32) -> PointerSample {

@@ -1,7 +1,6 @@
 use solor::px;
 mod accessibility;
 mod activation;
-pub use activation::WaylandWindowExt;
 mod app_menu;
 mod application;
 mod background_effect;
@@ -14,6 +13,8 @@ mod drag;
 mod floating;
 #[cfg(feature = "gpu")]
 mod gpu;
+#[cfg(feature = "gpu")]
+pub use gpu::{GpuRequirements, WindowGpuContext};
 mod window_view;
 use window_view::WindowView;
 mod input_region;
@@ -28,8 +29,8 @@ pub mod session_lock;
 mod settings;
 mod text_input;
 mod wake;
-pub use application::WaylandApplication;
 use application::{Desktop, WindowLife};
+pub use application::{WaylandApplication, WaylandWindowExt};
 
 use role::Role;
 
@@ -67,6 +68,9 @@ pub struct Wayland {
     pub shell_cpu_pixel_budget: Option<u64>,
     /// Allocation preference used when creating the shared GPU device.
     pub gpu_memory_policy: solor::platform::GpuMemoryPolicy,
+    /// Required capabilities for the shared GPU device.
+    #[cfg(feature = "gpu")]
+    pub gpu_requirements: GpuRequirements,
     /// Verifies uploaded shared memory and damage on every submission.
     pub verify_shm: bool,
     /// Logs frame callbacks, buffer availability, commits and presentation feedback to stderr.
@@ -78,6 +82,8 @@ impl Default for Wayland {
         Self {
             shell_cpu_pixel_budget: Some(solor::raster::DEFAULT_CPU_PIXEL_BUDGET),
             gpu_memory_policy: Default::default(),
+            #[cfg(feature = "gpu")]
+            gpu_requirements: Default::default(),
             verify_shm: false,
             trace_submissions: false,
         }
@@ -95,6 +101,7 @@ struct Window {
     pending_state: Option<solor::platform::WindowState>,
     presentation: Option<wp_presentation::WpPresentation>,
     frame_clock: presentation::FrameClock,
+    pacer: presentation::FramePacer,
     viewport: Option<wp_viewport::WpViewport>,
     entered_outputs: smallvec::SmallVec<[u32; 2]>,
     pub(super) scale_120: u32,
@@ -136,6 +143,10 @@ pub(super) enum Mapping {
 }
 
 impl Mapping {
+    fn accepts_pointer_focus(self) -> bool {
+        !matches!(self, Self::Hidden | Self::Unmapping)
+    }
+
     fn configure(&mut self) -> bool {
         if *self == Self::AwaitingConfigure {
             *self = Self::Ready;
@@ -452,6 +463,7 @@ impl Window {
                 }
                 self.waiting = None;
                 self.frame_clock.clear_refresh();
+                self.pacer.reset();
                 self.full_damage = true;
                 self.dirty = true;
             }
@@ -461,16 +473,12 @@ impl Window {
 
     fn present(
         &mut self,
+        start: Instant,
+        index: usize,
         size: DeviceSize,
         compositor: &wl_compositor::WlCompositor,
         qh: &QueueHandle<Desktop>,
     ) -> anyhow::Result<()> {
-        if !matches!(self.mapping, Mapping::Ready | Mapping::Mapped)
-            || !self.dirty
-            || self.waiting.is_some()
-        {
-            return Ok(());
-        }
         let scale_120 = match &self.role {
             Role::Lock { raster_scale, .. } => *raster_scale,
             _ => self.scale_120,
@@ -479,15 +487,17 @@ impl Window {
         #[cfg(feature = "gpu")]
         if let WindowView::Gpu(view, _) = &mut self.view {
             let output = view.frame(self.size, scale)?;
-            let Some((queue, texture)) = output else {
+            let Some((queue, texture, animate)) = output else {
                 // An unmapped surface may never receive a frame callback.
                 self.acquire_retry = Some(Instant::now() + std::time::Duration::from_millis(100));
                 return Ok(());
             };
-            self.waiting = Some(
-                self.surface
-                    .frame(qh, (self.surface.id(), Some(self.commits + 1))),
-            );
+            if self.pacer.uses_callbacks() {
+                self.waiting = Some(
+                    self.surface
+                        .frame(qh, (self.surface.id(), Some(self.commits + 1))),
+                );
+            }
             if let Some(p) = &self.presentation {
                 p.feedback(&self.surface, qh, (self.surface.id(), self.commits + 1));
             }
@@ -510,22 +520,8 @@ impl Window {
                 }
                 self.surface.commit();
             }
-            self.mark_mapped();
-            self.view.frame_submitted()?;
-            self.commits += 1;
-            self.dirty = false;
-            self.full_damage = false;
-            return Ok(());
+            return self.finish_frame(start, animate, true);
         }
-        let Some(index) = [self.next_slot, 1 - self.next_slot]
-            .into_iter()
-            .find(|&i| self.slots[i].as_ref().is_none_or(|slot| !slot.busy))
-        else {
-            if self.trace {
-                eprintln!("waiting_for_buffer_after={}", self.commits);
-            }
-            return Ok(());
-        };
         let region_changed = matches!(self.role, Role::Popup { .. } | Role::Menu(_))
             && self.apply_input_region(compositor, qh);
         let mut frame = match &mut self.view {
@@ -540,7 +536,8 @@ impl Window {
         if let Some(audit) = &mut self.audit {
             audit.check(&frame)?;
         }
-        let callback = frame.request_callback;
+        let animate = frame.request_callback;
+        let callback = animate && self.pacer.uses_callbacks();
         if frame.damage.is_empty() {
             if callback {
                 // A frame request takes effect at commit, even with no new buffer.
@@ -549,9 +546,7 @@ impl Window {
             if callback || region_changed {
                 self.surface.commit();
             }
-            self.dirty = false;
-            self.view.frame_submitted()?;
-            return Ok(());
+            return self.finish_frame(start, animate, false);
         }
         for entry in &mut self.slots {
             let Some(slot) = entry else { continue };
@@ -614,12 +609,8 @@ impl Window {
         self.surface.commit();
         let queued_ns = self.trace.then(presentation::monotonic_ns);
         slot.busy = true;
-        self.mark_mapped();
         self.next_slot = 1 - index;
-        self.dirty = false;
-        self.full_damage = false;
-        self.view.frame_submitted()?;
-        self.commits += 1;
+        self.finish_frame(start, animate, true)?;
         if let Some(queued_ns) = queued_ns {
             eprintln!(
                 "commit={} size={}x{} buffer={}x{} scale_120={} slot={} reuse={} audited={} upload_bytes={} upload_us={} elapsed_us={} queued_ns={queued_ns}",
@@ -639,6 +630,23 @@ impl Window {
         }
         Ok(())
     }
+    fn finish_frame(
+        &mut self,
+        start: Instant,
+        animate: bool,
+        submitted: bool,
+    ) -> anyhow::Result<()> {
+        if submitted {
+            self.mark_mapped();
+            self.commits += 1;
+            self.full_damage = false;
+        }
+        self.dirty = false;
+        self.pacer.submitted(start, animate);
+        self.life.record_frame(self.commits);
+        self.view.frame_submitted()
+    }
+
     fn mark_mapped(&mut self) {
         if let Some(parent) = &self.popup_parent {
             parent.bounds.set(Some(self.floating.as_ref().map_or_else(

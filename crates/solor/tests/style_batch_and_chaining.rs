@@ -42,12 +42,7 @@ fn mouse(x: f32, y: f32) -> PointerSample {
 }
 
 fn key_down(key: Key) -> KeyEvent {
-    KeyEvent {
-        state: KeyState::Down,
-        repeat: false,
-        key,
-        modifiers: Modifiers::default(),
-    }
+    KeyEvent::new(key, KeyState::Down)
 }
 
 #[derive(Clone, PartialEq)]

@@ -1,3 +1,5 @@
+mod lock;
+pub(super) use lock::PointerLocks;
 mod touch;
 use wayland_client::{
     Connection, Dispatch, Proxy, QueueHandle, WEnum,
@@ -97,6 +99,7 @@ pub(super) struct Seat {
     shape_device: Option<WpCursorShapeDeviceV1>,
     enter_serial: Option<u32>,
     button_presses: smallvec::SmallVec<[(PointerButton, u32); 2]>,
+    lock: Option<lock::PointerLock>,
     applied_cursor: Option<(Cursor, u32)>,
     themed_cursor: Option<super::cursor::ThemedCursor>,
     scroll: Option<(PointerSample, ScrollDelta)>,
@@ -144,6 +147,7 @@ impl Seat {
     }
 
     fn clear_focus(&mut self) {
+        self.lock = None;
         self.focus = None;
         self.button_presses.clear();
         self.enter_serial = None;
@@ -221,7 +225,17 @@ impl Desktop {
             let Some(window) = seat.focus.as_ref().and_then(|id| self.windows.get(id)) else {
                 continue;
             };
-            let cursor = if window.life.blocked() {
+            if window.life.wants_pointer_lock() && window.mapping == super::Mapping::Mapped {
+                if let Some(manager) = &self.pointer_locks {
+                    seat.lock
+                        .get_or_insert_with(|| manager.lock(window, pointer, qh));
+                }
+            } else {
+                seat.lock = None;
+            }
+            let cursor = if seat.lock.as_ref().is_some_and(|lock| lock.active) {
+                Cursor::None
+            } else if window.life.blocked() {
                 Cursor::Default
             } else {
                 window.view.pointer_cursor(PointerId(seat.name.into()))
@@ -276,6 +290,7 @@ impl Desktop {
                 shape_device: None,
                 enter_serial: None,
                 button_presses: Default::default(),
+                lock: None,
                 applied_cursor: None,
                 themed_cursor: None,
                 scroll: None,
@@ -453,7 +468,8 @@ impl Dispatch<wl_pointer::WlPointer, u32> for Desktop {
                 surface_x,
                 surface_y,
                 ..
-            } if window.mapping == super::Mapping::Mapped => {
+            } if window.mapping.accepts_pointer_focus() => {
+                seat.lock = None;
                 seat.focus = Some(surface.id());
                 let p = sample(*name, surface_x, surface_y, seat.modifiers());
                 seat.enter_serial = Some(serial);
@@ -529,6 +545,11 @@ impl Dispatch<wl_pointer::WlPointer, u32> for Desktop {
                     .map(|activation| activation.input(&window.surface, &seat.seat, serial));
                 match button_state {
                     wl_pointer::ButtonState::Pressed => {
+                        if window.life.wants_pointer_lock()
+                            && seat.lock.as_ref().is_some_and(|lock| !lock.active)
+                        {
+                            seat.lock = None;
+                        }
                         seat.button_presses.push((button, serial));
                         grab_serial = Some(serial);
                         if button == PointerButton::Primary {

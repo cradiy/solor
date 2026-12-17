@@ -6,7 +6,7 @@ use std::{cell::Cell, rc::Rc, time::Duration};
 use anyhow::Result;
 use solor::{
     IntoElement, SharedString, Styled, Ui, component, div,
-    keyboard::{Key, KeyEvent, KeyState, Modifiers},
+    keyboard::{Key, KeyEvent, KeyState},
     layout::{Origin, Size},
     platform::{WindowBackground, WindowEvent, WindowHandler},
     pointer::{
@@ -37,12 +37,7 @@ fn sample(x: f32, y: f32) -> PointerSample {
 }
 
 fn key_event(key: Key, state: KeyState) -> KeyEvent {
-    KeyEvent {
-        state,
-        repeat: false,
-        key,
-        modifiers: Modifiers::default(),
-    }
+    KeyEvent::new(key, state)
 }
 
 #[test]

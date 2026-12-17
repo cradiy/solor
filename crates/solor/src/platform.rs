@@ -4,6 +4,9 @@ mod app_menu;
 pub mod channel;
 pub use channel::ApplicationSender;
 mod drag;
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[doc(hidden)]
+pub mod evdev;
 mod file_picker;
 mod listeners;
 mod mounted;
@@ -398,6 +401,10 @@ pub trait PlatformWindow: std::any::Any {
     fn state(&self) -> Option<WindowState> {
         None
     }
+    /// Samples the frame counters maintained by the host.
+    fn frame_stats(&self) -> Option<FrameStats> {
+        None
+    }
     /// Observes confirmed top-level state changes on the UI thread.
     fn observe_state(&self, _listener: Box<dyn FnMut(WindowState)>) -> WindowSubscription {
         WindowSubscription::default()
@@ -623,6 +630,11 @@ impl WindowHandle {
             .upgrade()
             .filter(|w| w.is_open())
             .and_then(|w| w.state())
+    }
+
+    /// Samples this window's frame counters if the host provides them.
+    pub fn frame_stats(&self) -> Option<FrameStats> {
+        self.0.upgrade().filter(|w| w.is_open())?.frame_stats()
     }
 
     /// Receives subsequent state changes on the UI thread.
@@ -927,12 +939,73 @@ pub enum WindowContentSize<'a> {
     Pending(&'a PendingContentSize),
 }
 
+/// Scheduling preference for a window with pending frame requests.
+/// Hosts with a fixed display cadence may always use vertical sync.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FramePacing {
+    /// Follow the display's frame callbacks.
+    #[default]
+    Vsync,
+    /// Limit frame starts per second. Zero selects display pacing.
+    Limit(u32),
+    /// Start the next requested frame as soon as buffers are available.
+    Uncapped,
+}
+
+/// Cumulative counters sampled on the UI thread for one open window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FrameStats {
+    /// Monotonic time of this sample.
+    pub sampled_at: Instant,
+    /// Frames produced by the renderer, including unchanged output.
+    pub rendered: u64,
+    /// New buffers submitted to the window system.
+    pub submitted: u64,
+    /// Submissions confirmed visible by the compositor, when feedback is available.
+    pub presented: Option<u64>,
+}
+
+/// Average frames per second between two samples from the same window.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FrameRates {
+    /// Renderer output rate, independent of GPU completion.
+    pub rendered: f64,
+    /// Rate of new buffers submitted to the window system.
+    pub submitted: f64,
+    /// Rate of positive presentation feedback, when available.
+    pub presented: Option<f64>,
+}
+
+impl FrameStats {
+    /// Computes rates over a positive sampling interval from the same window.
+    pub fn rates_since(self, earlier: Self) -> Option<FrameRates> {
+        let seconds = self
+            .sampled_at
+            .saturating_duration_since(earlier.sampled_at)
+            .as_secs_f64();
+        if seconds == 0.0 {
+            return None;
+        }
+        let rate = |count: u64, start| count.checked_sub(start).map(|n| n as f64 / seconds);
+        Some(FrameRates {
+            rendered: rate(self.rendered, earlier.rendered)?,
+            submitted: rate(self.submitted, earlier.submitted)?,
+            presented: self
+                .presented
+                .zip(earlier.presented)
+                .and_then(|(n, start)| rate(n, start)),
+        })
+    }
+}
+
 /// Options applied when opening a window.
 #[derive(Clone, Copy, Debug)]
 #[must_use]
 pub struct WindowOptions<'a> {
     /// Overrides the platform's default renderer for this window.
     pub renderer: Option<Renderer>,
+    /// Preferred scheduling of requested frames.
+    pub frame_pacing: FramePacing,
     /// Maximum device pixels per CPU raster surface. `None` disables the application limit.
     pub cpu_pixel_budget: Option<u64>,
     /// Optional parent for an auxiliary window in the same application.
@@ -970,6 +1043,7 @@ impl<'a> WindowOptions<'a> {
     pub const fn new(title: &'a str) -> Self {
         Self {
             renderer: None,
+            frame_pacing: FramePacing::Vsync,
             cpu_pixel_budget: Some(crate::raster::DEFAULT_CPU_PIXEL_BUDGET),
             parent: None,
             modal: false,
@@ -994,6 +1068,12 @@ impl<'a> WindowOptions<'a> {
     /// Selects the renderer for this window.
     pub const fn renderer(mut self, renderer: Renderer) -> Self {
         self.renderer = Some(renderer);
+        self
+    }
+
+    /// Selects how pending frames are paced. Idle windows remain idle.
+    pub const fn frame_pacing(mut self, pacing: FramePacing) -> Self {
+        self.frame_pacing = pacing;
         self
     }
 

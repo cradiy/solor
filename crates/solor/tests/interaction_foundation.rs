@@ -5,7 +5,7 @@ use std::rc::Rc;
 use anyhow::Result;
 use solor::{
     IntoElement, Render, Signal, Styled, Ui, ViewId, component, div,
-    keyboard::{KeyEvent, KeyState, Modifiers, NamedKey},
+    keyboard::{KeyEvent, KeyState, NamedKey},
     layout::{Origin, Size},
     pointer::{
         PointerButton::Primary,
@@ -58,12 +58,7 @@ fn pointer_sample(id: u64, x: f32, y: f32) -> PointerSample {
 }
 
 fn tab_down() -> KeyEvent {
-    KeyEvent {
-        state: KeyState::Down,
-        repeat: false,
-        key: NamedKey::Tab.into(),
-        modifiers: Modifiers::default(),
-    }
+    KeyEvent::new(NamedKey::Tab.into(), KeyState::Down)
 }
 
 fn accept_layout(ui: &mut Ui, view: ViewId, width: f32, height: f32) -> Result<()> {

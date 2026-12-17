@@ -86,22 +86,15 @@ fn accept(ui: &mut Ui, view: ViewId, width: f32, height: f32) -> Result<()> {
 }
 
 fn key_down(key: Key) -> KeyEvent {
-    KeyEvent {
-        state: KeyState::Down,
-        repeat: false,
-        key,
-        modifiers: Modifiers::default(),
-    }
+    KeyEvent::new(key, KeyState::Down)
 }
 
 fn shortcut(ch: char, shift: bool) -> KeyEvent {
     let mut modifiers = Modifiers::secondary_key();
     modifiers.shift = shift;
     KeyEvent {
-        state: KeyState::Down,
-        repeat: false,
-        key: Key::Character(ch),
         modifiers,
+        ..KeyEvent::new(Key::Character(ch), KeyState::Down)
     }
 }
 
@@ -1037,10 +1030,8 @@ fn textarea_visible_scrollbar_and_auto_scroll_on_enter() -> Result<()> {
 #[test]
 fn shortcuts_follow_runtime_secondary_modifier_and_handle_uppercase_and_apple_keys() -> Result<()> {
     let key_with_mods = |key: Key, modifiers: Modifiers| KeyEvent {
-        state: KeyState::Down,
-        repeat: false,
-        key,
         modifiers,
+        ..KeyEvent::new(key, KeyState::Down)
     };
     let ctrl = Modifiers {
         control: true,

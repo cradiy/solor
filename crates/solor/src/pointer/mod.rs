@@ -4,8 +4,10 @@ mod hover;
 mod routing;
 mod scroll;
 mod scroll_rows;
+mod velocity;
 pub(crate) use scroll::{CaretScrollKey, ScrollAxes, TrackedScroll};
 pub use scroll::{ScrollHandle, ScrollMetrics};
+pub use velocity::PointerVelocityTracker;
 
 use crate::{
     Context, Result,

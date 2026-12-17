@@ -36,10 +36,8 @@ fn typography_sample_displays_keyboard_and_composed_text() -> Result<()> {
     };
     let key = |key, repeat| {
         WindowEvent::Key(KeyEvent {
-            key,
-            state: KeyState::Down,
             repeat,
-            modifiers: Default::default(),
+            ..KeyEvent::new(key, KeyState::Down)
         })
     };
     render(&mut window)?;
@@ -159,13 +157,11 @@ fn keyboard_selection_highlights_and_replaces_complete_graphemes() -> Result<()>
     };
     let press = |w: &mut CpuWindow, key, shift| -> Result<()> {
         w.event(WindowEvent::Key(KeyEvent {
-            key,
-            state: KeyState::Down,
-            repeat: false,
             modifiers: solor::keyboard::Modifiers {
                 shift,
                 ..Default::default()
             },
+            ..KeyEvent::new(key, KeyState::Down)
         }))?;
         Ok(())
     };
@@ -256,10 +252,8 @@ fn cut_keeps_the_selection_until_the_clipboard_accepts_it() -> Result<()> {
     )))?;
     let shortcut = |ch| {
         WindowEvent::Key(KeyEvent {
-            key: Key::Character(ch),
-            state: KeyState::Down,
-            repeat: false,
             modifiers: solor::keyboard::Modifiers::secondary_key(),
+            ..KeyEvent::new(Key::Character(ch), KeyState::Down)
         })
     };
     window.event(shortcut('a'))?;
@@ -299,28 +293,16 @@ fn paste_requires_the_original_text_focus_even_after_returning_to_the_field() ->
     click(&mut window, 345., 245.)?;
     let paste = || {
         WindowEvent::Key(KeyEvent {
-            key: Key::Character('v'),
-            state: KeyState::Down,
-            repeat: false,
             modifiers: solor::keyboard::Modifiers::secondary_key(),
+            ..KeyEvent::new(Key::Character('v'), KeyState::Down)
         })
     };
     window.event(paste())?;
-    window.event(WindowEvent::Key(KeyEvent {
-        key: Key::Tab,
-        state: KeyState::Down,
-        repeat: false,
-        modifiers: Default::default(),
-    }))?;
+    window.event(WindowEvent::Key(KeyEvent::new(Key::Tab, KeyState::Down)))?;
     click(&mut window, 345., 245.)?;
     window.poll_tasks(Waker::noop())?;
     assert_eq!(window.surrounding_text(32).unwrap().text(), "Aa");
-    window.event(WindowEvent::Key(KeyEvent {
-        key: Key::End,
-        state: KeyState::Down,
-        repeat: false,
-        modifiers: Default::default(),
-    }))?;
+    window.event(WindowEvent::Key(KeyEvent::new(Key::End, KeyState::Down)))?;
     window.event(paste())?;
     window.poll_tasks(Waker::noop())?;
     assert_eq!(window.surrounding_text(32).unwrap().text(), "Aa中");
@@ -447,15 +429,7 @@ fn startup_keyboard_navigation_keeps_focus_on_the_activated_tab() -> Result<()> 
     ui.set_window_keyboard_focus(view, true)?;
     let key = |ui: &mut solor::Ui, key: Key| -> Result<()> {
         for state in [KeyState::Down, KeyState::Up] {
-            ui.dispatch_key(
-                view,
-                &KeyEvent {
-                    key: key.clone(),
-                    state,
-                    repeat: false,
-                    modifiers: Default::default(),
-                },
-            )?;
+            ui.dispatch_key(view, &KeyEvent::new(key.clone(), state))?;
         }
         Ok(())
     };
@@ -625,13 +599,11 @@ fn market_advances_freezes_and_retires_its_frame_listener() -> Result<()> {
         assert!(
             window
                 .event(WindowEvent::Key(KeyEvent {
-                    key: key.into(),
-                    state: KeyState::Down,
-                    repeat: false,
                     modifiers: solor::keyboard::Modifiers {
                         shift: key == NamedKey::Tab,
                         ..Default::default()
                     },
+                    ..KeyEvent::new(key.into(), KeyState::Down)
                 }))?
                 .redraw
         );
@@ -859,12 +831,7 @@ fn atlas_scrubs_across_the_color_space_and_returns_to_idle() -> Result<()> {
     assert!((thumb - start.x - size.width * 0.75).get().abs() < 0.5);
     assert!(ui.next_redraw(view).is_none());
     for (key, swatch) in [(Key::Home, "#000000"), (Key::End, "#FFFFFF")] {
-        let press = KeyEvent {
-            key,
-            state: KeyState::Down,
-            repeat: false,
-            modifiers: Default::default(),
-        };
+        let press = KeyEvent::new(key, KeyState::Down);
         assert!(ui.dispatch_key(view, &press)?);
         assert!(
             submit_labels(&mut ui, view)?
@@ -873,12 +840,7 @@ fn atlas_scrubs_across_the_color_space_and_returns_to_idle() -> Result<()> {
         );
     }
     click_label(&mut ui, view, "Lists")?;
-    let home = KeyEvent {
-        key: Key::Home,
-        state: KeyState::Down,
-        repeat: false,
-        modifiers: Default::default(),
-    };
+    let home = KeyEvent::new(Key::Home, KeyState::Down);
     assert!(!ui.dispatch_key(view, &home)?);
     assert!(
         submit_labels(&mut ui, view)?
@@ -897,15 +859,7 @@ fn atlas_scroll_keys_move_visible_rows_and_pages_between_frames() -> Result<()> 
     submit_labels(&mut ui, view)?;
     click_label(&mut ui, view, "#000000")?;
     let press = |ui: &mut solor::Ui, key| -> Result<()> {
-        assert!(ui.dispatch_key(
-            view,
-            &KeyEvent {
-                state: KeyState::Down,
-                repeat: false,
-                modifiers: Default::default(),
-                key,
-            }
-        )?);
+        assert!(ui.dispatch_key(view, &KeyEvent::new(key, KeyState::Down))?);
         Ok(())
     };
     for key in [Key::End, Key::Home, Key::ArrowDown, Key::ArrowDown] {
@@ -1004,15 +958,7 @@ fn market_zoom_passes_unused_scroll_to_its_container() -> Result<()> {
     ui.dispatch_pointer(view, PointerInput::Down(point, PointerButton::Primary))?;
     ui.dispatch_pointer(view, PointerInput::Up(point, PointerButton::Primary))?;
     let zoom = |ui: &mut solor::Ui, key, count: usize| -> Result<()> {
-        assert!(ui.dispatch_key(
-            view,
-            &KeyEvent {
-                key,
-                state: KeyState::Down,
-                repeat: false,
-                modifiers: Default::default(),
-            }
-        )?);
+        assert!(ui.dispatch_key(view, &KeyEvent::new(key, KeyState::Down))?);
         let label = format!("{count} samples");
         assert!(submit_labels(ui, view)?.iter().any(|s| s.as_str() == label));
         let frame = ui.record_frame(view)?;
@@ -1144,15 +1090,7 @@ fn inspected_price_and_average_follow_the_sample_as_it_moves_through_history() -
     ui.dispatch_pointer(view, PointerInput::Down(left, PointerButton::Primary))?;
     ui.dispatch_pointer(view, PointerInput::Up(left, PointerButton::Primary))?;
     let key = |ui: &mut solor::Ui, key| -> Result<()> {
-        assert!(ui.dispatch_key(
-            view,
-            &KeyEvent {
-                key,
-                state: KeyState::Down,
-                repeat: false,
-                modifiers: Default::default(),
-            }
-        )?);
+        assert!(ui.dispatch_key(view, &KeyEvent::new(key, KeyState::Down))?);
         Ok(())
     };
     key(&mut ui, Key::ArrowRight)?;
@@ -1284,15 +1222,7 @@ fn compact_market_scrolls_the_watchlist_below_its_header() -> Result<()> {
     }
     submit(&mut ui, "QBFG")?;
     let press = |ui: &mut solor::Ui, key| -> Result<()> {
-        assert!(ui.dispatch_key(
-            view,
-            &KeyEvent {
-                key,
-                state: KeyState::Down,
-                repeat: false,
-                modifiers: Default::default(),
-            }
-        )?);
+        assert!(ui.dispatch_key(view, &KeyEvent::new(key, KeyState::Down))?);
         Ok(())
     };
     press(&mut ui, Key::Home)?;
@@ -1332,17 +1262,8 @@ fn tone_sheet_arrow_keys_pan_a_tile_at_a_time_and_keep_the_selection() -> Result
             .position)
     };
     let before = anchor(&ui)?;
-    let press = |ui: &mut solor::Ui, key| {
-        ui.dispatch_key(
-            view,
-            &KeyEvent {
-                key,
-                state: KeyState::Down,
-                repeat: false,
-                modifiers: Default::default(),
-            },
-        )
-    };
+    let press =
+        |ui: &mut solor::Ui, key| ui.dispatch_key(view, &KeyEvent::new(key, KeyState::Down));
     assert!(press(&mut ui, Key::ArrowRight)?);
     assert!(press(&mut ui, Key::ArrowDown)?);
     let labels = submit_labels(&mut ui, view)?;
@@ -1368,13 +1289,11 @@ fn tone_sheet_keyboard_selection_follows_the_pointer_and_reveals_the_selected_ti
         ui.dispatch_key(
             view,
             &KeyEvent {
-                key,
-                state: KeyState::Down,
-                repeat: false,
                 modifiers: solor::keyboard::Modifiers {
                     shift,
                     ..Default::default()
                 },
+                ..KeyEvent::new(key, KeyState::Down)
             },
         )
     };
@@ -2179,10 +2098,8 @@ fn design_systems_text_view_supports_cross_frame_drag_and_copy() -> Result<()> {
     ui.dispatch_key(
         view,
         &KeyEvent {
-            key: Key::Character('c'),
-            state: KeyState::Down,
-            repeat: false,
             modifiers,
+            ..KeyEvent::new(Key::Character('c'), KeyState::Down)
         },
     )?;
     let copied = clipboard.0.borrow().clone();
@@ -2267,10 +2184,8 @@ fn notebook_preview_supports_text_selection_and_copy() -> Result<()> {
     ui.dispatch_key(
         view,
         &KeyEvent {
-            key: Key::Character('c'),
-            state: KeyState::Down,
-            repeat: false,
             modifiers,
+            ..KeyEvent::new(Key::Character('c'), KeyState::Down)
         },
     )?;
     let copied = clipboard.0.borrow().clone();
@@ -2350,10 +2265,8 @@ fn notebook_preview_supports_text_selection_and_copy() -> Result<()> {
     ui.dispatch_key(
         view,
         &KeyEvent {
-            key: Key::Character('c'),
-            state: KeyState::Down,
-            repeat: false,
             modifiers,
+            ..KeyEvent::new(Key::Character('c'), KeyState::Down)
         },
     )?;
     let item_copied = clipboard.0.borrow().clone();
@@ -2396,10 +2309,8 @@ fn notebook_preview_supports_text_selection_and_copy() -> Result<()> {
     ui.dispatch_key(
         view,
         &KeyEvent {
-            key: Key::Character('c'),
-            state: KeyState::Down,
-            repeat: false,
             modifiers,
+            ..KeyEvent::new(Key::Character('c'), KeyState::Down)
         },
     )?;
     let cross_copied = clipboard.0.borrow().clone();
@@ -2412,19 +2323,15 @@ fn notebook_preview_supports_text_selection_and_copy() -> Result<()> {
     ui.dispatch_key(
         view,
         &KeyEvent {
-            key: Key::Character('a'),
-            state: KeyState::Down,
-            repeat: false,
             modifiers,
+            ..KeyEvent::new(Key::Character('a'), KeyState::Down)
         },
     )?;
     ui.dispatch_key(
         view,
         &KeyEvent {
-            key: Key::Character('c'),
-            state: KeyState::Down,
-            repeat: false,
             modifiers,
+            ..KeyEvent::new(Key::Character('c'), KeyState::Down)
         },
     )?;
     let all_copied = clipboard.0.borrow().clone();

@@ -11,7 +11,7 @@ use objc2_app_kit::{
 };
 use objc2_foundation::NSPoint;
 use solor::{
-    keyboard::{Key, KeyEvent, KeyState, Modifiers, NamedKey},
+    keyboard::{Key, KeyEvent, KeyState, Modifiers, NamedKey, PhysicalKey},
     layout::Origin,
     pointer::{PointerButton, PointerId, PointerKind, PointerSample, ScrollDelta},
     px,
@@ -92,10 +92,19 @@ pub fn key_event_from_ns_event(event: &NSEvent, state: KeyState) -> Option<KeyEv
         .charactersIgnoringModifiers()
         .map(|s| s.to_string())
         .unwrap_or_default();
-    let key = resolve_key(&chars, &chars_unmodified, modifiers)?;
+    let physical_key = physical_key(event.keyCode());
+    let key = match resolve_key(&chars, &chars_unmodified, modifiers) {
+        Some(key) => key,
+        // A layout change can leave a held key without a printable character.
+        None if state == KeyState::Up && physical_key != PhysicalKey::Unidentified => {
+            Key::Named(NamedKey::Unidentified)
+        }
+        None => return None,
+    };
     let repeat = state == KeyState::Down && event.isARepeat();
     Some(KeyEvent {
         key,
+        physical_key,
         state,
         repeat,
         modifiers,
@@ -133,36 +142,157 @@ pub fn resolve_key(chars: &str, chars_unmodified: &str, modifiers: Modifiers) ->
     }
 }
 
-/// Computes a `KeyEvent` from a change in `NSEventModifierFlags` (`flagsChanged:`).
-pub fn modifier_key_transition(
-    previous: NSEventModifierFlags,
-    current: NSEventModifierFlags,
-) -> Option<KeyEvent> {
-    const CHECKS: [(NSEventModifierFlags, NamedKey); 5] = [
-        (NSEventModifierFlags::Shift, NamedKey::Shift),
-        (NSEventModifierFlags::Control, NamedKey::Control),
-        (NSEventModifierFlags::Option, NamedKey::Alt),
-        (NSEventModifierFlags::Command, NamedKey::Meta),
-        (NSEventModifierFlags::CapsLock, NamedKey::CapsLock),
-    ];
-    let modifiers = modifiers_from_flags(current);
-    for (flag, named) in CHECKS {
-        let was_down = previous.contains(flag);
-        let is_down = current.contains(flag);
-        if was_down != is_down {
-            return Some(KeyEvent {
-                key: Key::Named(named),
-                state: if is_down {
-                    KeyState::Down
-                } else {
-                    KeyState::Up
-                },
-                repeat: false,
-                modifiers,
-            });
-        }
+// AppKit virtual key codes identify positions independently of the input source.
+fn physical_key(code: u16) -> PhysicalKey {
+    use PhysicalKey::*;
+    match code {
+        0x00 => KeyA,
+        0x01 => KeyS,
+        0x02 => KeyD,
+        0x03 => KeyF,
+        0x04 => KeyH,
+        0x05 => KeyG,
+        0x06 => KeyZ,
+        0x07 => KeyX,
+        0x08 => KeyC,
+        0x09 => KeyV,
+        0x0a => IntlBackslash,
+        0x0b => KeyB,
+        0x0c => KeyQ,
+        0x0d => KeyW,
+        0x0e => KeyE,
+        0x0f => KeyR,
+        0x10 => KeyY,
+        0x11 => KeyT,
+        0x12 => Digit1,
+        0x13 => Digit2,
+        0x14 => Digit3,
+        0x15 => Digit4,
+        0x16 => Digit6,
+        0x17 => Digit5,
+        0x18 => Equal,
+        0x19 => Digit9,
+        0x1a => Digit7,
+        0x1b => Minus,
+        0x1c => Digit8,
+        0x1d => Digit0,
+        0x1e => BracketRight,
+        0x1f => KeyO,
+        0x20 => KeyU,
+        0x21 => BracketLeft,
+        0x22 => KeyI,
+        0x23 => KeyP,
+        0x24 => Enter,
+        0x25 => KeyL,
+        0x26 => KeyJ,
+        0x27 => Quote,
+        0x28 => KeyK,
+        0x29 => Semicolon,
+        0x2a => Backslash,
+        0x2b => Comma,
+        0x2c => Slash,
+        0x2d => KeyN,
+        0x2e => KeyM,
+        0x2f => Period,
+        0x30 => Tab,
+        0x31 => Space,
+        0x32 => Backquote,
+        0x33 => Backspace,
+        0x35 => Escape,
+        0x36 => MetaRight,
+        0x37 => MetaLeft,
+        0x38 => ShiftLeft,
+        0x39 => CapsLock,
+        0x3a => AltLeft,
+        0x3b => ControlLeft,
+        0x3c => ShiftRight,
+        0x3d => AltRight,
+        0x3e => ControlRight,
+        0x3f => Fn,
+        0x40 => F17,
+        0x41 => NumpadDecimal,
+        0x43 => NumpadMultiply,
+        0x45 => NumpadAdd,
+        0x47 => NumLock,
+        0x48 => AudioVolumeUp,
+        0x49 => AudioVolumeDown,
+        0x4a => AudioVolumeMute,
+        0x4b => NumpadDivide,
+        0x4c => NumpadEnter,
+        0x4e => NumpadSubtract,
+        0x4f => F18,
+        0x50 => F19,
+        0x51 => NumpadEqual,
+        0x52..=0x59 => [
+            Numpad0, Numpad1, Numpad2, Numpad3, Numpad4, Numpad5, Numpad6, Numpad7,
+        ][(code - 0x52) as usize],
+        0x5a => F20,
+        0x5b => Numpad8,
+        0x5c => Numpad9,
+        0x5d => IntlYen,
+        0x5e => IntlRo,
+        0x5f => NumpadComma,
+        0x60 => F5,
+        0x61 => F6,
+        0x62 => F7,
+        0x63 => F3,
+        0x64 => F8,
+        0x65 => F9,
+        0x66 => Lang2,
+        0x67 => F11,
+        0x68 => Lang1,
+        0x69 => F13,
+        0x6a => F16,
+        0x6b => F14,
+        0x6c => Unidentified,
+        0x6d => F10,
+        0x6e => ContextMenu,
+        0x6f => F12,
+        0x71 => F15,
+        0x72 => Insert,
+        0x73 => Home,
+        0x74 => PageUp,
+        0x75 => Delete,
+        0x76 => F4,
+        0x77 => End,
+        0x78 => F2,
+        0x79 => PageDown,
+        0x7a => F1,
+        0x7b => ArrowLeft,
+        0x7c => ArrowRight,
+        0x7d => ArrowDown,
+        0x7e => ArrowUp,
+        _ => Unidentified,
     }
-    None
+}
+
+pub fn modifier_key_transition(code: u16, flags: NSEventModifierFlags) -> Option<KeyEvent> {
+    use NSEventModifierFlags as Flags;
+    use PhysicalKey::*;
+    let physical_key = physical_key(code);
+    // NX device flags distinguish a release while the opposite side stays down.
+    // Some event sources supply only the aggregate AppKit flag.
+    let (named, flag, side, opposite) = match physical_key {
+        ShiftLeft => (NamedKey::Shift, Flags::Shift, 0x02, 0x04),
+        ShiftRight => (NamedKey::Shift, Flags::Shift, 0x04, 0x02),
+        ControlLeft => (NamedKey::Control, Flags::Control, 0x01, 0x2000),
+        ControlRight => (NamedKey::Control, Flags::Control, 0x2000, 0x01),
+        AltLeft => (NamedKey::Alt, Flags::Option, 0x20, 0x40),
+        AltRight => (NamedKey::Alt, Flags::Option, 0x40, 0x20),
+        MetaLeft => (NamedKey::Meta, Flags::Command, 0x08, 0x10),
+        MetaRight => (NamedKey::Meta, Flags::Command, 0x10, 0x08),
+        CapsLock => (NamedKey::CapsLock, Flags::CapsLock, 0, 0),
+        Fn => (NamedKey::Fn, Flags::Function, 0, 0),
+        _ => return None,
+    };
+    let down = flags.contains(flag) && (flags.0 & (side | opposite) == 0 || flags.0 & side != 0);
+    Some(KeyEvent {
+        key: Key::Named(named),
+        physical_key,
+        state: if down { KeyState::Down } else { KeyState::Up },
+        repeat: false,
+        modifiers: modifiers_from_flags(flags),
+    })
 }
 
 fn named_key_from_code(code: u32) -> Option<NamedKey> {

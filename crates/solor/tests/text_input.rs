@@ -26,12 +26,7 @@ fn multiline_enter_replaces_the_selection_after_key_handlers() -> Result<()> {
             )
             .child(div().text_input(single_line))
     }))?;
-    let mut enter = KeyEvent {
-        key: Key::Enter,
-        state: KeyState::Down,
-        repeat: false,
-        modifiers: Default::default(),
-    };
+    let mut enter = KeyEvent::new(Key::Enter, KeyState::Down);
 
     assert!(ui.text_input_multiline(view)?);
     ui.context().update_in_place(memo, |editor| {
@@ -278,15 +273,7 @@ fn keyboard_editor_action_commits_composition_and_checks_the_focus_session() -> 
     )?;
     assert!(!ui.dispatch_text_input_action(view, search, TextInputAction::Done)?);
     assert!(ui.context().read(query)?.preedit().is_some());
-    ui.dispatch_key(
-        view,
-        &KeyEvent {
-            key: NamedKey::Enter.into(),
-            state: KeyState::Down,
-            repeat: false,
-            modifiers: Default::default(),
-        },
-    )?;
+    ui.dispatch_key(view, &KeyEvent::new(NamedKey::Enter.into(), KeyState::Down))?;
     assert!(ui.context().read(submitted)?.is_none());
 
     assert!(ui.dispatch_text_input_action(view, search, TextInputAction::Search)?);

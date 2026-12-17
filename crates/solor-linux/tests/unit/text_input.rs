@@ -5,7 +5,7 @@ use std::os::unix::net::UnixStream;
 use super::super::application::fixture::Host;
 use solor::{
     Ui, ViewId, component, div,
-    keyboard::{Key, KeyEvent, KeyState, Modifiers},
+    keyboard::{Key, KeyEvent, KeyState},
     layout::{Origin, Size},
     platform::{EventResponse, WindowHandler},
     px,
@@ -285,12 +285,10 @@ fn password_field_disables_wayland_ime_and_withholds_surrounding_text_when_enabl
     );
 
     let set_ime = |enabled| {
-        WindowEvent::Key(KeyEvent {
-            key: Key::Character(if enabled { '1' } else { '0' }),
-            state: KeyState::Down,
-            repeat: false,
-            modifiers: Modifiers::default(),
-        })
+        WindowEvent::Key(KeyEvent::new(
+            Key::Character(if enabled { '1' } else { '0' }),
+            KeyState::Down,
+        ))
     };
 
     // Even if IME is toggled on for a password field, surrounding text must still be withheld.

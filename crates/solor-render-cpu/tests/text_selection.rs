@@ -109,10 +109,8 @@ fn readonly_selection_paints_highlight_without_drawing_insertion_caret() -> Resu
     ui.dispatch_key(
         view,
         &KeyEvent {
-            key: Key::Character('a'),
-            state: KeyState::Down,
-            repeat: false,
             modifiers: command_modifiers(),
+            ..KeyEvent::new(Key::Character('a'), KeyState::Down)
         },
     )?;
     let selected = render(&mut ui, &mut renderer)?;

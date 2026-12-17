@@ -2718,6 +2718,12 @@ fn compare_replaced_images(
         right: 4,
         bottom: 2,
     })?;
+    let translucent = first.region(Clip {
+        left: 2,
+        top: 0,
+        right: 3,
+        bottom: 1,
+    })?;
     let mut ui = Ui::new();
     let current = ui.context().signal(first.clone());
     let fit = ui.context().signal(ObjectFit::Contain);
@@ -2751,7 +2757,10 @@ fn compare_replaced_images(
                     .object_fit(ObjectFit::Cover),
             )
             .child(div().w_full().h_full().paint(move |cx| {
-                for (y, sampling) in [(3., ImageSampling::Linear), (17., ImageSampling::Nearest)] {
+                for (y, sampling) in [
+                    (3.0f32, ImageSampling::Linear),
+                    (17., ImageSampling::Nearest),
+                ] {
                     let region: ImageFill = tile.clone().with_sampling(sampling);
                     let at = |x, dy| Origin {
                         x: px(x),
@@ -2774,18 +2783,27 @@ fn compare_replaced_images(
                             )
                         },
                     )?;
-                    cx.paint_image(
-                        Origin {
-                            x: px(32.),
-                            y: px(y),
-                        },
-                        Size {
-                            width: px(14.),
-                            height: px(12.),
-                        },
-                        region,
-                        ObjectFit::Fill,
-                    )?;
+                    for x in [30., 37.] {
+                        cx.paint_image(
+                            at(x, 0.),
+                            Size {
+                                width: px(14.),
+                                height: px(12.),
+                            },
+                            &region,
+                            ObjectFit::Fill,
+                        )?;
+                    }
+                    for x in [29.25, 35.75, 42.25] {
+                        cx.paint_tile(
+                            at(x, 9.25),
+                            Size {
+                                width: px(6.5),
+                                height: px(3.5),
+                            },
+                            &translucent,
+                        )?;
+                    }
                 }
                 Ok(())
             }))

@@ -5,10 +5,11 @@ use std::{
 };
 
 use anyhow::{Context as _, Result, ensure};
+use smallvec::SmallVec;
 use solor::{
     Instant,
     keyboard::{Key, KeyEvent, KeyState, Modifiers, NamedKey},
-    platform::{PlatformWindow, WindowEvent},
+    platform::{PlatformWindow, WindowEvent, evdev::physical_key},
 };
 use wayland_client::{Connection, Dispatch, Proxy, QueueHandle, WEnum, protocol::wl_keyboard};
 use xkbcommon::xkb::{self, Keysym};
@@ -20,6 +21,7 @@ pub(super) struct Keyboard {
     device: wl_keyboard::WlKeyboard,
     layout: Option<xkb::State>,
     pub(super) focus: Option<ObjectId>,
+    pressed: SmallVec<[(u32, Keysym); 4]>,
     repeat: Repeat,
     pub(super) modifiers: Modifiers,
 }
@@ -30,13 +32,40 @@ impl Keyboard {
             device,
             layout: None,
             focus: None,
+            pressed: SmallVec::new(),
             repeat: Repeat::default(),
             modifiers: Modifiers::default(),
         }
     }
+
+    fn press(&mut self, code: u32) -> Option<Key> {
+        let layout = self.layout.as_ref()?;
+        let xkb_code = xkb_keycode(code)?;
+        let symbol = layout.key_get_one_sym(xkb_code);
+        if layout.get_keymap().key_repeats(xkb_code) {
+            self.repeat.press(code, Instant::now());
+        }
+        if let Some((_, held)) = self.pressed.iter_mut().find(|(key, _)| *key == code) {
+            *held = symbol;
+        } else {
+            self.pressed.push((code, symbol));
+        }
+        Some(logical_key(symbol))
+    }
+
+    fn release(&mut self, code: u32) -> Option<Key> {
+        self.repeat.release(code);
+        // Modifiers and the keymap can change while a physical key is held.
+        if let Some(i) = self.pressed.iter().position(|(key, _)| *key == code) {
+            return Some(logical_key(self.pressed.swap_remove(i).1));
+        }
+        key_for_code(self.layout.as_ref()?, code)
+    }
+
     pub(super) fn leave(&mut self, id: &ObjectId) {
         if self.focus.as_ref() == Some(id) {
             self.focus = None;
+            self.pressed.clear();
             self.repeat.held = None;
             self.modifiers = Modifiers::default();
             if let Some(layout) = &mut self.layout {
@@ -121,6 +150,7 @@ pub(super) fn repeat_keys(
         {
             window.event(WindowEvent::Key(KeyEvent {
                 key,
+                physical_key: physical_key(code),
                 state: KeyState::Down,
                 repeat: true,
                 modifiers: keyboard.modifiers,
@@ -163,10 +193,15 @@ fn read_layout(fd: OwnedFd, size: u32) -> Result<xkb::State> {
     Ok(xkb::State::new(&keymap))
 }
 
-fn key_for_code(layout: &xkb::State, evdev_code: u32) -> Option<Key> {
+fn xkb_keycode(evdev_code: u32) -> Option<xkb::Keycode> {
     // The Wayland XKB v1 keymap numbers keys eight above their evdev codes.
-    let code = xkb::Keycode::new(evdev_code.checked_add(8)?);
-    Some(logical_key(layout.key_get_one_sym(code)))
+    evdev_code.checked_add(8).map(xkb::Keycode::new)
+}
+
+fn key_for_code(layout: &xkb::State, evdev_code: u32) -> Option<Key> {
+    Some(logical_key(
+        layout.key_get_one_sym(xkb_keycode(evdev_code)?),
+    ))
 }
 
 fn logical_key(sym: Keysym) -> Key {
@@ -259,6 +294,7 @@ impl Dispatch<wl_keyboard::WlKeyboard, u32> for Desktop {
                 if previous.as_ref() == Some(&id) {
                     return;
                 }
+                keyboard.pressed.clear();
                 if let Some(c) = &desktop.clipboard {
                     c.focus(*name, Some(id.clone()));
                 }
@@ -302,43 +338,31 @@ impl Dispatch<wl_keyboard::WlKeyboard, u32> for Desktop {
             }
             wl_keyboard::Event::Key {
                 serial,
-                key,
+                key: code,
                 state: WEnum::Value(state),
                 ..
             } => {
-                if state == wl_keyboard::KeyState::Released {
-                    keyboard.repeat.release(key);
-                }
-                let Some(window) = keyboard
+                let window = keyboard
                     .focus
                     .as_ref()
                     .and_then(|id| desktop.windows.get_mut(id))
                     .filter(|window| {
                         window.mapping == super::Mapping::Mapped && !window.life.blocked()
-                    })
-                else {
-                    return;
-                };
-                let state = match state {
-                    wl_keyboard::KeyState::Pressed => KeyState::Down,
-                    wl_keyboard::KeyState::Released => KeyState::Up,
+                    });
+                let (state, key) = match state {
+                    wl_keyboard::KeyState::Pressed if window.is_some() => {
+                        (KeyState::Down, keyboard.press(code))
+                    }
+                    wl_keyboard::KeyState::Released => (KeyState::Up, keyboard.release(code)),
                     _ => return,
                 };
-                let Some(layout) = &keyboard.layout else {
-                    return;
-                };
-                if state == KeyState::Down
-                    && let Some(code) = key.checked_add(8)
-                    && layout.get_keymap().key_repeats(xkb::Keycode::new(code))
-                {
-                    keyboard.repeat.press(key, Instant::now());
-                }
-                let Some(key) = key_for_code(layout, key) else {
+                let (Some(window), Some(key)) = (window, key) else {
                     return;
                 };
                 let event = KeyEvent {
                     state,
                     key,
+                    physical_key: physical_key(code),
                     repeat: false,
                     modifiers: keyboard.modifiers,
                 };

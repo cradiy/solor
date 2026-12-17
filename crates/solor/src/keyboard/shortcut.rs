@@ -13,6 +13,10 @@ const MODE_COMMAND: u8 = 2;
 static COMMAND_MODIFIER_OVERRIDE: AtomicU8 = AtomicU8::new(MODE_UNSET);
 
 thread_local! {
+    #[cfg_attr(
+        target_os = "android",
+        allow(clippy::missing_const_for_thread_local, reason = "Android TLS expansion creates additional non-const initializers")
+    )]
     static THREAD_COMMAND_OVERRIDE: Cell<u8> = const { Cell::new(MODE_UNSET) };
 }
 

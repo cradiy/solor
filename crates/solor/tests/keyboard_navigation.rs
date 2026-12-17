@@ -9,13 +9,11 @@ use solor::{
 
 fn tab(state: KeyState, shift: bool) -> KeyEvent {
     KeyEvent {
-        state,
-        repeat: false,
-        key: NamedKey::Tab.into(),
         modifiers: Modifiers {
             shift,
             ..Default::default()
         },
+        ..KeyEvent::new(NamedKey::Tab.into(), state)
     }
 }
 
@@ -437,12 +435,7 @@ fn a_menu_action_on_the_list_anchors_to_the_presented_focused_row() -> Result<()
     }))?;
     let key = Key::Named(NamedKey::ContextMenu);
     ui.bind_keys([KeyBinding::new(key.clone(), OpenMenu)]);
-    let press = KeyEvent {
-        key,
-        state: KeyState::Down,
-        repeat: false,
-        modifiers: Modifiers::default(),
-    };
+    let press = KeyEvent::new(key, KeyState::Down);
     let root = ui.root(view)?;
     let row = ui.children(view, root)?.nth(2).unwrap();
     ui.focus(view, row)?;

@@ -1,6 +1,6 @@
 use super::{BrowserResult, Listener, State, dispatch, js_error};
 use solor::{
-    keyboard::{Key, KeyEvent, KeyState, NamedKey},
+    keyboard::{Key, KeyEvent, KeyState, NamedKey, PhysicalKey},
     layout::Origin,
     platform::{WindowEvent, WindowHandler},
     pointer::{
@@ -127,6 +127,7 @@ impl State {
             .map_or_else(|_| Key::from(value.as_str()), Key::from);
         let key = KeyEvent {
             key,
+            physical_key: event.code().parse().unwrap_or(PhysicalKey::Unidentified),
             state,
             repeat: event.repeat(),
             modifiers: Modifiers {

@@ -153,19 +153,15 @@ fn text_view_supports_selection_copy_styled_text_and_range_clicks() -> Result<()
     ui.dispatch_key(
         view,
         &KeyEvent {
-            key: Key::Character('a'),
-            state: KeyState::Down,
-            repeat: false,
             modifiers: command_modifiers(),
+            ..KeyEvent::new(Key::Character('a'), KeyState::Down)
         },
     )?;
     ui.dispatch_key(
         view,
         &KeyEvent {
-            key: Key::Character('c'),
-            state: KeyState::Down,
-            repeat: false,
             modifiers: command_modifiers(),
+            ..KeyEvent::new(Key::Character('c'), KeyState::Down)
         },
     )?;
     assert_eq!(clipboard.0.borrow().as_str(), "Explore Solor docs today");
@@ -286,10 +282,8 @@ fn selection_area_coordinates_multiple_text_views() -> Result<()> {
     ui.dispatch_key(
         view,
         &KeyEvent {
-            key: Key::Character('c'),
-            state: KeyState::Down,
-            repeat: false,
             modifiers: command_modifiers(),
+            ..KeyEvent::new(Key::Character('c'), KeyState::Down)
         },
     )?;
     let copied = clipboard.0.borrow().clone();

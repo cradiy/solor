@@ -79,7 +79,9 @@ internal object Bridge {
     @JvmStatic external fun draw(timestamp: Long): Long
     @JvmStatic external fun touch(action: Int, id: Int, x: Float, y: Float)
     @JvmStatic external fun mouse(action: Int, device: Int, buttons: Int, modifiers: Int, x: Float, y: Float, scrollX: Float, scrollY: Float)
-    @JvmStatic external fun key(name: String?, character: Int, modifiers: Int, down: Boolean, repeat: Boolean): Boolean
+    @JvmStatic external fun key(
+        name: String?, character: Int, scanCode: Int, modifiers: Int, down: Boolean, repeat: Boolean
+    ): Boolean
     @JvmStatic external fun imeSession(): Long
     @JvmStatic external fun imeHit(x: Float, y: Float): Boolean
     @JvmStatic external fun textSelectionSession(): Long

@@ -34,10 +34,8 @@ fn mouse_sample(id: u64, x: f32, y: f32, modifiers: Modifiers) -> PointerSample 
 
 fn key_down_with(key: Key, modifiers: Modifiers) -> KeyEvent {
     KeyEvent {
-        state: KeyState::Down,
-        repeat: false,
-        key,
         modifiers,
+        ..KeyEvent::new(key, KeyState::Down)
     }
 }
 
@@ -456,10 +454,8 @@ fn text_editing_commit_blur_clamping_and_invalid_revert() -> Result<()> {
 
     // Type "9.5" (above max 1.0) and blur -> clamps to 1.0 and commits.
     let select_all = KeyEvent {
-        state: KeyState::Down,
-        repeat: false,
-        key: Key::A,
         modifiers: Modifiers::secondary_key(),
+        ..KeyEvent::new(Key::A, KeyState::Down)
     };
     let select_all = KeyEvent {
         key: Key::Character('a'),

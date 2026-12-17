@@ -138,16 +138,26 @@ fn key_resolution_handles_named_shifted_and_shortcut_keys() {
 
 #[test]
 fn flags_changed_emits_modifier_key_transitions() {
-    let down =
-        modifier_key_transition(NSEventModifierFlags::empty(), NSEventModifierFlags::Command)
-            .expect("command press");
+    let down = modifier_key_transition(0x37, NSEventModifierFlags::Command).expect("command press");
     assert_eq!(down.key, Key::Named(NamedKey::Meta));
     assert_eq!(down.state, KeyState::Down);
     assert!(down.modifiers.meta);
 
-    let up = modifier_key_transition(NSEventModifierFlags::Command, NSEventModifierFlags::empty())
-        .expect("command release");
+    let up = modifier_key_transition(0x37, NSEventModifierFlags::empty()).expect("command release");
     assert_eq!(up.key, Key::Named(NamedKey::Meta));
     assert_eq!(up.state, KeyState::Up);
     assert!(!up.modifiers.meta);
+}
+
+#[test]
+fn releasing_one_shift_keeps_the_other_active() {
+    let shift = NSEventModifierFlags::Shift;
+    let both = modifier_key_transition(0x3c, shift | NSEventModifierFlags(0x06)).unwrap();
+    assert_eq!(both.physical_key, PhysicalKey::ShiftRight);
+    assert_eq!(both.state, KeyState::Down);
+
+    let left_up = modifier_key_transition(0x38, shift | NSEventModifierFlags(0x04)).unwrap();
+    assert_eq!(left_up.physical_key, PhysicalKey::ShiftLeft);
+    assert_eq!(left_up.state, KeyState::Up);
+    assert!(left_up.modifiers.shift);
 }

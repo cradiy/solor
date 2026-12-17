@@ -64,13 +64,11 @@ fn shortcut_resolves_against_focus_and_uses_the_latest_binding_value() -> Result
         KeyBinding::new(shortcut.clone(), Select(1)),
     ]);
     let mut event = KeyEvent {
-        key: 'S'.into(),
         modifiers: Modifiers {
             control: true,
             ..Default::default()
         },
-        state: KeyState::Down,
-        repeat: false,
+        ..KeyEvent::new('S'.into(), KeyState::Down)
     };
     ui.focus_next(view)?;
     assert_eq!(ui.shortcut_for_action(view, &Select(1))?, Some(&shortcut));
@@ -104,12 +102,7 @@ fn reloading_bindings_moves_the_shortcut_and_releases_tab_for_navigation() -> Re
             .child(div().focusable())
     }))?;
     let first = ui.focus_next(view)?;
-    let tab = KeyEvent {
-        key: Key::Tab,
-        modifiers: Modifiers::default(),
-        state: KeyState::Down,
-        repeat: false,
-    };
+    let tab = KeyEvent::new(Key::Tab, KeyState::Down);
     ui.bind_keys([KeyBinding::new(Key::Tab, Select(1)).in_context("Editor")]);
     ui.dispatch_key(view, &tab)?;
     assert_eq!(*ui.context().read(calls)?, 1);
@@ -151,15 +144,7 @@ fn focused_key_handler_can_consume_a_bound_press_before_action_dispatch() -> Res
             }))
     }))?;
     ui.focus_next(view)?;
-    assert!(ui.dispatch_key(
-        view,
-        &KeyEvent {
-            key: Key::Enter,
-            modifiers: Default::default(),
-            state: KeyState::Down,
-            repeat: false,
-        }
-    )?);
+    assert!(ui.dispatch_key(view, &KeyEvent::new(Key::Enter, KeyState::Down))?);
     assert_eq!(*ui.context().read(value)?, 3);
     Ok(())
 }
@@ -185,12 +170,7 @@ fn one_handler_resolves_the_same_shortcut_across_nested_and_sibling_regions() ->
         KeyBinding::new(Key::Home, Select(3)),
         KeyBinding::new(Key::Home, Select(4)).in_context("Atlas"),
     ]);
-    let home = KeyEvent {
-        key: Key::Home,
-        modifiers: Default::default(),
-        state: KeyState::Down,
-        repeat: false,
-    };
+    let home = KeyEvent::new(Key::Home, KeyState::Down);
     for expected in [1, 4, 3, 1] {
         ui.focus_next(view)?;
         for value in [1, 2, 3, 4] {
@@ -220,22 +200,18 @@ fn secondary_modifier_adapts_at_runtime_and_ignores_opposite_modifier() -> Resul
     ui.focus_next(view)?;
 
     let ctrl_z = KeyEvent {
-        key: 'Z'.into(),
         modifiers: Modifiers {
             control: true,
             ..Default::default()
         },
-        state: KeyState::Down,
-        repeat: false,
+        ..KeyEvent::new('Z'.into(), KeyState::Down)
     };
     let meta_z = KeyEvent {
-        key: 'Z'.into(),
         modifiers: Modifiers {
             meta: true,
             ..Default::default()
         },
-        state: KeyState::Down,
-        repeat: false,
+        ..KeyEvent::new('Z'.into(), KeyState::Down)
     };
 
     with_command_modifier(false, || -> Result<()> {
@@ -260,24 +236,20 @@ fn secondary_modifier_adapts_at_runtime_and_ignores_opposite_modifier() -> Resul
 fn shortcut_matches_handles_case_and_runtime_secondary_modifier() {
     let shortcut = Key::S.with(Modifier::Secondary).with(Modifier::Shift);
     let upper_ctrl = KeyEvent {
-        key: Key::Character('S'),
         modifiers: Modifiers {
             control: true,
             shift: true,
             ..Default::default()
         },
-        state: KeyState::Down,
-        repeat: false,
+        ..KeyEvent::new(Key::Character('S'), KeyState::Down)
     };
     let lower_meta = KeyEvent {
-        key: Key::Character('s'),
         modifiers: Modifiers {
             meta: true,
             shift: true,
             ..Default::default()
         },
-        state: KeyState::Down,
-        repeat: false,
+        ..KeyEvent::new(Key::Character('s'), KeyState::Down)
     };
 
     with_command_modifier(false, || {
@@ -315,12 +287,7 @@ fn key_down_and_key_up_bubble_along_focus_path_until_prevent_default() -> Result
     }))?;
 
     ui.focus_next(view)?;
-    let key_a_down = KeyEvent {
-        key: Key::A,
-        modifiers: Modifiers::default(),
-        state: KeyState::Down,
-        repeat: false,
-    };
+    let key_a_down = KeyEvent::new(Key::A, KeyState::Down);
     let key_a_up = KeyEvent {
         state: KeyState::Up,
         ..key_a_down.clone()
@@ -378,29 +345,20 @@ fn node_on_shortcut_scopes_to_focus_path_yields_to_same_node_keymap_and_isolates
     }))?;
 
     let ctrl_k = KeyEvent {
-        key: Key::K,
         modifiers: Modifiers {
             control: true,
             ..Default::default()
         },
-        state: KeyState::Down,
-        repeat: false,
+        ..KeyEvent::new(Key::K, KeyState::Down)
     };
     let ctrl_j = KeyEvent {
-        key: Key::J,
         modifiers: Modifiers {
             control: true,
             ..Default::default()
         },
-        state: KeyState::Down,
-        repeat: false,
+        ..KeyEvent::new(Key::J, KeyState::Down)
     };
-    let plain_x = KeyEvent {
-        key: Key::Character('x'),
-        modifiers: Modifiers::default(),
-        state: KeyState::Down,
-        repeat: false,
-    };
+    let plain_x = KeyEvent::new(Key::Character('x'), KeyState::Down);
 
     ui.flush()?;
     // While modal is open and focused, modal shortcut fires while background handlers are isolated.

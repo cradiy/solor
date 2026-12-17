@@ -31,12 +31,7 @@ fn mouse_sample(id: u64, x: f32, y: f32) -> PointerSample {
 }
 
 fn key_event(key: Key, state: KeyState) -> KeyEvent {
-    KeyEvent {
-        state,
-        repeat: false,
-        key,
-        modifiers: Modifiers::default(),
-    }
+    KeyEvent::new(key, state)
 }
 
 fn key_down(key: Key) -> KeyEvent {
@@ -663,10 +658,8 @@ fn menu_key_bindings_context_scopes_platform_shortcuts_and_keyboard_context_trig
         ui.dispatch_key(
             view,
             &KeyEvent {
-                state: KeyState::Down,
-                repeat: false,
-                key: Key::B,
                 modifiers: ctrl,
+                ..KeyEvent::new(Key::B, KeyState::Down)
             },
         )?;
         assert_eq!(*ui.context().read(action_hits)?, 0);
@@ -685,10 +678,8 @@ fn menu_key_bindings_context_scopes_platform_shortcuts_and_keyboard_context_trig
         assert!(ui.dispatch_key(
             view,
             &KeyEvent {
-                state: KeyState::Down,
-                repeat: false,
-                key: Key::B,
                 modifiers: ctrl,
+                ..KeyEvent::new(Key::B, KeyState::Down)
             }
         )?);
         assert_eq!(*ui.context().read(action_hits)?, 1);
@@ -697,28 +688,22 @@ fn menu_key_bindings_context_scopes_platform_shortcuts_and_keyboard_context_trig
         ui.dispatch_key(
             view,
             &KeyEvent {
-                state: KeyState::Down,
-                repeat: false,
-                key: Key::J,
                 modifiers: ctrl,
+                ..KeyEvent::new(Key::J, KeyState::Down)
             },
         )?;
         ui.dispatch_key(
             view,
             &KeyEvent {
-                state: KeyState::Down,
-                repeat: false,
-                key: Key::J,
                 modifiers: ctrl,
+                ..KeyEvent::new(Key::J, KeyState::Down)
             },
         )?;
         ui.dispatch_key(
             view,
             &KeyEvent {
-                state: KeyState::Down,
-                repeat: false,
-                key: Key::Named(NamedKey::Enter),
                 modifiers: ctrl,
+                ..KeyEvent::new(Key::Named(NamedKey::Enter), KeyState::Down)
             },
         )?;
         accept(&mut ui, view, 420.0, 300.0)?;
@@ -758,10 +743,8 @@ fn menu_key_bindings_context_scopes_platform_shortcuts_and_keyboard_context_trig
         assert!(ui.dispatch_key(
             view,
             &KeyEvent {
-                state: KeyState::Down,
-                repeat: false,
-                key: Key::Named(NamedKey::F10),
                 modifiers: shift,
+                ..KeyEvent::new(Key::Named(NamedKey::F10), KeyState::Down)
             }
         )?);
         accept(&mut ui, view, 400.0, 300.0)?;

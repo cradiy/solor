@@ -84,7 +84,7 @@ fn a_blocked_wayland_writer_services_wakes_and_resumes_on_writable() -> anyhow::
 
 use solor::{
     layout::Size,
-    platform::{EventResponse, WindowEvent},
+    platform::{EventResponse, FramePacing, WindowEvent},
     px,
     raster::{Clip, Damage, RasterFrame, RasterScale},
 };
@@ -210,6 +210,99 @@ impl WindowHandler<Rgba8> for Redraw {
             request_callback: false,
         })
     }
+}
+
+#[test]
+fn uncapped_animation_waits_for_buffers_and_stops_after_unchanged_output() -> anyhow::Result<()> {
+    struct Animation {
+        raster: Redraw,
+        ticks: Rc<Cell<u32>>,
+    }
+    impl WindowHandler<Rgba8> for Animation {
+        fn event(&mut self, event: WindowEvent) -> anyhow::Result<EventResponse> {
+            let redraw = matches!(event, WindowEvent::FrameReady(_));
+            if redraw {
+                self.ticks.set(self.ticks.get() + 1);
+            }
+            Ok(EventResponse {
+                redraw,
+                window_control: None,
+            })
+        }
+
+        fn frame(&mut self, size: Size, scale: RasterScale) -> anyhow::Result<RasterFrame<'_>> {
+            let mut frame = self.raster.frame(size, scale)?;
+            if self.ticks.get() >= 2 {
+                frame.damage = Damage::default();
+            }
+            frame.request_callback = self.ticks.get() < 3;
+            Ok(frame)
+        }
+    }
+
+    let mut host = fixture::Host::with_globals(&["wl_output"], &[("wp_presentation", 1)])?;
+    let ticks = Rc::new(Cell::new(0));
+    let (id, handle) = host.open_toplevel(
+        WindowOptions::new("Animation")
+            .size(px(8.), px(8.))
+            .frame_pacing(FramePacing::Uncapped),
+        Animation {
+            raster: Redraw::default(),
+            ticks: ticks.clone(),
+        },
+    )?;
+    let before = handle.frame_stats().unwrap();
+    let events = &mut host.events;
+    let window = events.desktop.windows.get_mut(&id).unwrap();
+    let factory = &events.windows;
+    window.set_visible(true, &events.connection, &factory.qh);
+    assert!(window.mapping.configure());
+    let draw = |w: &mut Window| w.present_if_due(&factory.compositor, &factory.qh);
+    for _ in 0..2 {
+        assert!(draw(window)?.is_some_and(|deadline| deadline <= Instant::now()));
+    }
+    assert!(draw(window)?.is_none());
+    assert_eq!(ticks.get(), 1);
+    let buffer = window.slots[0].as_ref().unwrap().handle.id().protocol_id();
+    host.peer.write_all(&buffer.to_ne_bytes())?;
+    host.peer.write_all(&(8u32 << 16).to_ne_bytes())?;
+    events.queue.blocking_dispatch(&mut events.desktop)?;
+
+    let window = events.desktop.windows.get_mut(&id).unwrap();
+    assert!(draw(window)?.is_some());
+    assert!(draw(window)?.is_none());
+    assert_eq!(ticks.get(), 3);
+    let stats = handle.frame_stats().unwrap();
+    assert_eq!(
+        (stats.rendered, stats.submitted, stats.presented),
+        (4, 2, Some(0))
+    );
+
+    let presentation = factory.presentation.as_ref().unwrap().id().protocol_id();
+    events.connection.flush()?;
+    host.peer.set_nonblocking(true)?;
+    let feedback = host
+        .drain_wire_packets()
+        .into_iter()
+        .filter(|(object, opcode, _)| *object == presentation && *opcode == 1)
+        .map(|(_, _, payload)| u32::from_ne_bytes(payload[4..8].try_into().unwrap()))
+        .collect::<Vec<_>>();
+    assert_eq!(feedback.len(), 2);
+    // The compositor replaces the first buffer before scanout.
+    let discarded = [feedback[0], (8 << 16) | 2];
+    let presented = [feedback[1], (36 << 16) | 1, 0, 1, 0, 0, 0, 1, 0];
+    for word in discarded.into_iter().chain(presented) {
+        host.peer.write_all(&word.to_ne_bytes())?;
+    }
+    host.events
+        .queue
+        .blocking_dispatch(&mut host.events.desktop)?;
+    let after = handle.frame_stats().unwrap();
+    assert_eq!(after.presented, Some(1));
+    let rates = after.rates_since(before).unwrap();
+    assert_eq!(rates.submitted, 2.0 * rates.presented.unwrap());
+    assert_eq!(rates.rendered, 2.0 * rates.submitted);
+    Ok(())
 }
 
 #[test]

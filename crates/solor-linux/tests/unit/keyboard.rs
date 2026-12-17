@@ -1,6 +1,15 @@
 use super::*;
+use crate::wayland::application::fixture::Host;
 use rustix::fs::{MemfdFlags, memfd_create};
-use std::io::Write;
+use solor::{
+    keyboard::PhysicalKey,
+    layout::Size,
+    platform::{EventResponse, PopupOptions, SurfaceRect, WindowHandler, WindowOptions},
+    px,
+    raster::{RasterFrame, RasterScale, Rgba8},
+};
+use std::{cell::RefCell, io::Write, rc::Rc};
+use wayland_client::protocol::wl_seat;
 
 #[test]
 fn held_key_uses_seat_timing_and_stops_on_release() {
@@ -37,7 +46,7 @@ fn keymap_file() -> (File, u32) {
         };
         xkb_compatibility "compat" {};
         xkb_symbols "symbols" {
-            key <AC01> { type="TWO_LEVEL", [ Greek_alpha, Greek_ALPHA ] };
+            key <AC01> { repeat=yes, type="TWO_LEVEL", [ Greek_alpha, Greek_ALPHA ] };
             key <FK10> { repeat=yes, [ F10 ] };
             key <TAB> { [ Tab ] };
         };
@@ -70,32 +79,98 @@ fn shared_keymap_resolves_the_declared_symbol_and_shift_level() {
     }
 }
 
+struct OnKey<F>(F);
+impl<F: FnMut(KeyEvent)> WindowHandler<Rgba8> for OnKey<F> {
+    fn event(&mut self, event: WindowEvent) -> Result<EventResponse> {
+        if let WindowEvent::Key(key) = event {
+            (self.0)(key);
+        }
+        Ok(EventResponse::default())
+    }
+    fn frame(&mut self, _: Size, _: RasterScale) -> Result<RasterFrame<'_>> {
+        unreachable!()
+    }
+}
+
+fn focus_keyboard(host: &mut Host, id: &ObjectId) -> Result<wl_keyboard::WlKeyboard> {
+    let window = host.desktop().windows.get_mut(id).unwrap();
+    window.mark_mapped();
+    let surface = window.surface.clone();
+    let seat = host.desktop().seats[0].seat.clone();
+    host.deliver(
+        &seat,
+        wl_seat::Event::Capabilities {
+            capabilities: WEnum::Value(wl_seat::Capability::Keyboard),
+        },
+    );
+    let keyboard = host.desktop().seats[0].keyboard.as_mut().unwrap();
+    let (file, size) = keymap_file();
+    keyboard.layout = Some(read_layout(file.into(), size)?);
+    let device = keyboard.device.clone();
+    host.deliver(
+        &device,
+        wl_keyboard::Event::Enter {
+            serial: 8,
+            surface,
+            keys: Vec::new(),
+        },
+    );
+    Ok(device)
+}
+
+#[test]
+fn release_matches_the_pressed_symbol_while_repeats_follow_shift() -> Result<()> {
+    let mut host = Host::new()?;
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let recorded = events.clone();
+    let id = host.open(OnKey(move |event: KeyEvent| {
+        assert_eq!(event.physical_key, PhysicalKey::KeyA);
+        recorded
+            .borrow_mut()
+            .push((event.key, event.state, event.repeat, event.modifiers.shift));
+    }))?;
+    let device = focus_keyboard(&mut host, &id)?;
+    let key = |serial, state| wl_keyboard::Event::Key {
+        serial,
+        time: serial,
+        key: 30,
+        state: WEnum::Value(state),
+    };
+    let keyboard = host.desktop().seats[0].keyboard.as_ref().unwrap();
+    let layout = keyboard.layout.as_ref().unwrap();
+    let shift = 1 << layout.get_keymap().mod_get_index(xkb::MOD_NAME_SHIFT);
+    host.deliver(&device, key(9, wl_keyboard::KeyState::Pressed));
+    host.deliver(
+        &device,
+        wl_keyboard::Event::Modifiers {
+            serial: 10,
+            mods_depressed: shift,
+            mods_latched: 0,
+            mods_locked: 0,
+            group: 0,
+        },
+    );
+    let desktop = host.desktop();
+    repeat_keys(
+        &mut desktop.seats,
+        &id,
+        desktop.windows.get_mut(&id).unwrap(),
+        Instant::now() + Duration::from_secs(1),
+    );
+    host.deliver(&device, key(11, wl_keyboard::KeyState::Released));
+    assert_eq!(
+        events.borrow().as_slice(),
+        [
+            (Key::from('α'), KeyState::Down, false, false),
+            (Key::from('Α'), KeyState::Down, true, true),
+            (Key::from('α'), KeyState::Up, false, true),
+        ]
+    );
+    Ok(())
+}
+
 #[test]
 fn a_keyboard_popup_grab_is_scoped_to_the_focused_key_press() -> Result<()> {
-    use crate::wayland::application::fixture::Host;
-    use solor::platform::PopupOptions;
-    use solor::{
-        layout::Size,
-        platform::{EventResponse, SurfaceRect, WindowHandler, WindowOptions},
-        px,
-        raster::{RasterFrame, RasterScale, Rgba8},
-    };
-    use std::{cell::RefCell, rc::Rc};
-    use wayland_client::protocol::wl_seat;
-
-    struct OnKey<F>(F);
-    impl<F: FnMut(KeyEvent)> WindowHandler<Rgba8> for OnKey<F> {
-        fn event(&mut self, event: WindowEvent) -> Result<EventResponse> {
-            if let WindowEvent::Key(key) = event {
-                (self.0)(key);
-            }
-            Ok(EventResponse::default())
-        }
-        fn frame(&mut self, _: Size, _: RasterScale) -> Result<RasterFrame<'_>> {
-            unreachable!()
-        }
-    }
-
     let mut host = Host::new()?;
     let app = host.application();
     let options = PopupOptions::new(
@@ -123,28 +198,7 @@ fn a_keyboard_popup_grab_is_scoped_to_the_focused_key_press() -> Result<()> {
     });
     let parent = app.open_window(WindowOptions::new("Menu"), Box::new(view))?;
     let id = host.install_pending();
-    let window = host.desktop().windows.get_mut(&id).unwrap();
-    window.mark_mapped();
-    let surface = window.surface.clone();
-    let seat = host.desktop().seats[0].seat.clone();
-    host.deliver(
-        &seat,
-        wl_seat::Event::Capabilities {
-            capabilities: WEnum::Value(wl_seat::Capability::Keyboard),
-        },
-    );
-    let keyboard = host.desktop().seats[0].keyboard.as_mut().unwrap();
-    let (file, size) = keymap_file();
-    keyboard.layout = Some(read_layout(file.into(), size)?);
-    let device = keyboard.device.clone();
-    host.deliver(
-        &device,
-        wl_keyboard::Event::Enter {
-            serial: 8,
-            surface,
-            keys: Vec::new(),
-        },
-    );
+    let device = focus_keyboard(&mut host, &id)?;
     let press = |host: &mut Host, serial, key| {
         host.deliver(
             &device,
@@ -177,16 +231,12 @@ fn a_keyboard_popup_grab_is_scoped_to_the_focused_key_press() -> Result<()> {
 
 #[test]
 fn tab_and_surface_focus_notify_the_editor_without_another_keypress() -> Result<()> {
-    use crate::wayland::application::fixture::Host;
     use solor::{
         Ui, ViewFrame, component, div,
-        layout::Size,
         platform::{UiWindow, ViewRenderer},
-        raster::{RasterFrame, RasterScale, Rgba8},
+        raster::RasterScale,
         text::TextInputState,
     };
-    use std::{cell::RefCell, rc::Rc};
-    use wayland_client::protocol::wl_seat;
 
     struct Renderer;
     impl ViewRenderer for Renderer {

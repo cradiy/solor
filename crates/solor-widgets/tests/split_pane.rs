@@ -72,13 +72,11 @@ fn key_down(ui: &mut Ui, view: ViewId, key: Key, shift: bool) -> Result<()> {
     ui.dispatch_key(
         view,
         &KeyEvent {
-            key,
-            state: KeyState::Down,
             modifiers: Modifiers {
                 shift,
                 ..Default::default()
             },
-            repeat: false,
+            ..KeyEvent::new(key, KeyState::Down)
         },
     )?;
     Ok(())

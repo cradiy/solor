@@ -141,6 +141,11 @@ impl Host {
         self.0.shell_cpu_pixel_budget = budget;
     }
 
+    #[cfg(feature = "gpu")]
+    pub(super) fn set_gpu_requirements(&mut self, requirements: super::GpuRequirements) {
+        self.0.gpu_requirements = requirements;
+    }
+
     pub(super) fn set_gpu_memory_policy(&mut self, policy: super::GpuMemoryPolicy) {
         self.0.gpu_memory_policy = policy;
     }

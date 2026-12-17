@@ -149,10 +149,8 @@ fn readonly_selection_drag_double_click_shift_extend_clipboard_and_blur() -> Res
     ui.dispatch_key(
         view,
         &KeyEvent {
-            key: Key::Character('c'),
-            state: KeyState::Down,
-            repeat: false,
             modifiers: command_modifiers(),
+            ..KeyEvent::new(Key::Character('c'), KeyState::Down)
         },
     )?;
     assert_eq!(clipboard.0.borrow().as_str(), after_drag.selected_text());
@@ -190,10 +188,8 @@ fn readonly_selection_drag_double_click_shift_extend_clipboard_and_blur() -> Res
     ui.dispatch_key(
         view,
         &KeyEvent {
-            key: Key::Character('a'),
-            state: KeyState::Down,
-            repeat: false,
             modifiers: command_modifiers(),
+            ..KeyEvent::new(Key::Character('a'), KeyState::Down)
         },
     )?;
     let all = handle.selection().expect("select all");
@@ -211,10 +207,8 @@ fn readonly_selection_drag_double_click_shift_extend_clipboard_and_blur() -> Res
     ui.dispatch_key(
         view,
         &KeyEvent {
-            key: Key::Character('a'),
-            state: KeyState::Down,
-            repeat: false,
             modifiers: command_modifiers(),
+            ..KeyEvent::new(Key::Character('a'), KeyState::Down)
         },
     )?;
     assert!(!handle.selection().unwrap().is_empty());
@@ -245,12 +239,7 @@ fn readonly_selection_drag_double_click_shift_extend_clipboard_and_blur() -> Res
     assert_eq!(handle.selection().unwrap().selected_text(), "Updated");
     ui.dispatch_key(
         view,
-        &KeyEvent {
-            key: Key::Named(NamedKey::Escape),
-            state: KeyState::Down,
-            repeat: false,
-            modifiers: Modifiers::default(),
-        },
+        &KeyEvent::new(Key::Named(NamedKey::Escape), KeyState::Down),
     )?;
     assert!(handle.selection().unwrap().is_empty());
 
@@ -574,10 +563,8 @@ fn selection_scope_coordinates_cross_node_drag_reverse_shift_copy_and_control_is
     ui.dispatch_key(
         view,
         &KeyEvent {
-            key: Key::Character('c'),
-            state: KeyState::Down,
-            repeat: false,
             modifiers: command_modifiers(),
+            ..KeyEvent::new(Key::Character('c'), KeyState::Down)
         },
     )?;
     let copied = clipboard.0.borrow().clone();
@@ -635,19 +622,15 @@ fn selection_scope_coordinates_cross_node_drag_reverse_shift_copy_and_control_is
     ui.dispatch_key(
         view,
         &KeyEvent {
-            key: Key::Character('a'),
-            state: KeyState::Down,
-            repeat: false,
             modifiers: command_modifiers(),
+            ..KeyEvent::new(Key::Character('a'), KeyState::Down)
         },
     )?;
     ui.dispatch_key(
         view,
         &KeyEvent {
-            key: Key::Character('c'),
-            state: KeyState::Down,
-            repeat: false,
             modifiers: command_modifiers(),
+            ..KeyEvent::new(Key::Character('c'), KeyState::Down)
         },
     )?;
     assert_eq!(

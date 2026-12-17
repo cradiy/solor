@@ -17,17 +17,6 @@ use wayland_protocols::xdg::activation::v1::client::{
 
 use super::{Desktop, Mapping};
 
-/// Wayland activation token exchange for desktop launchers and notification services.
-pub trait WaylandWindowExt {
-    /// Requests a token from the user input currently being dispatched to this window.
-    /// The UI-thread callback receives `None` when no token is available.
-    fn request_activation_token(&self, reply: impl FnOnce(Option<String>) + 'static);
-
-    /// Submits a received token for this toplevel or its active modal dialog once mapped.
-    /// The compositor decides whether to grant focus.
-    fn activate_with_token(&self, token: String);
-}
-
 const MAX_EXPORTED_TOKENS: usize = 16;
 
 struct ExportedToken {

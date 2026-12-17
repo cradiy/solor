@@ -31,10 +31,8 @@ fn mouse_sample(id: u64, x: f32, y: f32) -> PointerSample {
 
 fn key_event(key: Key, state: KeyState, repeat: bool) -> KeyEvent {
     KeyEvent {
-        state,
         repeat,
-        key,
-        modifiers: Modifiers::default(),
+        ..KeyEvent::new(key, state)
     }
 }
 

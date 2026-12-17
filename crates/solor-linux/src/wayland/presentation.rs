@@ -1,6 +1,7 @@
 //! Presentation feedback and per-window animation timing.
 use super::Desktop;
 use rustix::time::{ClockId, clock_gettime};
+use solor::{Instant, platform::FramePacing};
 use std::time::Duration;
 use wayland_client::{Connection, Dispatch, QueueHandle, WEnum, backend::ObjectId};
 use wayland_protocols::wp::presentation_time::client::{wp_presentation, wp_presentation_feedback};
@@ -9,6 +10,55 @@ use wayland_protocols::wp::presentation_time::client::{wp_presentation, wp_prese
 pub(super) fn monotonic_ns() -> i128 {
     let time = clock_gettime(ClockId::Monotonic);
     i128::from(time.tv_sec) * 1_000_000_000 + i128::from(time.tv_nsec)
+}
+
+pub(super) struct FramePacer {
+    interval: Option<Duration>,
+    earliest: Option<Instant>,
+    animate: bool,
+}
+
+impl FramePacer {
+    pub(super) fn new(pacing: FramePacing) -> Self {
+        let interval = match pacing {
+            FramePacing::Vsync | FramePacing::Limit(0) => None,
+            FramePacing::Limit(fps) => Some(Duration::from_nanos(
+                1_000_000_000_u64.div_ceil(u64::from(fps)),
+            )),
+            FramePacing::Uncapped => Some(Duration::ZERO),
+        };
+        Self {
+            interval,
+            earliest: None,
+            animate: false,
+        }
+    }
+
+    pub(super) fn uses_callbacks(&self) -> bool {
+        self.interval.is_none()
+    }
+
+    pub(super) fn reset(&mut self) {
+        self.earliest = None;
+        self.animate = false;
+    }
+
+    pub(super) fn submitted(&mut self, start: Instant, animate: bool) {
+        self.earliest = self.interval.map(|period| start + period);
+        self.animate = animate && self.interval.is_some();
+    }
+
+    pub(super) fn deadline(&self, redraw: Option<Instant>) -> Option<Instant> {
+        if self.animate {
+            self.earliest
+        } else {
+            redraw.map(|time| self.earliest.map_or(time, |limit| time.max(limit)))
+        }
+    }
+
+    pub(super) fn take_animation(&mut self) -> bool {
+        std::mem::take(&mut self.animate)
+    }
 }
 
 #[derive(Default)]
@@ -81,16 +131,18 @@ impl Dispatch<wp_presentation_feedback::WpPresentationFeedback, (ObjectId, usize
                 flags,
             } => {
                 let seconds = (u64::from(tv_sec_hi) << 32) | u64::from(tv_sec_lo);
-                if let Some(window) = state.windows.get_mut(surface)
-                    && window.mapping == super::Mapping::Mapped
-                {
-                    let vsync = matches!(flags, WEnum::Value(kind) if kind.contains(wp_presentation_feedback::Kind::Vsync));
-                    window.frame_clock.refresh =
-                        (state.monotonic_presentation && vsync && refresh != 0).then(|| {
-                            let stamp = i128::from(seconds) * 1_000_000_000 + i128::from(tv_nsec);
-                            let offset = stamp - monotonic_ns();
-                            (window.start.elapsed().as_nanos() as i128 + offset, refresh)
-                        });
+                if let Some(window) = state.windows.get_mut(surface) {
+                    window.life.record_presentation();
+                    if window.mapping == super::Mapping::Mapped && window.pacer.uses_callbacks() {
+                        let vsync = matches!(flags, WEnum::Value(kind) if kind.contains(wp_presentation_feedback::Kind::Vsync));
+                        window.frame_clock.refresh =
+                            (state.monotonic_presentation && vsync && refresh != 0).then(|| {
+                                let stamp =
+                                    i128::from(seconds) * 1_000_000_000 + i128::from(tv_nsec);
+                                let offset = stamp - monotonic_ns();
+                                (window.start.elapsed().as_nanos() as i128 + offset, refresh)
+                            });
+                    }
                 }
                 if !state.trace_submissions {
                     return;

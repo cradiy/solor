@@ -342,6 +342,7 @@ enum GradientSpan<'a> {
 mod backdrop;
 mod bloom;
 mod border;
+mod image_batch;
 mod pixelate;
 mod progressive_blur;
 mod repair;
@@ -910,6 +911,9 @@ impl Surface {
                         bounds,
                         replay,
                     )?;
+                }
+                Draw::ImageBatch { origin, batch, .. } => {
+                    self.draw_image_batch(batch, *origin, scale, bounds)?;
                 }
                 Draw::Fill {
                     origin,
@@ -1708,6 +1712,9 @@ pub(super) fn draw_bounds(draws: &[Draw], scale: RasterScale) -> Clip {
 
 fn primitive_bounds(draw: &Draw, scale: RasterScale) -> Result<Clip> {
     match draw {
+        Draw::ImageBatch { origin, batch, .. } => {
+            image_batch::bounds(batch.instances(*origin, scale), scale)
+        }
         Draw::ProgressiveBlur { origin, size, .. }
         | Draw::Pixelate { origin, size, .. }
         | Draw::Bloom { origin, size, .. }
@@ -1963,6 +1970,32 @@ fn include_fill_change(
     canvas: Clip,
     damage: &mut Damage,
 ) -> Result<bool> {
+    if let (
+        Draw::ImageBatch {
+            origin,
+            clip,
+            batch: a,
+        },
+        Draw::ImageBatch {
+            origin: at,
+            clip: other_clip,
+            batch: b,
+        },
+    ) = (before, after)
+        && clip == other_clip
+        && a.image() == b.image()
+        && a.sampling() == b.sampling()
+    {
+        let visible = clip_to_content(canvas, clip.as_deref(), scale);
+        image_batch::include_changes(
+            a.instances(*origin, scale),
+            b.instances(*at, scale),
+            scale,
+            visible,
+            damage,
+        )?;
+        return Ok(true);
+    }
     let (
         Draw::Fill {
             origin,

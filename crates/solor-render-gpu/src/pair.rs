@@ -21,7 +21,7 @@ fn reusable_ink(ink: &solor::Ink) -> bool {
 
 fn reusable_input(draw: &Draw) -> bool {
     match draw {
-        Draw::Shadow { .. } => true,
+        Draw::Shadow { .. } | Draw::ImageBatch { .. } => true,
         Draw::Border { paint, .. } => paint.visible_fills().into_iter().flatten().all(|fill| {
             matches!(
                 fill,

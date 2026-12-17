@@ -91,6 +91,20 @@ impl ImageAsset {
         Ok(Self::with_pixels(width, height, PixelStorage::Owned(bytes)))
     }
 
+    /// Takes tightly packed premultiplied RGBA8 pixels in top-to-bottom row order.
+    pub fn from_premultiplied_rgba8(width: u32, height: u32, bytes: Vec<u8>) -> Result<Self> {
+        Self::check_size(width, height, bytes.len())?;
+        ensure!(
+            bytes
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .all(|&[r, g, b, a]| r.max(g).max(b) <= a),
+            "invalid premultiplied RGBA8 pixels"
+        );
+        Ok(Self::with_pixels(width, height, PixelStorage::Owned(bytes)))
+    }
+
     /// Shares tightly packed opaque RGBA8 pixels with their producer. Translucent
     /// straight-alpha pixels are premultiplied into owned storage.
     pub fn from_shared_rgba8(width: u32, height: u32, bytes: Bytes) -> Result<Self> {
@@ -251,6 +265,20 @@ impl ImageFill {
     pub fn allows_live_presentation(&self) -> bool {
         self.live_presentation
     }
+    pub(crate) fn batch_bitmap(&self) -> Option<&ImageAsset> {
+        #[cfg(any(
+            target_os = "android",
+            all(target_arch = "wasm32", target_os = "unknown")
+        ))]
+        if self.live_presentation {
+            return None;
+        }
+        match &self.asset {
+            DisplayImage::Bitmap(bitmap) => Some(bitmap),
+            DisplayImage::Surface(_) => None,
+        }
+    }
+
     /// Returns the shared image backing this fill.
     pub fn asset(&self) -> &DisplayImage {
         &self.asset
@@ -297,6 +325,25 @@ impl From<&ImageFill> for ImageFill {
         image.clone()
     }
 }
+
+impl<'a> From<&'a ImageFill> for Cow<'a, ImageFill> {
+    fn from(image: &'a ImageFill) -> Self {
+        Self::Borrowed(image)
+    }
+}
+
+macro_rules! owned_image_fill {
+    ($($source:ty),+ $(,)?) => {
+        $(
+            impl From<$source> for Cow<'_, ImageFill> {
+                fn from(source: $source) -> Self {
+                    Self::Owned(source.into())
+                }
+            }
+        )+
+    };
+}
+owned_image_fill!(ImageFill, ImageAsset, &ImageAsset, &DisplayImage);
 
 impl From<ImageFill> for Fill {
     fn from(image: ImageFill) -> Self {
