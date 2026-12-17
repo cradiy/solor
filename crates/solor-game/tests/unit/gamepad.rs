@@ -519,3 +519,57 @@ fn preferred_bindings_are_independent_across_controllers_and_reconnects() {
     assert!(input.pressed(()) && input.released(()));
     assert_eq!(input.strength(()), 0.4);
 }
+
+#[test]
+fn hat_motion_handles_diagonals_reversals_and_focus_recovery() {
+    use GamepadButton::DPadLeft;
+    let mut input = bound_input();
+    input.bind_vector(crate::bindings::DPAD.map(Into::into), ());
+    input.bind(DPadLeft.into(), ());
+    let hat = |axis, value| {
+        (
+            0,
+            EventType::AxisChanged(axis, value, DPadLeft.to_nec().unwrap()),
+        )
+    };
+    input.consume_gamepads([hat(Axis::DPadX, -0.99), hat(Axis::DPadY, 0.8)]);
+    assert_eq!(input.vector(()), [-std::f32::consts::FRAC_1_SQRT_2; 2]);
+    assert!(input.pressed(()));
+    assert_eq!(input.active_gamepad().unwrap().id(), GamepadId(0));
+    input.finish_step();
+    input.consume_gamepads([hat(Axis::DPadX, -0.45)]);
+    assert!(input.held(()) && !input.pressed(()));
+    input.consume_gamepads([hat(Axis::DPadX, 0.9), hat(Axis::DPadY, 0.02)]);
+    assert!(input.released(()));
+    assert_eq!(input.vector(()), [1., 0.]);
+
+    input.reset();
+    input.consume_gamepads([hat(Axis::DPadX, -1.)]);
+    input.consume_gamepads([hat(Axis::DPadX, -0.95)]);
+    assert_eq!(input.vector(()), [0., 0.]);
+    input.consume_gamepads([hat(Axis::DPadX, 0.), hat(Axis::DPadX, -1.)]);
+    assert!(input.pressed(()));
+    input.consume_gamepads([(0, EventType::Disconnected)]);
+    assert_eq!(input.vector(()), [0., 0.]);
+    assert!(!input.held(()));
+}
+
+#[test]
+fn duplicate_hat_and_button_reports_share_one_direction() {
+    let mut input = bound_input();
+    let right = GamepadButton::DPadRight;
+    let code = right.to_nec().unwrap();
+    input.bind(right.into(), ());
+    let hat = |v| (0, EventType::AxisChanged(Axis::DPadX, v, code));
+    input.consume_gamepads([hat(1.)]);
+    input.finish_step();
+    input.consume_gamepads([
+        (0, EventType::ButtonPressed(right, code)),
+        (0, EventType::ButtonReleased(right, code)),
+        (0, EventType::ButtonChanged(right, 0., code)),
+    ]);
+    assert!(input.held(()) && !input.pressed(()) && !input.released(()));
+    assert_eq!(input.strength(()), 1.);
+    input.consume_gamepads([hat(0.)]);
+    assert!(input.released(()) && !input.held(()));
+}
