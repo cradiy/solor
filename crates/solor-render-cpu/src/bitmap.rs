@@ -473,7 +473,7 @@ fn bilinear(
 }
 
 #[inline]
-fn blend_sample(dst: &mut [u8; 4], src: [u8; 4], coverage: u8) {
+pub(super) fn blend_sample(dst: &mut [u8; 4], src: [u8; 4], coverage: u8) {
     let src = if coverage == 255 {
         src
     } else {

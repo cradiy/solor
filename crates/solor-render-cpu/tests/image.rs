@@ -497,6 +497,59 @@ fn atlas_layers_preserve_clipping_and_order_during_local_repairs() -> Result<()>
 }
 
 #[test]
+fn nearest_atlas_matches_individual_sprites_across_subpixel_edges() -> Result<()> {
+    use solor::layout::Origin;
+    let pixels = (0..48u8)
+        .flat_map(|i| [i * 5, 255 - i, i * 3, [0, 128, 255][usize::from(i % 3)]])
+        .collect();
+    let atlas = ImageAsset::from_rgba8(8, 6, pixels)?;
+    let tile = atlas
+        .region(Clip {
+            left: 2,
+            top: 1,
+            right: 7,
+            bottom: 5,
+        })?
+        .with_sampling(ImageSampling::Nearest);
+    let viewport = size(28., 16.);
+    let draw = |batched, scale: RasterScale| -> Result<_> {
+        let tile = tile.clone();
+        let mut ui = Ui::new();
+        let view = ui.mount(component(move |_| {
+            div().bg(rgb(0x284059)).paint(move |cx| {
+                for (x, y, w, h) in [
+                    (-2.25, 0.5, 17.5, 16.25),
+                    (12.25, 3.75, 2.5, 3.),
+                    (13.25, 7.25, 0.5, 0.5),
+                    (17.5, -0.5, 12., 10.5),
+                ] {
+                    let sprite = |cx: &mut solor::PaintContext| {
+                        cx.paint_image(
+                            Origin { x: px(x), y: px(y) },
+                            size(w, h),
+                            &tile,
+                            ObjectFit::Fill,
+                        )
+                    };
+                    if batched {
+                        sprite(cx)?;
+                    } else {
+                        cx.with_offset(Origin::default(), sprite)?;
+                    }
+                }
+                Ok(())
+            })
+        }))?;
+        ui.layout(view, viewport)?;
+        Ok(Surface::draw_view(&ui.record_frame(view)?, scale.buffer_size(viewport)?, scale)?.rgba)
+    };
+    for scale in [RasterScale::ONE, RasterScale(1.25), RasterScale(1.5)] {
+        assert_eq!(draw(true, scale)?, draw(false, scale)?);
+    }
+    Ok(())
+}
+
+#[test]
 fn adjacent_translucent_tiles_cover_each_device_pixel_once() -> Result<()> {
     use solor::{ImageFill, layout::Origin};
 
