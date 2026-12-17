@@ -137,6 +137,18 @@ impl<G: Game> GameView<G> {
         self
     }
 
+    /// Overrides automatic LT/RT detection for controllers with independent Z axes.
+    /// Matching controllers use LeftZ and RightZ for missing LT and RT buttons.
+    /// Use for independent axes that rest at -1 and reach +1 when fully pressed.
+    /// The predicate sees the original mapping before preferred buttons are selected.
+    pub fn z_axis_triggers_when(
+        mut self,
+        accepts: impl Fn(&GamepadInfo) -> bool + 'static,
+    ) -> Self {
+        self.input.gamepads.get_or_insert_default().z_triggers = Some(Box::new(accepts));
+        self
+    }
+
     /// Ignores initial travel on the left and right analog triggers (LT/RT)
     /// and rescales the remaining range to full strength. Defaults to zero.
     /// The digital press and release thresholds are independent.
@@ -252,6 +264,36 @@ impl<A: Eq> GameInput<A> {
                 EventType::AxisChanged(axis @ (Axis::DPadX | Axis::DPadY), value, _) => {
                     pads.update_dpad(id, &mut self.buttons, |pad| pad.axis(axis, value))
                 }
+                EventType::AxisChanged(axis @ (Axis::LeftZ | Axis::RightZ), value, _) => {
+                    let side = usize::from(axis == Axis::RightZ);
+                    let Some(pad) = pads.connected.iter().find(|pad| pad.id == id) else {
+                        continue;
+                    };
+                    match pad.info.z_mapping {
+                        ZMapping::RightStick => {
+                            if pads.axis(id, axis, value) {
+                                self.sources.gamepad = Some(GamepadId(id));
+                                self.sources.activate(InputSource::Gamepad);
+                            }
+                            continue;
+                        }
+                        ZMapping::Triggers(sides) if sides[side] => {}
+                        _ => continue,
+                    }
+                    let button = TRIGGERS[side];
+                    let travel = trigger_travel(value);
+                    if travel <= TRIGGER_RELEASE {
+                        pads.release(id, Some(button), &mut self.buttons);
+                    }
+                    let pressed = !pads.syncing
+                        && travel >= TRIGGER_PRESS
+                        && pads.press(id, button, &mut self.buttons);
+                    if pads.set_strength(id, button, travel) {
+                        self.sources.gamepad = Some(GamepadId(id));
+                        self.sources.activate(InputSource::Gamepad);
+                    }
+                    pressed
+                }
                 EventType::ButtonPressed(button, _) | EventType::ButtonReleased(button, _)
                     if button.is_dpad() =>
                 {
@@ -292,6 +334,13 @@ struct ConnectedPad {
     id: usize,
     info: GamepadInfo,
     dpad: DPad,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ZMapping {
+    None,
+    RightStick,
+    Triggers([bool; 2]),
 }
 
 #[derive(Default)]
@@ -382,6 +431,15 @@ struct PadButton {
 }
 
 const TRIGGERS: [GamepadButton; 2] = [GamepadButton::LeftTrigger2, GamepadButton::RightTrigger2];
+const Z_AXES: [Axis; 2] = [Axis::LeftZ, Axis::RightZ];
+const TRIGGER_PRESS: f32 = 0.75;
+const TRIGGER_RELEASE: f32 = 0.65;
+
+fn trigger_travel(value: f32) -> f32 {
+    (value + 1.) * 0.5
+}
+
+type TriggerFilter = Box<dyn Fn(&GamepadInfo) -> bool>;
 
 struct ButtonBinding {
     device: Option<usize>,
@@ -405,6 +463,7 @@ pub(super) struct Gamepads<A> {
     axes: Vec<Axes>,
     dead_zone: f32,
     trigger_dead_zone: f32,
+    z_triggers: Option<TriggerFilter>,
     focused: bool,
     syncing: bool,
 }
@@ -421,6 +480,7 @@ impl<A> Default for Gamepads<A> {
             axes: Vec::new(),
             dead_zone: 0.15,
             trigger_dead_zone: 0.,
+            z_triggers: None,
             focused: false,
             syncing: true,
         }
@@ -442,10 +502,11 @@ impl<A> Gamepads<A> {
         }
     }
 
-    fn connect(&mut self, id: usize, info: GamepadInfo, dpad: DPad) {
-        if self.connected.iter().any(|pad| pad.id == id) {
-            return;
+    fn connect(&mut self, id: usize, mut info: GamepadInfo, dpad: DPad) -> ZMapping {
+        if let Some(pad) = self.connected.iter().find(|pad| pad.id == id) {
+            return pad.info.z_mapping;
         }
+        info.resolve_z_axes(self.z_triggers.as_ref().map(|accepts| accepts(&info)));
         for (buttons, index) in &self.choices {
             if let Some(button) = info.first_button(buttons)
                 && !self
@@ -479,7 +540,9 @@ impl<A> Gamepads<A> {
                 wait_for_center: false,
             });
         }
+        let mapping = info.z_mapping;
         self.connected.push(ConnectedPad { id, info, dpad });
+        mapping
     }
 
     pub(super) fn reset(&mut self) {
@@ -499,21 +562,33 @@ impl<A> Gamepads<A> {
         self.axes.clear();
         self.buttons.retain(|binding| binding.device.is_none());
         for (slot, pad) in driver.gamepads() {
+            let Some(info) = GamepadInfo::read(&pad) else {
+                continue;
+            };
             let id = connections.connect(slot.into());
-            self.connect(id, GamepadInfo::read(&pad), DPad::read(&pad));
-            for axis in [
-                Axis::LeftStickX,
-                Axis::LeftStickY,
-                Axis::RightStickX,
-                Axis::RightStickY,
-            ] {
+            let mapping = self.connect(id, info, DPad::read(&pad));
+            let right = if mapping == ZMapping::RightStick {
+                Z_AXES
+            } else {
+                [Axis::RightStickX, Axis::RightStickY]
+            };
+            for axis in [Axis::LeftStickX, Axis::LeftStickY]
+                .into_iter()
+                .chain(right)
+            {
                 if let Some(data) = pad.axis_data(axis) {
                     self.axis(id, axis, data.value());
                 }
             }
-            for trigger in TRIGGERS {
-                if let Some(data) = pad.button_data(trigger) {
-                    self.set_strength(id, trigger, data.value());
+            for (side, trigger) in TRIGGERS.into_iter().enumerate() {
+                let travel = if matches!(mapping, ZMapping::Triggers(sides) if sides[side]) {
+                    pad.axis_data(Z_AXES[side])
+                        .map(|axis| trigger_travel(axis.value()))
+                } else {
+                    pad.button_data(trigger).map(|button| button.value())
+                };
+                if let Some(value) = travel {
+                    self.set_strength(id, trigger, value);
                 }
             }
         }
@@ -702,7 +777,9 @@ impl<A> Gamepads<A> {
         let (stick, component, value) = match axis {
             Axis::LeftStickX => (GamepadStick::Left, 0, value),
             Axis::LeftStickY => (GamepadStick::Left, 1, -value),
-            Axis::RightStickX => (GamepadStick::Right, 0, value),
+            Axis::RightStickX | Axis::LeftZ => (GamepadStick::Right, 0, value),
+            // gilrs flips Linux stick Y axes, but leaves ABS_RZ positive down.
+            Axis::RightZ => (GamepadStick::Right, 1, value),
             Axis::RightStickY => (GamepadStick::Right, 1, -value),
             _ => return false,
         };
@@ -776,6 +853,7 @@ thread_local! {
     static DRIVER: RefCell<Option<(Gilrs, Connections)>> = RefCell::new(
         GilrsBuilder::new()
             .with_force_feedback(false)
+            .set_axis_to_btn(TRIGGER_PRESS, TRIGGER_RELEASE)
             .with_default_filters(false)
             .build()
             .inspect_err(|error|log::warn!("Gamepad initialization failed: {error}"))
@@ -789,9 +867,15 @@ fn next_event(
     connections: &mut Connections,
 ) -> Option<(usize, EventType, Option<GamepadInfo>)> {
     while let Some(event) = driver.next_event() {
+        let info = if matches!(event.event, EventType::Connected) {
+            let Some(info) = GamepadInfo::read(&driver.gamepad(event.id)) else {
+                continue;
+            };
+            Some(info)
+        } else {
+            None
+        };
         if let Some((id, kind)) = connections.route(event.id.into(), event.event) {
-            let info = matches!(kind, EventType::Connected)
-                .then(|| GamepadInfo::read(&driver.gamepad(event.id)));
             return Some((id, kind, info));
         }
     }

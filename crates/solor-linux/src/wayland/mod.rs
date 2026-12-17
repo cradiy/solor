@@ -142,6 +142,10 @@ pub(super) enum Mapping {
 }
 
 impl Mapping {
+    fn accepts_pointer_focus(self) -> bool {
+        !matches!(self, Self::Hidden | Self::Unmapping)
+    }
+
     fn configure(&mut self) -> bool {
         if *self == Self::AwaitingConfigure {
             *self = Self::Ready;

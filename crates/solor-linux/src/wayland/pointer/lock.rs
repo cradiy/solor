@@ -1,8 +1,9 @@
 use super::Desktop;
+use crate::wayland::{Window, WindowLife};
+use std::rc::{Rc, Weak};
 use wayland_client::{
-    Connection, Dispatch, QueueHandle, delegate_noop,
-    globals::GlobalList,
-    protocol::{wl_pointer::WlPointer, wl_surface::WlSurface},
+    Connection, Dispatch, QueueHandle, delegate_noop, globals::GlobalList,
+    protocol::wl_pointer::WlPointer,
 };
 use wayland_protocols::wp::{
     pointer_constraints::zv1::client::{
@@ -41,13 +42,13 @@ impl PointerLocks {
 
     pub(super) fn lock(
         &self,
-        surface: &WlSurface,
+        window: &Window,
         pointer: &WlPointer,
         qh: &QueueHandle<Desktop>,
     ) -> PointerLock {
         PointerLock {
             constraint: self.constraints.lock_pointer(
-                surface,
+                &window.surface,
                 pointer,
                 None,
                 Lifetime::Persistent,
@@ -55,6 +56,7 @@ impl PointerLocks {
                 (),
             ),
             relative: self.relative.get_relative_pointer(pointer, qh, ()),
+            window: Rc::downgrade(&window.life),
             active: false,
         }
     }
@@ -70,12 +72,25 @@ impl Drop for PointerLocks {
 pub(super) struct PointerLock {
     constraint: ZwpLockedPointerV1,
     relative: ZwpRelativePointerV1,
+    window: Weak<WindowLife>,
     pub(super) active: bool,
+}
+
+impl PointerLock {
+    fn set_active(&mut self, active: bool) {
+        if self.active != active {
+            self.active = active;
+            if let Some(window) = self.window.upgrade() {
+                window.pointer_lock_changed(active);
+            }
+        }
+    }
 }
 
 impl Drop for PointerLock {
     fn drop(&mut self) {
         self.constraint.destroy();
+        self.set_active(false);
         self.relative.destroy();
     }
 }
@@ -95,7 +110,7 @@ impl Dispatch<ZwpLockedPointerV1, ()> for Desktop {
             .filter_map(|seat| seat.lock.as_mut())
             .find(|lock| &lock.constraint == proxy)
         {
-            lock.active = matches!(event, zwp_locked_pointer_v1::Event::Locked);
+            lock.set_active(matches!(event, zwp_locked_pointer_v1::Event::Locked));
         }
     }
 }

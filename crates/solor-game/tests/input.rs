@@ -91,9 +91,12 @@ fn control_hints_follow_simulation_steps_and_only_change_with_the_source() -> Re
     let mut ui = Ui::new();
     let log = ui.context().signal(Log::default());
     let sources = ui.context().signal(Vec::new());
+    let motion = std::rc::Rc::new(solor::platform::WindowListeners::default());
+    let source = motion.clone();
     let view = ui.mount(
         player(log)
             .auto_focus()
+            .track_relative_pointer(move |listener| source.observe(listener))
             .on_input_source_change(move |source, cx| {
                 cx.update_in_place(sources, |history| history.push(source))
             }),
@@ -111,13 +114,71 @@ fn control_hints_follow_simulation_steps_and_only_change_with_the_source() -> Re
         PointerInput::Down(touch(1, 30.), PointerButton::Primary),
     )?;
     ui.dispatch_frame(view, Duration::from_millis(50))?;
+    motion.notify([0., 0.]);
+    ui.dispatch_frame(view, Duration::from_millis(60))?;
+    assert_eq!(ui.context().read(sources)?.len(), 2);
+    motion.notify([0., -1.]);
+    ui.dispatch_frame(view, Duration::from_millis(70))?;
+    assert_eq!(
+        ui.context().read(log)?.source,
+        Some(InputSource::Pointer(PointerKind::Touch))
+    );
     assert_eq!(
         *ui.context().read(sources)?,
         [
             Some(InputSource::Keyboard),
-            Some(InputSource::Pointer(PointerKind::Touch))
+            Some(InputSource::Pointer(PointerKind::Touch)),
+            Some(InputSource::Pointer(PointerKind::Mouse))
         ]
     );
+    Ok(())
+}
+
+#[test]
+fn modified_game_keys_release_after_shift_changes_the_symbol() -> Result<()> {
+    let mut ui = Ui::new();
+    let log = ui.context().signal(Log::default());
+    let view = ui.mount(
+        player(log)
+            .auto_focus()
+            .bind(Key::Digit1, Action::Jump)
+            .bind(Key::BracketLeft, Action::Jump),
+    )?;
+    submit(&mut ui, view)?;
+    ui.dispatch_frame(view, Duration::ZERO)?;
+    let mut ms = 0;
+    let mut ctrl = key(Key::W, KeyState::Down);
+    ctrl.modifiers.control = true;
+    let mut alt = key(Key::W, KeyState::Down);
+    alt.modifiers.alt = true;
+    let shifted = |ch, state| {
+        let mut event = key(Key::from(ch), state);
+        event.modifiers.shift = true;
+        event
+    };
+    use KeyState::{Down, Up};
+    for (press, release) in [
+        (ctrl, key(Key::W, Up)),
+        (alt, key(Key::W, Up)),
+        (key(Key::Digit1, Down), shifted('!', Up)),
+        (key(Key::BracketLeft, Down), shifted('{', Up)),
+        (shifted('!', Down), key(Key::Digit1, Up)),
+    ] {
+        ui.dispatch_key(view, &press)?;
+        ms += 10;
+        ui.dispatch_frame(view, Duration::from_millis(ms))?;
+        assert_eq!(
+            ui.context().read(log)?.steps.last(),
+            Some(&(true, true, false))
+        );
+        ui.dispatch_key(view, &release)?;
+        ms += 10;
+        ui.dispatch_frame(view, Duration::from_millis(ms))?;
+        assert_eq!(
+            ui.context().read(log)?.steps.last(),
+            Some(&(false, false, true))
+        );
+    }
     Ok(())
 }
 

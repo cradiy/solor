@@ -362,6 +362,8 @@ pub(super) struct WindowLife {
     title_update: RefCell<Option<String>>,
     state: Cell<Option<WindowState>>,
     pointer_lock: Cell<Option<bool>>,
+    locked_seats: Cell<usize>,
+    pointer_lock_listeners: WindowListeners<bool>,
     pub(super) relative_motion: WindowListeners<[f64; 2]>,
     state_listeners: WindowListeners<WindowState>,
     preferences: Cell<super::settings::Preferences>,
@@ -407,6 +409,8 @@ impl WindowLife {
             title_update: Default::default(),
             state: Default::default(),
             pointer_lock: Default::default(),
+            locked_seats: Default::default(),
+            pointer_lock_listeners: Default::default(),
             relative_motion: Default::default(),
             state_listeners: Default::default(),
             preferences: Default::default(),
@@ -530,6 +534,15 @@ impl WindowLife {
         }
     }
 
+    pub(super) fn pointer_lock_changed(&self, locked: bool) {
+        let count = self.locked_seats.get();
+        let next = if locked { count + 1 } else { count - 1 };
+        self.locked_seats.set(next);
+        if (count == 0) != (next == 0) {
+            self.pointer_lock_listeners.notify(next != 0);
+        }
+    }
+
     pub(super) fn wants_pointer_lock(&self) -> bool {
         self.pointer_lock.get() == Some(true) && self.is_open() && !self.blocked()
     }
@@ -570,6 +583,12 @@ pub trait WaylandWindowExt {
     /// decides when to activate it. Returns an error if either protocol is unavailable.
     fn set_pointer_lock(&self, locked: bool) -> anyhow::Result<()>;
 
+    /// Whether the compositor has activated a pointer lock on any seat for this window.
+    fn is_pointer_locked(&self) -> bool;
+
+    /// Observes changes to the active lock state, including loss of pointer focus.
+    fn observe_pointer_lock(&self, listener: impl FnMut(bool) + 'static) -> WindowSubscription;
+
     /// Receives unaccelerated Wayland deltas while the lock is active.
     fn observe_relative_pointer(
         &self,
@@ -606,6 +625,20 @@ impl WaylandWindowExt for WindowHandle {
             Ok(())
         })
         .context("Wayland window is closed or unavailable")?
+    }
+
+    fn is_pointer_locked(&self) -> bool {
+        self.with_platform_window(|life: &WindowLife| {
+            life.is_open() && life.locked_seats.get() != 0
+        })
+        .unwrap_or(false)
+    }
+
+    fn observe_pointer_lock(&self, listener: impl FnMut(bool) + 'static) -> WindowSubscription {
+        self.with_platform_window(|life: &WindowLife| {
+            life.pointer_lock_listeners.observe(Box::new(listener))
+        })
+        .unwrap_or_default()
     }
 
     fn observe_relative_pointer(
@@ -781,6 +814,7 @@ impl PlatformWindow for WindowLife {
 
     fn close(&self) {
         if self.open.replace(false) {
+            self.pointer_lock_listeners.clear();
             self.relative_motion.clear();
             self.state_listeners.clear();
             self.decoration_listeners.clear();
@@ -1445,8 +1479,10 @@ impl EventLoop {
                 {
                     commit_state |= window.apply_input_region(&self.windows.compositor, &qh);
                 }
-                if !visible && window.mapping == Mapping::Mapped {
-                    if let Some(parent) = &window.popup_parent {
+                if !visible && window.mapping.accepts_pointer_focus() {
+                    if window.mapping == Mapping::Mapped
+                        && let Some(parent) = &window.popup_parent
+                    {
                         parent.unmap();
                     }
                     pointer::cancel_focus(&mut self.desktop.seats, id, window);

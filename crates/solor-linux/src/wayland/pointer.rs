@@ -228,7 +228,7 @@ impl Desktop {
             if window.life.wants_pointer_lock() && window.mapping == super::Mapping::Mapped {
                 if let Some(manager) = &self.pointer_locks {
                     seat.lock
-                        .get_or_insert_with(|| manager.lock(&window.surface, pointer, qh));
+                        .get_or_insert_with(|| manager.lock(window, pointer, qh));
                 }
             } else {
                 seat.lock = None;
@@ -468,7 +468,7 @@ impl Dispatch<wl_pointer::WlPointer, u32> for Desktop {
                 surface_x,
                 surface_y,
                 ..
-            } if window.mapping == super::Mapping::Mapped => {
+            } if window.mapping.accepts_pointer_focus() => {
                 seat.lock = None;
                 seat.focus = Some(surface.id());
                 let p = sample(*name, surface_x, surface_y, seat.modifiers());
@@ -545,6 +545,11 @@ impl Dispatch<wl_pointer::WlPointer, u32> for Desktop {
                     .map(|activation| activation.input(&window.surface, &seat.seat, serial));
                 match button_state {
                     wl_pointer::ButtonState::Pressed => {
+                        if window.life.wants_pointer_lock()
+                            && seat.lock.as_ref().is_some_and(|lock| !lock.active)
+                        {
+                            seat.lock = None;
+                        }
                         seat.button_presses.push((button, serial));
                         grab_serial = Some(serial);
                         if button == PointerButton::Primary {

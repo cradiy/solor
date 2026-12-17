@@ -175,7 +175,7 @@ pub fn game<G: Game>(world: impl Into<GameSource<G>>) -> GameView<G> {
 impl<G: Game> GameView<G> {
     /// Binds a button to an action in this viewport.
     /// Bound inputs share an action until the last one is released. Keyboard
-    /// bindings take effect on focus and leave Ctrl, Alt and Meta shortcuts to the UI.
+    /// bindings take effect on focus, including with Ctrl or Alt. Meta shortcuts stay with the UI.
     pub fn bind(mut self, button: impl Into<Button>, action: G::Action) -> Self {
         self.input.bind(button.into(), action);
         self

@@ -66,6 +66,23 @@ fn normalized(key: &Key) -> Key {
     }
 }
 
+// A layout can report the other symbol on release if Shift changed mid-press.
+fn shift_pair(key: &Key, shifted: bool) -> Option<Key> {
+    let &Key::Character(ch) = key else {
+        return None;
+    };
+    const PLAIN: &[u8; 21] = b"`1234567890-=[]\\;',./";
+    const SHIFT: &[u8; 21] = b"~!@#$%^&*()_+{}|:\"<>?";
+    let (from, to) = if shifted {
+        (SHIFT, PLAIN)
+    } else {
+        (PLAIN, SHIFT)
+    };
+    from.iter()
+        .position(|&symbol| symbol as char == ch)
+        .map(|i| Key::Character(to[i] as char))
+}
+
 enum Press {
     Button,
     Pointer { position: Origin, size: Size },
@@ -545,7 +562,14 @@ impl<A: Eq> GameInput<A> {
     }
 
     fn key_up(&mut self, key: &Key) {
-        let source = normalized(key);
+        let mut source = normalized(key);
+        if !self.keys.iter().any(|&i| self.key_bindings[i].0 == source) {
+            let Some(other) = shift_pair(&source, true).or_else(|| shift_pair(&source, false))
+            else {
+                return;
+            };
+            source = other;
+        }
         self.keys.retain(|&binding| {
             let (button, index) = &self.key_bindings[binding];
             if *button != source {
@@ -756,7 +780,13 @@ pub(crate) fn attach<A: Eq + 'static>(
             subscription.set(focused.then(|| {
                 let motion = motion.clone();
                 subscribe(Box::new(move |[dx, dy]| {
+                    if dx == 0. && dy == 0. {
+                        return;
+                    }
                     let mut input = motion.borrow_mut();
+                    input
+                        .sources
+                        .activate(InputSource::Pointer(PointerKind::Mouse));
                     input.pointer_delta[0] += dx;
                     input.pointer_delta[1] += dy;
                 }))
@@ -777,13 +807,15 @@ pub(crate) fn attach<A: Eq + 'static>(
         let up = input.clone();
         node = node
             .on_key_down(move |event, cx| {
-                let m = event.modifiers;
-                if !m.control
-                    && !m.meta
-                    && !m.alt
-                    && down.borrow_mut().key_down(&event.key, event.repeat)
-                {
-                    cx.prevent_default();
+                if !event.modifiers.meta {
+                    let mut input = down.borrow_mut();
+                    if input.key_down(&event.key, event.repeat)
+                        || (event.modifiers.shift
+                            && shift_pair(&event.key, true)
+                                .is_some_and(|plain| input.key_down(&plain, event.repeat)))
+                    {
+                        cx.prevent_default();
+                    }
                 }
                 Ok(())
             })

@@ -32,13 +32,17 @@ fn relative_motion_follows_the_compositor_lock_and_pointer_focus() -> anyhow::Re
     )?;
     let id = host.open(View)?;
     let window = host.desktop().windows.get_mut(&id).unwrap();
-    window.mapping = Mapping::Mapped;
+    window.mapping = Mapping::Ready;
     let surface = window.surface.clone();
     let handle = window.life.handle();
     let deltas = Rc::new(RefCell::new(Vec::new()));
     let recorded = deltas.clone();
     let _subscription = handle.observe_relative_pointer(move |d| recorded.borrow_mut().push(d));
+    let changes = Rc::new(RefCell::new(Vec::new()));
+    let states = changes.clone();
+    let _locks = handle.observe_pointer_lock(move |active| states.borrow_mut().push(active));
     handle.set_pointer_lock(true)?;
+    assert!(!handle.is_pointer_locked());
     let seat = host.desktop().seats[0].seat.clone();
     host.deliver(
         &seat,
@@ -59,14 +63,15 @@ fn relative_motion_follows_the_compositor_lock_and_pointer_focus() -> anyhow::Re
     let qh = host.queue_handle();
     let connection = host.connection().clone();
     let compositor = host.desktop().compositor_handle.clone().unwrap();
+    host.desktop().windows.get_mut(&id).unwrap().mark_mapped();
     host.desktop().sync_cursors(&compositor, &qh);
     let lock = host.desktop().seats[0].lock.as_ref().unwrap();
     let constraint = lock.constraint.clone();
     let relative = lock.relative.clone();
-    let motion = |host: &mut Host| {
+    let motion = |host: &mut Host, proxy: &ZwpRelativePointerV1| {
         Desktop::event(
             host.desktop(),
-            &relative,
+            proxy,
             zwp_relative_pointer_v1::Event::RelativeMotion {
                 utime_hi: 0,
                 utime_lo: 1,
@@ -83,17 +88,59 @@ fn relative_motion_follows_the_compositor_lock_and_pointer_focus() -> anyhow::Re
     let status = |host: &mut Host, event| {
         Desktop::event(host.desktop(), &constraint, event, &(), &connection, &qh)
     };
-    motion(&mut host);
+    motion(&mut host, &relative);
     status(&mut host, zwp_locked_pointer_v1::Event::Locked);
-    motion(&mut host);
+    assert!(handle.is_pointer_locked());
+    motion(&mut host, &relative);
     status(&mut host, zwp_locked_pointer_v1::Event::Unlocked);
-    motion(&mut host);
+    assert!(!handle.is_pointer_locked());
+    motion(&mut host, &relative);
+    let click = |host: &mut Host| {
+        host.deliver(
+            &pointer,
+            wl_pointer::Event::Button {
+                serial: 2,
+                time: 1,
+                button: 0x110,
+                state: WEnum::Value(wl_pointer::ButtonState::Pressed),
+            },
+        );
+        host.desktop().sync_cursors(&compositor, &qh);
+    };
+    click(&mut host);
+    let retry = host.desktop().seats[0]
+        .lock
+        .as_ref()
+        .unwrap()
+        .constraint
+        .clone();
+    assert_ne!(constraint, retry);
     status(&mut host, zwp_locked_pointer_v1::Event::Locked);
+    assert!(!handle.is_pointer_locked());
+    Desktop::event(
+        host.desktop(),
+        &retry,
+        zwp_locked_pointer_v1::Event::Locked,
+        &(),
+        &connection,
+        &qh,
+    );
+    click(&mut host);
+    assert!(handle.is_pointer_locked());
+    let current = host.desktop().seats[0]
+        .lock
+        .as_ref()
+        .unwrap()
+        .relative
+        .clone();
+    motion(&mut host, &current);
     handle.set_pointer_lock(false)?;
-    motion(&mut host);
+    motion(&mut host, &current);
     handle.set_pointer_lock(true)?;
     host.deliver(&pointer, wl_pointer::Event::Leave { serial: 2, surface });
-    motion(&mut host);
-    assert_eq!(&*deltas.borrow(), &[[2.5, -0.25]]);
+    motion(&mut host, &current);
+    assert!(!handle.is_pointer_locked());
+    assert_eq!(&*changes.borrow(), &[true, false, true, false]);
+    assert_eq!(&*deltas.borrow(), &[[2.5, -0.25]; 2]);
     Ok(())
 }

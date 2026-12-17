@@ -623,3 +623,112 @@ fn movement_uses_each_controllers_first_complete_stick() {
     input.consume_gamepads([(3, left)]);
     assert_eq!(input.vector(()), [1., 0.]);
 }
+
+#[test]
+fn z_triggers_fill_missing_mappings_before_button_selection() {
+    use GamepadButton::{LeftTrigger2, RightTrigger2, South};
+
+    let mut input = GameInput::new();
+    input.bind_first_available(&[RightTrigger2, South], "run");
+    input.bind(LeftTrigger2.into(), "brake");
+    let pads = input.gamepads.as_mut().unwrap();
+    pads.z_triggers = Some(Box::new(|pad| {
+        pad.has_z_axes() && pad.has_stick(GamepadStick::Right)
+    }));
+    pads.trigger_dead_zone = 0.125;
+    let connect = |id, dual_sticks| {
+        let info = GamepadInfo::from_mapping(
+            "Controller",
+            None,
+            None,
+            |key| matches!(key, LeftTrigger2 | South),
+            |axis| dual_sticks || !matches!(axis, Axis::RightStickX | Axis::RightStickY),
+        );
+        (id, EventType::Connected, Some(info))
+    };
+    input.consume_gamepad_events([connect(0, true), connect(1, false)]);
+    let code = RightTrigger2.to_nec().unwrap();
+    let right = |v| EventType::AxisChanged(Axis::RightZ, v, code);
+    let south = EventType::ButtonPressed(South, South.to_nec().unwrap());
+    input.consume_gamepads([
+        (0, south),
+        (0, right(-0.8)),
+        (1, right(1.)),
+        (0, EventType::AxisChanged(Axis::LeftZ, 1., code)),
+    ]);
+    assert!(input.active_gamepad().is_none());
+    assert_eq!(input.strength("brake"), 0.);
+    assert_eq!(input.strength("run"), 0.);
+
+    input.consume_gamepads([(0, right(0.125))]);
+    let pad = input.active_gamepad().unwrap();
+    assert!(pad.info().has_button(RightTrigger2));
+    assert_eq!(pad.strength("run"), 0.5);
+    assert!(!input.held("run"));
+    input.consume_gamepads([(0, right(1.))]);
+    assert!(input.pressed("run") && input.held("run"));
+    input.finish_step();
+    input.consume_gamepads([(0, right(0.4))]);
+    assert!(input.held("run") && !input.pressed("run"));
+    input.consume_gamepads([(0, right(0.125))]);
+    assert!(input.released("run") && !input.held("run"));
+    assert_eq!(input.strength("run"), 0.5);
+    input.consume_gamepads([(1, south)]);
+    assert!(input.active_gamepad().unwrap().held("run"));
+    input.consume_gamepads([(1, EventType::Disconnected)]);
+    assert_eq!(input.strength("run"), 0.5);
+
+    input.reset();
+    input.consume_gamepads([(0, right(0.5))]);
+    input.consume_gamepads([(0, right(1.))]);
+    assert_eq!(input.strength("run"), 0.);
+    assert!(!input.held("run"));
+    input.consume_gamepads([(0, right(-1.)), (0, right(1.))]);
+    assert!(input.pressed("run"));
+    assert_eq!(input.strength("run"), 1.);
+}
+
+#[test]
+fn linux_driver_mapping_requires_game_controls_and_resolves_z_axes_per_device() {
+    use GamepadButton::{East, RightTrigger2, South};
+    use GamepadStick::{Left, Right};
+
+    let device = |face, right| {
+        GamepadInfo::from_mapping(
+            "HID",
+            None,
+            None,
+            |b| b == East || (face && b == South),
+            |a| match a {
+                Axis::LeftStickX | Axis::LeftStickY => true,
+                Axis::LeftZ | Axis::RightZ => face,
+                Axis::RightStickX | Axis::RightStickY => right,
+                _ => false,
+            },
+        )
+    };
+    assert!(device(false, false).linux_default().is_none());
+
+    let mut input = GameInput::new();
+    input.bind_stick(StickBinding::First([Right, Left]), "look");
+    input.bind_first_available(&[RightTrigger2, South], "run");
+    input.consume_gamepad_events([
+        (0, EventType::Connected, device(true, false).linux_default()),
+        (1, EventType::Connected, device(true, true).linux_default()),
+        (2, EventType::Connected, Some(device(true, false))),
+    ]);
+    let z = |axis, value| EventType::AxisChanged(axis, value, South.to_nec().unwrap());
+    input.consume_gamepads([(2, z(Axis::LeftZ, 1.)), (2, z(Axis::RightZ, 1.))]);
+    assert!(input.active_gamepad().is_none());
+
+    input.consume_gamepads([(0, z(Axis::LeftZ, 1.))]);
+    assert_eq!(input.stick("look"), [1., 0.]);
+    input.consume_gamepads([(0, z(Axis::LeftZ, 0.)), (0, z(Axis::RightZ, 1.))]);
+    assert_eq!(input.stick("look"), [0., 1.]);
+    assert_eq!(input.strength("run"), 0.);
+    input.consume_gamepads([(0, z(Axis::RightZ, 0.)), (1, z(Axis::RightZ, 1.))]);
+    assert_eq!(input.stick("look"), [0.; 2]);
+    assert!(input.pressed("run"));
+    input.consume_gamepads([(1, z(Axis::RightZ, -1.))]);
+    assert!(input.released("run"));
+}

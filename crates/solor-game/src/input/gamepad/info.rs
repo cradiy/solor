@@ -1,4 +1,4 @@
-use super::{GamepadButton, GamepadStick};
+use super::{GamepadButton, GamepadStick, ZMapping};
 use gilrs::{Axis, Gamepad};
 use solor::SharedString;
 
@@ -90,8 +90,10 @@ pub struct GamepadInfo {
     /// Suggested legend inferred from the vendor and controller name.
     pub layout: GamepadLayout,
     buttons: u32,
+    z_axes: [bool; 2],
     left_stick: bool,
-    right_stick: bool,
+    right_axes: [bool; 2],
+    pub(super) z_mapping: ZMapping,
 }
 
 const BUTTONS: [GamepadButton; 19] = {
@@ -120,14 +122,41 @@ const BUTTONS: [GamepadButton; 19] = {
 };
 
 impl GamepadInfo {
-    pub(super) fn read(pad: &Gamepad<'_>) -> Self {
-        Self::from_mapping(
+    pub(super) fn read(pad: &Gamepad<'_>) -> Option<Self> {
+        let info = Self::from_mapping(
             pad.name(),
             pad.vendor_id(),
             pad.product_id(),
             |button| pad.button_code(button).is_some(),
             |axis| pad.axis_code(axis).is_some(),
-        )
+        );
+        if cfg!(target_os = "linux") && pad.mapping_source() != gilrs::MappingSource::SdlMappings {
+            info.linux_default()
+        } else {
+            Some(info)
+        }
+    }
+
+    pub(super) fn linux_default(mut self) -> Option<Self> {
+        use GamepadButton::*;
+        // gilrs 0.11's default map can report East even when BTN_EAST is absent.
+        let face = [South, West, North].into_iter().any(|b| self.has_button(b));
+        let dpad = super::DPAD.into_iter().any(|b| self.has_button(b));
+        let shoulder = [LeftTrigger, RightTrigger, LeftTrigger2, RightTrigger2]
+            .into_iter()
+            .any(|b| self.has_button(b));
+        if !(face || dpad) || !(self.left_stick || self.has_stick(GamepadStick::Right) || shoulder)
+        {
+            return None;
+        }
+        if self.has_z_axes() {
+            self.z_mapping = match self.right_axes {
+                [false, false] => ZMapping::RightStick,
+                [true, true] => ZMapping::Triggers(self.missing_triggers()),
+                _ => ZMapping::None,
+            };
+        }
+        Some(self)
     }
 
     pub(super) fn from_mapping(
@@ -156,17 +185,53 @@ impl GamepadInfo {
             product_id,
             layout: GamepadLayout::detect(vendor_id, name),
             buttons,
+            z_axes: super::Z_AXES.map(&axis),
             left_stick: axis(Axis::LeftStickX) && axis(Axis::LeftStickY),
-            right_stick: axis(Axis::RightStickX) && axis(Axis::RightStickY),
+            right_axes: [axis(Axis::RightStickX), axis(Axis::RightStickY)],
+            z_mapping: ZMapping::None,
+        }
+    }
+
+    fn mask(button: GamepadButton) -> u32 {
+        BUTTONS
+            .iter()
+            .position(|&b| b == button)
+            .map_or(0, |index| 1 << index)
+    }
+
+    /// Whether the controller reports both LeftZ and RightZ axes.
+    pub fn has_z_axes(&self) -> bool {
+        self.z_axes == [true, true]
+    }
+
+    fn missing_triggers(&self) -> [bool; 2] {
+        std::array::from_fn(|i| self.z_axes[i] && !self.has_button(super::TRIGGERS[i]))
+    }
+
+    pub(super) fn resolve_z_axes(&mut self, triggers: Option<bool>) {
+        match triggers {
+            Some(true) => self.z_mapping = ZMapping::Triggers(self.missing_triggers()),
+            Some(false) if matches!(self.z_mapping, ZMapping::Triggers(_)) => {
+                self.z_mapping = ZMapping::None
+            }
+            _ => {}
+        }
+        match self.z_mapping {
+            ZMapping::RightStick => self.right_axes = [true, true],
+            ZMapping::Triggers(sides) => {
+                for (use_axis, button) in sides.into_iter().zip(super::TRIGGERS) {
+                    if use_axis {
+                        self.buttons |= Self::mask(button);
+                    }
+                }
+            }
+            ZMapping::None => {}
         }
     }
 
     /// Whether the current mapping exposes this button, including a hat-based D-pad.
     pub fn has_button(&self, button: GamepadButton) -> bool {
-        BUTTONS
-            .iter()
-            .position(|&b| b == button)
-            .is_some_and(|index| self.buttons & (1 << index) != 0)
+        self.buttons & Self::mask(button) != 0
     }
 
     /// First mapped button in preference order, for prompts matching
@@ -187,7 +252,7 @@ impl GamepadInfo {
     pub fn has_stick(&self, stick: GamepadStick) -> bool {
         match stick {
             GamepadStick::Left => self.left_stick,
-            GamepadStick::Right => self.right_stick,
+            GamepadStick::Right => self.right_axes == [true, true],
         }
     }
 }
