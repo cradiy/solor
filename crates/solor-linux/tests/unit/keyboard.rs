@@ -2,6 +2,7 @@ use super::*;
 use crate::wayland::application::fixture::Host;
 use rustix::fs::{MemfdFlags, memfd_create};
 use solor::{
+    keyboard::PhysicalKey,
     layout::Size,
     platform::{EventResponse, PopupOptions, SurfaceRect, WindowHandler, WindowOptions},
     px,

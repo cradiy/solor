@@ -14,11 +14,11 @@ use jni::{
     sys::{JNI_FALSE, JNI_TRUE, jboolean, jfloat, jint, jlong},
 };
 use solor::{
-    keyboard::{Key, KeyEvent, KeyState, Modifiers, NamedKey, PhysicalKey},
+    keyboard::{Key, KeyEvent, KeyState, Modifiers, NamedKey},
     layout::Origin,
     platform::{
         AppLifecycle, HapticFeedback, ScreenOrientation, SystemBarAppearance, SystemBarStyle,
-        WindowEvent, WindowHandler, WindowInsets,
+        WindowEvent, WindowHandler, WindowInsets, evdev::physical_key,
     },
     pointer::{PointerButton, PointerId, PointerInput, PointerKind, PointerSample, ScrollDelta},
     raster::RasterScale,
@@ -349,7 +349,7 @@ pub fn initialize(vm: JavaVM, entry: fn() -> ExitCode) -> Result<()> {
         method("draw", "(J)J", draw as *mut c_void),
         method("touch", "(IIFF)V", touch as *mut c_void),
         method("mouse", "(IIIIFFFF)V", mouse as *mut c_void),
-        method("key", "(Ljava/lang/String;IIZZ)Z", key as *mut c_void),
+        method("key", "(Ljava/lang/String;IIIZZ)Z", key as *mut c_void),
         method("back", "()Z", back as *mut c_void),
         method("fileDrag", "(ZFF)Z", file_drop::hover as *mut c_void),
         method(
@@ -958,6 +958,7 @@ extern "system" fn key(
     _: JClass<'_>,
     name: JString<'_>,
     character: jint,
+    scan_code: jint,
     modifier_bits: jint,
     down: jboolean,
     repeat: jboolean,
@@ -984,7 +985,7 @@ extern "system" fn key(
             };
             ui.event(WindowEvent::Key(KeyEvent {
                 key,
-                physical_key: PhysicalKey::Unidentified,
+                physical_key: physical_key(scan_code as u32),
                 state: if down != JNI_FALSE {
                     KeyState::Down
                 } else {

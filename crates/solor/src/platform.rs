@@ -4,6 +4,9 @@ mod app_menu;
 pub mod channel;
 pub use channel::ApplicationSender;
 mod drag;
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[doc(hidden)]
+pub mod evdev;
 mod file_picker;
 mod listeners;
 mod mounted;
