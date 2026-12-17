@@ -17,7 +17,7 @@ background-playback = ["media", "solor-media/background-playback"]
 media = ["dep:solor-media", "solor-media/audio", "solor-media-backend/audio", "solor-media/system-controls", "solor-media-backend/network", "solor-platform/audio-routing"]
 video = ["dep:solor-media", "solor-media/video", "solor-media-backend/video", "solor-media/system-controls"]
 network = ["solor-media-backend?/network"]
-gpu = ["shader", "solor-platform/gpu"]
+gpu = ["shader", "solor-platform/gpu", "solor-3d/gpu"]
 shader = ["solor-platform/shader", "solor-render-cpu/shader"]
 
 [dependencies]
@@ -40,6 +40,9 @@ solor-platform = { workspace = true, features = ["gpu"] }
 
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
 clap = { version = "4", default-features = false, features = ["std", "help", "usage"] }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+solor-3d.workspace = true
 
 [dev-dependencies]
 smallvec.workspace = true
@@ -73,3 +76,7 @@ required-features = ["gpu"]
 [[example]]
 name = "image_drift"
 required-features = ["solor/webp"]
+
+[[example]]
+name = "beacon"
+required-features = ["gpu"]

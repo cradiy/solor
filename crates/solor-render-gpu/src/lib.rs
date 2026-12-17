@@ -18,6 +18,8 @@ mod texture;
 #[cfg(not(target_arch = "wasm32"))]
 pub use texture::GpuTextureSurface;
 pub mod video;
+#[cfg(not(target_arch = "wasm32"))]
+mod viewport;
 use anyhow::{Context as _, Result, ensure};
 use images::{FrameImages, Images, TextureSource};
 use solor::{
@@ -27,6 +29,8 @@ use solor::{
     raster::{Clip, DeviceSize, RasterScale, glyphs::GlyphRasterizer, shift_draws},
 };
 use std::ops::Range;
+#[cfg(not(target_arch = "wasm32"))]
+pub use viewport::GpuViewport;
 use wgpu::{BufferUsages, ShaderStages, TextureFormat};
 
 /// Pipelines and upload buffers for one device and SDR render-target format.
