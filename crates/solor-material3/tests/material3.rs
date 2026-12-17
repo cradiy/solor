@@ -1535,7 +1535,7 @@ fn bottom_sheet_supports_drag_dismiss_snap_back_and_close_button() -> Result<()>
 fn contracts_invalid_state_and_dialog_default_action_work() -> Result<()> {
     use solor::{
         Styled, component, div,
-        keyboard::{Key, KeyEvent, KeyState, Modifiers},
+        keyboard::{Key, KeyEvent, KeyState},
         layout::Size,
         px,
         style::Corners,
@@ -1621,12 +1621,7 @@ fn contracts_invalid_state_and_dialog_default_action_work() -> Result<()> {
     ui.accept_pointer_frame(pointer)?;
 
     // 3) Pressing Enter inside Dialog invokes M3 "filled" confirm button over "text" cancel button.
-    let enter = KeyEvent {
-        state: KeyState::Down,
-        repeat: false,
-        key: Key::Enter,
-        modifiers: Modifiers::default(),
-    };
+    let enter = KeyEvent::new(Key::Enter, KeyState::Down);
     ui.dispatch_key(view, &enter)?;
     assert_eq!(*ui.context().read(confirmed)?, 1);
     assert_eq!(*ui.context().read(cancelled)?, 0);

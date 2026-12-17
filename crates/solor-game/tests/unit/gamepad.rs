@@ -1,5 +1,5 @@
 use super::*;
-use solor::keyboard::Key;
+use solor::keyboard::{Key, KeyEvent, KeyState};
 
 const BUTTON: GamepadButton = GamepadButton::South;
 
@@ -33,10 +33,10 @@ fn a_tap_survives_until_the_first_tick_and_held_inputs_share_an_action() {
     input.finish_step();
     assert!(!input.pressed(()) && !input.released(()));
 
-    input.key_down(&Key::Space, false);
+    input.key_down(&KeyEvent::new(Key::Space, KeyState::Down));
     input.finish_step();
     input.consume_gamepads([(0, down), (1, down), (1, down)]);
-    input.key_up(&Key::Space);
+    input.key_up(&KeyEvent::new(Key::Space, KeyState::Up));
     input.consume_gamepads([(0, EventType::Disconnected)]);
     assert!(input.held(()) && !input.released(()) && !input.pressed(()));
     input.consume_gamepads([(1, up)]);
@@ -141,9 +141,9 @@ fn partial_trigger_travel_survives_digital_edges_and_competing_inputs() {
     ]);
     assert!(input.pressed(()) && input.held(()));
     assert_eq!(input.strength(()), 0.85);
-    input.key_down(&Key::Space, false);
+    input.key_down(&KeyEvent::new(Key::Space, KeyState::Down));
     assert_eq!(input.strength(()), 1.);
-    input.key_up(&Key::Space);
+    input.key_up(&KeyEvent::new(Key::Space, KeyState::Up));
     assert_eq!(input.strength(()), 0.85);
     input.finish_step();
 
@@ -170,8 +170,8 @@ fn trigger_travel_switches_hints_once_per_squeeze_even_across_digital_release() 
     input.gamepads.as_mut().unwrap().trigger_dead_zone = 0.25;
     let code = trigger.to_nec().unwrap();
     let travel = |v| (0, EventType::ButtonChanged(trigger, v, code));
-    input.key_down(&Key::Space, false);
-    input.key_up(&Key::Space);
+    input.key_down(&KeyEvent::new(Key::Space, KeyState::Down));
+    input.key_up(&KeyEvent::new(Key::Space, KeyState::Up));
     input.finish_step();
     input.consume_gamepads([travel(0.1), travel(0.25)]);
     assert_eq!(input.strength(()), 0.);
@@ -184,8 +184,8 @@ fn trigger_travel_switches_hints_once_per_squeeze_even_across_digital_release() 
 
     input.consume_gamepads([(0, EventType::ButtonPressed(trigger, code)), travel(1.)]);
     assert_eq!(input.strength(()), 1.);
-    input.key_down(&Key::Space, false);
-    input.key_up(&Key::Space);
+    input.key_down(&KeyEvent::new(Key::Space, KeyState::Down));
+    input.key_up(&KeyEvent::new(Key::Space, KeyState::Up));
     input.consume_gamepads([(0, EventType::ButtonReleased(trigger, code)), travel(0.4)]);
     assert!(input.released(()) && input.strength(()) > 0.);
     assert_eq!(input.active_source(), Some(InputSource::Keyboard));
@@ -230,14 +230,14 @@ fn vector_combines_buttons_across_devices_and_preserves_analog_speed() {
     let down = EventType::ButtonPressed(right, right.to_nec().unwrap());
     let stick = EventType::AxisChanged(Axis::LeftStickY, 0.575, BUTTON.to_nec().unwrap());
     input.consume_gamepads([(0, stick), (1, down)]);
-    input.key_down(&Key::W, false);
+    input.key_down(&KeyEvent::new(Key::W, KeyState::Down));
     let [x, y] = input.vector(());
     assert!(x > 0. && y == -x && (x.hypot(y) - 1.).abs() <= f32::EPSILON);
     input.finish_step();
 
     input.consume_gamepads([(1, EventType::Disconnected)]);
     assert_eq!(input.vector(()), [0., -1.]);
-    input.key_up(&Key::W);
+    input.key_up(&KeyEvent::new(Key::W, KeyState::Up));
     let [x, y] = input.vector(());
     assert_eq!(x, 0.);
     assert!((y + 0.5).abs() < 1e-6);
@@ -254,7 +254,7 @@ fn only_a_bound_stick_leaving_the_dead_zone_switches_control_hints() {
             EventType::AxisChanged(axis, value, BUTTON.to_nec().unwrap()),
         )
     };
-    input.key_down(&Key::Space, false);
+    input.key_down(&KeyEvent::new(Key::Space, KeyState::Down));
     input.consume_gamepads([axis(Axis::RightStickX, 1.), axis(Axis::LeftStickX, 0.12)]);
     assert_eq!(input.active_source(), Some(InputSource::Keyboard));
     input.finish_step();
@@ -264,8 +264,8 @@ fn only_a_bound_stick_leaving_the_dead_zone_switches_control_hints() {
     assert_eq!(input.last_press_source(), Some(InputSource::Keyboard));
     input.finish_step();
 
-    input.key_up(&Key::Space);
-    input.key_down(&Key::Space, false);
+    input.key_up(&KeyEvent::new(Key::Space, KeyState::Up));
+    input.key_down(&KeyEvent::new(Key::Space, KeyState::Down));
     input.consume_gamepads([axis(Axis::LeftStickY, 0.6), axis(Axis::LeftStickY, 0.)]);
     assert_eq!(input.active_source(), Some(InputSource::Keyboard));
 }
@@ -274,8 +274,8 @@ fn only_a_bound_stick_leaving_the_dead_zone_switches_control_hints() {
 fn the_last_disconnect_restores_keyboard_hints_until_a_new_gamepad_gesture() {
     let mut input = bound_input();
     let down = EventType::ButtonPressed(BUTTON, BUTTON.to_nec().unwrap());
-    input.key_down(&Key::Space, false);
-    input.key_up(&Key::Space);
+    input.key_down(&KeyEvent::new(Key::Space, KeyState::Down));
+    input.key_up(&KeyEvent::new(Key::Space, KeyState::Up));
     input.consume_gamepads([(0, down), (1, down)]);
     input.finish_step();
     input.consume_gamepads([(0, EventType::Disconnected)]);
@@ -341,7 +341,7 @@ fn resuming_waits_for_each_deflected_control_to_return_to_neutral() {
     let travel = |v| EventType::ButtonChanged(trigger, v, code);
     let x = |v| EventType::AxisChanged(Axis::LeftStickX, v, code);
     let y = |v| EventType::AxisChanged(Axis::LeftStickY, v, code);
-    input.key_down(&Key::Space, false);
+    input.key_down(&KeyEvent::new(Key::Space, KeyState::Down));
     input.finish_step();
     input.reset();
     input.consume_gamepads([(0, x(0.8)), (0, y(0.6)), (0, travel(0.3))]);
@@ -443,7 +443,7 @@ fn hints_follow_the_controller_that_started_each_bound_action() {
     assert!(!pad.has_button(GamepadButton::RightTrigger2));
     assert!(!pad.has_stick(GamepadStick::Right));
     assert!(input.held(()) && !input.pressed(()));
-    input.key_down(&Key::Space, false);
+    input.key_down(&KeyEvent::new(Key::Space, KeyState::Down));
     assert!(input.active_gamepad().is_none());
 }
 

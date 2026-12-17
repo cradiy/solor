@@ -101,20 +101,13 @@ fn click_bounds(
 }
 
 fn key_down(key: Key) -> KeyEvent {
-    KeyEvent {
-        state: KeyState::Down,
-        repeat: false,
-        key,
-        modifiers: Modifiers::default(),
-    }
+    KeyEvent::new(key, KeyState::Down)
 }
 
 fn shortcut(ch: char) -> KeyEvent {
     KeyEvent {
-        state: KeyState::Down,
-        repeat: false,
-        key: Key::Character(ch),
         modifiers: Modifiers::secondary_key(),
+        ..KeyEvent::new(Key::Character(ch), KeyState::Down)
     }
 }
 

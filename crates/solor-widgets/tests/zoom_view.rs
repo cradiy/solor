@@ -37,10 +37,8 @@ fn key_event(key: Key, state: KeyState, shift: bool) -> KeyEvent {
         ..Default::default()
     };
     KeyEvent {
-        state,
-        repeat: false,
-        key,
         modifiers,
+        ..KeyEvent::new(key, state)
     }
 }
 

@@ -32,12 +32,7 @@ fn mouse_sample(id: u64, x: f32, y: f32) -> PointerSample {
 }
 
 fn key_event(key: Key, state: KeyState) -> KeyEvent {
-    KeyEvent {
-        state,
-        repeat: false,
-        key,
-        modifiers: Modifiers::default(),
-    }
+    KeyEvent::new(key, state)
 }
 
 fn accept(ui: &mut Ui, view: ViewId, width: f32, height: f32) -> Result<()> {

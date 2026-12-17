@@ -5,9 +5,10 @@ use std::{
 };
 
 use anyhow::{Context as _, Result, ensure};
+use smallvec::SmallVec;
 use solor::{
     Instant,
-    keyboard::{Key, KeyEvent, KeyState, Modifiers, NamedKey},
+    keyboard::{Key, KeyEvent, KeyState, Modifiers, NamedKey, PhysicalKey},
     platform::{PlatformWindow, WindowEvent},
 };
 use wayland_client::{Connection, Dispatch, Proxy, QueueHandle, WEnum, protocol::wl_keyboard};
@@ -20,6 +21,7 @@ pub(super) struct Keyboard {
     device: wl_keyboard::WlKeyboard,
     layout: Option<xkb::State>,
     pub(super) focus: Option<ObjectId>,
+    pressed: SmallVec<[(u32, Keysym); 4]>,
     repeat: Repeat,
     pub(super) modifiers: Modifiers,
 }
@@ -30,13 +32,40 @@ impl Keyboard {
             device,
             layout: None,
             focus: None,
+            pressed: SmallVec::new(),
             repeat: Repeat::default(),
             modifiers: Modifiers::default(),
         }
     }
+
+    fn press(&mut self, code: u32) -> Option<Key> {
+        let layout = self.layout.as_ref()?;
+        let xkb_code = xkb_keycode(code)?;
+        let symbol = layout.key_get_one_sym(xkb_code);
+        if layout.get_keymap().key_repeats(xkb_code) {
+            self.repeat.press(code, Instant::now());
+        }
+        if let Some((_, held)) = self.pressed.iter_mut().find(|(key, _)| *key == code) {
+            *held = symbol;
+        } else {
+            self.pressed.push((code, symbol));
+        }
+        Some(logical_key(symbol))
+    }
+
+    fn release(&mut self, code: u32) -> Option<Key> {
+        self.repeat.release(code);
+        // Modifiers and the keymap can change while a physical key is held.
+        if let Some(i) = self.pressed.iter().position(|(key, _)| *key == code) {
+            return Some(logical_key(self.pressed.swap_remove(i).1));
+        }
+        key_for_code(self.layout.as_ref()?, code)
+    }
+
     pub(super) fn leave(&mut self, id: &ObjectId) {
         if self.focus.as_ref() == Some(id) {
             self.focus = None;
+            self.pressed.clear();
             self.repeat.held = None;
             self.modifiers = Modifiers::default();
             if let Some(layout) = &mut self.layout {
@@ -121,6 +150,7 @@ pub(super) fn repeat_keys(
         {
             window.event(WindowEvent::Key(KeyEvent {
                 key,
+                physical_key: physical_key(code),
                 state: KeyState::Down,
                 repeat: true,
                 modifiers: keyboard.modifiers,
@@ -163,10 +193,114 @@ fn read_layout(fd: OwnedFd, size: u32) -> Result<xkb::State> {
     Ok(xkb::State::new(&keymap))
 }
 
-fn key_for_code(layout: &xkb::State, evdev_code: u32) -> Option<Key> {
+// wl_keyboard sends evdev positions before the XKB offset is added.
+fn physical_key(code: u32) -> PhysicalKey {
+    use PhysicalKey::*;
+    match code {
+        1 => Escape,
+        2..=11 => [
+            Digit1, Digit2, Digit3, Digit4, Digit5, Digit6, Digit7, Digit8, Digit9, Digit0,
+        ][(code - 2) as usize],
+        12 => Minus,
+        13 => Equal,
+        14 => Backspace,
+        15 => Tab,
+        16..=25 => {
+            [KeyQ, KeyW, KeyE, KeyR, KeyT, KeyY, KeyU, KeyI, KeyO, KeyP][(code - 16) as usize]
+        }
+        26 => BracketLeft,
+        27 => BracketRight,
+        28 => Enter,
+        29 => ControlLeft,
+        30..=38 => [KeyA, KeyS, KeyD, KeyF, KeyG, KeyH, KeyJ, KeyK, KeyL][(code - 30) as usize],
+        39 => Semicolon,
+        40 => Quote,
+        41 => Backquote,
+        42 => ShiftLeft,
+        43 => Backslash,
+        44..=50 => [KeyZ, KeyX, KeyC, KeyV, KeyB, KeyN, KeyM][(code - 44) as usize],
+        51 => Comma,
+        52 => Period,
+        53 => Slash,
+        54 => ShiftRight,
+        55 => NumpadMultiply,
+        56 => AltLeft,
+        57 => Space,
+        58 => CapsLock,
+        59..=68 => [F1, F2, F3, F4, F5, F6, F7, F8, F9, F10][(code - 59) as usize],
+        69 => NumLock,
+        70 => ScrollLock,
+        71..=83 => [
+            Numpad7,
+            Numpad8,
+            Numpad9,
+            NumpadSubtract,
+            Numpad4,
+            Numpad5,
+            Numpad6,
+            NumpadAdd,
+            Numpad1,
+            Numpad2,
+            Numpad3,
+            Numpad0,
+            NumpadDecimal,
+        ][(code - 71) as usize],
+        85 => Lang5,
+        86 => IntlBackslash,
+        87 => F11,
+        88 => F12,
+        89 => IntlRo,
+        90 => Lang3,
+        91 => Lang4,
+        92 => Convert,
+        93 => KanaMode,
+        94 => NonConvert,
+        95 | 121 => NumpadComma,
+        96 => NumpadEnter,
+        97 => ControlRight,
+        98 => NumpadDivide,
+        99 => PrintScreen,
+        100 => AltRight,
+        102 => Home,
+        103 => ArrowUp,
+        104 => PageUp,
+        105 => ArrowLeft,
+        106 => ArrowRight,
+        107 => End,
+        108 => ArrowDown,
+        109 => PageDown,
+        110 => Insert,
+        111 => Delete,
+        113 => AudioVolumeMute,
+        114 => AudioVolumeDown,
+        115 => AudioVolumeUp,
+        116 => Power,
+        117 => NumpadEqual,
+        119 => Pause,
+        122 => Lang1,
+        123 => Lang2,
+        124 => IntlYen,
+        125 => MetaLeft,
+        126 => MetaRight,
+        127 => ContextMenu,
+        179 => NumpadParenLeft,
+        180 => NumpadParenRight,
+        183..=194 => {
+            [F13, F14, F15, F16, F17, F18, F19, F20, F21, F22, F23, F24][(code - 183) as usize]
+        }
+        _ => Unidentified,
+    }
+}
+
+fn xkb_keycode(evdev_code: u32) -> Option<xkb::Keycode> {
     // The Wayland XKB v1 keymap numbers keys eight above their evdev codes.
-    let code = xkb::Keycode::new(evdev_code.checked_add(8)?);
-    Some(logical_key(layout.key_get_one_sym(code)))
+    evdev_code.checked_add(8).map(xkb::Keycode::new)
+}
+
+fn key_for_code(layout: &xkb::State, evdev_code: u32) -> Option<Key> {
+    Some(logical_key(
+        layout.key_get_one_sym(xkb_keycode(evdev_code)?),
+    ))
 }
 
 fn logical_key(sym: Keysym) -> Key {
@@ -259,6 +393,7 @@ impl Dispatch<wl_keyboard::WlKeyboard, u32> for Desktop {
                 if previous.as_ref() == Some(&id) {
                     return;
                 }
+                keyboard.pressed.clear();
                 if let Some(c) = &desktop.clipboard {
                     c.focus(*name, Some(id.clone()));
                 }
@@ -302,43 +437,31 @@ impl Dispatch<wl_keyboard::WlKeyboard, u32> for Desktop {
             }
             wl_keyboard::Event::Key {
                 serial,
-                key,
+                key: code,
                 state: WEnum::Value(state),
                 ..
             } => {
-                if state == wl_keyboard::KeyState::Released {
-                    keyboard.repeat.release(key);
-                }
-                let Some(window) = keyboard
+                let window = keyboard
                     .focus
                     .as_ref()
                     .and_then(|id| desktop.windows.get_mut(id))
                     .filter(|window| {
                         window.mapping == super::Mapping::Mapped && !window.life.blocked()
-                    })
-                else {
-                    return;
-                };
-                let state = match state {
-                    wl_keyboard::KeyState::Pressed => KeyState::Down,
-                    wl_keyboard::KeyState::Released => KeyState::Up,
+                    });
+                let (state, key) = match state {
+                    wl_keyboard::KeyState::Pressed if window.is_some() => {
+                        (KeyState::Down, keyboard.press(code))
+                    }
+                    wl_keyboard::KeyState::Released => (KeyState::Up, keyboard.release(code)),
                     _ => return,
                 };
-                let Some(layout) = &keyboard.layout else {
-                    return;
-                };
-                if state == KeyState::Down
-                    && let Some(code) = key.checked_add(8)
-                    && layout.get_keymap().key_repeats(xkb::Keycode::new(code))
-                {
-                    keyboard.repeat.press(key, Instant::now());
-                }
-                let Some(key) = key_for_code(layout, key) else {
+                let (Some(window), Some(key)) = (window, key) else {
                     return;
                 };
                 let event = KeyEvent {
                     state,
                     key,
+                    physical_key: physical_key(code),
                     repeat: false,
                     modifiers: keyboard.modifiers,
                 };

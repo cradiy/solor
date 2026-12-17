@@ -6,10 +6,8 @@ use solor::{
 
 fn key_event(key: Key, modifiers: Modifiers) -> KeyEvent {
     KeyEvent {
-        key,
-        state: KeyState::Down,
-        repeat: false,
         modifiers,
+        ..KeyEvent::new(key, KeyState::Down)
     }
 }
 

@@ -37,10 +37,17 @@ use std::{
 
 /// Common button sets for [`GameView::bind_vector`], ordered left, right, up, down.
 pub mod bindings {
-    use solor::keyboard::Key;
+    use solor::keyboard::{Key, PhysicalKey};
 
     /// Movement on the logical W, A, S and D keys.
     pub const WASD: [Key; 4] = [Key::A, Key::D, Key::W, Key::S];
+    /// Movement on the physical positions of WASD on a US keyboard, independent of layout.
+    pub const PHYSICAL_WASD: [PhysicalKey; 4] = [
+        PhysicalKey::KeyA,
+        PhysicalKey::KeyD,
+        PhysicalKey::KeyW,
+        PhysicalKey::KeyS,
+    ];
     /// Keyboard arrow keys.
     pub const ARROWS: [Key; 4] = [
         Key::ArrowLeft,

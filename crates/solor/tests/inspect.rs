@@ -5,7 +5,7 @@ use anyhow::Result;
 use solor::{
     Edges, InspectorBinding, InspectorNodeKind, InspectorSnapshot, InspectorStyleOverride, Overlay,
     OverlayPosition, ParentElement, Styled, Ui, ViewId, component, div,
-    keyboard::{Key, KeyEvent, KeyState, Modifiers},
+    keyboard::{Key, KeyEvent, KeyState},
     layout::{FlexDirection, Origin, Size},
     px, rgb,
     semantics::Role,
@@ -194,12 +194,7 @@ fn inspect_pick_respects_overflow_clip_and_binding_stays_idle_when_disabled() ->
     assert!(ui.context().read(snapshot_sig)?.is_none());
 
     // F12 view-level interceptor works even when nothing is focused.
-    let f12 = KeyEvent {
-        state: KeyState::Down,
-        repeat: false,
-        key: Key::F12,
-        modifiers: Modifiers::default(),
-    };
+    let f12 = KeyEvent::new(Key::F12, KeyState::Down);
     assert!(ui.dispatch_key(view, &f12)?);
     assert_eq!(*ui.context().read(f12_hits)?, 1);
     assert!(*ui.context().read(enabled)?);

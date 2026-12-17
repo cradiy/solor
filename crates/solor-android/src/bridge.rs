@@ -14,7 +14,7 @@ use jni::{
     sys::{JNI_FALSE, JNI_TRUE, jboolean, jfloat, jint, jlong},
 };
 use solor::{
-    keyboard::{Key, KeyEvent, KeyState, Modifiers, NamedKey},
+    keyboard::{Key, KeyEvent, KeyState, Modifiers, NamedKey, PhysicalKey},
     layout::Origin,
     platform::{
         AppLifecycle, HapticFeedback, ScreenOrientation, SystemBarAppearance, SystemBarStyle,
@@ -984,6 +984,7 @@ extern "system" fn key(
             };
             ui.event(WindowEvent::Key(KeyEvent {
                 key,
+                physical_key: PhysicalKey::Unidentified,
                 state: if down != JNI_FALSE {
                     KeyState::Down
                 } else {

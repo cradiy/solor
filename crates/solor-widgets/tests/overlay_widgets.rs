@@ -33,12 +33,7 @@ fn mouse_sample(id: u64, x: f32, y: f32) -> PointerSample {
 }
 
 fn key_down(key: Key) -> KeyEvent {
-    KeyEvent {
-        state: KeyState::Down,
-        repeat: false,
-        key,
-        modifiers: Modifiers::default(),
-    }
+    KeyEvent::new(key, KeyState::Down)
 }
 
 fn accept(ui: &mut Ui, view: ViewId, width: f32, height: f32) -> Result<()> {
@@ -679,10 +674,8 @@ fn dialog_default_enter_triggers_primary_button_and_respects_focus_and_opt_out()
 
     // Repeated Enter key-down is ignored.
     let repeat_enter = KeyEvent {
-        state: KeyState::Down,
         repeat: true,
-        key: Key::Enter,
-        modifiers: Modifiers::default(),
+        ..KeyEvent::new(Key::Enter, KeyState::Down)
     };
     ui.dispatch_key(view, &repeat_enter)?;
     accept(&mut ui, view, 720.0, 540.0)?;
@@ -1265,22 +1258,16 @@ fn dialog_key_context_routes_scoped_bindings_and_isolates_background_shortcuts()
 
     accept(&mut ui, view, 640.0, 480.0)?;
     let ctrl_enter = KeyEvent {
-        state: KeyState::Down,
-        repeat: false,
-        key: Key::Named(NamedKey::Enter),
         modifiers: ctrl,
+        ..KeyEvent::new(Key::Named(NamedKey::Enter), KeyState::Down)
     };
     let ctrl_k = KeyEvent {
-        state: KeyState::Down,
-        repeat: false,
-        key: Key::K,
         modifiers: ctrl,
+        ..KeyEvent::new(Key::K, KeyState::Down)
     };
     let ctrl_j = KeyEvent {
-        state: KeyState::Down,
-        repeat: false,
-        key: Key::J,
         modifiers: ctrl,
+        ..KeyEvent::new(Key::J, KeyState::Down)
     };
 
     // Modal Dialog isolates background bindings/shortcuts and matches key_context::DIALOG.

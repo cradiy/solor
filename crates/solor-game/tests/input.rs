@@ -2,7 +2,7 @@
 use anyhow::Result;
 use solor::{
     FocusHandle, Signal, Styled, Ui, ViewId, component, div,
-    keyboard::{Key, KeyEvent, KeyState},
+    keyboard::{Key, KeyEvent, KeyState, NamedKey, PhysicalKey},
     layout::{Origin, Size},
     pointer::{PointerButton, PointerId, PointerInput, PointerKind, PointerSample},
     px,
@@ -66,12 +66,7 @@ fn submit(ui: &mut Ui, view: ViewId) -> Result<()> {
 }
 
 fn key(key: Key, state: KeyState) -> KeyEvent {
-    KeyEvent {
-        key,
-        state,
-        repeat: false,
-        modifiers: Default::default(),
-    }
+    KeyEvent::new(key, state)
 }
 
 fn touch(id: u64, x: f32) -> PointerSample {
@@ -179,6 +174,59 @@ fn modified_game_keys_release_after_shift_changes_the_symbol() -> Result<()> {
             Some(&(false, false, true))
         );
     }
+    Ok(())
+}
+
+#[test]
+fn physical_keys_pair_across_layouts_and_share_actions_until_the_last_release() -> Result<()> {
+    use KeyState::{Down, Up};
+    use PhysicalKey::{KeyW, ShiftLeft, ShiftRight};
+
+    let mut ui = Ui::new();
+    let log = ui.context().signal(Log::default());
+    let view = ui.mount(
+        game(log)
+            .auto_focus()
+            .tick_rate(100)
+            .bind(KeyW, Action::Jump)
+            .bind(Key::Z, Action::Jump)
+            .bind(ShiftLeft, Action::Jump)
+            .bind(ShiftRight, Action::Jump)
+            .bind(Key::Named(NamedKey::Shift), Action::Jump),
+    )?;
+    submit(&mut ui, view)?;
+    ui.dispatch_frame(view, Duration::ZERO)?;
+    let shift = Key::Named(NamedKey::Shift);
+    let mut time = Duration::ZERO;
+    for (key, physical_key, state) in [
+        (Key::Z, KeyW, Down),
+        (Key::W, KeyW, Up),
+        (shift.clone(), ShiftLeft, Down),
+        (shift.clone(), ShiftRight, Down),
+        (shift.clone(), ShiftLeft, Up),
+        (shift, ShiftRight, Up),
+    ] {
+        ui.dispatch_key(
+            view,
+            &KeyEvent {
+                physical_key,
+                ..KeyEvent::new(key, state)
+            },
+        )?;
+        time += Duration::from_millis(10);
+        ui.dispatch_frame(view, time)?;
+    }
+    assert_eq!(
+        ui.context().read(log)?.steps,
+        [
+            (true, true, false),
+            (false, false, true),
+            (true, true, false),
+            (false, true, false),
+            (false, true, false),
+            (false, false, true),
+        ]
+    );
     Ok(())
 }
 
@@ -870,10 +918,12 @@ fn movement_keeps_unit_speed_when_bindings_overlap_or_cancel() -> Result<()> {
             .auto_focus()
             .tick_rate(100)
             .bind_vector(bindings::WASD, Key::Space)
+            .bind_vector(bindings::PHYSICAL_WASD, Key::Space)
             .bind_vector(bindings::ARROWS, Key::Space)
             .bind(Key::A, Key::A)
             .bind(Key::D, Key::D)
             .bind(Key::W, Key::W)
+            .bind(PhysicalKey::KeyW, Key::W)
             .bind(Key::ArrowUp, Key::W)
             .bind(Key::S, Key::S),
     )?;
@@ -893,5 +943,17 @@ fn movement_keeps_unit_speed_when_bindings_overlap_or_cancel() -> Result<()> {
     ui.dispatch_key(view, &key(Key::S, KeyState::Down))?;
     ui.dispatch_frame(view, Duration::from_millis(30))?;
     assert_eq!(ui.context().read(world)?.0, [0., 0.]);
+    for k in [Key::ArrowUp, Key::S, Key::D, Key::A] {
+        ui.dispatch_key(view, &key(k, KeyState::Up))?;
+    }
+    ui.dispatch_key(
+        view,
+        &KeyEvent {
+            physical_key: PhysicalKey::KeyW,
+            ..KeyEvent::new(Key::Z, KeyState::Down)
+        },
+    )?;
+    ui.dispatch_frame(view, Duration::from_millis(40))?;
+    assert_eq!(ui.context().read(world)?.0, [0., -1.]);
     Ok(())
 }

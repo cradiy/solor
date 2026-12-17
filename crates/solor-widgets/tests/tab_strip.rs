@@ -4,7 +4,7 @@ use std::{cell::RefCell, rc::Rc, task::Waker, time::Duration};
 use anyhow::Result;
 use solor::{
     Draw, IntoElement, SharedString, Styled, Ui, ViewId, WindowControl, component, div,
-    keyboard::{Key, KeyEvent, KeyState, Modifiers},
+    keyboard::{Key, KeyEvent, KeyState},
     layout::{Origin, Size},
     platform::SurfaceRect,
     pointer::{PointerButton, PointerId, PointerInput, PointerKind, PointerSample},
@@ -111,24 +111,8 @@ fn button_bounds(ui: &mut Ui, view: ViewId, label: &str) -> Result<Option<Surfac
 }
 
 fn key_press(ui: &mut Ui, view: ViewId, key: Key) -> Result<()> {
-    ui.dispatch_key(
-        view,
-        &KeyEvent {
-            key: key.clone(),
-            state: KeyState::Down,
-            modifiers: Modifiers::default(),
-            repeat: false,
-        },
-    )?;
-    ui.dispatch_key(
-        view,
-        &KeyEvent {
-            key,
-            state: KeyState::Up,
-            modifiers: Modifiers::default(),
-            repeat: false,
-        },
-    )?;
+    ui.dispatch_key(view, &KeyEvent::new(key.clone(), KeyState::Down))?;
+    ui.dispatch_key(view, &KeyEvent::new(key, KeyState::Up))?;
     Ok(())
 }
 

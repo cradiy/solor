@@ -33,12 +33,7 @@ fn mouse_sample(id: u64, x: f32, y: f32) -> PointerSample {
 }
 
 fn key_event(key: Key, state: KeyState) -> KeyEvent {
-    KeyEvent {
-        state,
-        repeat: false,
-        key,
-        modifiers: Modifiers::default(),
-    }
+    KeyEvent::new(key, state)
 }
 
 fn key_down(key: Key) -> KeyEvent {
@@ -265,22 +260,18 @@ fn command_palette_supports_custom_ctrl_jk_key_bindings_and_escape_dismiss() -> 
     accept(&mut ui, view, 900.0, 700.0)?;
 
     let ctrl_j = KeyEvent {
-        state: KeyState::Down,
-        repeat: false,
-        key: Key::J,
         modifiers: Modifiers {
             control: true,
             ..Modifiers::default()
         },
+        ..KeyEvent::new(Key::J, KeyState::Down)
     };
     let ctrl_k = KeyEvent {
-        state: KeyState::Down,
-        repeat: false,
-        key: Key::K,
         modifiers: Modifiers {
             control: true,
             ..Modifiers::default()
         },
+        ..KeyEvent::new(Key::K, KeyState::Down)
     };
 
     // Initial active is index 0 ("open-file"). Ctrl+J twice -> "toggle-theme", Ctrl+K once -> "open-settings".

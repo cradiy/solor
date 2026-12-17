@@ -11,7 +11,7 @@ use objc2_app_kit::{
 };
 use objc2_foundation::NSPoint;
 use solor::{
-    keyboard::{Key, KeyEvent, KeyState, Modifiers, NamedKey},
+    keyboard::{Key, KeyEvent, KeyState, Modifiers, NamedKey, PhysicalKey},
     layout::Origin,
     pointer::{PointerButton, PointerId, PointerKind, PointerSample, ScrollDelta},
     px,
@@ -96,6 +96,7 @@ pub fn key_event_from_ns_event(event: &NSEvent, state: KeyState) -> Option<KeyEv
     let repeat = state == KeyState::Down && event.isARepeat();
     Some(KeyEvent {
         key,
+        physical_key: PhysicalKey::Unidentified,
         state,
         repeat,
         modifiers,
@@ -152,6 +153,7 @@ pub fn modifier_key_transition(
         if was_down != is_down {
             return Some(KeyEvent {
                 key: Key::Named(named),
+                physical_key: PhysicalKey::Unidentified,
                 state: if is_down {
                     KeyState::Down
                 } else {

@@ -31,12 +31,7 @@ fn accept(ui: &mut Ui, view: ViewId) -> Result<()> {
 }
 
 fn key(key: Key) -> KeyEvent {
-    KeyEvent {
-        state: KeyState::Down,
-        repeat: false,
-        key,
-        modifiers: Modifiers::default(),
-    }
+    KeyEvent::new(key, KeyState::Down)
 }
 
 fn find_node(ui: &Ui, view: ViewId, role: Role, label: Option<&str>) -> Result<NodeId> {

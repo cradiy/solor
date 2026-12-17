@@ -245,10 +245,8 @@ fn typography_sample_supports_macos_command_and_option_shortcuts() -> Result<()>
     assert_eq!(press_at(&mut window, 345.0, 245.0)?, None);
     let send = |w: &mut CpuWindow, key: Key, modifiers: Modifiers| -> Result<()> {
         w.event(WindowEvent::Key(KeyEvent {
-            key,
-            state: KeyState::Down,
-            repeat: false,
             modifiers,
+            ..KeyEvent::new(key, KeyState::Down)
         }))?;
         Ok(())
     };

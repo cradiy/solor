@@ -31,12 +31,7 @@ fn mouse_sample(id: u64, x: f32, y: f32) -> PointerSample {
 }
 
 fn key_event(key: Key, state: KeyState) -> KeyEvent {
-    KeyEvent {
-        state,
-        repeat: false,
-        key,
-        modifiers: Modifiers::default(),
-    }
+    KeyEvent::new(key, state)
 }
 
 fn key_down(key: Key) -> KeyEvent {
@@ -314,10 +309,8 @@ fn combobox_custom_key_bindings_and_key_context_scoping() -> Result<()> {
     assert_eq!(*ui.context().read(scoped_hits)?, 1);
 
     let ctrl_key = |key| KeyEvent {
-        state: KeyState::Down,
-        repeat: false,
-        key,
         modifiers: ctrl,
+        ..KeyEvent::new(key, KeyState::Down)
     };
 
     // Ctrl+Space opens popup; Ctrl+J twice moves from "us-west" -> "us-east" -> "eu-central",

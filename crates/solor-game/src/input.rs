@@ -1,7 +1,7 @@
 use crate::Camera2D;
 use solor::{
     Div, Instant, Pixels, ScrollAxis,
-    keyboard::Key,
+    keyboard::{Key, KeyEvent, PhysicalKey},
     layout::{Origin, Size},
     platform::WindowSubscription,
     pointer::{
@@ -27,7 +27,7 @@ pub(crate) type RelativePointerSource = Box<dyn Fn(Box<dyn FnMut([f64; 2])>) -> 
 /// Device responsible for a bound game input.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InputSource {
-    /// A logical keyboard key.
+    /// A logical or physical keyboard key.
     Keyboard,
     /// A mapped gamepad button or analog stick.
     Gamepad,
@@ -40,6 +40,8 @@ pub enum InputSource {
 pub enum Button {
     /// A key in the active keyboard layout.
     Key(Key),
+    /// A layout-independent position reported by the keyboard host.
+    PhysicalKey(PhysicalKey),
     /// A mouse or pen button, or a primary touch contact.
     Pointer(PointerButton),
     /// A mapped button on any connected controller.
@@ -50,6 +52,12 @@ pub enum Button {
 impl From<Key> for Button {
     fn from(key: Key) -> Self {
         Self::Key(key)
+    }
+}
+
+impl From<PhysicalKey> for Button {
+    fn from(key: PhysicalKey) -> Self {
+        Self::PhysicalKey(key)
     }
 }
 
@@ -239,10 +247,10 @@ pub struct GameInput<A> {
     sampled: InputSources,
     sources: InputSources,
     was_reset: bool,
-    key_bindings: Vec<(Key, usize)>,
+    key_bindings: Vec<(Button, usize)>,
     pointer_bindings: Vec<PointerBinding>,
     touch_bindings: Vec<usize>,
-    keys: Vec<usize>,
+    keys: Vec<(Button, usize)>,
     #[cfg(feature = "gamepad")]
     gamepads: Option<Box<gamepad::Gamepads<A>>>,
     pointers: Vec<Contact>,
@@ -474,12 +482,8 @@ impl<A: Eq> GameInput<A> {
 
     fn bind_button(&mut self, button: Button, index: usize) {
         match button {
-            Button::Key(key) => {
-                let binding = (normalized(&key), index);
-                if !self.key_bindings.contains(&binding) {
-                    self.key_bindings.push(binding);
-                }
-            }
+            Button::Key(key) => self.bind_key(Button::Key(normalized(&key)), index),
+            Button::PhysicalKey(_) => self.bind_key(button, index),
             Button::Pointer(button) => self.bind_pointer(button, index, None),
             #[cfg(feature = "gamepad")]
             Button::Gamepad(button) => self.gamepads.get_or_insert_default().bind(button, index),
@@ -545,34 +549,66 @@ impl<A: Eq> GameInput<A> {
         })
     }
 
-    fn key_down(&mut self, key: &Key, repeat: bool) -> bool {
-        let source = normalized(key);
+    fn bind_key(&mut self, button: Button, index: usize) {
+        let binding = (button, index);
+        if !self.key_bindings.contains(&binding) {
+            self.key_bindings.push(binding);
+        }
+    }
+
+    fn key_down(&mut self, event: &KeyEvent) -> bool {
+        let mut logical = Button::Key(normalized(&event.key));
+        if event.modifiers.shift
+            && let Some(plain) = shift_pair(&event.key, true)
+            && !self
+                .key_bindings
+                .iter()
+                .any(|(button, _)| *button == logical)
+        {
+            logical = Button::Key(plain);
+        }
+        // Both bindings can match one press. Count each key only once per action.
+        let source = if event.physical_key == PhysicalKey::Unidentified {
+            &logical
+        } else {
+            &Button::PhysicalKey(event.physical_key)
+        };
+        if event.repeat && self.keys.iter().any(|(held, _)| held == source) {
+            return true;
+        }
         let mut matched = false;
-        for (binding, (button, index)) in self.key_bindings.iter().enumerate() {
-            if *button == source {
-                matched = true;
-                if !repeat && !self.keys.contains(&binding) {
-                    self.sources.press(InputSource::Keyboard);
-                    self.keys.push(binding);
-                    self.buttons[*index].down(Press::Button);
-                }
+        for (button, index) in &self.key_bindings {
+            if *button != logical && button != source {
+                continue;
+            }
+            matched = true;
+            if !event.repeat
+                && !self
+                    .keys
+                    .iter()
+                    .any(|(held, action)| held == source && action == index)
+            {
+                self.sources.press(InputSource::Keyboard);
+                self.keys.push((source.clone(), *index));
+                self.buttons[*index].down(Press::Button);
             }
         }
         matched
     }
 
-    fn key_up(&mut self, key: &Key) {
-        let mut source = normalized(key);
-        if !self.keys.iter().any(|&i| self.key_bindings[i].0 == source) {
-            let Some(other) = shift_pair(&source, true).or_else(|| shift_pair(&source, false))
-            else {
-                return;
-            };
-            source = other;
+    fn key_up(&mut self, event: &KeyEvent) {
+        let mut source = Button::PhysicalKey(event.physical_key);
+        if event.physical_key == PhysicalKey::Unidentified {
+            source = Button::Key(normalized(&event.key));
+            if !self.keys.iter().any(|(held, _)| *held == source)
+                && let Some(other) =
+                    shift_pair(&event.key, true).or_else(|| shift_pair(&event.key, false))
+            {
+                source = Button::Key(other);
+            }
         }
-        self.keys.retain(|&binding| {
-            let (button, index) = &self.key_bindings[binding];
-            if *button != source {
+        self.keys.retain(|(held, index)| {
+            if *held != source {
                 return true;
             }
             self.buttons[*index].up(false);
@@ -807,20 +843,13 @@ pub(crate) fn attach<A: Eq + 'static>(
         let up = input.clone();
         node = node
             .on_key_down(move |event, cx| {
-                if !event.modifiers.meta {
-                    let mut input = down.borrow_mut();
-                    if input.key_down(&event.key, event.repeat)
-                        || (event.modifiers.shift
-                            && shift_pair(&event.key, true)
-                                .is_some_and(|plain| input.key_down(&plain, event.repeat)))
-                    {
-                        cx.prevent_default();
-                    }
+                if !event.modifiers.meta && down.borrow_mut().key_down(event) {
+                    cx.prevent_default();
                 }
                 Ok(())
             })
             .on_key_up(move |event, _| {
-                up.borrow_mut().key_up(&event.key);
+                up.borrow_mut().key_up(event);
                 Ok(())
             });
     }

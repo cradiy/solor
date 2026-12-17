@@ -54,10 +54,8 @@ fn secondary_modifiers() -> Modifiers {
 
 fn key_event(key: Key, state: KeyState, modifiers: Modifiers) -> KeyEvent {
     KeyEvent {
-        state,
-        repeat: false,
-        key,
         modifiers,
+        ..KeyEvent::new(key, state)
     }
 }
 

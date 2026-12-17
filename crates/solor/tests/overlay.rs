@@ -7,7 +7,7 @@ use solor::{
     AnchorHandle, AnchorOptions, IntoElement, Overlay, OverlayAlignment, OverlayPlacement,
     OverlayPosition, ParentElement, Render, ScrollHandle, Signal, Styled, Ui, ViewId, component,
     div,
-    keyboard::{Key, KeyDownContext, KeyEvent, KeyState, Modifiers, NamedKey},
+    keyboard::{Key, KeyDownContext, KeyEvent, KeyState, NamedKey},
     layout::{Origin, Size},
     pointer::{
         PointerButton::Primary,
@@ -49,12 +49,7 @@ fn pointer_sample(id: u64, x: f32, y: f32) -> PointerSample {
 }
 
 fn key_down(key: Key) -> KeyEvent {
-    KeyEvent {
-        state: KeyState::Down,
-        repeat: false,
-        key,
-        modifiers: Modifiers::default(),
-    }
+    KeyEvent::new(key, KeyState::Down)
 }
 
 fn accept(ui: &mut Ui, view: ViewId, width: f32, height: f32) -> Result<()> {

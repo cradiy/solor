@@ -36,10 +36,8 @@ fn mouse_sample(id: u64, x: f32, y: f32, modifiers: Modifiers) -> PointerSample 
 
 fn key_down_with(key: Key, modifiers: Modifiers) -> KeyEvent {
     KeyEvent {
-        state: KeyState::Down,
-        repeat: false,
-        key,
         modifiers,
+        ..KeyEvent::new(key, KeyState::Down)
     }
 }
 

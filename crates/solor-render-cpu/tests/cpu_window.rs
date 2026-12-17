@@ -50,14 +50,7 @@ fn native_text_edits_repaint_the_focused_field() -> Result<()> {
         w.frame_submitted()?;
         Ok(pixel)
     };
-    let tab = || {
-        WindowEvent::Key(KeyEvent {
-            key: NamedKey::Tab.into(),
-            state: KeyState::Down,
-            repeat: false,
-            modifiers: Default::default(),
-        })
-    };
+    let tab = || WindowEvent::Key(KeyEvent::new(NamedKey::Tab.into(), KeyState::Down));
     let editor_position = Origin {
         x: px(1.),
         y: px(1.),
@@ -128,12 +121,10 @@ fn text_input_geometry_follows_the_submitted_frame_and_focus_session() -> Result
     window.event(WindowEvent::KeyboardFocus(true))?;
     window.frame(small, RasterScale::ONE)?;
     window.frame_submitted()?;
-    window.event(WindowEvent::Key(KeyEvent {
-        key: NamedKey::Tab.into(),
-        state: KeyState::Down,
-        repeat: false,
-        modifiers: Default::default(),
-    }))?;
+    window.event(WindowEvent::Key(KeyEvent::new(
+        NamedKey::Tab.into(),
+        KeyState::Down,
+    )))?;
     let session = window.text_input_session().unwrap();
     assert!(window.caret_bounds().is_none());
     window.frame(small, RasterScale::ONE)?;
@@ -776,13 +767,11 @@ fn window_keys_follow_focus_and_retire_with_their_controls() -> Result<()> {
     let key = |window: &mut CpuWindow, state| -> Result<bool> {
         Ok(window
             .event(WindowEvent::Key(KeyEvent {
-                key: NamedKey::Enter.into(),
-                state,
-                repeat: false,
                 modifiers: Modifiers {
                     shift: true,
                     ..Default::default()
                 },
+                ..KeyEvent::new(NamedKey::Enter.into(), state)
             }))?
             .redraw)
     };
@@ -796,12 +785,10 @@ fn window_keys_follow_focus_and_retire_with_their_controls() -> Result<()> {
     submit(&mut window)?;
     assert!(!key(&mut window, KeyState::Up)?);
     assert_eq!(transitions.get(), 1);
-    window.event(WindowEvent::Key(KeyEvent {
-        key: NamedKey::Tab.into(),
-        state: KeyState::Down,
-        repeat: false,
-        modifiers: Modifiers::default(),
-    }))?;
+    window.event(WindowEvent::Key(KeyEvent::new(
+        NamedKey::Tab.into(),
+        KeyState::Down,
+    )))?;
     assert!(key(&mut window, KeyState::Down)?);
     submit(&mut window)?;
     assert!(!key(&mut window, KeyState::Down)?);
@@ -866,14 +853,7 @@ fn focus_indicator_moves_over_hover_backgrounds_and_under_content() -> Result<()
         },
         modifiers: Default::default(),
     };
-    let tab = || {
-        WindowEvent::Key(KeyEvent {
-            key: NamedKey::Tab.into(),
-            state: KeyState::Down,
-            repeat: false,
-            modifiers: Default::default(),
-        })
-    };
+    let tab = || WindowEvent::Key(KeyEvent::new(NamedKey::Tab.into(), KeyState::Down));
     render(&mut window, [idle, ink, idle])?;
     assert!(
         window

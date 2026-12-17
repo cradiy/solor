@@ -66,12 +66,7 @@ fn has_semantic_label(ui: &Ui, view: ViewId, label: &str) -> Result<bool> {
 }
 
 fn key_down(key: Key) -> KeyEvent {
-    KeyEvent {
-        state: KeyState::Down,
-        repeat: false,
-        key,
-        modifiers: Modifiers::default(),
-    }
+    KeyEvent::new(key, KeyState::Down)
 }
 
 #[test]
@@ -323,10 +318,8 @@ fn pagination_simple_quick_jumper_hide_single_page_and_disabled() -> Result<()> 
     accept(&mut jump_ui, jump_view, 760.0, 120.0)?;
 
     let select_all = KeyEvent {
-        state: KeyState::Down,
-        repeat: false,
-        key: Key::Character('a'),
         modifiers: Modifiers::secondary_key(),
+        ..KeyEvent::new(Key::Character('a'), KeyState::Down)
     };
     assert!(jump_ui.dispatch_key(jump_view, &select_all)?);
     for ch in ['9', '9'] {
