@@ -1874,29 +1874,18 @@ fn visible_bounds(
     size: DeviceSize,
     scale: RasterScale,
 ) -> Option<[f32; 4]> {
-    let [w, h] = [extent.width.get(), extent.height.get()];
-    let mut bounds = [
-        0.,
-        0.,
+    let bounds = clip_to_logical(
+        clip,
         size.width as f32 / scale.0 as f32,
         size.height as f32 / scale.0 as f32,
-    ];
-    if let Some(c) = clip {
-        if let Some(x) = &c.x {
-            bounds[0] = bounds[0].max(x.start.get());
-            bounds[2] = bounds[2].min(x.end.get());
-        }
-        if let Some(y) = &c.y {
-            bounds[1] = bounds[1].max(y.start.get());
-            bounds[3] = bounds[3].min(y.end.get());
-        }
-    }
-    if bounds[0].max(origin.x.get()) >= bounds[2].min(origin.x.get() + w)
-        || bounds[1].max(origin.y.get()) >= bounds[3].min(origin.y.get() + h)
-    {
-        return None;
-    }
-    Some(bounds)
+    );
+    intersects_bounds(origin, extent, bounds).then_some(bounds)
+}
+
+fn intersects_bounds(origin: Origin, extent: Size, bounds: [f32; 4]) -> bool {
+    let [x, y] = [origin.x.get(), origin.y.get()];
+    bounds[0].max(x) < bounds[2].min(x + extent.width.get())
+        && bounds[1].max(y) < bounds[3].min(y + extent.height.get())
 }
 
 fn is_pure_translation(t: Transform2D) -> bool {

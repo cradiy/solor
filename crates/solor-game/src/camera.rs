@@ -6,6 +6,8 @@ use solor::{
     style::ObjectFit,
 };
 
+use std::borrow::Cow;
+
 use crate::DrawContext;
 
 /// An axis-aligned world camera. By default one world pixel equals one content pixel.
@@ -201,11 +203,11 @@ pub struct WorldDrawContext<'a, 'paint> {
 
 impl WorldDrawContext<'_, '_> {
     /// Draws a sprite stretched to a world rectangle.
-    pub fn sprite(
+    pub fn sprite<'a>(
         &mut self,
         origin: Origin,
         size: Size,
-        frame: impl Into<ImageFill>,
+        frame: impl Into<Cow<'a, ImageFill>>,
     ) -> Result<()> {
         self.paint.paint_image(
             self.view.world_to_screen(origin),

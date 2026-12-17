@@ -12,7 +12,7 @@ use crate::{
     style::{Corners, ObjectFit},
 };
 use anyhow::{Context as _, Result};
-use std::rc::Rc;
+use std::{borrow::Cow, rc::Rc};
 
 /// A sequence of bitmap regions with a common texture and sampling mode.
 #[derive(Debug, PartialEq)]
@@ -100,29 +100,23 @@ impl ImageBatch {
 impl PaintContext<'_> {
     /// Draws a decoded bitmap or source region centered in a content-local rectangle using the given fit.
     /// The bitmap is clipped to the rectangle. Uncovered areas keep their previous pixels.
-    pub fn paint_image(
+    pub fn paint_image<'a>(
         &mut self,
         offset: Origin,
         size: Size,
-        image: impl Into<ImageFill>,
+        image: impl Into<Cow<'a, ImageFill>>,
         fit: ObjectFit,
     ) -> Result<()> {
-        let mut image = image.into();
+        let image = image.into();
+        if fit == ObjectFit::Fill
+            && self.clip.as_ref().is_none_or(|c| c.rounded.is_none())
+            && let Some(bitmap) = image.batch_bitmap()
+        {
+            return self.record_bitmap(offset, size, bitmap, &image, false);
+        }
+        let mut image = image.into_owned();
         image.placement = Placement::centered(fit);
-        #[cfg(any(
-            target_os = "android",
-            all(target_arch = "wasm32", target_os = "unknown")
-        ))]
-        if image.allows_live_presentation() {
-            return self.fill_rect(offset, size, image);
-        }
-        if fit != ObjectFit::Fill || self.clip.as_ref().is_some_and(|c| c.rounded.is_some()) {
-            return self.fill_rect(offset, size, image);
-        }
-        let DisplayImage::Bitmap(bitmap) = image.asset() else {
-            return self.fill_rect(offset, size, image);
-        };
-        self.record_bitmap(offset, size, bitmap, &image, false)
+        self.fill_rect(offset, size, image)
     }
 
     /// Stretches a bitmap region between device-aligned edges so adjacent
@@ -134,6 +128,7 @@ impl PaintContext<'_> {
         self.record_bitmap(offset, size, bitmap, image, true)
     }
 
+    #[inline]
     fn record_bitmap(
         &mut self,
         offset: Origin,
@@ -198,7 +193,9 @@ impl PaintContext<'_> {
         if snap_edges {
             self.commands.push(make_batch(self.origin, vec![item()]));
         } else {
-            self.record_fill(origin, size, image.clone().into(), Corners::default());
+            let mut image = image.clone();
+            image.placement = Placement::centered(ObjectFit::Fill);
+            self.record_fill(origin, size, image.into(), Corners::default());
         }
         self.image_run_end = self.commands.len();
         Ok(())

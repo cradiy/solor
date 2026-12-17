@@ -5,7 +5,7 @@ use solor::{
     raster::Clip,
     style::ObjectFit,
 };
-use std::sync::Arc;
+use std::{borrow::Cow, sync::Arc};
 
 use crate::DrawContext;
 
@@ -157,11 +157,11 @@ impl SpriteAnimation {
 
 impl DrawContext<'_, '_> {
     /// Draws a whole sprite stretched to a content-local rectangle in logical pixels.
-    pub fn sprite(
+    pub fn sprite<'a>(
         &mut self,
         offset: Origin,
         size: Size,
-        frame: impl Into<ImageFill>,
+        frame: impl Into<Cow<'a, ImageFill>>,
     ) -> Result<()> {
         self.paint_image(offset, size, frame, ObjectFit::Fill)
     }

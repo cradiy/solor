@@ -51,22 +51,24 @@ pub(super) fn append_instances(
     scale: solor::raster::RasterScale,
 ) {
     let sampling = f32::from(batch.sampling() == solor::ImageSampling::Nearest);
+    let viewport = [
+        size.width as f32,
+        size.height as f32,
+        scale.0 as f32,
+        sampling,
+    ];
+    let bounds = super::clip_to_logical(clip, viewport[0] / viewport[2], viewport[1] / viewport[2]);
     for (at, extent, src) in batch.instances(origin, scale) {
-        let Some(bounds) = super::visible_bounds(at, extent, clip, size, scale) else {
+        if !super::intersects_bounds(at, extent, bounds) {
             continue;
-        };
+        }
         let [w, h] = [extent.width.get(), extent.height.get()];
         quads.push([
             [at.x.get(), at.y.get(), w, h],
             [0.; 4],
             bounds,
             [0., 0., w, h],
-            [
-                size.width as f32,
-                size.height as f32,
-                scale.0 as f32,
-                sampling,
-            ],
+            viewport,
             [
                 src.left as f32,
                 src.top as f32,
