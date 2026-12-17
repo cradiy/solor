@@ -2,7 +2,7 @@ use anyhow::{Context, Result, ensure};
 use solor::{
     Pixels,
     layout::Size,
-    platform::{PendingContentSize, PlatformWindow, WindowContentSize, WindowOptions},
+    platform::{FramePacing, PendingContentSize, PlatformWindow, WindowContentSize, WindowOptions},
     px,
     raster::{DeviceSize, RasterScale},
 };
@@ -131,6 +131,13 @@ impl LayerPlacement {
 }
 
 impl Request<'_> {
+    pub(super) fn frame_pacing(&self) -> FramePacing {
+        match self {
+            Self::Toplevel(options) => options.frame_pacing,
+            _ => FramePacing::Vsync,
+        }
+    }
+
     pub(super) fn create(
         self,
         globals: &GlobalList,

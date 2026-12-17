@@ -14,7 +14,7 @@ use smallvec::SmallVec;
 use solor::{
     ViewFrame,
     layout::Size,
-    platform::{GpuMemoryPolicy, Presentation, ViewRenderer, WindowBackground},
+    platform::{FramePacing, GpuMemoryPolicy, Presentation, ViewRenderer, WindowBackground},
     raster::RasterScale,
 };
 use solor_render_gpu::Renderer;
@@ -29,7 +29,7 @@ use wgpu::{
 
 pub(super) struct Native;
 impl Presentation for Native {
-    type Frame<'a> = Option<(wgpu::Queue, wgpu::SurfaceTexture)>;
+    type Frame<'a> = Option<(wgpu::Queue, wgpu::SurfaceTexture, bool)>;
 }
 
 struct Initialized {
@@ -299,6 +299,7 @@ impl Presenter {
         context: &mut GpuContext,
         window: &WlSurface,
         background: WindowBackground,
+        pacing: FramePacing,
         trace: bool,
     ) -> Result<Self> {
         let connection = window
@@ -369,6 +370,11 @@ impl Presenter {
         let mut config = surface
             .get_default_config(adapter, 1, 1)
             .context("GPU cannot present to this Wayland surface")?;
+        if !matches!(pacing, FramePacing::Vsync | FramePacing::Limit(0))
+            && caps.present_modes.contains(&wgpu::PresentMode::Mailbox)
+        {
+            config.present_mode = wgpu::PresentMode::Mailbox;
+        }
         config.format = caps
             .formats
             .into_iter()
@@ -448,7 +454,11 @@ impl ViewRenderer for Presenter {
             scale,
             self.clear,
         )?;
-        Ok(Some((self.hardware.queue.clone(), texture)))
+        Ok(Some((
+            self.hardware.queue.clone(),
+            texture,
+            frame.requests_animation_frame(),
+        )))
     }
 }
 

@@ -16,7 +16,6 @@ use solor::{
 };
 use std::{
     cell::RefCell,
-    io::{self, Read},
     rc::Rc,
     sync::{Arc, Mutex},
     time::Duration,
@@ -59,29 +58,7 @@ impl WireHost {
     }
 
     fn drain_wire_packets(&mut self) -> Vec<(u32, u16, Vec<u8>)> {
-        let mut buf = Vec::new();
-        let mut chunk = [0u8; 4096];
-        loop {
-            match self.host.peer.read(&mut chunk) {
-                Ok(0) => break,
-                Ok(n) => buf.extend_from_slice(&chunk[..n]),
-                Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
-                Err(e) => panic!("read peer wire packets: {e}"),
-            }
-        }
-        let mut packets = Vec::new();
-        let mut pos = 0;
-        while pos + 8 <= buf.len() {
-            let object_id = u32::from_ne_bytes(buf[pos..pos + 4].try_into().unwrap());
-            let word = u32::from_ne_bytes(buf[pos + 4..pos + 8].try_into().unwrap());
-            let size = (word >> 16) as usize;
-            let opcode = (word & 0xffff) as u16;
-            assert!(size >= 8 && pos + size <= buf.len());
-            packets.push((object_id, opcode, buf[pos + 8..pos + size].to_vec()));
-            pos += size;
-        }
-        assert_eq!(pos, buf.len());
-        packets
+        self.host.drain_wire_packets()
     }
 
     fn deliver_afar_presentation(&mut self, surface_id: &ObjectId, serial: u32, mode: Mode) {

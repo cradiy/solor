@@ -54,13 +54,13 @@ mod system;
 pub use solor::platform::{
     AppLifecycle, AppMenu, AppMenuAction, AppMenuItem, AppMenuPresentation, AppMenuSubmenu,
     AppMenuToggle, ApplicationSender, AudioOutput, AudioOutputKind, AudioOutputState, ColorScheme,
-    DragSourceWindowPolicy, FileFilter, FilePickerOptions, GpuMemoryPolicy, HapticFeedback,
-    InsetHandling, MemoryTrimLevel, PendingContentSize, PickerOptions, PopupAdjustment,
-    PopupAnchor, PopupOptions, Renderer, ResizeEdge, ScreenOrientation, SurfaceRect,
-    SystemBarAppearance, SystemBarStyle, SystemDragEnd, SystemDragEvent, SystemDragId,
-    SystemDragOptions, SystemDragResponse, SystemDragSession, ThermalState, TitleBarControls,
-    WindowBackground, WindowContentSize, WindowControl, WindowHandle, WindowInsets, WindowOptions,
-    WindowState, WindowSubscription,
+    DragSourceWindowPolicy, FileFilter, FilePickerOptions, FramePacing, FrameRates, FrameStats,
+    GpuMemoryPolicy, HapticFeedback, InsetHandling, MemoryTrimLevel, PendingContentSize,
+    PickerOptions, PopupAdjustment, PopupAnchor, PopupOptions, Renderer, ResizeEdge,
+    ScreenOrientation, SurfaceRect, SystemBarAppearance, SystemBarStyle, SystemDragEnd,
+    SystemDragEvent, SystemDragId, SystemDragOptions, SystemDragResponse, SystemDragSession,
+    ThermalState, TitleBarControls, WindowBackground, WindowContentSize, WindowControl,
+    WindowHandle, WindowInsets, WindowOptions, WindowState, WindowSubscription,
 };
 #[cfg(all(target_os = "linux", feature = "gpu"))]
 pub use solor_linux::{GpuRequirements, WindowGpuContext};

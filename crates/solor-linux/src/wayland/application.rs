@@ -17,10 +17,10 @@ use rustix::event::PollFlags;
 use solor::{
     Instant,
     platform::{
-        AppMenu, AppMenuPresentation, ColorScheme, PlatformWindow, SurfaceRect, SystemDragEnd,
-        SystemDragEvent, SystemDragId, SystemDragOptions, SystemDragResponse, SystemDragSession,
-        TitleBarControls, WindowBackground, WindowHandle, WindowHandler, WindowListeners,
-        WindowOptions, WindowState, WindowSubscription,
+        AppMenu, AppMenuPresentation, ColorScheme, FrameStats, PlatformWindow, SurfaceRect,
+        SystemDragEnd, SystemDragEvent, SystemDragId, SystemDragOptions, SystemDragResponse,
+        SystemDragSession, TitleBarControls, WindowBackground, WindowEvent, WindowHandle,
+        WindowHandler, WindowListeners, WindowOptions, WindowState, WindowSubscription,
     },
     raster::Rgba8,
 };
@@ -317,11 +317,13 @@ impl WaylandApplication {
         root: impl FnOnce(WindowHandle) -> R,
     ) -> anyhow::Result<WindowHandle> {
         let windows = self.factory()?;
+        let pacing = request.frame_pacing();
         windows.open_with_surface(request, control, |life, surface| {
             let presenter = super::gpu::Presenter::new(
                 &mut windows.gpu.borrow_mut(),
                 surface,
                 background,
+                pacing,
                 windows.trace_submissions,
             )?;
             life.gpu_context.get_or_init(|| presenter.context());
@@ -361,6 +363,9 @@ pub(super) struct WindowLife {
     should_close: RefCell<Option<Rc<dyn Fn() -> bool>>>,
     title_update: RefCell<Option<String>>,
     state: Cell<Option<WindowState>>,
+    rendered: Cell<u64>,
+    submitted: Cell<u64>,
+    presented: Cell<Option<u64>>,
     pointer_lock: Cell<Option<bool>>,
     locked_seats: Cell<usize>,
     pointer_lock_listeners: WindowListeners<bool>,
@@ -385,6 +390,15 @@ pub(super) struct WindowLife {
 }
 
 impl WindowLife {
+    pub(super) fn record_frame(&self, commits: usize) {
+        self.rendered.set(self.rendered.get() + 1);
+        self.submitted.set(commits as u64);
+    }
+
+    pub(super) fn record_presentation(&self) {
+        self.presented.set(self.presented.get().map(|n| n + 1));
+    }
+
     pub(super) fn new(
         activation: Option<ActivationTarget>,
         activation_source: Option<(Rc<Activation>, ObjectId)>,
@@ -408,6 +422,9 @@ impl WindowLife {
             should_close: Default::default(),
             title_update: Default::default(),
             state: Default::default(),
+            rendered: Cell::default(),
+            submitted: Cell::default(),
+            presented: Cell::default(),
             pointer_lock: Default::default(),
             locked_seats: Default::default(),
             pointer_lock_listeners: Default::default(),
@@ -680,6 +697,15 @@ impl WaylandWindowExt for WindowHandle {
 }
 
 impl PlatformWindow for WindowLife {
+    fn frame_stats(&self) -> Option<FrameStats> {
+        Some(FrameStats {
+            sampled_at: Instant::now(),
+            rendered: self.rendered.get(),
+            submitted: self.submitted.get(),
+            presented: self.presented.get(),
+        })
+    }
+
     fn title_bar_controls(&self) -> TitleBarControls {
         if self.toplevel.get().is_some() {
             TitleBarControls::Application
@@ -1201,6 +1227,8 @@ impl WindowFactory {
             modal_parent,
             control.as_ref(),
         );
+        let pacer = super::presentation::FramePacer::new(request.frame_pacing());
+        life.presented.set(self.presentation.as_ref().map(|_| 0));
         life.preferences.set(self.preferences.get());
         if self.pointer_lock_supported {
             life.pointer_lock.set(Some(false));
@@ -1293,6 +1321,7 @@ impl WindowFactory {
             pending_state: None,
             presentation: self.presentation.clone(),
             frame_clock: Default::default(),
+            pacer,
             fractional: self
                 .scale_manager
                 .as_ref()
@@ -1654,26 +1683,48 @@ impl Window {
             self.acquire_retry = Some(deadline);
             return Ok(Some(deadline));
         }
-        let next = self.deadline();
-        if next.is_some_and(|deadline| deadline <= Instant::now()) {
-            self.dirty = true;
+        if self.waiting.is_some() || !matches!(self.mapping, Mapping::Ready | Mapping::Mapped) {
+            return Ok(None);
         }
+        let redraw = if self.dirty {
+            Some(self.start)
+        } else {
+            self.view.next_redraw()
+        };
+        let Some(next) = self.pacer.deadline(redraw) else {
+            return Ok(None);
+        };
+        let now = Instant::now();
+        if next > now {
+            return Ok(Some(next));
+        }
+        let Some(index) = [self.next_slot, 1 - self.next_slot]
+            .into_iter()
+            .find(|&i| self.slots[i].as_ref().is_none_or(|slot| !slot.busy))
+        else {
+            if self.trace {
+                eprintln!("waiting_for_buffer_after={}", self.commits);
+            }
+            return Ok(None);
+        };
+        if self.pacer.take_animation() {
+            self.event(WindowEvent::FrameReady(now.duration_since(self.start)));
+            if self.failure.is_some() || !self.life.is_open() {
+                return Ok(None);
+            }
+        }
+        self.dirty |= redraw.is_some_and(|time| time <= now);
         if self.dirty {
-            self.present(size, compositor, qh)?;
-            return Ok(self.deadline());
+            self.present(now, index, size, compositor, qh)?;
         }
-        Ok(next)
-    }
-
-    fn deadline(&self) -> Option<Instant> {
         #[cfg(feature = "gpu")]
         if let Some(deadline) = self.acquire_retry {
-            return Some(deadline);
+            return Ok(Some(deadline));
         }
         if self.mapping == Mapping::Mapped && !self.dirty && self.waiting.is_none() {
-            self.view.next_redraw()
+            Ok(self.pacer.deadline(self.view.next_redraw()))
         } else {
-            None
+            Ok(None)
         }
     }
 
