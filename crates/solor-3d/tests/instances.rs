@@ -2,7 +2,7 @@
 #![cfg(all(feature = "gpu", not(target_arch = "wasm32")))]
 
 use solor::{raster::DeviceSize, rgb};
-use solor_3d::{Camera, Mat4, Vec3, Vertex, Viewport, vec3};
+use solor_3d::{Camera, Geometry, Mat4, Vec3, Viewport, vec3};
 
 #[test]
 #[ignore = "requires a GPU adapter"]
@@ -11,15 +11,7 @@ fn instanced_indexed_mesh_preserves_tint_depth_and_draw_order() -> anyhow::Resul
     let adapter = pollster::block_on(instance.request_adapter(&Default::default()))?;
     let (device, queue) = pollster::block_on(adapter.request_device(&Default::default()))?;
     let view = Viewport::new(&device, &queue).with_msaa();
-    let quad = view.indexed_mesh(
-        &[
-            Vertex::new([-0.5, -0.5, 0.]),
-            Vertex::new([0.5, -0.5, 0.]),
-            Vertex::new([0.5, 0.5, 0.]),
-            Vertex::new([-0.5, 0.5, 0.]),
-        ],
-        &[0, 1, 2, 0, 2, 3],
-    )?;
+    let quad = Geometry::plane([1., 1.])?.upload(&view)?;
     let camera = Camera::look_at([0., 0., 3.], Vec3::ZERO).orthographic(2., 0.1, 10.);
     let frame = view.frame(camera).light(Vec3::Z, 0.);
     let size = DeviceSize {

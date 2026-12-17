@@ -1,4 +1,4 @@
-use crate::{Camera, Mat4, Vec2, Vec3};
+use crate::{Camera, Geometry, Mat4, Vec3, Vertex};
 use anyhow::{Result, ensure};
 use bytemuck::{Pod, Zeroable};
 use solor::{Rgba, rgb, rgba};
@@ -8,46 +8,18 @@ use wgpu::util::DeviceExt;
 
 mod frame;
 
-/// A mesh vertex. A zero normal selects flat shading in the built-in material.
-#[derive(Clone, Copy, Debug, Pod, Zeroable)]
-#[repr(C)]
-pub struct Vertex {
-    /// Position in model space.
-    pub position: Vec3,
-    /// Model-space shading normal.
-    pub normal: Vec3,
-    /// Texture coordinates or application-defined vertex data.
-    pub uv: Vec2,
-    color: [u8; 4],
-}
-
 impl Vertex {
-    /// White vertex at the specified position.
-    pub fn new(position: impl Into<Vec3>) -> Self {
-        Self {
-            position: position.into(),
-            normal: Vec3::ZERO,
-            uv: Vec2::ZERO,
-            color: [255; 4],
-        }
-    }
-
     /// Sets a straight sRGB vertex color.
     pub fn color(mut self, color: Rgba) -> Self {
         self.color = channels(color);
         self
     }
+}
 
-    /// Sets the texture coordinates.
-    pub fn uv(mut self, uv: impl Into<Vec2>) -> Self {
-        self.uv = uv.into();
-        self
-    }
-
-    /// Sets a model-space normal for smooth shading.
-    pub fn normal(mut self, normal: impl Into<Vec3>) -> Self {
-        self.normal = normal.into();
-        self
+impl Geometry {
+    /// Uploads this geometry once. The GPU mesh has its own lifetime.
+    pub fn upload(&self, viewport: &Viewport) -> Result<Mesh> {
+        viewport.upload(self.vertices(), self.indices())
     }
 }
 
@@ -219,20 +191,18 @@ impl Viewport {
 
     /// Uploads a triangle list. Every three vertices form one triangle.
     pub fn mesh(&self, vertices: &[Vertex]) -> Result<Mesh> {
+        crate::geometry::validate(vertices, None)?;
         self.upload(vertices, None)
     }
 
     /// Uploads a triangle list with reusable vertices and zero-based indices.
     pub fn indexed_mesh(&self, vertices: &[Vertex], indices: &[u32]) -> Result<Mesh> {
+        crate::geometry::validate(vertices, Some(indices))?;
         self.upload(vertices, Some(indices))
     }
 
     fn upload(&self, vertices: &[Vertex], indices: Option<&[u32]>) -> Result<Mesh> {
         let count = u32::try_from(indices.map_or(vertices.len(), <[u32]>::len))?;
-        ensure!(
-            count > 0 && count.is_multiple_of(3),
-            "expected complete triangles"
-        );
         let limit = self.device.limits().max_buffer_size;
         ensure!(
             size_of_val(vertices) as u64 <= limit,
@@ -242,10 +212,6 @@ impl Viewport {
             ensure!(
                 size_of_val(indices) as u64 <= limit,
                 "index buffer exceeds device limit"
-            );
-            ensure!(
-                indices.iter().all(|&i| (i as usize) < vertices.len()),
-                "mesh index outside vertex buffer"
             );
         }
         let buffer = |contents, usage| {

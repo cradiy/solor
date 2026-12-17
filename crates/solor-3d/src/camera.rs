@@ -1,3 +1,4 @@
+use crate::{Ray, Vec2};
 use anyhow::{Result, ensure};
 use glam::{
     Mat4, Vec3,
@@ -69,6 +70,39 @@ impl Camera {
 
     /// World-to-clip transform at the supplied width-to-height ratio.
     pub fn view_projection(&self, aspect: f32) -> Result<Mat4> {
+        let (projection, view) = self.matrices(aspect)?;
+        let matrix = projection * view;
+        let determinant = matrix.determinant();
+        ensure!(
+            determinant.is_finite() && determinant != 0.,
+            "singular camera projection"
+        );
+        Ok(matrix)
+    }
+
+    /// Casts from a viewport-local position measured from the top left.
+    /// Use the same units for position and size. Hits are clipped to the camera depth range.
+    pub fn screen_ray(&self, position: impl Into<Vec2>, size: impl Into<Vec2>) -> Result<Ray> {
+        let size = size.into();
+        ensure!(
+            size.is_finite() && size.min_element() > 0.,
+            "invalid viewport size"
+        );
+        let (projection, view) = self.matrices(size.x / size.y)?;
+        let uv = position.into() / size;
+        let x = (2. * uv.x - 1.) / projection.x_axis.x;
+        let y = (1. - 2. * uv.y) / projection.y_axis.y;
+        let axes = glam::Mat3::from_mat4(view).transpose();
+        let offset = axes * Vec3::new(x, y, 0.);
+        let forward = -axes.z_axis;
+        let (origin, direction) = match self.projection {
+            Projection::Perspective(_) => (self.eye, forward + offset),
+            Projection::Orthographic(_) => (self.eye + offset, forward),
+        };
+        Ray::new(origin, direction)?.clipped(forward, self.near, self.far)
+    }
+
+    fn matrices(&self, aspect: f32) -> Result<(Mat4, Mat4)> {
         ensure!(
             aspect.is_finite() && aspect > 0.,
             "invalid camera aspect ratio"
@@ -98,12 +132,6 @@ impl Camera {
             direction.cross(up).length_squared() > 1e-12,
             "degenerate camera basis"
         );
-        let matrix = projection * view::look_at_mat4(self.eye, self.target, up);
-        let determinant = matrix.determinant();
-        ensure!(
-            determinant.is_finite() && determinant != 0.,
-            "singular camera projection"
-        );
-        Ok(matrix)
+        Ok((projection, view::look_at_mat4(self.eye, self.target, up)))
     }
 }

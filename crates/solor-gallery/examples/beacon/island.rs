@@ -1,5 +1,5 @@
 use solor::rgb;
-use solor_3d::{Vec3, Vertex, vec3};
+use solor_3d::{Geometry, Vec3, Vertex, vec3};
 use std::f32::consts::TAU;
 
 const INK: u32 = 0x21253b;
@@ -116,7 +116,22 @@ fn radial(i: usize, n: usize) -> Vec3 {
     vec3(s, 0., c)
 }
 
-pub fn mesh() -> Vec<Vertex> {
+pub struct Island {
+    pub geometry: Geometry,
+    landmarks: Vec<(usize, &'static str)>,
+}
+
+impl Island {
+    pub fn landmark(&self, triangle: usize) -> Option<&'static str> {
+        self.landmarks
+            .iter()
+            .find(|(end, _)| triangle < *end)
+            .map(|&(_, name)| name)
+    }
+}
+
+pub fn build() -> anyhow::Result<Island> {
+    let mut landmarks = Vec::new();
     let mut m = Mesh::default();
     let mut seed = 7u32;
     let mut random = || {
@@ -161,8 +176,11 @@ pub fn mesh() -> Vec<Vertex> {
         let r = 0.12 + random().powi(3) * 0.62;
         m.taper(p, r, r, r * 0.5, 5, 0x514659);
     }
+    landmarks.push((m.0.len() / 3, "Sea cliffs"));
     m.tower(vec3(-0.52, 1.14, -0.28));
+    landmarks.push((m.0.len() / 3, "Lighthouse"));
     m.cabin(vec3(1.19, 1.14, 0.53));
+    landmarks.push((m.0.len() / 3, "Keeper’s cottage"));
     for (x, z, h) in [
         (-2., 0.38, 1.8),
         (-1.76, 1.1, 1.2),
@@ -184,11 +202,13 @@ pub fn mesh() -> Vec<Vertex> {
             m.taper(p + Vec3::Y * y * h, 0.49 * h, r * h, 0., 7, color);
         }
     }
+    landmarks.push((m.0.len() / 3, "Pine grove"));
     for i in 0..10 {
         let t = i as f32 / 10.;
         let a = vec3(-0.47 + 0.85 * t, 1.15, 0.65 + 1.73 * t);
         m.taper(a, 0.018, 0.23, 0.23, 6, 0xe5bf85);
     }
+    landmarks.push((m.0.len() / 3, "Stone path"));
     for _ in 0..115 {
         let d = radial((random() * 360.) as usize, 360);
         let a = d * (2.13 + 0.42 * random()) + Vec3::Y * 1.135;
@@ -204,6 +224,7 @@ pub fn mesh() -> Vec<Vertex> {
             if random() > 0.8 { 0xffb33f } else { 0x658736 },
         );
     }
+    landmarks.push((m.0.len() / 3, "Meadow"));
     for i in 0..15 {
         let p = vec3(
             0.38,
@@ -224,6 +245,7 @@ pub fn mesh() -> Vec<Vertex> {
             }
         }
     }
+    landmarks.push((m.0.len() / 3, "Landing pier"));
     // The sea and sky follow the solid geometry so early depth rejection skips hidden pixels.
     for [x, z] in [
         [-1., -1.],
@@ -235,8 +257,12 @@ pub fn mesh() -> Vec<Vertex> {
     ] {
         m.0.push(Vertex::new([x * 210., 0., z * 210.]).uv([1., 0.]));
     }
-    for [x, y] in [[-1., -1.], [3., -1.], [-1., 3.]] {
-        m.0.push(Vertex::new([x, y, 0.]).uv([2., 0.]));
-    }
-    m.0
+    Ok(Island {
+        geometry: Geometry::triangles(m.0)?,
+        landmarks,
+    })
+}
+
+pub fn sky() -> [Vertex; 3] {
+    [[-1., -1.], [3., -1.], [-1., 3.]].map(|[x, y]| Vertex::new([x, y, 0.]).uv([2., 0.]))
 }

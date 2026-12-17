@@ -34,6 +34,8 @@ fn main() -> anyhow::Result<()> {
                     Ok(scene) => scene,
                     Err(err) => return div().child(text(format!("{err:#}"))),
                 };
+                const HINT: &str = "ORBIT   /   4× MSAA";
+                let detail = cx.signal(SharedString::from(HINT));
                 let fps = cx.signal(SharedString::from("GPU"));
                 let mut last = window.frame_stats();
                 div()
@@ -47,6 +49,7 @@ fn main() -> anyhow::Result<()> {
                             .cursor(Cursor::Grab)
                             .clock(GameClock::variable(Duration::from_millis(50)))
                             .auto_focus()
+                            .on_event(move |name, cx| cx.set(detail, name.unwrap_or(HINT).into()))
                             .bind_vector(bindings::ARROWS, Action::Orbit)
                             .bind(PointerButton::Primary, Action::Drag)
                             .bind_scroll(ScrollAxis::Vertical, Action::Zoom)
@@ -66,7 +69,7 @@ fn main() -> anyhow::Result<()> {
                                     .text_size(px(24.)),
                             )
                             .child(
-                                text("ORBIT   /   4× MSAA")
+                                text(detail)
                                     .text_color(rgb(0xffdbb0))
                                     .text_size(px(12.)),
                             ),
@@ -118,7 +121,7 @@ fn main() -> anyhow::Result<()> {
                             .py(px(10.))
                             .pointer_events(PointerEvents::None)
                             .child(
-                                text("Drag to orbit     /     Scroll to zoom     /     R to reset")
+                                text("Click to inspect     /     Drag to orbit     /     Scroll to zoom     /     R to reset")
                                     .text_color(rgb(0xfff3db))
                                     .text_size(px(13.)),
                             ),

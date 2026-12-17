@@ -1,5 +1,6 @@
 use anyhow::Result;
-use solor_3d::{Camera, Material, Mesh, Vec3, Viewport, vec3};
+use solor::{layout::Size, px, rgb};
+use solor_3d::{Camera, Geometry, Mat4, Material, Mesh, Vec3, Viewport, vec3};
 use solor_game::{DrawContext, Game, UpdateContext};
 use solor_platform::WindowGpuContext;
 
@@ -15,7 +16,11 @@ pub enum Action {
 
 pub struct Beacon {
     viewport: Viewport,
-    island: Mesh,
+    island: island::Island,
+    terrain: Mesh,
+    sky: Mesh,
+    marker: Mesh,
+    selected: Option<Vec3>,
     coast: Material,
     orbit: Vec3,
     target: Vec3,
@@ -28,8 +33,13 @@ const HOME: Vec3 = vec3(0.42, 0.128, 16.5);
 impl Beacon {
     pub fn new(gpu: WindowGpuContext) -> Result<Self> {
         let viewport = Viewport::new(&gpu.device, &gpu.queue).with_msaa();
+        let island = island::build()?;
         Ok(Self {
-            island: viewport.mesh(&island::mesh())?,
+            terrain: island.geometry.upload(&viewport)?,
+            island,
+            sky: viewport.mesh(&island::sky())?,
+            marker: Geometry::cuboid([0.105; 3])?.upload(&viewport)?,
+            selected: None,
             coast: viewport.material(include_str!("coast.wgsl"))?,
             viewport,
             orbit: HOME,
@@ -37,11 +47,28 @@ impl Beacon {
             time: 0.,
         })
     }
+
+    fn camera(&self, size: Size) -> Camera {
+        let aspect = size.width.get() / size.height.get();
+        let fov = 2. * (0.29 / aspect.min(1.)).atan();
+        Camera::orbit([0., 2.43, 0.], self.orbit.x, self.orbit.y, self.orbit.z)
+            .perspective(fov, 0.1, 400.)
+    }
+
+    fn pick(&self, size: Size, position: [f32; 2]) -> Option<(Vec3, &'static str)> {
+        let ray = self
+            .camera(size)
+            .screen_ray(position, [size.width.get(), size.height.get()])
+            .ok()?;
+        let hit = ray.cast(&self.island.geometry, Mat4::IDENTITY)?;
+        let name = self.island.landmark(hit.triangle)?;
+        Some((hit.position + hit.normal * 0.095, name))
+    }
 }
 
 impl Game for Beacon {
     type Action = Action;
-    type Event = ();
+    type Event = Option<&'static str>;
 
     fn update(&mut self, cx: &mut UpdateContext<Self>) {
         let dt = cx.delta_seconds();
@@ -50,8 +77,17 @@ impl Game for Beacon {
         self.target.x += x * dt * 1.7;
         self.target.y += y * dt;
         if let Some(pointer) = cx.input.pointers(Action::Drag).next() {
-            self.target.x -= (pointer.position.x - pointer.previous.x).get() * 0.007;
-            self.target.y += (pointer.position.y - pointer.previous.y).get() * 0.005;
+            if pointer.max_distance() > px(4.) {
+                self.target.x -= (pointer.position.x - pointer.previous.x).get() * 0.007;
+                self.target.y += (pointer.position.y - pointer.previous.y).get() * 0.005;
+            } else if pointer.released {
+                let hit = self.pick(
+                    cx.size,
+                    [pointer.position.x.get(), pointer.position.y.get()],
+                );
+                self.selected = hit.map(|(point, _)| point);
+                cx.emit(hit.map(|(_, name)| name));
+            }
         }
         if let Some(scroll) = cx.input.scroll(Action::Zoom) {
             self.target.z *= (scroll.delta.y.get() * 0.003).exp();
@@ -60,6 +96,8 @@ impl Game for Beacon {
         self.target.z = self.target.z.clamp(6., 24.);
         if cx.input.pressed(Action::Reset) {
             self.target = HOME;
+            self.selected = None;
+            cx.emit(None);
             self.orbit.x = HOME.x
                 + (self.orbit.x - HOME.x)
                     .sin()
@@ -69,13 +107,23 @@ impl Game for Beacon {
     }
 
     fn draw(&self, cx: &mut DrawContext) -> Result<()> {
-        let aspect = cx.size.width.get() / cx.size.height.get();
-        let fov = 2. * (0.29 / aspect.min(1.)).atan();
-        let camera = Camera::orbit([0., 2.43, 0.], self.orbit.x, self.orbit.y, self.orbit.z)
-            .perspective(fov, 0.1, 400.);
-        self.viewport
-            .frame(camera)
-            .time(self.time)
-            .paint(cx, &[self.island.instance().material(&self.coast)])
+        let frame = self.viewport.frame(self.camera(cx.size)).time(self.time);
+        let terrain = self.terrain.instance().material(&self.coast);
+        let sky = self.sky.instance().material(&self.coast);
+        if let Some(point) = self.selected {
+            let transform = Mat4::from_translation(point)
+                * Mat4::from_rotation_y(self.time * 1.6)
+                * Mat4::from_rotation_z(std::f32::consts::FRAC_PI_4);
+            let marker = self
+                .marker
+                .instance()
+                .transform(transform)
+                .tint(rgb(0x64fff0));
+            frame
+                .light([0.4, 1., 0.5], 0.65)
+                .paint(cx, &[terrain, marker, sky])
+        } else {
+            frame.paint(cx, &[terrain, sky])
+        }
     }
 }
