@@ -90,7 +90,21 @@ fn relative_motion_follows_the_compositor_lock_and_pointer_focus() -> anyhow::Re
     };
     motion(&mut host, &relative);
     status(&mut host, zwp_locked_pointer_v1::Event::Locked);
+    host.deliver(
+        &pointer,
+        wl_pointer::Event::Enter {
+            serial: 2,
+            surface: surface.clone(),
+            surface_x: 12.,
+            surface_y: 9.,
+        },
+    );
+    host.desktop().sync_cursors(&compositor, &qh);
     assert!(handle.is_pointer_locked());
+    let seat = &host.desktop().seats[0];
+    assert_eq!(seat.enter_serial, Some(2));
+    assert_eq!(seat.position.unwrap().position.x.get(), 12.);
+    assert_eq!(&*changes.borrow(), &[true]);
     motion(&mut host, &relative);
     status(&mut host, zwp_locked_pointer_v1::Event::Unlocked);
     assert!(!handle.is_pointer_locked());
@@ -99,7 +113,7 @@ fn relative_motion_follows_the_compositor_lock_and_pointer_focus() -> anyhow::Re
         host.deliver(
             &pointer,
             wl_pointer::Event::Button {
-                serial: 2,
+                serial: 3,
                 time: 1,
                 button: 0x110,
                 state: WEnum::Value(wl_pointer::ButtonState::Pressed),
@@ -137,7 +151,7 @@ fn relative_motion_follows_the_compositor_lock_and_pointer_focus() -> anyhow::Re
     handle.set_pointer_lock(false)?;
     motion(&mut host, &current);
     handle.set_pointer_lock(true)?;
-    host.deliver(&pointer, wl_pointer::Event::Leave { serial: 2, surface });
+    host.deliver(&pointer, wl_pointer::Event::Leave { serial: 4, surface });
     motion(&mut host, &current);
     assert!(!handle.is_pointer_locked());
     assert_eq!(&*changes.borrow(), &[true, false, true, false]);

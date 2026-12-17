@@ -464,13 +464,14 @@ impl Dispatch<wl_pointer::WlPointer, u32> for Desktop {
         let event = match event {
             wl_pointer::Event::Enter {
                 serial,
-                surface,
                 surface_x,
                 surface_y,
                 ..
             } if window.mapping.accepts_pointer_focus() => {
-                seat.lock = None;
-                seat.focus = Some(surface.id());
+                if !seat.has_focus(&target) {
+                    seat.lock = None;
+                    seat.focus = Some(target);
+                }
                 let p = sample(*name, surface_x, surface_y, seat.modifiers());
                 seat.enter_serial = Some(serial);
                 seat.applied_cursor = None;
