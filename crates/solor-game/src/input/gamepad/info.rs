@@ -178,6 +178,11 @@ impl GamepadInfo {
             .find(|&button| self.has_button(button))
     }
 
+    /// First stick in preference order with both axes mapped.
+    pub fn first_stick(&self, sticks: [GamepadStick; 2]) -> Option<GamepadStick> {
+        sticks.into_iter().find(|&stick| self.has_stick(stick))
+    }
+
     /// Whether both axes of this stick are mapped.
     pub fn has_stick(&self, stick: GamepadStick) -> bool {
         match stick {

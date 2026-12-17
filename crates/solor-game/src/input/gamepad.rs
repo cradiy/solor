@@ -119,10 +119,14 @@ impl<G: Game> GameView<G> {
 
     /// Routes a thumbstick to an action while this viewport has keyboard focus.
     pub fn bind_stick(mut self, stick: GamepadStick, action: G::Action) -> Self {
-        let pads = self.input.gamepads.get_or_insert_default();
-        if !pads.sticks.iter().any(|(s, a)| *s == stick && *a == action) {
-            pads.sticks.push((stick, action));
-        }
+        self.input.bind_stick(StickBinding::Fixed(stick), action);
+        self
+    }
+
+    /// Uses the first fully mapped stick on each controller. A second stick
+    /// remains free for other actions when the preferred stick is available.
+    pub fn bind_first_stick(mut self, sticks: [GamepadStick; 2], action: G::Action) -> Self {
+        self.input.bind_stick(StickBinding::First(sticks), action);
         self
     }
 
@@ -146,6 +150,17 @@ impl<G: Game> GameView<G> {
 }
 
 impl<A: Eq> GameInput<A> {
+    fn bind_stick(&mut self, binding: StickBinding, action: A) {
+        let pads = self.gamepads.get_or_insert_default();
+        if !pads
+            .sticks
+            .iter()
+            .any(|(s, a)| *s == binding && *a == action)
+        {
+            pads.sticks.push((binding, action));
+        }
+    }
+
     fn bind_first_available(&mut self, buttons: &[GamepadButton], action: A) {
         let index = self.action_index(action);
         self.gamepads
@@ -343,10 +358,18 @@ impl PadAction {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum StickBinding {
+    Fixed(GamepadStick),
+    First([GamepadStick; 2]),
+}
+
 struct Axes {
     id: usize,
     stick: GamepadStick,
+    binding: usize,
     value: [f32; 2],
+    length: f32,
     wait_for_center: bool,
 }
 
@@ -375,7 +398,7 @@ impl ButtonBinding {
 pub(super) struct Gamepads<A> {
     buttons: Vec<ButtonBinding>,
     choices: Vec<(Box<[GamepadButton]>, usize)>,
-    sticks: Vec<(GamepadStick, A)>,
+    sticks: Vec<(StickBinding, A)>,
     connected: Vec<ConnectedPad>,
     active: Vec<PadButton>,
     actions: Vec<PadAction>,
@@ -437,19 +460,43 @@ impl<A> Gamepads<A> {
                 });
             }
         }
+        for (binding, &(source, _)) in self.sticks.iter().enumerate() {
+            let stick = match source {
+                StickBinding::Fixed(stick) => stick,
+                StickBinding::First(order) => {
+                    let Some(stick) = info.first_stick(order) else {
+                        continue;
+                    };
+                    stick
+                }
+            };
+            self.axes.push(Axes {
+                id,
+                stick,
+                binding,
+                value: [0.; 2],
+                length: 0.,
+                wait_for_center: false,
+            });
+        }
         self.connected.push(ConnectedPad { id, info, dpad });
     }
 
     pub(super) fn reset(&mut self) {
         self.active.clear();
         self.actions.clear();
-        self.axes.clear();
+        for axis in &mut self.axes {
+            axis.value = [0.; 2];
+            axis.length = 0.;
+            axis.wait_for_center = false;
+        }
         self.syncing = true;
     }
 
     // Seed from the shared driver's state before draining events queued during focus loss.
     fn sync_devices(&mut self, driver: &Gilrs, connections: &mut Connections) {
         self.connected.clear();
+        self.axes.clear();
         self.buttons.retain(|binding| binding.device.is_none());
         for (slot, pad) in driver.gamepads() {
             let id = connections.connect(slot.into());
@@ -484,26 +531,24 @@ impl<A> Gamepads<A> {
         A: Eq,
     {
         let mut best = [0.; 2];
-        let mut strength = self.dead_zone;
+        let mut length = 0_f32;
         for axis in &self.axes {
-            if device.is_some_and(|id| id != axis.id)
-                || axis.wait_for_center
-                || !self
-                    .sticks
-                    .iter()
-                    .any(|(s, a)| *s == axis.stick && *a == action)
+            if axis.length > length
+                && !axis.wait_for_center
+                && device.is_none_or(|id| id == axis.id)
+                && self.sticks[axis.binding].1 == action
             {
-                continue;
-            }
-            let [x, y] = axis.value;
-            let length = x.hypot(y);
-            if length > strength && self.dead_zone < 1. {
-                let speed = (length.min(1.) - self.dead_zone) / (1. - self.dead_zone);
-                best = [x * speed / length, y * speed / length];
-                strength = length;
+                best = axis.value;
+                length = axis.length;
             }
         }
-        best
+        let travel = length.min(1.);
+        if travel > self.dead_zone {
+            let speed = (travel - self.dead_zone) / (1. - self.dead_zone);
+            best.map(|component| component * speed / length)
+        } else {
+            [0.; 2]
+        }
     }
 
     fn bound_buttons(&self, index: usize) -> impl Iterator<Item = &PadButton> {
@@ -661,32 +706,23 @@ impl<A> Gamepads<A> {
             Axis::RightStickY => (GamepadStick::Right, 1, -value),
             _ => return false,
         };
-        if !self.sticks.iter().any(|(s, _)| *s == stick) {
-            return false;
+        let mut started = false;
+        let active = |length: f32| length.min(1.) > self.dead_zone;
+        for axes in &mut self.axes {
+            if axes.id != id || axes.stick != stick {
+                continue;
+            }
+            let was_active = active(axes.length);
+            axes.value[component] = value;
+            axes.length = axes.value[0].hypot(axes.value[1]);
+            let is_active = active(axes.length);
+            if self.syncing || axes.wait_for_center {
+                axes.wait_for_center = is_active;
+            } else {
+                started |= !was_active && is_active;
+            }
         }
-        let axes = if let Some(axes) = self
-            .axes
-            .iter_mut()
-            .find(|a| a.id == id && a.stick == stick)
-        {
-            axes
-        } else {
-            self.axes.push_mut(Axes {
-                id,
-                stick,
-                value: [0.; 2],
-                wait_for_center: false,
-            })
-        };
-        let active = |[x, y]: [f32; 2]| x.hypot(y).min(1.) > self.dead_zone;
-        let was_active = active(axes.value);
-        axes.value[component] = value;
-        let is_active = active(axes.value);
-        if self.syncing || axes.wait_for_center {
-            axes.wait_for_center = is_active;
-            return false;
-        }
-        !was_active && is_active
+        started
     }
 }
 

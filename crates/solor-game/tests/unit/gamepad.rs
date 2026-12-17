@@ -17,8 +17,7 @@ fn bound_input() -> GameInput<()> {
     let mut input = GameInput::new();
     input.bind(BUTTON.into(), ());
     input.bind(Key::Space.into(), ());
-    let pads = input.gamepads.as_mut().unwrap();
-    pads.sticks.push((GamepadStick::Left, ()));
+    input.bind_stick(StickBinding::Fixed(GamepadStick::Left), ());
     input.consume_gamepads([(0, EventType::Connected), (1, EventType::Connected)]);
     input
 }
@@ -572,4 +571,55 @@ fn duplicate_hat_and_button_reports_share_one_direction() {
     assert_eq!(input.strength(()), 1.);
     input.consume_gamepads([hat(0.)]);
     assert!(input.released(()) && !input.held(()));
+}
+
+#[test]
+fn movement_uses_each_controllers_first_complete_stick() {
+    use GamepadStick::{Left, Right};
+
+    let mut input = GameInput::new();
+    input.bind_stick(StickBinding::First([Left, Right]), ());
+    let connect = |id, left, right| {
+        let info = GamepadInfo::from_mapping(
+            "Pad",
+            None,
+            None,
+            |_| false,
+            |axis| match axis {
+                Axis::LeftStickX => true,
+                Axis::LeftStickY => left,
+                Axis::RightStickX | Axis::RightStickY => right,
+                _ => false,
+            },
+        );
+        (id, EventType::Connected, Some(info))
+    };
+    input.consume_gamepad_events([
+        connect(0, true, true),
+        connect(1, false, true),
+        connect(2, false, false),
+    ]);
+    let axis = |key, value| EventType::AxisChanged(key, value, BUTTON.to_nec().unwrap());
+    let left = axis(Axis::LeftStickX, 1.);
+    let right = axis(Axis::RightStickY, 1.);
+    input.consume_gamepads([(0, right), (1, left), (2, left)]);
+    assert_eq!(input.vector(()), [0.; 2]);
+    assert!(input.active_gamepad().is_none());
+
+    input.consume_gamepads([(0, left), (1, right)]);
+    assert_eq!(input.gamepad(GamepadId(0)).unwrap().vector(()), [1., 0.]);
+    assert_eq!(input.active_gamepad().unwrap().vector(()), [0., -1.]);
+
+    input.reset();
+    input.consume_gamepads([(1, right)]);
+    input.consume_gamepads([(1, axis(Axis::RightStickY, 0.8))]);
+    assert_eq!(input.vector(()), [0.; 2]);
+    input.consume_gamepads([(1, axis(Axis::RightStickY, 0.)), (1, right)]);
+    assert_eq!(input.vector(()), [0., -1.]);
+    input.consume_gamepads([(1, EventType::Disconnected)]);
+    input.consume_gamepad_events([connect(3, true, true)]);
+    input.consume_gamepads([(3, right)]);
+    assert_eq!(input.vector(()), [0.; 2]);
+    input.consume_gamepads([(3, left)]);
+    assert_eq!(input.vector(()), [1., 0.]);
 }
