@@ -1,4 +1,5 @@
-use super::{Instance, InstanceData, Viewport, channels};
+use super::{CullingBounds, Instance, InstanceData, Viewport, channels};
+use crate::{Frustum, Mat4};
 use anyhow::{Context, Result, ensure};
 use std::{
     cell::RefCell,
@@ -24,7 +25,9 @@ impl<'a> InstanceList<'a> {
     /// Edits the entire list, including insertion, removal and reordering.
     /// The next draw uploads the full visible list.
     pub fn edit(&mut self) -> &mut Vec<Instance<'a>> {
-        self.cache.get_mut().invalidate();
+        let cache = self.cache.get_mut();
+        cache.projection = None;
+        cache.upload.invalidate();
         &mut self.items
     }
 }
@@ -48,7 +51,10 @@ impl<'a, I: std::slice::SliceIndex<[Instance<'a>]>> Index<I> for InstanceList<'a
 impl IndexMut<usize> for InstanceList<'_> {
     fn index_mut(&mut self, i: usize) -> &mut Self::Output {
         let item = &mut self.items[i];
-        self.cache.get_mut().mark(i);
+        let cache = self.cache.get_mut();
+        if cache.projection.is_some() || cache.upload.uploaded_samples.is_some() {
+            cache.upload.mark(i);
+        }
         item
     }
 }
@@ -86,25 +92,106 @@ impl<'a> From<&'a Vec<Instance<'a>>> for Instances<'a> {
     }
 }
 
+impl Instance<'_> {
+    fn visible(&self, frustum: &Frustum) -> bool {
+        let bounds = match self.material.map(|m| m.culling) {
+            None | Some(CullingBounds::Mesh) => self.mesh.bounds,
+            Some(CullingBounds::Custom(bounds)) => bounds,
+            Some(CullingBounds::AlwaysVisible) => return true,
+        };
+        self.transform.row(3) != glam::Vec4::W
+            || frustum.intersects_aabb(bounds.transformed(self.transform))
+    }
+}
+
+pub(super) fn cull(
+    frustum: &Frustum,
+    instances: &[Instance<'_>],
+    visible: &mut Vec<usize>,
+) -> bool {
+    visible.clear();
+    let mut candidates = instances.iter().enumerate();
+    let Some((first, _)) = candidates.find(|(_, instance)| !instance.visible(frustum)) else {
+        return false;
+    };
+    visible.extend(0..first);
+    for (i, instance) in candidates {
+        if instance.visible(frustum) {
+            visible.push(i);
+        }
+    }
+    true
+}
+
 #[derive(Default)]
 pub(super) struct Cache {
-    buffer: Option<wgpu::Buffer>,
-    device: Option<wgpu::Device>,
-    uploaded_samples: Option<u32>,
+    projection: Option<Mat4>,
+    filtered: bool,
     visible: Vec<usize>,
-    changes: Vec<Range<usize>>,
+    upload: Upload,
 }
 
 impl Cache {
+    // None selects the entire list. An empty slice means every instance was culled.
+    pub(super) fn select(
+        &mut self,
+        view: &Viewport,
+        projection: Option<Mat4>,
+        instances: &[Instance<'_>],
+    ) -> (Option<&[usize]>, &mut Upload) {
+        if let Some(matrix) = projection {
+            if self.projection != projection || !self.visibility_unchanged(matrix, instances) {
+                let mut scratch = view.visible.borrow_mut();
+                let filtered = cull(&Frustum::from_matrix(matrix), instances, &mut scratch);
+                if filtered != self.filtered || *scratch != self.visible {
+                    self.upload.invalidate();
+                    self.visible.clone_from(&scratch);
+                    self.filtered = filtered;
+                }
+            }
+        } else if self.filtered {
+            self.upload.invalidate();
+            self.visible.clear();
+            self.filtered = false;
+        }
+        self.projection = projection;
+        (self.filtered.then_some(&self.visible), &mut self.upload)
+    }
+
+    fn visibility_unchanged(&self, matrix: Mat4, instances: &[Instance<'_>]) -> bool {
+        if self.upload.changes.is_empty() {
+            return true;
+        }
+        let frustum = Frustum::from_matrix(matrix);
+        for range in &self.upload.changes {
+            let mut slot = self.visible.partition_point(|&i| i < range.start);
+            for i in range.clone() {
+                let was_visible = !self.filtered || self.visible.get(slot) == Some(&i);
+                if was_visible != instances[i].visible(&frustum) {
+                    return false;
+                }
+                slot += usize::from(was_visible);
+            }
+        }
+        true
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Upload {
+    buffer: Option<wgpu::Buffer>,
+    device: Option<wgpu::Device>,
+    uploaded_samples: Option<u32>,
+    changes: Vec<Range<usize>>,
+}
+
+impl Upload {
     fn invalidate(&mut self) {
         self.uploaded_samples = None;
         self.changes.clear();
     }
 
     fn mark(&mut self, i: usize) {
-        if self.uploaded_samples.is_none() {
-            return;
-        }
         // Bound staging allocations even when the whole list changes in random order.
         const MAX_WRITES: usize = 16;
         let pos = self.changes.partition_point(|range| range.end < i);
@@ -136,6 +223,7 @@ impl Cache {
         instances: impl ExactSizeIterator<Item = &'a Instance<'a>> + Clone,
     ) -> Result<Option<&wgpu::Buffer>> {
         if instances.len() == 0 {
+            self.changes.clear();
             return Ok(None);
         }
         if self.device.as_ref() != Some(&view.device) {
@@ -143,11 +231,9 @@ impl Cache {
             self.device = Some(view.device.clone());
             self.invalidate();
         }
-        if self.uploaded_samples != Some(samples) || visible != self.visible {
+        if self.uploaded_samples != Some(samples) {
             self.invalidate();
             view.stage_instances(instances, &mut self.buffer, samples)?;
-            self.visible.clear();
-            self.visible.extend_from_slice(visible);
             self.uploaded_samples = Some(samples);
         } else if let Some(buffer) = &self.buffer {
             // Changes use source indices. The vertex buffer uses compacted draw order.

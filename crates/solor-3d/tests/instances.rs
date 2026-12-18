@@ -253,8 +253,11 @@ fn retained_edits_follow_visible_slots_across_frames_and_resizes() -> anyhow::Re
         panel(1.),
         panel(2.),
     ]);
-    let compare = |list: &InstanceList<'_>| -> anyhow::Result<()> {
-        let image = frame.render(size, list)?;
+    let compare = |list: &InstanceList<'_>, camera| -> anyhow::Result<()> {
+        let image = view
+            .frame(camera)
+            .with_frustum_culling()
+            .render(size, list)?;
         let reference = view.frame(camera).render(size, &list[..])?;
         assert_eq!(image.readback()?.pixels(), reference.readback()?.pixels());
         Ok(())
@@ -264,15 +267,23 @@ fn retained_edits_follow_visible_slots_across_frames_and_resizes() -> anyhow::Re
     list[4] = list[4].tint(rgb(0xff0044));
     list[2] = list[2].tint(rgb(0x112233));
     list[3] = list[3].tint(rgb(0x0044ff));
-    compare(&list)?;
+    compare(&list, camera)?;
     assert_eq!(first.readback()?.pixels()[8 * 80 + 40], [255; 4]);
     list[1] = panel(-1.).tint(rgb(0x118844));
     list[2] = panel(-10.);
-    compare(&list)?;
+    compare(&list, camera)?;
     list.edit()
         .extend([panel(0.), panel(1.).tint(rgb(0x884411))]);
-    compare(&list)?;
+    compare(&list, camera)?;
     list.edit().truncate(1);
-    compare(&list)?;
+    compare(&list, camera)?;
+
+    list[0] = panel(10.);
+    compare(&list, camera)?;
+    let moved = Camera::look_at([10., 0., 3.], [10., 0., 0.]).orthographic(1., 0.1, 10.);
+    compare(&list, moved)?;
+    compare(&list, camera)?;
+    list[0] = panel(0.).tint(rgb(0x44aaff));
+    compare(&list, camera)?;
     Ok(())
 }

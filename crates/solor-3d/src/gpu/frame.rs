@@ -1,22 +1,12 @@
 use super::{
-    CullingBounds, Frame, Instance, Instances, Targets, Uniforms, channels, instances::Cache,
+    Frame, Instance, Instances, Targets, Uniforms, channels,
+    instances::{Upload, cull},
 };
 use crate::{Frustum, Vec3};
 use anyhow::{Context, Result, ensure};
 use solor::{DisplayImage, PaintContext, Rgba, raster::DeviceSize, style::ObjectFit};
-use std::cell::RefCell;
 
 impl Instance<'_> {
-    fn visible(&self, frustum: &Frustum) -> bool {
-        let bounds = match self.material.map(|m| m.culling) {
-            None | Some(CullingBounds::Mesh) => self.mesh.bounds,
-            Some(CullingBounds::Custom(bounds)) => bounds,
-            Some(CullingBounds::AlwaysVisible) => return true,
-        };
-        self.transform.row(3) != glam::Vec4::W
-            || frustum.intersects_aabb(bounds.transformed(self.transform))
-    }
-
     fn same_batch(&self, other: &Self) -> bool {
         std::ptr::eq(self.mesh, other.mesh)
             && self.material.map(std::ptr::from_ref) == other.material.map(std::ptr::from_ref)
@@ -96,30 +86,29 @@ impl Frame<'_> {
             eye_time: self.camera.eye.extend(self.time).to_array(),
             light_ambient: light.extend(self.ambient).to_array(),
         };
-        if self.culling {
-            let frustum = Frustum::from_matrix(matrix);
-            let mut candidates = instances.iter().enumerate();
-            let Some((first, _)) = candidates.find(|(_, instance)| !instance.visible(&frustum))
-            else {
-                return self.submit(size, uniforms, instances.iter(), cache, &[]);
-            };
-            let mut visible = self.view.visible.borrow_mut();
-            visible.clear();
-            visible.extend(0..first);
-            for (i, instance) in candidates {
-                if instance.visible(&frustum) {
-                    visible.push(i);
-                }
-            }
-            return self.submit(
+        let projection = self.culling.then_some(matrix);
+        let mut retained = cache.map(|c| c.borrow_mut());
+        let mut scratch;
+        let (selection, upload) = if let Some(cache) = retained.as_deref_mut() {
+            let (visible, upload) = cache.select(self.view, projection, instances);
+            (visible, Some(upload))
+        } else if let Some(matrix) = projection {
+            scratch = self.view.visible.borrow_mut();
+            let filtered = cull(&Frustum::from_matrix(matrix), instances, &mut scratch);
+            (filtered.then_some(scratch.as_slice()), None)
+        } else {
+            (None, None)
+        };
+        match selection {
+            Some(visible) => self.submit(
                 size,
                 uniforms,
                 visible.iter().map(|&i| &instances[i]),
-                cache,
-                &visible,
-            );
+                upload,
+                visible,
+            ),
+            None => self.submit(size, uniforms, instances.iter(), upload, &[]),
         }
-        self.submit(size, uniforms, instances.iter(), cache, &[])
     }
 
     fn submit<'a>(
@@ -127,7 +116,7 @@ impl Frame<'_> {
         size: DeviceSize,
         uniforms: Uniforms,
         instances: impl ExactSizeIterator<Item = &'a Instance<'a>> + Clone,
-        cache: Option<&RefCell<Cache>>,
+        upload: Option<&mut Upload>,
         visible: &[usize],
     ) -> Result<DisplayImage> {
         let view = self.view;
@@ -140,8 +129,7 @@ impl Frame<'_> {
             viewport,
             instances: buffer,
         } = &mut *view.targets.borrow_mut();
-        let mut retained = cache.map(|c| c.borrow_mut());
-        let buffer = match &mut retained {
+        let buffer = match upload {
             Some(cache) => {
                 cache.stage(view, viewport.sample_count(), visible, instances.clone())?
             }
