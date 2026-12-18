@@ -76,7 +76,13 @@ impl PickIndex {
         bounds
     }
 
-    pub(super) fn visit(&self, query: &mut Query, geometry: &Geometry, range: Range<usize>) {
+    #[inline]
+    pub(super) fn visit(
+        &self,
+        query: &mut Query<impl FnMut(usize, Vec3, f64) -> bool>,
+        geometry: &Geometry,
+        range: Range<usize>,
+    ) {
         let inverse = query.direction.recip();
         self.visit_node(0, query, geometry, range, &inverse);
     }
@@ -84,7 +90,7 @@ impl PickIndex {
     fn visit_node(
         &self,
         node: usize,
-        query: &mut Query,
+        query: &mut Query<impl FnMut(usize, Vec3, f64) -> bool>,
         geometry: &Geometry,
         range: Range<usize>,
         inverse: &DVec3,
@@ -104,7 +110,7 @@ impl PickIndex {
     }
 }
 
-impl Query {
+impl<F> Query<F> {
     #[inline(always)]
     fn hits(&self, bounds: Bounds, inverse: &DVec3) -> bool {
         let mut near = self.near;

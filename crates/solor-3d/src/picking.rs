@@ -71,6 +71,59 @@ impl Ray {
     /// Large meshes cache a local-space index on first use. All instances share it.
     /// Shader displacement and transparency are not evaluated.
     pub fn cast(self, geometry: &Geometry, model: Mat4) -> Option<Hit> {
+        self.cast_until(geometry, model, self.far.into(), None)
+            .map(|(_, hit)| hit)
+    }
+
+    /// Picks the closest of a sequence of (key, geometry, model) instances.
+    /// Submit in draw order. At equal depth the later instance wins.
+    /// Keys can be borrowed directly from the application.
+    pub fn nearest<'a, K>(
+        self,
+        instances: impl IntoIterator<Item = (K, &'a Geometry, Mat4)>,
+    ) -> Option<(K, Hit)> {
+        self.pick(instances, |_, geometry, model, far| {
+            self.cast_until(geometry, model, far, None)
+        })
+    }
+
+    /// Like [Self::nearest], but rejected intersections let the ray continue,
+    /// including through other triangles in the same mesh. Use the hit UV to
+    /// test an application-owned mask. Candidate order is unspecified.
+    pub fn nearest_where<'a, K>(
+        self,
+        instances: impl IntoIterator<Item = (K, &'a Geometry, Mat4)>,
+        mut accept: impl FnMut(&K, &Hit) -> bool,
+    ) -> Option<(K, Hit)> {
+        self.pick(instances, |key, geometry, model, far| {
+            self.cast_until(geometry, model, far, Some(&mut |hit| accept(key, hit)))
+        })
+    }
+
+    fn pick<'a, K>(
+        self,
+        instances: impl IntoIterator<Item = (K, &'a Geometry, Mat4)>,
+        mut cast: impl FnMut(&K, &Geometry, Mat4, f64) -> Option<(f64, Hit)>,
+    ) -> Option<(K, Hit)> {
+        let mut far = f64::from(self.far);
+        let mut nearest = None;
+        for (key, geometry, model) in instances {
+            if let Some((distance, hit)) = cast(&key, geometry, model, far) {
+                far = distance;
+                nearest = Some((key, hit));
+            }
+        }
+        nearest
+    }
+
+    #[inline(always)]
+    fn cast_until(
+        self,
+        geometry: &Geometry,
+        model: Mat4,
+        far: f64,
+        accept: Option<&mut dyn FnMut(&Hit) -> bool>,
+    ) -> Option<(f64, Hit)> {
         if model.row(3) != glam::Vec4::W {
             return None;
         }
@@ -78,12 +131,68 @@ impl Ray {
         let origin = inverse * (self.origin.as_dvec3() - model.w_axis.truncate().as_dvec3());
         // Keep the local direction unnormalized so distances remain comparable across instances.
         let direction = inverse * self.direction.as_dvec3();
-        let mut query = Query {
+        let make_hit = |triangle, barycentric: Vec3, distance: f64| {
+            let [a, b, c] = geometry.triangle(triangle);
+            let p = a.position.as_dvec3();
+            let normal = (b.position.as_dvec3() - p).cross(c.position.as_dvec3() - p);
+            let mut normal = (inverse.transpose() * normal).try_normalize()?.as_vec3();
+            if normal.dot(self.direction) > 0. {
+                normal = -normal;
+            }
+            let distance = distance as f32;
+            Some(Hit {
+                triangle,
+                barycentric,
+                position: self.origin + self.direction * distance,
+                distance,
+                normal,
+                uv: a.uv * barycentric.x + b.uv * barycentric.y + c.uv * barycentric.z,
+            })
+        };
+        let near = self.near.into();
+        if let Some(filter) = accept {
+            let mut accepted = None;
+            Query::run(geometry, origin, direction, near, far, |i, w, d| {
+                if let Some(hit) = make_hit(i, w, d).filter(|hit| filter(hit)) {
+                    accepted = Some((d, hit));
+                    return true;
+                }
+                false
+            })?;
+            return accepted;
+        }
+        let (triangle, weights, distance) =
+            Query::run(geometry, origin, direction, near, far, |_, _, _| true)?;
+        Some((distance, make_hit(triangle, weights, distance)?))
+    }
+}
+
+struct Query<F> {
+    origin: DVec3,
+    direction: DVec3,
+    near: f64,
+    far: f64,
+    hit: Option<(usize, Vec3)>,
+    accept: F,
+}
+
+impl<F: FnMut(usize, Vec3, f64) -> bool> Query<F> {
+    #[inline(always)]
+    fn run(
+        geometry: &Geometry,
+        origin: DVec3,
+        direction: DVec3,
+        near: f64,
+        far: f64,
+        accept: F,
+    ) -> Option<(usize, Vec3, f64)> {
+        let mut query = Self {
             origin,
             direction,
-            near: self.near.into(),
-            far: self.far.into(),
+            near,
+            far,
             hit: None,
+            accept,
         };
         let range = 0..geometry.triangle_count();
         if let Some(index) = geometry.pick_index() {
@@ -92,34 +201,9 @@ impl Ray {
             query.scan(geometry, range, None);
         }
         let (triangle, barycentric) = query.hit?;
-        let [a, b, c] = geometry.triangle(triangle);
-        let p = a.position.as_dvec3();
-        let normal = (b.position.as_dvec3() - p).cross(c.position.as_dvec3() - p);
-        let mut normal = (inverse.transpose() * normal).try_normalize()?.as_vec3();
-        if normal.dot(self.direction) > 0. {
-            normal = -normal;
-        }
-        let distance = query.far as f32;
-        Some(Hit {
-            triangle,
-            barycentric,
-            position: self.origin + self.direction * distance,
-            distance,
-            normal,
-            uv: a.uv * barycentric.x + b.uv * barycentric.y + c.uv * barycentric.z,
-        })
+        Some((triangle, barycentric, query.far))
     }
-}
 
-struct Query {
-    origin: DVec3,
-    direction: DVec3,
-    near: f64,
-    far: f64,
-    hit: Option<(usize, Vec3)>,
-}
-
-impl Query {
     #[inline(always)]
     fn scan(&mut self, geometry: &Geometry, range: Range<usize>, order: Option<&[u32]>) {
         for i in range {
@@ -133,6 +217,7 @@ impl Query {
             // Equal depths use draw order even if spatial traversal visits the later triangle first.
             if (self.near..=self.far).contains(&distance)
                 && (distance < self.far || self.hit.is_none_or(|(best, _)| triangle < best))
+                && (self.accept)(triangle, weights, distance)
             {
                 self.far = distance;
                 self.hit = Some((triangle, weights));

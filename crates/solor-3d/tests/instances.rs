@@ -124,11 +124,22 @@ fn mesh_hit_updates_an_embedded_ui_without_recoloring_its_previous_frame() -> an
     let left = Mat4::from_translation(-Vec3::X * 2.);
     let first = view.textured(panel.frame(logical, scale)?)?;
     let screen = quad.instance().material(&first).transform(left).unlit();
-    frame.render(size, &[screen])?;
+    let front = Mat4::from_translation(Vec3::new(-3., 0., 0.5));
+    let displayed = frame.render(size, &[screen, screen.transform(front)])?;
     panel.frame_submitted()?;
 
+    // The transparent right half of the front screen overlaps the rear button.
+    assert_eq!(
+        displayed.readback()?.pixels()[12 * 144 + 12],
+        [255, 68, 0, 255]
+    );
     let ray = camera.screen_ray([12., 12.], [144., 48.])?;
-    let hit = ray.cast(&geometry, left).unwrap();
+    let screens = [("rear", &geometry, left), ("front", &geometry, front)];
+    assert_eq!(ray.nearest(screens).unwrap().0, "front");
+    let (target, hit) = ray
+        .nearest_where(screens, |_, hit| hit.uv.max_element() < 0.5)
+        .unwrap();
+    assert_eq!(target, "rear");
     let pointer = PointerSample {
         id: PointerId(1),
         kind: PointerKind::Mouse,

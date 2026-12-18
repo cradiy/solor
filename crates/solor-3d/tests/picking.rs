@@ -75,3 +75,63 @@ fn scattered_faces_preserve_draw_order_on_a_shared_edge_across_instances() -> an
     }
     Ok(())
 }
+
+#[test]
+fn overlapping_instances_use_camera_depth_then_submission_order() -> anyhow::Result<()> {
+    let plane = Geometry::plane([2., 2.])?;
+    let ray = Camera::look_at([0., 0., 4.], Vec3::ZERO)
+        .orthographic(2., 1., 6.)
+        .screen_ray([75., 25.], [100., 100.])?;
+    let model = |z| Mat4::from_translation(Vec3::Z * z);
+    let targets = [
+        ("clipped", &plane, model(3.5)),
+        ("rear", &plane, model(-1.)),
+        ("screen", &plane, model(1.)),
+        (
+            "overlay",
+            &plane,
+            model(1.) * Mat4::from_scale(vec3(-1., 2., 0.5)),
+        ),
+        ("outside", &plane, model(-3.)),
+    ];
+    let (key, hit) = ray.nearest(targets).unwrap();
+    assert_eq!(key, "overlay");
+    assert_eq!(hit.uv, vec2(0.25, 0.375));
+    assert_eq!(ray.nearest(targets.into_iter().rev()).unwrap().0, "screen");
+    let visible = ray.nearest_where(targets, |key, hit| *key != "overlay" || hit.uv.x >= 0.5);
+    assert_eq!(visible.unwrap().0, "screen");
+    Ok(())
+}
+
+#[test]
+fn rejected_faces_do_not_prune_deeper_hits_in_the_same_mesh() -> anyhow::Result<()> {
+    let ray = Ray::new([0., 0., 4.], -Vec3::Z)?;
+    let rear = Geometry::plane([2., 2.])?;
+    for layers in [2, 64] {
+        let geometry = Geometry::triangles(
+            (0..layers)
+                .flat_map(|i| {
+                    let z = 2. - i as f32 / layers as f32;
+                    let u = if i + 1 == layers { 1. } else { 0. };
+                    [[-1., -1., z], [1., -1., z], [0., 1., z]].map(|p| Vertex::new(p).uv([u, 0.]))
+                })
+                .collect(),
+        )?;
+        let targets = [
+            ("rear", &rear, Mat4::IDENTITY),
+            ("stack", &geometry, Mat4::IDENTITY),
+        ];
+        let (key, hit) = ray
+            .nearest_where(targets, |_, hit| hit.uv.x >= 0.5)
+            .unwrap();
+        assert_eq!(key, "stack");
+        assert_eq!(hit.triangle, layers - 1);
+        assert_eq!(
+            ray.nearest_where(targets, |key, _| *key == "rear")
+                .unwrap()
+                .0,
+            "rear"
+        );
+    }
+    Ok(())
+}
