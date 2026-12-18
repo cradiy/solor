@@ -19,5 +19,8 @@ mod gpu;
 #[cfg(all(feature = "gpu", not(target_arch = "wasm32")))]
 pub use gpu::{
     Blend, Cull, Depth, DynamicMesh, Frame, Instance, InstanceList, Instances, Material,
-    MaterialBindings, MaterialBuilder, Mesh, SkinWeights, SkinnedMesh, Texture, Uniform, Viewport,
+    MaterialBindings, MaterialBuilder, Mesh, SkinWeights, SkinnedMesh, TargetFormat, Texture,
+    Uniform, Viewport,
 };
+#[cfg(all(feature = "gpu", not(target_arch = "wasm32")))]
+pub use wgpu;

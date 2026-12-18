@@ -23,6 +23,19 @@ pub use skin::{SkinWeights, SkinnedMesh};
 pub use solor_render_gpu::ImageTexture as Texture;
 
 impl Vertex {
+    /// Vertex slot zero for [Mesh::draw]. Locations 0–3 hold position, normal,
+    /// UV and normalized vertex color.
+    pub fn layout() -> wgpu::VertexBufferLayout<'static> {
+        const ATTRIBUTES: [wgpu::VertexAttribute; 4] = wgpu::vertex_attr_array![
+            0 => Float32x3, 1 => Float32x3, 2 => Float32x2, 3 => Unorm8x4
+        ];
+        wgpu::VertexBufferLayout {
+            array_stride: size_of::<Vertex>() as u64,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: &ATTRIBUTES,
+        }
+    }
+
     /// Sets a straight sRGB vertex color.
     pub fn color(mut self, color: Rgba) -> Self {
         self.color = channels(color);
@@ -163,6 +176,19 @@ impl Mesh {
         }
     }
 
+    /// Draws the current geometry using the application's pipeline and bindings.
+    /// Binds [Vertex::layout] at slot zero and the index buffer for indexed meshes.
+    /// The caller supplies any per-instance buffers and the instance range.
+    pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>, instances: Range<u32>) {
+        pass.set_vertex_buffer(0, self.0.vertices.slice(..));
+        if let Some(index) = &self.0.indices {
+            pass.set_index_buffer(index.slice(..), wgpu::IndexFormat::Uint32);
+            pass.draw_indexed(0..self.0.count, 0, instances);
+        } else {
+            pass.draw(0..self.0.count, instances);
+        }
+    }
+
     /// Creates an instance with identity transform and the default lit material.
     pub fn instance(&self) -> Instance {
         Instance {
@@ -186,7 +212,7 @@ struct MaterialData {
     pipeline: material::Pipeline,
     bindings: Option<MaterialGroup>,
     device: wgpu::Device,
-    samples: u32,
+    target: TargetFormat,
 }
 
 #[derive(Clone, Copy)]
@@ -307,6 +333,35 @@ struct Targets {
     instances: Option<instances::Buffers>,
 }
 
+/// Pipeline attachment formats for an application-owned [render pass](Frame::draw).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct TargetFormat {
+    /// Format of the single color attachment.
+    pub color: wgpu::TextureFormat,
+    /// Depth attachment format, or `None` for a pass without depth testing.
+    pub depth: Option<wgpu::TextureFormat>,
+    /// Sample count of the attachments before resolving.
+    pub samples: u32,
+}
+
+impl Default for TargetFormat {
+    fn default() -> Self {
+        Self {
+            color: GpuViewport::COLOR_FORMAT,
+            depth: Some(GpuViewport::DEPTH_FORMAT),
+            samples: 1,
+        }
+    }
+}
+
+impl TargetFormat {
+    fn supports_image(self) -> bool {
+        self.color == GpuViewport::COLOR_FORMAT
+            && self.depth == Some(GpuViewport::DEPTH_FORMAT)
+            && matches!(self.samples, 1 | 4)
+    }
+}
+
 /// Persistent resources for a 3D view. Create once on the window's GPU.
 ///
 /// ```no_run
@@ -328,6 +383,7 @@ struct Targets {
 pub struct Viewport {
     device: wgpu::Device,
     queue: wgpu::Queue,
+    target: TargetFormat,
     targets: RefCell<Targets>,
     bindings: wgpu::BindGroupLayout,
     sampler: OnceCell<ImageSampler>,
@@ -362,14 +418,7 @@ impl Viewport {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: None,
-            layout: &bindings,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: uniform.as_entire_binding(),
-            }],
-        });
+        let group = Self::camera_group(device, &bindings, &uniform);
         Self {
             device: device.clone(),
             queue: queue.clone(),
@@ -379,6 +428,7 @@ impl Viewport {
             skinning: OnceCell::new(),
             uniform,
             group,
+            target: TargetFormat::default(),
             targets: RefCell::new(Targets {
                 viewport: GpuViewport::new(device, queue),
                 instances: None,
@@ -388,9 +438,55 @@ impl Viewport {
         }
     }
 
+    fn camera_group(
+        device: &wgpu::Device,
+        bindings: &wgpu::BindGroupLayout,
+        uniform: &wgpu::Buffer,
+    ) -> wgpu::BindGroup {
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout: bindings,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: uniform.as_entire_binding(),
+            }],
+        })
+    }
+
+    /// Shared device for creating compatible application resources and encoders.
+    pub fn device(&self) -> &wgpu::Device {
+        &self.device
+    }
+
+    /// Queue used for uploads and built-in frame submission.
+    pub fn queue(&self) -> &wgpu::Queue {
+        &self.queue
+    }
+
+    /// Attachment requirements of materials compiled on this viewport.
+    pub fn target(&self) -> TargetFormat {
+        self.target
+    }
+
     /// Enables four samples per pixel. Configure before compiling materials.
-    pub fn with_msaa(mut self) -> Self {
-        self.targets.get_mut().viewport = GpuViewport::new(&self.device, &self.queue).with_msaa();
+    pub fn with_msaa(self) -> Self {
+        let target = TargetFormat {
+            samples: 4,
+            ..self.target
+        };
+        self.with_target(target)
+    }
+
+    /// Configures materials for [Frame::draw]. Use the default formats with
+    /// one or four samples for [Frame::render] and [Frame::paint].
+    pub fn with_target(mut self, target: TargetFormat) -> Self {
+        self.target = target;
+        let viewport = GpuViewport::new(&self.device, &self.queue);
+        self.targets.get_mut().viewport = if target.samples == 4 {
+            viewport.with_msaa()
+        } else {
+            viewport
+        };
         self.default_material.take();
         self.pipelines.get_mut().clear();
         self

@@ -2,7 +2,7 @@
 #![cfg(all(feature = "gpu", not(target_arch = "wasm32")))]
 
 use solor::{ImageAsset, raster::DeviceSize, rgb, rgba};
-use solor_3d::{Camera, Geometry, Mat4, Vec3, Viewport, vec3};
+use solor_3d::{Camera, Geometry, Mat4, Vec3, Viewport, vec3, wgpu};
 
 fn device() -> anyhow::Result<(wgpu::Device, wgpu::Queue)> {
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
@@ -799,5 +799,135 @@ fn blended_child_pose_moves_a_retained_mesh_back_into_view() -> anyhow::Result<(
     let pixels = image.readback()?.pixels();
     assert_eq!(pixels[16 * 64 + 48], [255; 4]);
     assert_eq!(pixels[16 * 64 + 32], [0; 4]);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires a GPU adapter"]
+fn application_pass_interleaves_two_cameras_and_a_custom_hdr_pipeline() -> anyhow::Result<()> {
+    use solor_3d::{InstanceList, TargetFormat, Vertex};
+
+    let (device, queue) = device()?;
+    let view = Viewport::new(&device, &queue).with_target(TargetFormat {
+        color: wgpu::TextureFormat::Rgba16Float,
+        depth: None,
+        samples: 1,
+    });
+    let size = DeviceSize {
+        width: 96,
+        height: 32,
+    };
+    let target = view.device().create_texture(&wgpu::TextureDescriptor {
+        label: None,
+        size: wgpu::Extent3d {
+            width: size.width,
+            height: size.height,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: view.target().color,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+    });
+    let color = target.create_view(&Default::default());
+    let quad = Geometry::plane([1., 1.])?.upload(&view)?;
+    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: None,
+        source: wgpu::ShaderSource::Wgsl(
+            "
+            @vertex fn vs(@location(0) p: vec3f) -> @builtin(position) vec4f {
+                return vec4f(p.x / 3., p.y, 0., 1.);
+            }
+            @fragment fn fs() -> @location(0) vec4f {
+                return vec4f(0., 0., 2., 1.);
+            }"
+            .into(),
+        ),
+    });
+    let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: None,
+        layout: None,
+        vertex: wgpu::VertexState {
+            module: &shader,
+            entry_point: None,
+            compilation_options: Default::default(),
+            buffers: &[Some(Vertex::layout())],
+        },
+        primitive: Default::default(),
+        depth_stencil: None,
+        multisample: Default::default(),
+        fragment: Some(wgpu::FragmentState {
+            module: &shader,
+            entry_point: None,
+            compilation_options: Default::default(),
+            targets: &[Some(view.target().color.into())],
+        }),
+        multiview_mask: None,
+        cache: None,
+    });
+    let camera = |x| Camera::look_at([x, 0., 3.], [x, 0., 0.]).orthographic(2., 0.1, 10.);
+    let mut list = InstanceList::new(vec![quad.instance().unlit().tint(rgb(0xff0000))]);
+    let mut encoder = device.create_command_encoder(&Default::default());
+    {
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &color,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::WHITE),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            ..Default::default()
+        });
+        view.frame(camera(2.))
+            .with_frustum_culling()
+            .draw(&mut pass, size, &list)?;
+        pass.set_pipeline(&pipeline);
+        quad.draw(&mut pass, 0..1);
+        list[0].tint = rgb(0x00ff00);
+        view.frame(camera(-2.))
+            .with_frustum_culling()
+            .draw(&mut pass, size, &list)?;
+    }
+    let row = device.create_buffer(&wgpu::BufferDescriptor {
+        label: None,
+        size: u64::from(size.width) * 8,
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    let mut source = target.as_image_copy();
+    source.origin.y = size.height / 2;
+    encoder.copy_texture_to_buffer(
+        source,
+        wgpu::TexelCopyBufferInfo {
+            buffer: &row,
+            layout: Default::default(),
+        },
+        wgpu::Extent3d {
+            height: 1,
+            ..target.size()
+        },
+    );
+    let (send, recv) = std::sync::mpsc::channel();
+    encoder.map_buffer_on_submit(&row, wgpu::MapMode::Read, .., move |result| {
+        send.send(result).unwrap()
+    });
+    let index = view.queue().submit([encoder.finish()]);
+    device.poll(wgpu::PollType::Wait {
+        submission_index: Some(index),
+        timeout: None,
+    })?;
+    recv.recv()??;
+    let mapped = row.slice(..).get_mapped_range()?;
+    let pixels: &[[u16; 4]] = bytemuck::cast_slice(&mapped);
+    let (one, two) = (0x3c00, 0x4000); // IEEE 754 binary16
+    assert_eq!(pixels[0], [one; 4]);
+    assert_eq!(pixels[16], [one, 0, 0, one]);
+    assert_eq!(pixels[48], [0, 0, two, one]);
+    assert_eq!(pixels[80], [0, one, 0, one]);
     Ok(())
 }

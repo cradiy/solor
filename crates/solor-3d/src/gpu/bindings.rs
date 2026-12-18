@@ -72,7 +72,7 @@ impl Material {
             pipeline: self.0.pipeline.clone(),
             culling: self.0.culling,
             device: self.0.device.clone(),
-            samples: self.0.samples,
+            target: self.0.target,
         })))
     }
 }

@@ -4,7 +4,7 @@ use super::{
 use crate::Vertex;
 use anyhow::Result;
 use solor::DisplayImage;
-use solor_render_gpu::{GpuViewport, ImageSampler};
+use solor_render_gpu::ImageSampler;
 use std::{borrow::Cow, collections::HashMap, sync::Arc};
 use wgpu::naga;
 
@@ -16,7 +16,7 @@ pub enum Blend {
     Alpha,
     /// Replace the destination, including alpha.
     Replace,
-    /// Sum premultiplied RGB and alpha, clamping each channel to one.
+    /// Sum premultiplied RGB and alpha within the target format's range.
     Additive,
 }
 
@@ -198,7 +198,7 @@ impl MaterialBuilder<'_> {
             culling,
             bindings,
             device: self.view.device.clone(),
-            samples: self.view.targets.borrow().viewport.sample_count(),
+            target: self.view.target,
         }))
     }
 
@@ -225,7 +225,7 @@ impl MaterialBuilder<'_> {
         resources: Option<&wgpu::BindGroupLayout>,
     ) -> Result<Pipeline> {
         let view = self.view;
-        let samples = view.targets.borrow().viewport.sample_count();
+        let target = view.target;
         let module = naga::front::wgsl::parse_str(source)
             .map_err(|error| anyhow::anyhow!(error.emit_to_string(source)))?;
         let params = uses_params(&module);
@@ -243,13 +243,7 @@ impl MaterialBuilder<'_> {
                 label: Some("3D material"),
                 source: wgpu::ShaderSource::Naga(Cow::Owned(module)),
             });
-        let vertex = wgpu::VertexBufferLayout {
-            array_stride: size_of::<Vertex>() as u64,
-            step_mode: wgpu::VertexStepMode::Vertex,
-            attributes: &wgpu::vertex_attr_array![
-                0 => Float32x3, 1 => Float32x3, 2 => Float32x2, 3 => Unorm8x4
-            ],
-        };
+        let vertex = Vertex::layout();
         let instance = wgpu::VertexBufferLayout {
             array_stride: size_of::<InstanceData>() as u64,
             step_mode: wgpu::VertexStepMode::Instance,
@@ -283,8 +277,8 @@ impl MaterialBuilder<'_> {
                     },
                     ..Default::default()
                 },
-                depth_stencil: Some(wgpu::DepthStencilState {
-                    format: GpuViewport::DEPTH_FORMAT,
+                depth_stencil: target.depth.map(|format| wgpu::DepthStencilState {
+                    format,
                     depth_write_enabled: Some(self.state.depth == Depth::ReadWrite),
                     depth_compare: Some(match self.state.depth {
                         Depth::Disabled => wgpu::CompareFunction::Always,
@@ -294,7 +288,7 @@ impl MaterialBuilder<'_> {
                     bias: Default::default(),
                 }),
                 multisample: wgpu::MultisampleState {
-                    count: samples,
+                    count: target.samples,
                     ..Default::default()
                 },
                 fragment: Some(wgpu::FragmentState {
@@ -302,7 +296,7 @@ impl MaterialBuilder<'_> {
                     entry_point: fragment,
                     compilation_options: Default::default(),
                     targets: &[Some(wgpu::ColorTargetState {
-                        format: GpuViewport::COLOR_FORMAT,
+                        format: target.color,
                         blend: self.state.blend.state(),
                         write_mask: wgpu::ColorWrites::ALL,
                     })],

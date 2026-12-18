@@ -28,7 +28,7 @@ impl InstanceList {
     pub fn params_mut(&mut self, index: usize) -> &mut [f32; 4] {
         let item = &mut self.items[index];
         let upload = &mut self.cache.get_mut().upload;
-        if upload.uploaded_samples.is_some() && item.uses_params() {
+        if upload.uploaded_target.is_some() && item.uses_params() {
             mark(&mut upload.params, index..index + 1);
         }
         &mut item.params
@@ -45,7 +45,7 @@ impl InstanceList {
         let Range { start, end } = checked_range(range, self.items.len())?;
         let items = &mut self.items[start..end];
         let upload = &mut self.cache.get_mut().upload;
-        if upload.uploaded_samples.is_some() {
+        if upload.uploaded_target.is_some() {
             let mut used = (start..end)
                 .zip(items.iter())
                 .filter_map(|(i, item)| item.uses_params().then_some(i));
@@ -95,7 +95,7 @@ impl IndexMut<usize> for InstanceList {
         if let Some(block) = cache.blocks.get_mut(i / BLOCK_SIZE) {
             *block = Block::Edited;
         }
-        if cache.projection.is_some() || cache.upload.uploaded_samples.is_some() {
+        if cache.projection.is_some() || cache.upload.uploaded_target.is_some() {
             mark(&mut cache.upload.changes, i..i + 1);
         }
         item
@@ -366,7 +366,7 @@ pub(super) struct Buffers {
 pub(super) struct Upload {
     buffer: Option<Buffers>,
     device: Option<wgpu::Device>,
-    uploaded_samples: Option<u32>,
+    uploaded_target: Option<super::TargetFormat>,
     changes: Vec<Range<usize>>,
     params: Vec<Range<usize>>,
 }
@@ -400,7 +400,7 @@ fn mark(changes: &mut Vec<Range<usize>>, range: Range<usize>) {
 
 impl Upload {
     fn invalidate(&mut self) {
-        self.uploaded_samples = None;
+        self.uploaded_target = None;
         self.changes.clear();
         self.params.clear();
     }
@@ -408,7 +408,6 @@ impl Upload {
     pub(super) fn stage<'a>(
         &mut self,
         view: &Viewport,
-        samples: u32,
         visible: &[usize],
         instances: impl ExactSizeIterator<Item = &'a Instance> + Clone,
     ) -> Result<Option<&Buffers>> {
@@ -422,10 +421,10 @@ impl Upload {
             self.device = Some(view.device.clone());
             self.invalidate();
         }
-        if self.uploaded_samples != Some(samples) {
+        if self.uploaded_target != Some(view.target) {
             self.invalidate();
-            view.stage_instances(instances, &mut self.buffer, samples)?;
-            self.uploaded_samples = Some(samples);
+            view.stage_instances(instances, &mut self.buffer)?;
+            self.uploaded_target = Some(view.target);
         } else if let Some(buffer) = &mut self.buffer {
             // Changes use source indices. The vertex buffer uses compacted draw order.
             let slot = |i| {
@@ -442,7 +441,7 @@ impl Upload {
             };
             for range in &self.changes {
                 let (start, items) = selection(range);
-                view.write_instances(buffer, start, items, samples)?;
+                view.write_instances(buffer, start, items)?;
             }
             if let Some(target) = &buffer.params {
                 for range in &self.params {
@@ -469,7 +468,6 @@ impl Viewport {
         &self,
         instances: impl ExactSizeIterator<Item = &'b Instance> + Clone,
         slot: &'a mut Option<Buffers>,
-        samples: u32,
     ) -> Result<Option<&'a Buffers>> {
         let count = u32::try_from(instances.len())?;
         let stride = size_of::<InstanceData>();
@@ -483,7 +481,7 @@ impl Viewport {
             data: self.instance_buffer("3D instances", bytes.get().next_power_of_two().min(limit)),
             params: None,
         });
-        self.write_instances(buffer, 0, instances, samples)?;
+        self.write_instances(buffer, 0, instances)?;
         Ok(Some(buffer))
     }
 
@@ -501,7 +499,6 @@ impl Viewport {
         buffer: &mut Buffers,
         start: usize,
         instances: impl ExactSizeIterator<Item = &'a Instance> + Clone,
-        samples: u32,
     ) -> Result<()> {
         let stride = size_of::<InstanceData>();
         let Some(bytes) = wgpu::BufferSize::new((instances.len() * stride) as u64) else {
@@ -522,8 +519,8 @@ impl Viewport {
                     params.get_or_insert(i..i).end = i + 1;
                 }
                 ensure!(
-                    m.0.device == self.device && m.0.samples == samples,
-                    "incompatible material device or sample count"
+                    m.0.device == self.device && m.0.target == self.target,
+                    "incompatible material device or target format"
                 );
             }
             let data = InstanceData {
