@@ -24,6 +24,8 @@ use solor::{
     },
     raster::Rgba8,
 };
+#[cfg(feature = "gpu")]
+use solor_render_gpu::{GpuFrame, GpuRenderHooks, GpuStage};
 use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
@@ -319,12 +321,21 @@ impl WaylandApplication {
         let windows = self.factory()?;
         let pacing = request.frame_pacing();
         windows.open_with_surface(request, control, |life, surface| {
+            let owner = Rc::downgrade(life);
+            let hooks = GpuRenderHooks::new(move || {
+                if let Some(life) = owner.upgrade() {
+                    life.gpu_dirty.set(true);
+                    life.revisit.set(true);
+                }
+            });
+            life.gpu_hooks.get_or_init(|| Rc::downgrade(&hooks));
             let presenter = super::gpu::Presenter::new(
                 &mut windows.gpu.borrow_mut(),
                 surface,
                 background,
                 pacing,
                 windows.trace_submissions,
+                hooks,
             )?;
             life.gpu_context.get_or_init(|| presenter.context());
             if let Some(output) = presenter.video_output() {
@@ -354,6 +365,10 @@ pub(super) struct WindowLife {
     toplevel: std::cell::OnceCell<XdgToplevel>,
     #[cfg(feature = "gpu")]
     gpu_context: std::cell::OnceCell<super::WindowGpuContext>,
+    #[cfg(feature = "gpu")]
+    gpu_hooks: std::cell::OnceCell<Weak<GpuRenderHooks>>,
+    #[cfg(feature = "gpu")]
+    gpu_dirty: Cell<bool>,
     #[cfg(feature = "gpu")]
     video_output: std::cell::OnceCell<std::sync::Arc<dyn solor::platform::VideoOutput>>,
     blur: BlurRequests,
@@ -410,6 +425,10 @@ impl WindowLife {
             toplevel: Default::default(),
             #[cfg(feature = "gpu")]
             gpu_context: Default::default(),
+            #[cfg(feature = "gpu")]
+            gpu_hooks: Default::default(),
+            #[cfg(feature = "gpu")]
+            gpu_dirty: Cell::default(),
             #[cfg(feature = "gpu")]
             video_output: Default::default(),
             blur: match control {
@@ -616,6 +635,16 @@ pub trait WaylandWindowExt {
     #[cfg(feature = "gpu")]
     fn gpu_context(&self) -> Option<super::WindowGpuContext>;
 
+    /// Installs one pass callback per stage on an open GPU window. The before-UI
+    /// callback initializes the target. Keep the subscription alive while drawing.
+    /// Use the UI's frame requests to drive animation.
+    #[cfg(feature = "gpu")]
+    fn on_gpu_render(
+        &self,
+        stage: GpuStage,
+        render: impl FnMut(GpuFrame<'_>) -> anyhow::Result<()> + 'static,
+    ) -> anyhow::Result<WindowSubscription>;
+
     /// Requests a token from the user input currently being dispatched to this window.
     /// The UI-thread callback receives `None` when no token is available.
     fn request_activation_token(&self, reply: impl FnOnce(Option<String>) + 'static);
@@ -672,6 +701,19 @@ impl WaylandWindowExt for WindowHandle {
     fn gpu_context(&self) -> Option<super::WindowGpuContext> {
         self.with_platform_window(|life: &WindowLife| life.gpu_context.get().cloned())
             .flatten()
+    }
+
+    #[cfg(feature = "gpu")]
+    fn on_gpu_render(
+        &self,
+        stage: GpuStage,
+        render: impl FnMut(GpuFrame<'_>) -> anyhow::Result<()> + 'static,
+    ) -> anyhow::Result<WindowSubscription> {
+        let hooks = self
+            .with_platform_window(|life: &WindowLife| life.gpu_hooks.get()?.upgrade())
+            .flatten()
+            .context("render hooks require an open GPU window")?;
+        Ok(hooks.register(stage, render))
     }
 
     fn request_activation_token(&self, reply: impl FnOnce(Option<String>) + 'static) {
@@ -1685,6 +1727,10 @@ impl Window {
         }
         if self.waiting.is_some() || !matches!(self.mapping, Mapping::Ready | Mapping::Mapped) {
             return Ok(None);
+        }
+        #[cfg(feature = "gpu")]
+        if self.life.gpu_dirty.replace(false) {
+            self.dirty = true;
         }
         let redraw = if self.dirty {
             Some(self.start)

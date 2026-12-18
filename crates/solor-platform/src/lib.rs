@@ -63,7 +63,7 @@ pub use solor::platform::{
     WindowHandle, WindowInsets, WindowOptions, WindowState, WindowSubscription,
 };
 #[cfg(all(target_os = "linux", feature = "gpu"))]
-pub use solor_linux::{GpuRequirements, WindowGpuContext};
+pub use solor_linux::{GpuFrame, GpuRequirements, GpuStage, WindowGpuContext};
 #[cfg(target_os = "linux")]
 pub use solor_linux::{WaylandWindowExt, layer_shell, popup, session_lock};
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]

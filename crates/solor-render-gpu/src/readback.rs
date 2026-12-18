@@ -1,4 +1,4 @@
-use super::Renderer;
+use super::{Recording, Renderer};
 use anyhow::{Result, ensure};
 use solor::{
     ViewFrame,
@@ -116,14 +116,15 @@ impl Renderer {
             usage: wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::RENDER_ATTACHMENT,
             view_formats: &[],
         });
-        self.draw(
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        self.record(
+            Recording::Immediate(&mut encoder),
             frame,
             &texture.create_view(&Default::default()),
             size,
             scale,
-            clear,
+            wgpu::LoadOp::Clear(clear),
         )?;
-        let mut encoder = self.device.create_command_encoder(&Default::default());
         readback.copy(&mut encoder, &texture, complete);
         Ok(self.queue.submit([encoder.finish()]))
     }

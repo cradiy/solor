@@ -5,8 +5,10 @@ use solor::{ImageAsset, raster::DeviceSize, rgb, rgba};
 use solor_3d::{Camera, Geometry, Mat4, Vec3, Viewport, vec3, wgpu};
 
 fn device() -> anyhow::Result<(wgpu::Device, wgpu::Queue)> {
-    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
-    let adapter = pollster::block_on(instance.request_adapter(&Default::default()))?;
+    static INSTANCE: std::sync::LazyLock<wgpu::Instance> = std::sync::LazyLock::new(|| {
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle())
+    });
+    let adapter = pollster::block_on(INSTANCE.request_adapter(&Default::default()))?;
     let (device, queue) = pollster::block_on(adapter.request_device(&Default::default()))?;
     Ok((device, queue))
 }
@@ -803,7 +805,21 @@ fn blended_child_pose_moves_a_retained_mesh_back_into_view() -> anyhow::Result<(
 }
 
 fn color_target(view: &Viewport, size: DeviceSize) -> wgpu::Texture {
-    view.device().create_texture(&wgpu::TextureDescriptor {
+    attachment_texture(
+        view.device(),
+        size,
+        view.target().colors[0],
+        wgpu::TextureUsages::COPY_SRC,
+    )
+}
+
+fn attachment_texture(
+    device: &wgpu::Device,
+    size: DeviceSize,
+    format: wgpu::TextureFormat,
+    extra: wgpu::TextureUsages,
+) -> wgpu::Texture {
+    device.create_texture(&wgpu::TextureDescriptor {
         label: None,
         size: wgpu::Extent3d {
             width: size.width,
@@ -813,10 +829,10 @@ fn color_target(view: &Viewport, size: DeviceSize) -> wgpu::Texture {
         mip_level_count: 1,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
-        format: view.target().color,
+        format,
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT
             | wgpu::TextureUsages::TEXTURE_BINDING
-            | wgpu::TextureUsages::COPY_SRC,
+            | extra,
         view_formats: &[],
     })
 }
@@ -847,7 +863,7 @@ fn application_pass_interleaves_two_cameras_and_a_custom_hdr_pipeline() -> anyho
 
     let (device, queue) = device()?;
     let view = Viewport::new(&device, &queue).with_target(TargetFormat {
-        color: wgpu::TextureFormat::Rgba16Float,
+        colors: vec![wgpu::TextureFormat::Rgba16Float],
         depth: None,
         samples: 1,
     });
@@ -887,7 +903,7 @@ fn application_pass_interleaves_two_cameras_and_a_custom_hdr_pipeline() -> anyho
             module: &shader,
             entry_point: None,
             compilation_options: Default::default(),
-            targets: &[Some(view.target().color.into())],
+            targets: &[Some(view.target().colors[0].into())],
         }),
         multiview_mask: None,
         cache: None,
@@ -1277,5 +1293,259 @@ fn indirect_batches_draw_only_gpu_selected_instances() -> anyhow::Result<()> {
     let display = Viewport::new(&device, &queue);
     let direct = display.frame(camera).render(size, &quad.instances(last))?;
     assert_eq!(direct.readback()?.pixels()[16 * 96 + 48], [0, 0, 255, 255]);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires a GPU adapter"]
+fn depth_prepass_occludes_multiple_outputs_sampled_in_one_submission() -> anyhow::Result<()> {
+    use solor_3d::{MaterialBindings, TargetFormat};
+    use solor_render_gpu::GpuTextureSurface;
+    use wgpu::{ColorWrites, LoadOp, StoreOp, TextureFormat::*};
+
+    let (device, queue) = device()?;
+    let size = DeviceSize {
+        width: 32,
+        height: 32,
+    };
+    let camera = Camera::look_at([0., 0., 3.], Vec3::ZERO).orthographic(2., 1., 5.);
+    let viewport = |colors, depth| {
+        Viewport::new(&device, &queue).with_target(TargetFormat {
+            colors,
+            depth,
+            samples: 1,
+        })
+    };
+    let prepass = viewport(vec![], Some(Depth32Float));
+    let scene = viewport(vec![Rgba8Unorm, R32Uint], Some(Depth32Float));
+    let composite = viewport(vec![Rgba8Unorm], None);
+    let attachment = |format| {
+        attachment_texture(&device, size, format, wgpu::TextureUsages::empty())
+            .create_view(&Default::default())
+    };
+    let depth = attachment(Depth32Float);
+    let color = attachment(Rgba8Unorm);
+    let ids = attachment(R32Uint);
+    let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+        compare: Some(wgpu::CompareFunction::Less),
+        ..Default::default()
+    });
+    let occluder = Geometry::plane([1., 1.])?.upload(&prepass)?;
+    let quad = Geometry::plane([2., 2.])?.upload(&scene)?;
+    let write = scene
+        .material_builder()
+        .color_output(0, None, ColorWrites::RED)
+        .color_output(1, None, ColorWrites::ALL)
+        .shader(
+            "
+            struct Output { @location(0) color: vec4f, @location(1) id: u32 }
+            @vertex fn vs(@location(0) p: vec3f) -> @builtin(position) vec4f {
+                return vec4f(p.xy, 0.5, 1.);
+            }
+            @fragment fn fs() -> Output { return Output(vec4f(1.), 117u); }
+        ",
+        )?;
+    let read = composite.material_with(
+        "
+        @group(1) @binding(0) var color: texture_2d<f32>;
+        @group(1) @binding(1) var ids: texture_2d<u32>;
+        @group(1) @binding(2) var depth: texture_depth_2d;
+        @group(1) @binding(3) var shadow: sampler_comparison;
+        @vertex fn vs(@location(0) p: vec3f) -> @builtin(position) vec4f {
+            return vec4f(p.xy, 0., 1.);
+        }
+        @fragment fn fs(@builtin(position) p: vec4f) -> @location(0) vec4f {
+            let pos = vec2i(p.xy);
+            let c = textureLoad(color, pos, 0);
+            let id = textureLoad(ids, pos, 0).r;
+            let uv = p.xy / vec2f(textureDimensions(depth));
+            let visible = textureSampleCompareLevel(depth, shadow, uv, 0.375);
+            return vec4f(c.r - c.g, f32(id) / 255., visible, 1.);
+        }
+    ",
+        &MaterialBindings::new()
+            .texture_view(0, &color)
+            .texture_view(1, &ids)
+            .texture_view(2, &depth)
+            .comparison_sampler(3, &sampler),
+    )?;
+
+    let depth_attachment = |load| {
+        Some(wgpu::RenderPassDepthStencilAttachment {
+            view: &depth,
+            depth_ops: Some(wgpu::Operations {
+                load,
+                store: StoreOp::Store,
+            }),
+            stencil_ops: None,
+        })
+    };
+    let target = color_target(&composite, size);
+    let output = target.create_view(&Default::default());
+    let mut encoder = device.create_command_encoder(&Default::default());
+    {
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            depth_stencil_attachment: depth_attachment(LoadOp::Clear(1.)),
+            ..Default::default()
+        });
+        prepass.frame(camera).draw(
+            &mut pass,
+            size,
+            &[occluder
+                .instance()
+                .transform(Mat4::from_translation(Vec3::Z))],
+        )?;
+    }
+    {
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            color_attachments: &[&color, &ids].map(|view| {
+                Some(wgpu::RenderPassColorAttachment {
+                    view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        store: StoreOp::Store,
+                    },
+                })
+            }),
+            depth_stencil_attachment: depth_attachment(LoadOp::Load),
+            ..Default::default()
+        });
+        scene
+            .frame(camera)
+            .draw(&mut pass, size, &[quad.instance().material(&write)])?;
+    }
+    {
+        let mut pass = color_pass(
+            &mut encoder,
+            &output,
+            LoadOp::Clear(wgpu::Color::TRANSPARENT),
+        );
+        composite
+            .frame(camera)
+            .draw(&mut pass, size, &[quad.instance().material(&read)])?;
+    }
+    queue.submit([encoder.finish()]);
+    let image = solor::DisplayImage::from(GpuTextureSurface::new(&device, &queue, target)?);
+    let pixels = image.readback()?.pixels();
+    assert_eq!(pixels[16 * 32 + 16], [0, 0, 0, 255]);
+    assert_eq!(pixels[2 * 32 + 2], [255, 117, 255, 255]);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires a GPU adapter"]
+fn native_pipeline_combines_frame_instances_and_dynamic_material_groups() -> anyhow::Result<()> {
+    use solor_3d::{InstanceData, Vertex};
+    let (device, queue) = device()?;
+    let view = Viewport::new(&device, &queue);
+    let quad = Geometry::plane([1., 1.])?.upload(&view)?;
+    let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: None,
+        entries: &[wgpu::BindGroupLayoutEntry {
+            binding: 0,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Uniform,
+                has_dynamic_offset: true,
+                min_binding_size: wgpu::BufferSize::new(16),
+            },
+            count: None,
+        }],
+    });
+    let stride = device.limits().min_uniform_buffer_offset_alignment.max(16);
+    let colors = device.create_buffer(&wgpu::BufferDescriptor {
+        label: None,
+        size: u64::from(stride) + 16,
+        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    for (offset, value) in [(0, [1f32, 0., 0., 0.]), (stride, [0., 1., 0., 0.])] {
+        queue.write_buffer(&colors, offset.into(), bytemuck::bytes_of(&value));
+    }
+    let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: None,
+        layout: &layout,
+        entries: &[wgpu::BindGroupEntry {
+            binding: 0,
+            resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                buffer: &colors,
+                offset: 0,
+                size: wgpu::BufferSize::new(16),
+            }),
+        }],
+    });
+    let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        bind_group_layouts: &[Some(view.camera_layout()), Some(&layout), Some(&layout)],
+        ..Default::default()
+    });
+    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: None,
+        source: wgpu::ShaderSource::Wgsl("
+            @group(0) @binding(0) var<uniform> vp: mat4x4f;
+            @group(1) @binding(0) var<uniform> a: vec4f;
+            @group(2) @binding(0) var<uniform> b: vec4f;
+            struct Out { @builtin(position) pos: vec4f, @location(0) color: vec4f }
+            @vertex fn vs(@location(0) p: vec3f, @location(7) offset: vec4f, @location(10) params: vec4f) -> Out {
+                return Out(vp * (vec4f(p, 0.) + offset), params);
+            }
+            @fragment fn fs(i: Out) -> @location(0) vec4f {
+                return vec4f(a.r, b.g, i.color.z, 1.);
+            }".into()),
+    });
+    let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: None,
+        layout: Some(&pipeline_layout),
+        vertex: wgpu::VertexState {
+            module: &module,
+            entry_point: None,
+            compilation_options: Default::default(),
+            buffers: &[
+                Some(Vertex::layout()),
+                Some(InstanceData::layout()),
+                Some(InstanceData::params_layout()),
+            ],
+        },
+        primitive: Default::default(),
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: view.target().depth.unwrap(),
+            depth_write_enabled: Some(true),
+            depth_compare: Some(wgpu::CompareFunction::Less),
+            stencil: Default::default(),
+            bias: Default::default(),
+        }),
+        multisample: Default::default(),
+        fragment: Some(wgpu::FragmentState {
+            module: &module,
+            entry_point: None,
+            compilation_options: Default::default(),
+            targets: &[Some(view.target().colors[0].into())],
+        }),
+        multiview_mask: None,
+        cache: None,
+    });
+    let material = view
+        .material_from_pipeline(&pipeline)
+        .with_instance_params();
+    let item = |x, a, b| -> anyhow::Result<_> {
+        Ok(quad
+            .instance()
+            .transform(Mat4::from_translation(vec3(x, 0., 0.)))
+            .params([0., 0., 1., 0.])
+            .material(&material.with_bind_groups(&[(&group, &[a]), (&group, &[b])])?))
+    };
+    let camera = Camera::look_at([0., 0., 3.], Vec3::ZERO).orthographic(2., 0.1, 10.);
+    let result = view.frame(camera).render(
+        DeviceSize {
+            width: 32,
+            height: 16,
+        },
+        &[item(-1., 0, stride)?, item(1., stride, 0)?],
+    )?;
+    let pixels = result.readback()?.pixels();
+    assert_eq!(pixels[8 * 32 + 8], [255; 4]);
+    assert_eq!(pixels[8 * 32 + 16], [0; 4]);
+    assert_eq!(pixels[8 * 32 + 24], [0, 0, 255, 255]);
     Ok(())
 }

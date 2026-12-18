@@ -6,6 +6,15 @@ use wgpu::{
 };
 
 impl InstanceData {
+    /// Optional per-instance parameter stream at vertex slot 2, location 10.
+    pub fn params_layout() -> wgpu::VertexBufferLayout<'static> {
+        wgpu::VertexBufferLayout {
+            array_stride: size_of::<[f32; 4]>() as u64,
+            step_mode: wgpu::VertexStepMode::Instance,
+            attributes: &wgpu::vertex_attr_array![10 => Float32x4],
+        }
+    }
+
     /// Vertex slot one, with the model columns at locations 4–7, tint at 8 and unlit at 9.
     pub fn layout() -> wgpu::VertexBufferLayout<'static> {
         const ATTRIBUTES: [wgpu::VertexAttribute; 6] = wgpu::vertex_attr_array![

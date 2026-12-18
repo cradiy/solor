@@ -258,7 +258,7 @@ struct MaterialData {
     pipeline: material::Pipeline,
     bindings: Option<MaterialGroup>,
     device: wgpu::Device,
-    target: TargetFormat,
+    target: Arc<TargetFormat>,
 }
 
 #[derive(Clone, Copy)]
@@ -385,10 +385,10 @@ struct Targets {
 }
 
 /// Pipeline attachment formats for an application-owned [render pass](Frame::draw).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct TargetFormat {
-    /// Format of the single color attachment.
-    pub color: wgpu::TextureFormat,
+    /// Color formats in WGSL location order. Leave empty for a depth-only pass.
+    pub colors: Vec<wgpu::TextureFormat>,
     /// Depth attachment format, or `None` for a pass without depth testing.
     pub depth: Option<wgpu::TextureFormat>,
     /// Sample count of the attachments before resolving.
@@ -398,7 +398,7 @@ pub struct TargetFormat {
 impl Default for TargetFormat {
     fn default() -> Self {
         Self {
-            color: GpuViewport::COLOR_FORMAT,
+            colors: vec![GpuViewport::COLOR_FORMAT],
             depth: Some(GpuViewport::DEPTH_FORMAT),
             samples: 1,
         }
@@ -406,8 +406,8 @@ impl Default for TargetFormat {
 }
 
 impl TargetFormat {
-    fn supports_image(self) -> bool {
-        self.color == GpuViewport::COLOR_FORMAT
+    fn supports_image(&self) -> bool {
+        self.colors == [GpuViewport::COLOR_FORMAT]
             && self.depth == Some(GpuViewport::DEPTH_FORMAT)
             && matches!(self.samples, 1 | 4)
     }
@@ -434,7 +434,7 @@ impl TargetFormat {
 pub struct Viewport {
     device: wgpu::Device,
     queue: wgpu::Queue,
-    target: TargetFormat,
+    target: Arc<TargetFormat>,
     targets: RefCell<Targets>,
     bindings: wgpu::BindGroupLayout,
     sampler: OnceCell<ImageSampler>,
@@ -479,7 +479,7 @@ impl Viewport {
             skinning: OnceCell::new(),
             uniform,
             group,
-            target: TargetFormat::default(),
+            target: Arc::default(),
             targets: RefCell::new(Targets {
                 viewport: GpuViewport::new(device, queue),
                 instances: None,
@@ -515,25 +515,26 @@ impl Viewport {
     }
 
     /// Attachment requirements of materials compiled on this viewport.
-    pub fn target(&self) -> TargetFormat {
-        self.target
+    pub fn target(&self) -> &TargetFormat {
+        &self.target
     }
 
     /// Enables four samples per pixel. Configure before compiling materials.
-    pub fn with_msaa(self) -> Self {
-        let target = TargetFormat {
-            samples: 4,
-            ..self.target
-        };
-        self.with_target(target)
+    pub fn with_msaa(mut self) -> Self {
+        Arc::make_mut(&mut self.target).samples = 4;
+        self.reset_target()
     }
 
     /// Configures materials for [Frame::draw]. Use the default formats with
     /// one or four samples for [Frame::render] and [Frame::paint].
     pub fn with_target(mut self, target: TargetFormat) -> Self {
-        self.target = target;
+        self.target = Arc::new(target);
+        self.reset_target()
+    }
+
+    fn reset_target(mut self) -> Self {
         let viewport = GpuViewport::new(&self.device, &self.queue);
-        self.targets.get_mut().viewport = if target.samples == 4 {
+        self.targets.get_mut().viewport = if self.target.samples == 4 {
             viewport.with_msaa()
         } else {
             viewport

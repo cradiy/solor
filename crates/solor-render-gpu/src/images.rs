@@ -150,6 +150,7 @@ pub(super) struct Images {
 }
 
 struct Texture {
+    external: bool,
     pixels: wgpu::Texture,
     group: wgpu::BindGroup,
 }
@@ -158,7 +159,11 @@ impl Texture {
     fn new(sampler: &ImageSampler, extent: wgpu::Extent3d, usage: wgpu::TextureUsages) -> Self {
         let pixels = Self::allocate(&sampler.device, extent, usage);
         let group = sampler.bind(&pixels);
-        Texture { pixels, group }
+        Texture {
+            pixels,
+            group,
+            external: false,
+        }
     }
 
     fn allocate(
@@ -375,15 +380,23 @@ impl Images {
         self.sampler.layout()
     }
 
-    pub(super) fn prepare(&mut self, frame: FrameImages) -> Vec<Option<wgpu::BindGroup>> {
+    pub(super) fn prepare(
+        &mut self,
+        frame: FrameImages,
+        external: bool,
+    ) -> Vec<Option<wgpu::BindGroup>> {
         let device = &self.sampler.device;
         let queue = &self.sampler.queue;
-        // Only recycle textures whose old pixels are unused by every draw in this submission.
+        // Queue writes run before all commands in a submission. An external
+        // encoder may still reference every resident texture from the last draw.
         let mut reusable = HashMap::<(u32, u32, wgpu::TextureUsages), Vec<Texture>>::new();
         for (asset, texture) in self
             .resident
             .extract_if(|asset, _| !frame.indices.contains_key(asset))
         {
+            if texture.external {
+                continue;
+            }
             let size = asset.dimensions();
             reusable
                 .entry((size.width, size.height, texture.pixels.usage()))
@@ -405,10 +418,11 @@ impl Images {
                     Entry::Vacant(entry) => {
                         let extent = entry.key().extent(device)?;
                         let usage = entry.key().texture_usage();
-                        let texture = reusable
+                        let mut texture = reusable
                             .get_mut(&(extent.width, extent.height, usage))
                             .and_then(Vec::pop)
                             .unwrap_or_else(|| Texture::new(&self.sampler, extent, usage));
+                        texture.external = external;
                         #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
                         if let Some(frame) = entry.key().browser_frame()
                             && self.browser_upload.upload(queue, &texture.pixels, frame)
@@ -419,6 +433,7 @@ impl Images {
                         entry.insert(texture)
                     }
                 };
+                entry.external |= external;
                 Ok(entry.group.clone())
             })();
             groups.push(match prepared {

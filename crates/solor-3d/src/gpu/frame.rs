@@ -289,7 +289,7 @@ impl Frame<'_> {
             .expect("prepared 3D material");
         pass.set_pipeline(&material.pipeline.raw);
         if let Some(bindings) = &material.bindings {
-            pass.set_bind_group(1, bindings.group(), &[]);
+            bindings.bind(pass);
         }
     }
 }

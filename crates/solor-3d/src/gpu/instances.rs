@@ -388,7 +388,7 @@ pub(super) struct Buffers {
 pub(super) struct Upload {
     buffer: Option<Buffers>,
     device: Option<wgpu::Device>,
-    uploaded_target: Option<super::TargetFormat>,
+    uploaded_target: Option<std::sync::Arc<super::TargetFormat>>,
     changes: Vec<Range<usize>>,
     params: Vec<Range<usize>>,
 }
@@ -443,10 +443,10 @@ impl Upload {
             self.device = Some(view.device.clone());
             self.invalidate();
         }
-        if self.uploaded_target != Some(view.target) {
+        if self.uploaded_target.as_ref() != Some(&view.target) {
             self.invalidate();
             view.stage_instances(instances, &mut self.buffer)?;
-            self.uploaded_target = Some(view.target);
+            self.uploaded_target = Some(view.target.clone());
         } else if let Some(buffer) = &mut self.buffer {
             // Changes use source indices. The vertex buffer uses compacted draw order.
             let slot = |i| {

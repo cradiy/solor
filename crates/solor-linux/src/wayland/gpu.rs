@@ -17,7 +17,7 @@ use solor::{
     platform::{FramePacing, GpuMemoryPolicy, Presentation, ViewRenderer, WindowBackground},
     raster::RasterScale,
 };
-use solor_render_gpu::Renderer;
+use solor_render_gpu::{GpuRenderHooks, Renderer};
 use std::{ptr::NonNull, rc::Rc, sync::Arc};
 use wayland_client::{Proxy, backend::Backend, protocol::wl_surface::WlSurface};
 use wgpu::{
@@ -243,6 +243,7 @@ pub(super) struct Presenter {
     configured: bool,
     hardware: Rc<Hardware>,
     fills: Renderer,
+    hooks: Rc<GpuRenderHooks>,
     clear: wgpu::Color,
 }
 
@@ -301,6 +302,7 @@ impl Presenter {
         background: WindowBackground,
         pacing: FramePacing,
         trace: bool,
+        hooks: Rc<GpuRenderHooks>,
     ) -> Result<Self> {
         let connection = window
             .backend()
@@ -407,6 +409,7 @@ impl Presenter {
             configured: false,
             hardware: hardware.clone(),
             fills,
+            hooks,
             clear,
         })
     }
@@ -447,7 +450,8 @@ impl ViewRenderer for Presenter {
             Acquisition::Timeout | Acquisition::Occluded => return Ok(None),
             Acquisition::Validation => bail!("GPU surface acquisition failed validation"),
         };
-        self.fills.draw(
+        self.hooks.draw(
+            &mut self.fills,
             &frame,
             &texture.texture.create_view(&Default::default()),
             size,

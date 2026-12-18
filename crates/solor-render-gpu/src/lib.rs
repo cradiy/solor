@@ -6,7 +6,9 @@ mod brush;
 #[cfg(target_os = "linux")]
 pub mod dma_buf;
 mod effect;
+mod hooks;
 mod images;
+pub use hooks::{GpuFrame, GpuRenderHooks, GpuStage};
 #[cfg(not(target_arch = "wasm32"))]
 pub use images::{ImageSampler, ImageTexture, SampledImage};
 mod layers;
@@ -150,6 +152,11 @@ struct FrameData {
     stops: Vec<[[f32; 4]; 2]>,
     images: FrameImages,
     passes: Vec<layers::Pass>,
+}
+
+enum Recording<'a> {
+    Immediate(&'a mut wgpu::CommandEncoder),
+    External(&'a mut wgpu::CommandEncoder),
 }
 
 struct Buffers {
@@ -359,8 +366,67 @@ impl Renderer {
         scale: RasterScale,
         load: wgpu::LoadOp<wgpu::Color>,
     ) -> Result<()> {
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        self.record(
+            Recording::Immediate(&mut encoder),
+            frame,
+            target,
+            size,
+            scale,
+            load,
+        )?;
+        self.queue.submit([encoder.finish()]);
+        Ok(())
+    }
+
+    /// Records UI into a caller-owned encoder. Submit it on this renderer's queue.
+    /// Use `Load` to overlay an initialized target. Backdrop reads see only UI draws.
+    /// Multiple calls may share an encoder. Submit recordings in order before
+    /// using this renderer for an immediate draw or capture.
+    pub fn encode(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        frame: &ViewFrame,
+        target: &wgpu::TextureView,
+        size: DeviceSize,
+        scale: RasterScale,
+        load: wgpu::LoadOp<wgpu::Color>,
+    ) -> Result<()> {
+        self.record(
+            Recording::External(encoder),
+            frame,
+            target,
+            size,
+            scale,
+            load,
+        )
+    }
+
+    fn clear_captures(&mut self) {
+        for layer in &mut self.layers {
+            layer.capture = None;
+        }
+    }
+
+    fn record(
+        &mut self,
+        recording: Recording<'_>,
+        frame: &ViewFrame,
+        target: &wgpu::TextureView,
+        size: DeviceSize,
+        scale: RasterScale,
+        load: wgpu::LoadOp<wgpu::Color>,
+    ) -> Result<()> {
+        // An external encoder can be discarded without executing its layer passes.
+        let external = matches!(recording, Recording::External(_));
+        if external {
+            self.clear_captures();
+        }
         self.pair_frame = self.pair_frame.wrapping_add(1);
-        let result = self.draw_frame(frame, target, size, scale, load);
+        let result = self.encode_frame(recording, frame, target, size, scale, load);
+        if external || result.is_err() {
+            self.clear_captures();
+        }
         self.masks.trim();
         self.trim_pair_pipelines();
         self.effects.retain_mut(|p| std::mem::take(&mut p.used));
@@ -1202,8 +1268,9 @@ impl Renderer {
         }
     }
 
-    fn draw_frame(
+    fn encode_frame(
         &mut self,
+        recording: Recording<'_>,
         frame: &ViewFrame,
         target: &wgpu::TextureView,
         size: DeviceSize,
@@ -1350,7 +1417,9 @@ impl Renderer {
         if let Some(filter) = &mut self.backdrop {
             filter.prepare(&self.device, &passes, size);
         }
-        let image_groups = self.images.prepare(frame_images);
+        let image_groups = self
+            .images
+            .prepare(frame_images, matches!(recording, Recording::External(_)));
         if image_groups.iter().any(Option::is_none) {
             for pass in &mut passes {
                 if pass.pair_input.is_some() && pass.batches.iter().any(|batch| {
@@ -1405,9 +1474,34 @@ impl Renderer {
             });
         }
         let buffers = self.buffers.as_ref().unwrap();
-        self.queue.write_buffer(&buffers.quads, 0, quad_bytes);
-        self.queue.write_buffer(&buffers.stops, 0, stop_bytes);
-        let mut encoder = self.device.create_command_encoder(&Default::default());
+        let encoder = match recording {
+            Recording::Immediate(encoder) => {
+                self.queue.write_buffer(&buffers.quads, 0, quad_bytes);
+                self.queue.write_buffer(&buffers.stops, 0, stop_bytes);
+                encoder
+            }
+            Recording::External(encoder) => {
+                // Queue writes precede every pass in the submission. Place each
+                // upload directly before its consumers when several draws share it.
+                use wgpu::util::DeviceExt;
+                for (target, contents) in
+                    [(&buffers.quads, quad_bytes), (&buffers.stops, stop_bytes)]
+                {
+                    if contents.is_empty() {
+                        continue;
+                    }
+                    let upload =
+                        self.device
+                            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                                label: Some("Solor frame upload"),
+                                contents,
+                                usage: BufferUsages::COPY_SRC,
+                            });
+                    encoder.copy_buffer_to_buffer(&upload, 0, target, 0, contents.len() as u64);
+                }
+                encoder
+            }
+        };
         for mut layer_pass in passes {
             if let Some(index) = layer_pass.depth.checked_sub(1) {
                 let layer = &mut self.layers[index];
@@ -1456,7 +1550,7 @@ impl Renderer {
                     .as_ref()
                     .expect("prepared backdrop filter")
                     .filter_rows(
-                        &mut encoder,
+                        encoder,
                         &buffers.group,
                         &self.layers[layer_pass.depth - 1].binding,
                         blur,
@@ -1658,7 +1752,6 @@ impl Renderer {
                 pass.draw(vertex..vertex + 6, batch.instances);
             }
         }
-        self.queue.submit([encoder.finish()]);
         Ok(())
     }
 }

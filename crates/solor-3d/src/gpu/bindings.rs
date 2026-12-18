@@ -73,11 +73,31 @@ impl Material {
     /// Reuses a [custom pipeline](super::MaterialBuilder::shader_with_group) with
     /// another group compatible with its original layout.
     pub fn with_bind_group(&self, group: &wgpu::BindGroup) -> Result<Self> {
+        self.with_bind_groups(&[(group, &[])])
+    }
+
+    /// Replaces all application groups starting at group 1. Dynamic offsets
+    /// follow wgpu binding order and are copied with each group handle.
+    pub fn with_bind_groups(
+        &self,
+        groups: &[(&wgpu::BindGroup, &[wgpu::DynamicOffset])],
+    ) -> Result<Self> {
         ensure!(
             matches!(self.0.bindings, Some(MaterialGroup::External(_))),
             "material requires an application bind group layout"
         );
-        Ok(self.rebind(MaterialGroup::External(group.clone())))
+        ensure!(
+            groups.len() < self.0.device.limits().max_bind_groups as usize,
+            "too many material bind groups"
+        );
+        Ok(self.rebind(MaterialGroup::external(groups)))
+    }
+
+    /// Supplies [instance parameters](super::InstanceData::params_layout) to a
+    /// [native pipeline](Viewport::material_from_pipeline) that consumes slot 2.
+    pub fn with_instance_params(mut self) -> Self {
+        Arc::make_mut(&mut self.0).pipeline.params = true;
+        self
     }
 
     fn rebind(&self, group: MaterialGroup) -> Self {
@@ -91,7 +111,7 @@ impl Material {
 #[derive(Clone)]
 pub(super) enum MaterialGroup {
     Base(SampledImage),
-    External(wgpu::BindGroup),
+    External(Arc<[(wgpu::BindGroup, Box<[wgpu::DynamicOffset]>)]>),
     Custom {
         group: wgpu::BindGroup,
         layout: Arc<MaterialLayout>,
@@ -100,10 +120,24 @@ pub(super) enum MaterialGroup {
 }
 
 impl MaterialGroup {
-    pub(super) fn group(&self) -> &wgpu::BindGroup {
+    pub(super) fn external(groups: &[(&wgpu::BindGroup, &[wgpu::DynamicOffset])]) -> Self {
+        Self::External(
+            groups
+                .iter()
+                .map(|&(group, offsets)| (group.clone(), offsets.into()))
+                .collect(),
+        )
+    }
+
+    pub(super) fn bind(&self, pass: &mut wgpu::RenderPass<'_>) {
         match self {
-            Self::Base(image) => image.group(),
-            Self::Custom { group, .. } | Self::External(group) => group,
+            Self::Base(image) => pass.set_bind_group(1, image.group(), &[]),
+            Self::Custom { group, .. } => pass.set_bind_group(1, group, &[]),
+            Self::External(groups) => {
+                for (index, (group, offsets)) in groups.iter().enumerate() {
+                    pass.set_bind_group(index as u32 + 1, group, offsets);
+                }
+            }
         }
     }
 }
@@ -134,7 +168,32 @@ impl MaterialLayout {
 enum Resource {
     Uniform(wgpu::Buffer),
     Texture(Texture),
+    View(wgpu::TextureView),
     Sampler(ImageSampling),
+    Comparison(wgpu::Sampler),
+}
+
+fn sampled_view_type(
+    view: &wgpu::TextureView,
+    features: wgpu::Features,
+) -> Result<wgpu::BindingType> {
+    let texture = view.texture();
+    let format = texture.format();
+    let aspect = format
+        .has_depth_aspect()
+        .then_some(wgpu::TextureAspect::DepthOnly);
+    let Some(mut sample_type) = format.sample_type(aspect, Some(features)) else {
+        anyhow::bail!("unsupported sampled format {format:?}");
+    };
+    let multisampled = texture.sample_count() > 1;
+    if multisampled && let wgpu::TextureSampleType::Float { filterable } = &mut sample_type {
+        *filterable = false;
+    }
+    Ok(wgpu::BindingType::Texture {
+        sample_type,
+        view_dimension: wgpu::TextureViewDimension::D2,
+        multisampled,
+    })
 }
 
 /// Resources indexed by WGSL binding number in group 1. Setting a binding replaces its value.
@@ -160,6 +219,21 @@ impl MaterialBindings {
     pub fn texture(mut self, binding: u32, texture: &Texture) -> Self {
         self.entries
             .insert(binding, Resource::Texture(texture.clone()));
+        self
+    }
+
+    /// Samples an application-owned 2D view, including integer, depth and multisampled
+    /// attachments. Create the texture with `TEXTURE_BINDING` and use a depth-only
+    /// view for combined depth/stencil formats.
+    pub fn texture_view(mut self, binding: u32, view: &wgpu::TextureView) -> Self {
+        self.entries.insert(binding, Resource::View(view.clone()));
+        self
+    }
+
+    /// Binds a sampler created with a comparison function for WGSL `textureSampleCompare`.
+    pub fn comparison_sampler(mut self, binding: u32, sampler: &wgpu::Sampler) -> Self {
+        self.entries
+            .insert(binding, Resource::Comparison(sampler.clone()));
         self
     }
 
@@ -192,18 +266,22 @@ impl MaterialBindings {
                         view_dimension: wgpu::TextureViewDimension::D2,
                         multisampled: false,
                     },
+                    Resource::View(view) => sampled_view_type(view, device.features())?,
+                    Resource::Comparison(_) => {
+                        wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison)
+                    }
                     Resource::Sampler(_) => {
                         wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering)
                     }
                 };
-                wgpu::BindGroupLayoutEntry {
+                Ok(wgpu::BindGroupLayoutEntry {
                     binding,
                     visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
                     ty,
                     count: None,
-                }
+                })
             })
-            .collect();
+            .collect::<Result<_>>()?;
         let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("3D material"),
@@ -231,6 +309,8 @@ impl MaterialBindings {
                         textures.push(texture.clone());
                         wgpu::BindingResource::TextureView(texture.view())
                     }
+                    Resource::View(view) => wgpu::BindingResource::TextureView(view),
+                    Resource::Comparison(sampler) => wgpu::BindingResource::Sampler(sampler),
                     Resource::Sampler(sampling) => {
                         wgpu::BindingResource::Sampler(layout.sampler(device, *sampling))
                     }
