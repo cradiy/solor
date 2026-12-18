@@ -1,7 +1,7 @@
 use crate::{Aabb, Camera, Geometry, Mat4, Vec3, Vertex};
 use anyhow::{Result, ensure};
 use bytemuck::{Pod, Zeroable};
-use solor::{DisplayImage, Rgba, rgb, rgba};
+use solor::{Rgba, rgb, rgba};
 use solor_render_gpu::{GpuViewport, ImageSampler};
 use std::{
     cell::{OnceCell, RefCell},
@@ -12,9 +12,11 @@ use wgpu::util::DeviceExt;
 mod bindings;
 mod frame;
 mod instances;
+mod material;
 use bindings::MaterialGroup;
 pub use bindings::{MaterialBindings, Uniform};
 pub use instances::{InstanceList, Instances};
+pub use material::{Blend, Cull, Depth, MaterialBuilder};
 pub use solor_render_gpu::ImageTexture as Texture;
 
 impl Vertex {
@@ -210,7 +212,8 @@ pub struct Viewport {
     queue: wgpu::Queue,
     targets: RefCell<Targets>,
     bindings: wgpu::BindGroupLayout,
-    textured_pipeline: OnceCell<(ImageSampler, wgpu::RenderPipeline)>,
+    sampler: OnceCell<ImageSampler>,
+    pipelines: RefCell<material::Pipelines>,
     uniform: wgpu::Buffer,
     group: wgpu::BindGroup,
     visible: RefCell<Vec<usize>>,
@@ -252,7 +255,8 @@ impl Viewport {
             device: device.clone(),
             queue: queue.clone(),
             bindings,
-            textured_pipeline: OnceCell::new(),
+            sampler: OnceCell::new(),
+            pipelines: RefCell::default(),
             uniform,
             group,
             targets: RefCell::new(Targets {
@@ -268,7 +272,7 @@ impl Viewport {
     pub fn with_msaa(mut self) -> Self {
         self.targets.get_mut().viewport = GpuViewport::new(&self.device, &self.queue).with_msaa();
         self.default_material.take();
-        self.textured_pipeline.take();
+        self.pipelines.get_mut().clear();
         self
     }
 
@@ -312,128 +316,6 @@ impl Viewport {
             indices: indices.map(|i| buffer(bytemuck::cast_slice(i), wgpu::BufferUsages::INDEX)),
             count,
         })))
-    }
-
-    /// Uses a bitmap or same-device GPU image as the lit base color. UV (0, 0)
-    /// is the top left. Sampling is linear and clamps at the edges. Reuse the
-    /// material across frames to share the upload or retain the GPU snapshot.
-    pub fn textured(&self, image: impl Into<DisplayImage>) -> Result<Material> {
-        let (sampler, pipeline) = match self.textured_pipeline.get() {
-            Some(pair) => pair,
-            None => {
-                let sampler = ImageSampler::new(&self.device, &self.queue, Default::default());
-                let pipeline = self.compile(
-                    include_str!("lit.wgsl"),
-                    Some("fs_textured"),
-                    &[Some(&self.bindings), Some(sampler.layout())],
-                )?;
-                self.textured_pipeline.get_or_init(|| (sampler, pipeline))
-            }
-        };
-        let texture = sampler.prepare(image)?;
-        Ok(Material(Arc::new(MaterialData {
-            culling: CullingBounds::Mesh,
-            pipeline: pipeline.clone(),
-            bindings: Some(MaterialGroup::Base(texture)),
-            device: self.device.clone(),
-            samples: self.targets.borrow().viewport.sample_count(),
-        })))
-    }
-
-    /// Compiles WGSL with one vertex and one fragment entry point. Locations 0–3
-    /// are position, normal, UV and color. Locations 4–7 hold the model columns,
-    /// 8 the tint and 9 the unlit flag (0u or 1u). Group 0 binding 0 contains
-    /// view-projection, its inverse, eye.xyz and time, then light.xyz and ambient.
-    /// Output premultiplied RGBA.
-    pub fn material(&self, source: &str) -> Result<Material> {
-        self.untextured(source, None)
-    }
-
-    fn untextured(&self, source: &str, fragment: Option<&str>) -> Result<Material> {
-        Ok(Material(Arc::new(MaterialData {
-            culling: CullingBounds::AlwaysVisible,
-            pipeline: self.compile(source, fragment, &[Some(&self.bindings)])?,
-            bindings: None,
-            device: self.device.clone(),
-            samples: self.targets.borrow().viewport.sample_count(),
-        })))
-    }
-
-    fn compile(
-        &self,
-        source: &str,
-        fragment: Option<&str>,
-        bind_group_layouts: &[Option<&wgpu::BindGroupLayout>],
-    ) -> Result<wgpu::RenderPipeline> {
-        let samples = self.targets.borrow().viewport.sample_count();
-        let scope = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
-        let layout = self
-            .device
-            .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                bind_group_layouts,
-                ..Default::default()
-            });
-        let module = self
-            .device
-            .create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some("3D material"),
-                source: wgpu::ShaderSource::Wgsl(source.into()),
-            });
-        let vertex = wgpu::VertexBufferLayout {
-            array_stride: size_of::<Vertex>() as u64,
-            step_mode: wgpu::VertexStepMode::Vertex,
-            attributes: &wgpu::vertex_attr_array![
-                0 => Float32x3, 1 => Float32x3, 2 => Float32x2, 3 => Unorm8x4
-            ],
-        };
-        let instance = wgpu::VertexBufferLayout {
-            array_stride: size_of::<InstanceData>() as u64,
-            step_mode: wgpu::VertexStepMode::Instance,
-            attributes: &wgpu::vertex_attr_array![
-                4 => Float32x4, 5 => Float32x4, 6 => Float32x4, 7 => Float32x4,
-                8 => Unorm8x4, 9 => Uint32
-            ],
-        };
-        let pipeline = self
-            .device
-            .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some("3D material"),
-                layout: Some(&layout),
-                vertex: wgpu::VertexState {
-                    module: &module,
-                    entry_point: None,
-                    compilation_options: Default::default(),
-                    buffers: &[Some(vertex), Some(instance)],
-                },
-                primitive: Default::default(),
-                depth_stencil: Some(wgpu::DepthStencilState {
-                    format: GpuViewport::DEPTH_FORMAT,
-                    depth_write_enabled: Some(true),
-                    depth_compare: Some(wgpu::CompareFunction::LessEqual),
-                    stencil: Default::default(),
-                    bias: Default::default(),
-                }),
-                multisample: wgpu::MultisampleState {
-                    count: samples,
-                    ..Default::default()
-                },
-                fragment: Some(wgpu::FragmentState {
-                    module: &module,
-                    entry_point: fragment,
-                    compilation_options: Default::default(),
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format: GpuViewport::COLOR_FORMAT,
-                        blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-                        write_mask: wgpu::ColorWrites::ALL,
-                    })],
-                }),
-                multiview_mask: None,
-                cache: None,
-            });
-        if let Some(error) = pollster::block_on(scope.pop()) {
-            return Err(error.into());
-        }
-        Ok(pipeline)
     }
 
     /// Begins a transparent frame with a directional light and ambient fill.

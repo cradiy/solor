@@ -432,3 +432,64 @@ fn retained_materials_share_uniform_updates_but_keep_distinct_textures() -> anyh
     assert_eq!([g, a], [0, 255]);
     Ok(())
 }
+
+#[test]
+#[ignore = "requires a GPU adapter"]
+fn translucent_meshes_respect_depth_blending_and_projected_winding() -> anyhow::Result<()> {
+    use solor_3d::{Blend, Cull, Depth};
+
+    let (device, queue) = device()?;
+    let view = Viewport::new(&device, &queue).with_msaa();
+    let camera = Camera::look_at([0., 0., 3.], Vec3::ZERO).orthographic(1., 0.1, 10.);
+    let quad = Geometry::plane([1., 1.])?.upload(&view)?;
+    let glow = view
+        .material_builder()
+        .blend(Blend::Additive)
+        .depth(Depth::ReadOnly)
+        .lit()?;
+    let overlay = view
+        .material_builder()
+        .blend(Blend::Replace)
+        .depth(Depth::Disabled)
+        .textured(ImageAsset::from_rgba8(1, 1, vec![255, 0, 0, 128])?)?;
+    let front = view.material_builder().cull(Cull::Back).lit()?;
+    let back = view.material_builder().cull(Cull::Front).lit()?;
+    let panel = |x, z| {
+        quad.instance()
+            .unlit()
+            .transform(Mat4::from_translation(vec3(x, 0., z)))
+    };
+    let mirrored = Mat4::from_translation(vec3(1.5, 0., 1.)) * Mat4::from_scale(vec3(-1., 1., 1.));
+    let size = DeviceSize {
+        width: 64,
+        height: 16,
+    };
+    let image = view.frame(camera).clear(rgb(0x000020)).render(
+        size,
+        &[
+            // Both translucent draws contribute even when the nearer one comes first.
+            panel(-1.5, 1.).material(&glow).tint(rgba(0xff000080)),
+            panel(-1.5, 0.).material(&glow).tint(rgba(0x00ff0040)),
+            // An opaque surface still occludes the glow.
+            panel(-0.5, 1.).tint(rgb(0x0000ff)),
+            panel(-0.5, 0.).material(&glow),
+            // An overlay ignores depth and replaces destination alpha.
+            panel(0.5, 1.),
+            panel(0.5, 0.).material(&overlay),
+            // Mirroring reverses the winding of the same mesh.
+            quad.instance()
+                .unlit()
+                .transform(mirrored)
+                .material(&back)
+                .tint(rgb(0x00ff00)),
+            quad.instance().unlit().transform(mirrored).material(&front),
+            panel(1.5, 1.).material(&back),
+        ],
+    )?;
+    let row = &image.readback()?.pixels()[8 * 64..];
+    assert_eq!(row[8], [128, 64, 32, 255]);
+    assert_eq!(row[24], [0, 0, 255, 255]);
+    assert_eq!(row[40], [128, 0, 0, 128]);
+    assert_eq!(row[56], [0, 255, 0, 255]);
+    Ok(())
+}

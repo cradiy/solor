@@ -1,4 +1,4 @@
-use super::{CullingBounds, Material, MaterialData, Texture, Viewport};
+use super::{Material, MaterialData, Texture, Viewport};
 use anyhow::{Result, ensure};
 use bytemuck::NoUninit;
 use solor::{DisplayImage, ImageSampling};
@@ -58,24 +58,6 @@ impl Viewport {
     pub fn texture(&self, image: impl Into<DisplayImage>) -> Result<Texture> {
         Texture::new(&self.device, &self.queue, image)
     }
-
-    /// Compiles a [mesh shader](Self::material) with application resources at WGSL group 1.
-    /// Use [Material::with_bindings] to reuse the pipeline with another set of resources.
-    pub fn material_with(&self, source: &str, bindings: &MaterialBindings) -> Result<Material> {
-        if bindings.entries.is_empty() {
-            return self.material(source);
-        }
-        let layout = bindings.layout(&self.device)?;
-        let group = bindings.bind(&self.device, &layout)?;
-        let pipeline = self.compile(source, None, &[Some(&self.bindings), Some(&layout.group)])?;
-        Ok(Material(Arc::new(MaterialData {
-            culling: CullingBounds::AlwaysVisible,
-            pipeline,
-            bindings: Some(group),
-            device: self.device.clone(),
-            samples: self.targets.borrow().viewport.sample_count(),
-        })))
-    }
 }
 
 impl Material {
@@ -115,7 +97,7 @@ impl MaterialGroup {
 }
 
 pub(super) struct MaterialLayout {
-    group: wgpu::BindGroupLayout,
+    pub(super) group: wgpu::BindGroupLayout,
     nearest: OnceLock<wgpu::Sampler>,
     linear: OnceLock<wgpu::Sampler>,
 }
@@ -173,6 +155,13 @@ impl MaterialBindings {
     pub fn sampler(mut self, binding: u32, sampling: ImageSampling) -> Self {
         self.entries.insert(binding, Resource::Sampler(sampling));
         self
+    }
+
+    pub(super) fn prepare(&self, device: &wgpu::Device) -> Result<Option<MaterialGroup>> {
+        if self.entries.is_empty() {
+            return Ok(None);
+        }
+        self.bind(device, &self.layout(device)?).map(Some)
     }
 
     fn layout(&self, device: &wgpu::Device) -> Result<Arc<MaterialLayout>> {

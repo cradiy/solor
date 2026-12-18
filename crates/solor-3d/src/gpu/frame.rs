@@ -51,8 +51,8 @@ impl Frame<'_> {
         cx.paint_image(Default::default(), cx.size, &image, ObjectFit::Fill)
     }
 
-    /// Returns an immutable GPU image at the specified pixel size. Depth writes
-    /// are enabled. Submit translucent geometry back-to-front after opaque meshes.
+    /// Returns an immutable GPU image at the specified pixel size. Materials write
+    /// depth by default. Submit translucent geometry back-to-front after opaque meshes.
     pub fn render<'a>(
         &self,
         size: DeviceSize,
@@ -115,7 +115,7 @@ impl Frame<'_> {
         let view = self.view;
         if view.default_material.get().is_none() && instances.clone().any(|i| i.material.is_none())
         {
-            let material = view.untextured(include_str!("../lit.wgsl"), Some("fs"))?;
+            let material = view.material_builder().lit()?;
             view.default_material.get_or_init(|| material);
         }
         let Targets {
