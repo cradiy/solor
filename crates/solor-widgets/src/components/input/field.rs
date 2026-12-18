@@ -1077,6 +1077,7 @@ fn build_input_signals(
         })
         .expect("input live state");
 
+    let cell = cx.text_cell_size();
     let visual = cx
         .derived(move |r| {
             let state = *r.read(live_state)?;
@@ -1092,6 +1093,17 @@ fn build_input_signals(
             } else {
                 InputStyle::unstyled(spec, state)
             };
+            if let Some(cell) = cell {
+                style.line_height = cell.height;
+                if !multiline {
+                    super::super::shared::fit_control_to_row(
+                        cell,
+                        &mut style.height,
+                        &mut style.min_height,
+                        &mut style.padding,
+                    );
+                }
+            }
             if let Some(custom) = &style_customizer {
                 custom(&mut style, state, r)?;
             }

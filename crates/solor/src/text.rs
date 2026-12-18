@@ -760,8 +760,12 @@ impl TextSystem {
         })
     }
 
+    pub(crate) fn cell_size(&self) -> Option<Size> {
+        self.platform.as_ref()?.cell_size()
+    }
+
     pub(crate) fn set_platform_text(&mut self, platform: Rc<dyn PlatformText>) {
-        if self.isolated_fonts {
+        if self.isolated_fonts && platform.cell_size().is_none() {
             return;
         }
         if let Some(engine) = self.engine.get() {
@@ -842,7 +846,9 @@ impl Engine {
         let selected = self
             .preferences
             .host_family(family.unwrap_or(&self.preferences.default));
-        if matches!(&selected, FontFamily::Named(name) if self.registered_families.contains(name)) {
+        if platform.cell_size().is_none()
+            && matches!(&selected, FontFamily::Named(name) if self.registered_families.contains(name))
+        {
             return None;
         }
         let use_default = family.is_none() && selected == FontFamily::default();

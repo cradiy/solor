@@ -258,6 +258,11 @@ impl Context<'_> {
         self.tasks.clipboard.clone()
     }
 
+    /// Logical dimensions of one character cell on a fixed-grid display.
+    pub fn text_cell_size(&self) -> Option<layout::Size> {
+        self.engine.cell_size()
+    }
+
     /// Shapes text using this UI's fonts for drawing a retained paragraph.
     pub fn shape_text(
         &self,
@@ -2150,9 +2155,8 @@ impl Ui {
         self.engine.reject_missing_glyphs();
     }
 
-    /// Uses host-managed text for system fonts. Paragraphs selecting registered
-    /// families use the supplied bytes. Install this before mounting views.
-    /// Isolated font collections continue to use the supplied bytes throughout.
+    /// Installs host text layout before mounting views. Registered and isolated fonts
+    /// use their own metrics unless the host requires native metrics.
     pub fn set_default_platform_text(&mut self, text: Rc<dyn text::PlatformText>) {
         self.engine.set_platform_text(text);
     }

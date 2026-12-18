@@ -26,6 +26,11 @@ pub use sharing::{
 #[doc(hidden)]
 pub use solor_android as __android;
 pub use solor_macros::main;
+#[cfg(all(
+    feature = "tui",
+    any(target_os = "linux", target_os = "macos", target_os = "windows")
+))]
+pub use solor_tui::{GraphicsProtocol, Tui, run_tui};
 
 /// Bluetooth LE scanning and GATT connections.
 #[cfg(all(target_os = "android", feature = "bluetooth-le"))]

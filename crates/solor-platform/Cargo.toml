@@ -10,6 +10,7 @@ description = "System platform selection and window hosting for Solor"
 workspace = true
 
 [features]
+tui = ["dep:solor-tui"]
 audio-routing = ["solor-android/audio-routing"]
 bluetooth-le = ["solor-android/bluetooth-le"]
 gpu = ["dep:solor-render-gpu", "solor-linux/gpu", "solor-macos/gpu", "solor-web/gpu", "solor-android/gpu"]
@@ -25,6 +26,9 @@ solor-render-gpu = { workspace = true, optional = true }
 solor-io.workspace = true
 solor-macros.workspace = true
 url = "2.5"
+
+[target.'cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))'.dependencies]
+solor-tui = { workspace = true, optional = true }
 
 [target.'cfg(target_os = "android")'.dependencies]
 solor-android.workspace = true

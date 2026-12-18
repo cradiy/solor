@@ -488,6 +488,7 @@ impl Render for Button {
         let selected_prop = self.selected;
         let style_customizer = self.style_customizer;
 
+        let cell = cx.text_cell_size();
         let visual = cx
             .derived({
                 let variant = variant.clone();
@@ -525,6 +526,14 @@ impl Render for Button {
                     } else {
                         ButtonStyle::unstyled(spec, state)
                     };
+                    if let Some(cell) = cell {
+                        super::shared::fit_control_to_row(
+                            cell,
+                            &mut style.height,
+                            &mut style.min_height,
+                            &mut style.padding,
+                        );
+                    }
                     if let Some(custom) = &style_customizer {
                         custom(&mut style, state, r)?;
                     }

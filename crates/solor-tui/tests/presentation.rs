@@ -1,0 +1,141 @@
+//! Exercise shared widgets, terminal cell layout and Kitty protocol interoperability.
+use anyhow::Result;
+use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
+use lune_kitty_graphics::{Decoder, ImageChange, ImageStore};
+use solor::{
+    ImageAsset, SharedString, Styled, Ui, component, div, image, px, text, text::TextInputState,
+};
+use solor_tui::{GraphicsProtocol, Tui};
+use solor_widgets::{Button, TextInput};
+
+fn key(code: KeyCode) -> Event {
+    Event::Key(KeyEvent::new(code, KeyModifiers::NONE))
+}
+
+#[test]
+fn mounted_widgets_edit_and_activate_from_terminal_input() -> Result<()> {
+    let mut view = Tui::default().mount(
+        Ui::new(),
+        component(|cx| {
+            let state = cx.signal(TextInputState::new(""));
+            let message = cx.signal(SharedString::from("Waiting"));
+            let editor = TextInput::new(state).placeholder("Draft").auto_focus(true);
+            let apply = Button::new("Apply").on_press(move |cx| {
+                let next = SharedString::from(cx.read(state)?.text().to_owned());
+                cx.set(message, next)?;
+                Ok(())
+            });
+            div()
+                .w_full()
+                .h_full()
+                .flex_col()
+                .child(div().flex_row().items_center().child(editor).child(apply))
+                .child(text(message))
+        }),
+    )?;
+    let mut buf = Vec::new();
+    view.draw(&mut buf, 60, 2)?;
+    let out = String::from_utf8(buf)?;
+    assert!(
+        out.contains("Draft") && out.contains("Apply") && out.contains("Waiting"),
+        "{out:?}"
+    );
+    view.event(key(KeyCode::Char('a')))?;
+    view.event(Event::Paste("bc".to_string()))?;
+    view.event(key(KeyCode::Tab))?;
+    view.draw(&mut Vec::new(), 60, 2)?;
+    view.event(key(KeyCode::Enter))?;
+    let mut buf = Vec::new();
+    view.draw(&mut buf, 60, 2)?;
+    let out = String::from_utf8(buf)?;
+    assert!(out.contains("abc"), "{out:?}");
+    Ok(())
+}
+
+#[test]
+fn terminal_wraps_graphemes_and_filters_control_sequences() -> Result<()> {
+    let mut view = Tui::default().mount(
+        Ui::new(),
+        component(|_| {
+            div()
+                .w_full()
+                .h_full()
+                .flex_col()
+                .child(text("A中文e\u{301}").w(px(24.)))
+                .child(text("\x1b]52;c;test\x07"))
+        }),
+    )?;
+    let mut buf = Vec::new();
+    view.draw(&mut buf, 32, 8)?;
+    let out = String::from_utf8(buf)?;
+    assert!(
+        out.contains("A中") && out.contains("文") && out.contains("e\u{301}"),
+        "{out:?}"
+    );
+    assert!(!out.contains("\x1b]") && !out.contains('\x07'));
+    let mut same = Vec::new();
+    view.draw(&mut same, 32, 8)?;
+    assert!(same.is_empty());
+    Ok(())
+}
+
+#[test]
+fn lune_decodes_chunked_rgba_and_reuses_pixels_on_resize() -> Result<()> {
+    let image_data = ImageAsset::from_rgba8(64, 32, [255, 0, 0, 128].repeat(64 * 32))?;
+    let mut view = Tui::default()
+        .detect_graphics(|| GraphicsProtocol::Kitty)
+        .mount(
+            Ui::new(),
+            component(move |_| {
+                div()
+                    .w_full()
+                    .h_full()
+                    .child(image(image_data.clone()).w_full().h_full())
+            }),
+        )?;
+    let mut store = ImageStore::new(1024 * 1024, 4);
+    let mut decoder = Decoder::default();
+    let mut id = None;
+    for cols in [8, 6] {
+        let mut buf = Vec::new();
+        view.draw(&mut buf, cols, 2)?;
+        let out = String::from_utf8(buf)?;
+        if out.contains("\x1b[2J") {
+            store.clear();
+        }
+        let mut placed = None;
+        let mut chunks = 0;
+        for part in out.split("\x1b_").skip(1) {
+            let command = part.split_once("\x1b\\").unwrap().0;
+            decoder.start();
+            decoder.push(command.as_bytes());
+            let cmd = decoder.finish().unwrap().unwrap();
+            if !cmd.encoded_payload().unwrap().is_empty() {
+                chunks += 1;
+            }
+            store.receive(cmd, |change| {
+                if let ImageChange::Place { placement, .. } = change {
+                    placed = Some(placement);
+                }
+                Ok(())
+            });
+        }
+        let placed = placed.expect("Kitty placement");
+        assert_eq!(placed.cells, [u32::from(cols), 2]);
+        assert!(placed.keep_cursor);
+        if let Some(previous) = id {
+            assert_eq!(previous, placed.image);
+            assert_eq!(chunks, 0);
+        } else {
+            assert!(chunks > 1);
+            id = Some(placed.image);
+        }
+        let image = store.get(placed.image.id()).unwrap();
+        assert_eq!(image.dimensions(), (64, 32));
+        assert_eq!(
+            &image.pixels(&mut Vec::new()).unwrap()[..4],
+            &[255, 0, 0, 128]
+        );
+    }
+    Ok(())
+}
