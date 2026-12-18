@@ -1,5 +1,5 @@
 use super::{CullingBounds, Instance, InstanceData, Viewport, channels};
-use crate::{Frustum, Mat4};
+use crate::{Aabb, Frustum, Mat4};
 use anyhow::{Context, Result, ensure};
 use std::{
     cell::RefCell,
@@ -27,6 +27,7 @@ impl<'a> InstanceList<'a> {
     pub fn edit(&mut self) -> &mut Vec<Instance<'a>> {
         let cache = self.cache.get_mut();
         cache.projection = None;
+        cache.blocks.clear();
         cache.upload.invalidate();
         &mut self.items
     }
@@ -52,6 +53,9 @@ impl IndexMut<usize> for InstanceList<'_> {
     fn index_mut(&mut self, i: usize) -> &mut Self::Output {
         let item = &mut self.items[i];
         let cache = self.cache.get_mut();
+        if let Some(block) = cache.blocks.get_mut(i / BLOCK_SIZE) {
+            *block = Block::Edited;
+        }
         if cache.projection.is_some() || cache.upload.uploaded_samples.is_some() {
             cache.upload.mark(i);
         }
@@ -93,14 +97,63 @@ impl<'a> From<&'a Vec<Instance<'a>>> for Instances<'a> {
 }
 
 impl Instance<'_> {
-    fn visible(&self, frustum: &Frustum) -> bool {
+    fn world_bounds(&self) -> Option<Aabb> {
         let bounds = match self.material.map(|m| m.culling) {
             None | Some(CullingBounds::Mesh) => self.mesh.bounds,
             Some(CullingBounds::Custom(bounds)) => bounds,
-            Some(CullingBounds::AlwaysVisible) => return true,
+            Some(CullingBounds::AlwaysVisible) => return None,
         };
-        self.transform.row(3) != glam::Vec4::W
-            || frustum.intersects_aabb(bounds.transformed(self.transform))
+        (self.transform.row(3) == glam::Vec4::W).then(|| bounds.transformed(self.transform))
+    }
+
+    fn visible(&self, frustum: &Frustum) -> bool {
+        self.world_bounds()
+            .is_none_or(|bounds| frustum.intersects_aabb(bounds))
+    }
+}
+
+// Group consecutive instances so culling never changes draw order.
+const BLOCK_SIZE: usize = 32;
+
+#[derive(Clone, Copy)]
+enum Block {
+    Edited,
+    Unindexed,
+    Unbounded,
+    Bounded(Aabb),
+}
+
+impl Block {
+    // Return a common visibility only if every instance can use it.
+    fn visibility(&mut self, items: &[Instance<'_>], frustum: &Frustum) -> Option<bool> {
+        // Wait for a pass without edits before rebuilding a moving block.
+        match self {
+            Self::Edited => *self = Self::Unindexed,
+            Self::Unindexed => *self = Self::fit(items),
+            _ => {}
+        }
+        let Self::Bounded(bounds) = *self else {
+            return None;
+        };
+        if !frustum.intersects_aabb(bounds) {
+            return Some(false);
+        }
+        frustum.contains_aabb(bounds).then_some(true)
+    }
+
+    fn fit(items: &[Instance<'_>]) -> Self {
+        let mut bounds = Aabb::EMPTY;
+        for item in items {
+            let Some(b) = item.world_bounds() else {
+                return Self::Unbounded;
+            };
+            if !b.min.is_finite() || !b.max.is_finite() {
+                return Self::Unbounded;
+            }
+            bounds.include(b.min);
+            bounds.include(b.max);
+        }
+        Self::Bounded(bounds)
     }
 }
 
@@ -110,14 +163,26 @@ pub(super) fn cull(
     visible: &mut Vec<usize>,
 ) -> bool {
     visible.clear();
+    cull_range(frustum, instances, 0, visible, false)
+}
+
+fn cull_range(
+    frustum: &Frustum,
+    instances: &[Instance<'_>],
+    start: usize,
+    visible: &mut Vec<usize>,
+    filtered: bool,
+) -> bool {
     let mut candidates = instances.iter().enumerate();
-    let Some((first, _)) = candidates.find(|(_, instance)| !instance.visible(frustum)) else {
-        return false;
-    };
-    visible.extend(0..first);
+    if !filtered {
+        let Some((first, _)) = candidates.find(|(_, instance)| !instance.visible(frustum)) else {
+            return false;
+        };
+        visible.extend(0..start + first);
+    }
     for (i, instance) in candidates {
         if instance.visible(frustum) {
-            visible.push(i);
+            visible.push(start + i);
         }
     }
     true
@@ -127,6 +192,7 @@ pub(super) fn cull(
 pub(super) struct Cache {
     projection: Option<Mat4>,
     filtered: bool,
+    blocks: Vec<Block>,
     visible: Vec<usize>,
     upload: Upload,
 }
@@ -142,7 +208,7 @@ impl Cache {
         if let Some(matrix) = projection {
             if self.projection != projection || !self.visibility_unchanged(matrix, instances) {
                 let mut scratch = view.visible.borrow_mut();
-                let filtered = cull(&Frustum::from_matrix(matrix), instances, &mut scratch);
+                let filtered = self.cull(&Frustum::from_matrix(matrix), instances, &mut scratch);
                 if filtered != self.filtered || *scratch != self.visible {
                     self.upload.invalidate();
                     self.visible.clone_from(&scratch);
@@ -156,6 +222,41 @@ impl Cache {
         }
         self.projection = projection;
         (self.filtered.then_some(&self.visible), &mut self.upload)
+    }
+
+    fn cull(
+        &mut self,
+        frustum: &Frustum,
+        items: &[Instance<'_>],
+        visible: &mut Vec<usize>,
+    ) -> bool {
+        // Defer indexing until a list needs a second visibility pass.
+        if self.projection.is_none() || items.len() <= BLOCK_SIZE {
+            return cull(frustum, items, visible);
+        }
+        let chunks = items.chunks(BLOCK_SIZE);
+        self.blocks.resize(chunks.len(), Block::Unindexed);
+        visible.clear();
+        let mut filtered = false;
+        let mut pending = 0;
+        for (i, (block, chunk)) in self.blocks.iter_mut().zip(chunks).enumerate() {
+            let Some(inside) = block.visibility(chunk, frustum) else {
+                // Scan adjacent partial blocks together.
+                continue;
+            };
+            let start = i * BLOCK_SIZE;
+            if pending < start {
+                filtered = cull_range(frustum, &items[pending..start], pending, visible, filtered);
+            }
+            pending = start + chunk.len();
+            if inside && filtered {
+                visible.extend(start..pending);
+            } else if !inside && !filtered {
+                visible.extend(0..start);
+                filtered = true;
+            }
+        }
+        cull_range(frustum, &items[pending..], pending, visible, filtered)
     }
 
     fn visibility_unchanged(&self, matrix: Mat4, instances: &[Instance<'_>]) -> bool {

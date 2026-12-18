@@ -119,6 +119,18 @@ impl Frustum {
         })
     }
 
+    #[cfg(all(feature = "gpu", not(target_arch = "wasm32")))]
+    pub(crate) fn contains_aabb(&self, bounds: Aabb) -> bool {
+        let lo = bounds.min;
+        let hi = bounds.max;
+        self.planes.iter().all(|p| {
+            let x = (p.x_axis * lo.x).min(p.x_axis * hi.x);
+            let y = (p.y_axis * lo.y).min(p.y_axis * hi.y);
+            let z = (p.z_axis * lo.z).min(p.z_axis * hi.z);
+            (x + y + z + p.w_axis).cmpge(Vec4::ZERO).all()
+        })
+    }
+
     /// Whether a world-space sphere may intersect the camera's visible volume.
     pub fn intersects_sphere(&self, sphere: BoundingSphere) -> bool {
         let center = sphere.center.extend(1.);

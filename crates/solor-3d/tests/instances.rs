@@ -287,3 +287,62 @@ fn retained_edits_follow_visible_slots_across_frames_and_resizes() -> anyhow::Re
     compare(&list, camera)?;
     Ok(())
 }
+
+#[test]
+#[ignore = "requires a GPU adapter"]
+fn moving_camera_preserves_compacted_shader_indices_after_edits() -> anyhow::Result<()> {
+    use solor_3d::InstanceList;
+
+    let (device, queue) = device()?;
+    let view = Viewport::new(&device, &queue);
+    let size = DeviceSize {
+        width: 32,
+        height: 32,
+    };
+    let quad = Geometry::plane([1., 1.])?.upload(&view)?;
+    // An unbounded final instance exposes the number of preceding visible instances.
+    let counter = view.material(
+        r#"
+        struct Output {
+            @builtin(position) clip: vec4f,
+            @location(0) count: f32,
+        }
+        @vertex fn vs(@location(0) p: vec3f, @builtin(instance_index) i: u32) -> Output {
+            return Output(vec4f(p.xy, 0., 1.), f32(i) / 255.);
+        }
+        @fragment fn fs(in: Output) -> @location(0) vec4f {
+            return vec4f(in.count, 0., 0., 1.);
+        }
+        "#,
+    )?;
+    let panel = |x| {
+        quad.instance()
+            .transform(Mat4::from_translation(Vec3::X * x))
+    };
+    let mut items = vec![panel(-8.); 64];
+    items.extend([panel(0.); 64]);
+    items.extend([panel(8.); 73]);
+    items.push(panel(8.).material(&counter));
+    let mut list = InstanceList::new(items);
+    let compare = |list: &InstanceList<'_>, x: f32, count: u8| -> anyhow::Result<()> {
+        let camera = Camera::look_at([x, 0., 3.], [x, 0., 0.]).orthographic(2., 0.1, 10.);
+        let frame = view.frame(camera).with_frustum_culling();
+        let reference = frame.render(size, &list[..])?;
+        let retained = frame.render(size, list)?;
+        let pixels = retained.readback()?;
+        assert_eq!(pixels.pixels()[16 * 32 + 16], [count, 0, 0, 255]);
+        assert_eq!(pixels.pixels(), reference.readback()?.pixels());
+        Ok(())
+    };
+    compare(&list, -8., 64)?;
+    compare(&list, 0., 64)?;
+    list[4] = panel(8.);
+    list[70] = panel(1.5);
+    compare(&list, 8., 74)?;
+    compare(&list, 0., 64)?;
+    compare(&list, -8., 63)?;
+    list.edit()[..128].rotate_left(32);
+    compare(&list, 0., 64)?;
+    compare(&list, 8., 74)?;
+    Ok(())
+}
