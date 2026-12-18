@@ -38,10 +38,12 @@ impl Shared {
             && !matches!(status.playback.state, PlaybackState::Failed(_))
         {
             if matches!(state, PlaybackState::Failed(_)) {
-                status.playback.timeline = None;
+                status.playback.duration = None;
+                status.playback.seekable = None;
+                status.playback.clock_anchor = None;
             }
             status.playback.capabilities =
-                TransportCapabilities::for_player(&state, status.playback.timeline);
+                TransportCapabilities::for_player(&state, status.playback.seekable);
             status.playback.state = state;
             status.revision += 1;
             drop(status);
@@ -54,19 +56,30 @@ impl Shared {
         if status.source != source
             || status.closed
             || matches!(status.playback.state, PlaybackState::Failed(_))
-            || status.playback.timeline.is_some_and(|current| {
-                if seek_completed {
-                    current == timeline
-                } else {
-                    current.duration == timeline.duration && current.seekable == timeline.seekable
-                }
-            })
         {
             return;
         }
-        status.playback.timeline = Some(timeline);
+        let unchanged = if seek_completed {
+            status.playback.duration == timeline.duration
+                && status.playback.seekable == Some(timeline.seekable)
+                && status.playback.clock_anchor == Some(timeline.position)
+        } else {
+            status.playback.duration == timeline.duration
+                && status.playback.seekable == Some(timeline.seekable)
+                && status.playback.clock_anchor.is_some()
+        };
+        if unchanged {
+            return;
+        }
+        status.playback.duration = timeline.duration;
+        status.playback.seekable = Some(timeline.seekable);
+        status.playback.clock_anchor = if seek_completed {
+            Some(timeline.position)
+        } else {
+            status.playback.clock_anchor.or(Some(timeline.position))
+        };
         status.playback.capabilities =
-            TransportCapabilities::for_player(&status.playback.state, Some(timeline));
+            TransportCapabilities::for_player(&status.playback.state, status.playback.seekable);
         if seek_completed {
             status.playback.timeline_revision += 1;
         }
@@ -369,7 +382,7 @@ impl AudioPlayer {
             anyhow::bail!("{error}");
         }
         ensure!(
-            status.playback.timeline.is_none_or(|t| t.seekable),
+            status.playback.seekable != Some(false),
             "source is not seekable"
         );
         let source = status.source;
@@ -516,6 +529,8 @@ impl Worker {
         let opening = matches!(command, Command::Open(_));
         let clock_reset = matches!(command, Command::Seek(_) | Command::Stop)
             || ended && matches!(command, Command::Play | Command::Toggle);
+        let pausing =
+            matches!(command, Command::Pause) || (playing && matches!(command, Command::Toggle));
         let result = match (command, self.session.as_mut()) {
             (Command::Open(path), _) => {
                 drop(self.session.take());
@@ -581,32 +596,51 @@ impl Worker {
         if let Err(err) = result {
             shared.report(source, PlaybackState::Failed(format!("{err:#}")));
             drop(self.session.take());
-        } else if opening || clock_reset {
+        } else if opening || clock_reset || pausing {
             let sample = self.session.as_ref().and_then(|s| s.timeline());
             let mut status = shared.status.lock().unwrap();
             if status.source == source && !matches!(status.playback.state, PlaybackState::Failed(_))
             {
-                status.playback.timeline = if opening {
-                    status.playback.timeline.or(sample)
-                } else {
-                    sample
-                };
-                status.playback.capabilities = TransportCapabilities::for_player(
-                    &status.playback.state,
-                    status.playback.timeline,
-                );
-                if opening && let Some(active) = &self.session {
-                    status.playback.rate_range = active.playback_rate_range();
-                    if let Some(metadata) = active.metadata() {
-                        status.playback.metadata = metadata;
+                let mut changed = opening || clock_reset;
+                if opening {
+                    if let Some(t) = sample {
+                        status.playback.duration = status.playback.duration.or(t.duration);
+                        status.playback.seekable = status.playback.seekable.or(Some(t.seekable));
+                        status.playback.clock_anchor =
+                            status.playback.clock_anchor.or(Some(t.position));
                     }
-                }
-                if clock_reset {
+                    if let Some(active) = &self.session {
+                        status.playback.rate_range = active.playback_rate_range();
+                        if let Some(metadata) = active.metadata() {
+                            status.playback.metadata = metadata;
+                        }
+                    }
+                } else if clock_reset {
+                    status.playback.duration = sample.and_then(|t| t.duration);
+                    status.playback.seekable = sample.map(|t| t.seekable);
+                    status.playback.clock_anchor = sample.map(|t| t.position);
                     status.playback.timeline_revision += 1;
+                } else if let Some(t) = sample
+                    && (
+                        status.playback.duration,
+                        status.playback.seekable,
+                        status.playback.clock_anchor,
+                    ) != (t.duration, Some(t.seekable), Some(t.position))
+                {
+                    status.playback.duration = t.duration;
+                    status.playback.seekable = Some(t.seekable);
+                    status.playback.clock_anchor = Some(t.position);
+                    changed = true;
                 }
-                status.revision += 1;
-                drop(status);
-                shared.changed.notify(usize::MAX);
+                if changed {
+                    status.playback.capabilities = TransportCapabilities::for_player(
+                        &status.playback.state,
+                        status.playback.seekable,
+                    );
+                    status.revision += 1;
+                    drop(status);
+                    shared.changed.notify(usize::MAX);
+                }
             }
         }
     }

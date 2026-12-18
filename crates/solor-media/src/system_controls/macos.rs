@@ -179,12 +179,11 @@ pub(crate) fn resolve_remote_command(
                 .then_some(MediaCommand::Rate(rate))
         }
         IncomingRemoteCommand::Seek(position) => {
-            if !caps.seek {
+            if !caps.seek || snapshot.seekable != Some(true) {
                 return None;
             }
-            let timeline = snapshot.timeline.filter(|sample| sample.seekable)?;
             let source = snapshot.source.as_ref()?;
-            let clamped = match timeline.duration {
+            let clamped = match snapshot.duration {
                 Some(duration) => position.min(duration),
                 None => position,
             };
@@ -575,8 +574,7 @@ pub(super) async fn publish(
                             || snapshot.rate != old.rate
                             || snapshot.rate_range != old.rate_range
                             || snapshot.timeline_revision != old.timeline_revision
-                            || snapshot.timeline.map(|sample| sample.duration)
-                                != old.timeline.map(|sample| sample.duration)
+                            || snapshot.duration != old.duration
                     });
                 let metadata_changed = new_source
                     || previous.as_ref().is_none_or(|old| {
@@ -584,7 +582,7 @@ pub(super) async fn publish(
                             || snapshot.artwork != old.artwork
                     });
 
-                let mut timeline = snapshot.timeline;
+                let mut timeline = snapshot.timeline_anchor();
                 if state_changed
                     && matches!(
                         snapshot.state,

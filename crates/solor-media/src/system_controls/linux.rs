@@ -65,13 +65,11 @@ async fn publish_snapshot(
     } else {
         None
     };
-    let timeline = snapshot.timeline;
     if !(desktop.is_current)(&snapshot) {
         return Ok(());
     }
-
     let mut changes = Vec::new();
-    let length = timeline.and_then(|t| t.duration).map(time);
+    let length = snapshot.duration.map(time);
     if let Some((mut metadata, cover)) = tags {
         metadata.set_length(length);
         changes.push(Property::Metadata(metadata.clone()));
@@ -122,6 +120,7 @@ async fn publish_snapshot(
     let rate = snapshot.rate;
     let (min, max) = (*snapshot.rate_range.start(), *snapshot.rate_range.end());
     let revision = snapshot.timeline_revision;
+    let clock_anchor = snapshot.clock_anchor;
     let previous = desktop.source.replace(Some(snapshot));
     let old = previous.as_ref();
     if rate != old.map_or(1.0, |p| p.rate) {
@@ -138,11 +137,11 @@ async fn publish_snapshot(
     }
     if !new_track
         && previous.is_some_and(|p| p.timeline_revision != revision)
-        && let Some(timeline) = timeline
+        && let Some(position) = clock_anchor
     {
         server
             .emit(Signal::Seeked {
-                position: time(timeline.position),
+                position: time(position),
             })
             .await?;
     }

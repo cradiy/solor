@@ -18,9 +18,11 @@ impl Status {
     }
 
     fn controls(&self) -> Playback {
-        let timeline = self.timeline(Some(self.clock_anchor));
         Playback {
-            capabilities: TransportCapabilities::for_player(&self.playback.state, timeline),
+            capabilities: TransportCapabilities::for_player(
+                &self.playback.state,
+                self.playback.seekable,
+            ),
             source: self.source.clone(),
             state: self.playback.state.clone(),
             metadata: self.metadata.clone(),
@@ -29,7 +31,13 @@ impl Status {
             rate_range: self.playback.rate_range.clone(),
             volume: self.playback.volume,
             muted: self.playback.muted,
-            timeline,
+            duration: self.playback.duration,
+            seekable: self.playback.seekable,
+            clock_anchor: self
+                .playback
+                .seekable
+                .is_some()
+                .then_some(self.clock_anchor),
             timeline_revision: self.timeline_revision,
         }
     }

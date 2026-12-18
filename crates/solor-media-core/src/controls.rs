@@ -66,7 +66,7 @@ pub struct TransportCapabilities {
 
 impl TransportCapabilities {
     /// Available actions for a single source at this stage of playback.
-    pub fn for_player(state: &PlaybackState, timeline: Option<PlaybackTimeline>) -> Self {
+    pub fn for_player(state: &PlaybackState, seekable: Option<bool>) -> Self {
         let ready = matches!(
             state,
             PlaybackState::Playing
@@ -78,7 +78,7 @@ impl TransportCapabilities {
             play: ready,
             pause: ready,
             stop: ready,
-            seek: ready && timeline.is_some_and(|t| t.seekable),
+            seek: ready && seekable.unwrap_or(false),
             volume: true,
             ..Self::default()
         }
@@ -104,9 +104,13 @@ pub struct Playback {
     pub metadata: Arc<TrackMetadata>,
     /// Application-supplied cover image for this source.
     pub artwork: MediaArtwork,
-    /// Clock sample at session open or the last position jump. Use
-    /// [`MediaControls::timeline`] for the current position during playback.
-    pub timeline: Option<PlaybackTimeline>,
+    /// Total duration when known to the backend.
+    pub duration: Option<Duration>,
+    /// Whether the session supports seeking on this source, once known.
+    pub seekable: Option<bool>,
+    /// Position sampled at session open, pause, or the last explicit seek, rewind, or replay.
+    /// Use [`MediaControls::timeline`] for the live position during playback.
+    pub clock_anchor: Option<Duration>,
     /// Changes after an explicit seek, rewind or replay completes on this source.
     pub timeline_revision: u64,
     /// The current playback state.
@@ -124,7 +128,9 @@ impl Default for Playback {
             muted: false,
             metadata: Arc::default(),
             artwork: MediaArtwork::Automatic,
-            timeline: None,
+            duration: None,
+            seekable: None,
+            clock_anchor: None,
             timeline_revision: 0,
             state: PlaybackState::Idle,
         }
@@ -143,6 +149,19 @@ impl Playback {
     /// The gain applied to playback, including mute.
     pub fn effective_volume(&self) -> f32 {
         if self.muted { 0.0 } else { self.volume }
+    }
+
+    /// Combines the snapshot's `clock_anchor`, `seekable`, and `duration` into a
+    /// [`PlaybackTimeline`] when both `clock_anchor` and `seekable` are known.
+    ///
+    /// This reflects the last recorded anchor (open, pause, or explicit seek/rewind/replay),
+    /// not the live playback clock. Use [`MediaControls::timeline`] during playback.
+    pub fn timeline_anchor(&self) -> Option<PlaybackTimeline> {
+        Some(PlaybackTimeline {
+            position: self.clock_anchor?,
+            seekable: self.seekable?,
+            duration: self.duration,
+        })
     }
 }
 

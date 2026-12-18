@@ -158,7 +158,10 @@ fn replacing_a_source_retires_its_callbacks_while_views_can_detach() -> Result<(
     assert!(!player.playback().capabilities.seek);
     current_timeline(timeline);
     assert!(player.playback().capabilities.seek);
-    assert_eq!(player.playback().timeline, Some(timeline));
+    assert_eq!(player.playback().timeline_anchor(), Some(timeline));
+    assert_eq!(player.playback().duration, timeline.duration);
+    assert_eq!(player.playback().seekable, Some(timeline.seekable));
+    assert_eq!(player.playback().clock_anchor, Some(timeline.position));
     ui.poll_tasks(Waker::noop())?;
     assert_eq!(*shown.borrow(), Some(PlaybackState::Paused));
     let view = mount(&mut ui)?;
@@ -201,11 +204,13 @@ fn asynchronous_seek_completion_updates_the_published_clock_for_the_current_sour
     };
     first_seek(seeked);
     report_timeline(seeked);
-    assert_eq!(player.playback().timeline, Some(start));
+    assert_eq!(player.playback().timeline_anchor(), Some(start));
+    assert_eq!(player.playback().clock_anchor, Some(start.position));
     assert_eq!(player.playback().timeline_revision, revision);
 
     report_seek(seeked);
-    assert_eq!(player.playback().timeline, Some(seeked));
+    assert_eq!(player.playback().timeline_anchor(), Some(seeked));
+    assert_eq!(player.playback().clock_anchor, Some(seeked.position));
     assert_eq!(player.playback().timeline_revision, revision + 1);
     Ok(())
 }
@@ -273,5 +278,142 @@ fn a_late_audio_cover_cannot_replace_the_next_openings_cover() -> Result<()> {
     assert_eq!(player.playback().artwork, MediaArtwork::Automatic);
     player.set_artwork(cover.clone())?;
     assert_eq!(player.playback().artwork, MediaArtwork::from(cover));
+    Ok(())
+}
+
+#[test]
+fn pause_and_toggle_refresh_clock_anchor_without_bumping_timeline_revision() -> Result<()> {
+    use std::sync::Mutex;
+
+    struct LiveSession {
+        notify: PlaybackObserver,
+        live: Arc<Mutex<PlaybackTimeline>>,
+        initial: mpsc::Sender<Box<dyn Fn(PlaybackTimeline) + Send + Sync>>,
+    }
+
+    struct LiveBackend {
+        live: Arc<Mutex<PlaybackTimeline>>,
+        initial: mpsc::Sender<Box<dyn Fn(PlaybackTimeline) + Send + Sync>>,
+    }
+
+    impl AudioBackend for LiveBackend {
+        fn supports_url_sources(&self) -> bool {
+            false
+        }
+
+        fn open(
+            &mut self,
+            _: &MediaSource,
+            notify: PlaybackObserver,
+        ) -> Result<Box<dyn AudioSession>> {
+            notify(PlaybackState::Playing);
+            Ok(Box::new(LiveSession {
+                notify,
+                live: self.live.clone(),
+                initial: self.initial.clone(),
+            }))
+        }
+    }
+
+    impl AudioSession for LiveSession {
+        fn timeline(&self) -> Option<PlaybackTimeline> {
+            Some(*self.live.lock().unwrap())
+        }
+
+        fn observe_timeline(&mut self, notify: TimelineObserver) {
+            let _ = self.initial.send(notify);
+        }
+
+        fn observe_seek_completion(&mut self, _: TimelineObserver) {}
+        fn observe_metadata(&mut self, _: MetadataObserver) {}
+        fn set_volume(&mut self, _: f32) {}
+
+        fn play(&mut self) -> Result<()> {
+            (self.notify)(PlaybackState::Playing);
+            Ok(())
+        }
+
+        fn pause(&mut self) -> Result<()> {
+            (self.notify)(PlaybackState::Paused);
+            Ok(())
+        }
+
+        fn stop(&mut self) -> Result<()> {
+            (self.notify)(PlaybackState::Stopped);
+            Ok(())
+        }
+
+        fn toggle_playback(&mut self, playing: bool) -> Result<()> {
+            if playing { self.pause() } else { self.play() }
+        }
+
+        fn seek(&mut self, _: Duration) -> Result<()> {
+            Ok(())
+        }
+    }
+
+    let start = PlaybackTimeline {
+        position: Duration::ZERO,
+        seekable: true,
+        duration: Some(Duration::from_secs(180)),
+    };
+    let live = Arc::new(Mutex::new(start));
+    let (tx, rx) = mpsc::channel();
+    let player = AudioPlayer::with_backend(LiveBackend {
+        live: live.clone(),
+        initial: tx,
+    })?;
+    player.open("song.flac")?;
+    let report_initial = rx.recv_timeout(Duration::from_secs(2))?;
+    report_initial(start);
+    let initial_rev = player.playback().timeline_revision;
+
+    let wait_anchor = |target: Duration| {
+        for _ in 0..200 {
+            if player.playback().clock_anchor == Some(target) {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        false
+    };
+
+    // Pause refreshes clock_anchor without bumping timeline_revision.
+    let paused_at = Duration::from_secs(25);
+    live.lock().unwrap().position = paused_at;
+    player.pause()?;
+    assert!(wait_anchor(paused_at));
+    let snap = player.playback();
+    assert_eq!(snap.state, PlaybackState::Paused);
+    assert_eq!(snap.clock_anchor, Some(paused_at));
+    assert_eq!(snap.duration, start.duration);
+    assert_eq!(snap.seekable, Some(true));
+    assert_eq!(snap.timeline_revision, initial_rev);
+
+    // Changing volume keeps duration, seekable, and paused clock_anchor intact.
+    player.set_volume(0.4)?;
+    let after_vol = player.playback();
+    assert_eq!(after_vol.clock_anchor, Some(paused_at));
+    assert_eq!(after_vol.duration, start.duration);
+    assert_eq!(after_vol.seekable, Some(true));
+    assert_eq!(after_vol.timeline_revision, initial_rev);
+
+    // Resume and toggle pause also refreshes clock_anchor without bumping timeline_revision.
+    player.play()?;
+    for _ in 0..200 {
+        if player.playback().state == PlaybackState::Playing {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let toggled_at = Duration::from_secs(62);
+    live.lock().unwrap().position = toggled_at;
+    player.toggle_playback()?;
+    assert!(wait_anchor(toggled_at));
+    let toggled = player.playback();
+    assert_eq!(toggled.state, PlaybackState::Paused);
+    assert_eq!(toggled.clock_anchor, Some(toggled_at));
+    assert_eq!(toggled.timeline_revision, initial_rev);
+
     Ok(())
 }

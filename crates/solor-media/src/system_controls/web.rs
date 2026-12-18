@@ -132,7 +132,7 @@ impl Commands {
                 Err(error) => log::warn!("Could not read the browser media clock: {error:#}"),
             }
         }
-        snapshot.timeline
+        snapshot.timeline_anchor()
     }
 }
 
@@ -195,8 +195,7 @@ async fn publish_snapshot(
         || previous.as_ref().is_none_or(|old| {
             snapshot.rate != old.rate
                 || snapshot.timeline_revision != old.timeline_revision
-                || snapshot.timeline.and_then(|t| t.duration)
-                    != old.timeline.and_then(|t| t.duration)
+                || snapshot.duration != old.duration
         });
     let sample = if position_changed && snapshot.source.is_some() {
         commands.timeline(&snapshot).await

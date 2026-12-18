@@ -41,10 +41,9 @@ pub(super) async fn publish(
                     || snapshot.rate != old.rate
                     || snapshot.rate_range != old.rate_range
                     || snapshot.timeline_revision != old.timeline_revision
-                    || snapshot.timeline.map(|sample| sample.duration)
-                        != old.timeline.map(|sample| sample.duration)
+                    || snapshot.duration != old.duration
             });
-        let mut timeline = snapshot.timeline;
+        let mut timeline = snapshot.timeline_anchor();
         if state_changed
             && matches!(
                 snapshot.state,

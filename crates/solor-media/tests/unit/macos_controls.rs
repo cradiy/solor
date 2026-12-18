@@ -25,11 +25,9 @@ fn sample_playback() -> Playback {
             cover: None,
         }),
         artwork: MediaArtwork::Automatic,
-        timeline: Some(PlaybackTimeline {
-            position: Duration::from_secs(12),
-            seekable: true,
-            duration: Some(Duration::from_secs(180)),
-        }),
+        duration: Some(Duration::from_secs(180)),
+        seekable: Some(true),
+        clock_anchor: Some(Duration::from_secs(12)),
         timeline_revision: 1,
         state: PlaybackState::Playing,
     }
@@ -38,7 +36,7 @@ fn sample_playback() -> Playback {
 #[test]
 fn build_now_playing_plan_maps_metadata_state_rates_and_live_streams() {
     let playing = sample_playback();
-    let plan = build_now_playing_plan("Solor Player", &playing, playing.timeline);
+    let plan = build_now_playing_plan("Solor Player", &playing, playing.timeline_anchor());
     assert_eq!(plan.title, "Midnight City");
     assert_eq!(plan.album.as_deref(), Some("Hurry Up"));
     assert_eq!(plan.artist.as_deref(), Some("Artist A, Artist B"));
@@ -61,7 +59,7 @@ fn build_now_playing_plan_maps_metadata_state_rates_and_live_streams() {
     // Paused forces effective playback rate to 0.0 while keeping default_rate.
     let mut paused = playing.clone();
     paused.state = PlaybackState::Paused;
-    let paused_plan = build_now_playing_plan("Solor Player", &paused, paused.timeline);
+    let paused_plan = build_now_playing_plan("Solor Player", &paused, paused.timeline_anchor());
     assert_eq!(paused_plan.playback_state, MP_STATE_PAUSED);
     assert_eq!(paused_plan.playback_rate, 0.0);
     assert_eq!(paused_plan.default_rate, 1.25);
@@ -132,11 +130,7 @@ fn resolve_remote_command_enforces_capabilities_clamping_and_rate_bounds() {
         _ => panic!("expected Seek command"),
     }
 
-    snapshot.timeline = Some(PlaybackTimeline {
-        position: Duration::from_secs(10),
-        seekable: false,
-        duration: Some(Duration::from_secs(180)),
-    });
+    snapshot.seekable = Some(false);
     assert!(
         resolve_remote_command(
             IncomingRemoteCommand::Seek(Duration::from_secs(50)),

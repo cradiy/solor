@@ -33,7 +33,7 @@ impl MediaSession {
     }
 
     /// Queries a live clock for position reads and relative seeks.
-    /// By default these use the timeline in the latest published snapshot.
+    /// By default these use the timeline anchor in the latest published snapshot.
     pub fn with_clock(
         mut self,
         clock: impl AsyncFn() -> Result<Option<PlaybackTimeline>> + 'static,

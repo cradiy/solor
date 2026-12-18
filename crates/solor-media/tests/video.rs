@@ -358,3 +358,119 @@ fn mounted_player_updates_beneath_an_overlay_that_spans_the_letterbox() -> Resul
     assert_eq!(paints.get(), 1);
     Ok(())
 }
+
+#[test]
+fn pause_refreshes_controls_clock_anchor_without_bumping_timeline_revision() -> Result<()> {
+    use solor_media::PlaybackTimeline;
+    use std::sync::{Arc, Mutex};
+
+    struct ClockSession {
+        notify: VideoObserver,
+        live_pos: Arc<Mutex<Duration>>,
+    }
+
+    struct ClockBackend {
+        live_pos: Arc<Mutex<Duration>>,
+    }
+
+    impl VideoBackend for ClockBackend {
+        fn open(
+            &mut self,
+            _: &MediaSource,
+            notify: VideoObserver,
+            _: &VideoOpenCancellation,
+        ) -> Result<Box<dyn VideoSession>> {
+            notify(VideoEvent::State(PlaybackState::Playing));
+            notify(VideoEvent::Timeline(PlaybackTimeline {
+                position: Duration::ZERO,
+                seekable: true,
+                duration: Some(Duration::from_secs(120)),
+            }));
+            Ok(Box::new(ClockSession {
+                notify,
+                live_pos: self.live_pos.clone(),
+            }))
+        }
+    }
+
+    impl VideoSession for ClockSession {
+        fn timeline_ready(&self) -> bool {
+            true
+        }
+        fn is_seekable(&self) -> bool {
+            true
+        }
+        fn duration(&self) -> Option<Duration> {
+            Some(Duration::from_secs(120))
+        }
+        fn position(&self) -> Option<Duration> {
+            Some(*self.live_pos.lock().unwrap())
+        }
+        fn set_volume(&mut self, _: f32) {}
+        fn play(&mut self) -> Result<()> {
+            (self.notify)(VideoEvent::State(PlaybackState::Playing));
+            Ok(())
+        }
+        fn pause(&mut self) -> Result<()> {
+            (self.notify)(VideoEvent::State(PlaybackState::Paused));
+            Ok(())
+        }
+        fn stop(&mut self) -> Result<()> {
+            (self.notify)(VideoEvent::State(PlaybackState::Stopped));
+            Ok(())
+        }
+        fn next_frame(&mut self) -> Result<()> {
+            Ok(())
+        }
+        fn seek(&mut self, position: Duration, _: SeekMode) -> Result<()> {
+            *self.live_pos.lock().unwrap() = position;
+            Ok(())
+        }
+    }
+
+    let live_pos = Arc::new(Mutex::new(Duration::ZERO));
+    let player = VideoPlayer::with_backend(ClockBackend {
+        live_pos: live_pos.clone(),
+    })?;
+    player.open("clip.mp4")?;
+    for _ in 0..200 {
+        if MediaControls::playback(&player).seekable == Some(true) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let initial = MediaControls::playback(&player);
+    assert_eq!(initial.clock_anchor, Some(Duration::ZERO));
+    assert_eq!(initial.timeline_revision, 0);
+
+    // Explicitly play so Worker's play_requested state is true before pausing.
+    player.play()?;
+    let paused_at = Duration::from_secs(37);
+    *live_pos.lock().unwrap() = paused_at;
+    player.pause()?;
+    for _ in 0..200 {
+        if MediaControls::playback(&player).clock_anchor == Some(paused_at) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let paused = MediaControls::playback(&player);
+    assert_eq!(paused.state, PlaybackState::Paused);
+    assert_eq!(paused.clock_anchor, Some(paused_at));
+    assert_eq!(paused.duration, Some(Duration::from_secs(120)));
+    assert_eq!(paused.seekable, Some(true));
+    assert_eq!(paused.timeline_revision, 0);
+
+    let seek_at = Duration::from_secs(75);
+    player.seek(seek_at)?;
+    for _ in 0..200 {
+        if MediaControls::playback(&player).timeline_revision == 1 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let seeked = MediaControls::playback(&player);
+    assert_eq!(seeked.clock_anchor, Some(seek_at));
+    assert_eq!(seeked.timeline_revision, 1);
+    Ok(())
+}

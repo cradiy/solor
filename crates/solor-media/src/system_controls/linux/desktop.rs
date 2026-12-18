@@ -93,7 +93,7 @@ impl Desktop {
         };
         let sample = match &self.clock {
             Some(clock) => clock().await.map_err(failed)?,
-            None => source.timeline,
+            None => source.timeline_anchor(),
         };
         Ok(sample
             .filter(|_| {

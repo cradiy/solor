@@ -904,6 +904,7 @@ impl Worker {
             _ if replay => Some(Some(Duration::ZERO)),
             _ => None,
         };
+        let pausing = matches!(command, Command::Pause | Command::Toggle) && !should_play;
         let stopped = matches!(command, Command::Stop);
         let result = match (command, self.session.as_mut()) {
             (Command::Open(opening), _) => {
@@ -1034,6 +1035,18 @@ impl Worker {
                 }
                 status.clock_anchor = target.or(status.playback.timestamp).unwrap_or_default();
                 status.timeline_revision += 1;
+                true
+            });
+        } else if pausing {
+            let sampled = self.session.as_ref().and_then(|s| s.position());
+            shared.update(id, Change::Controls, |status| {
+                let Some(pos) = sampled.or(status.playback.timestamp) else {
+                    return false;
+                };
+                if status.clock_anchor == pos {
+                    return false;
+                }
+                status.clock_anchor = pos;
                 true
             });
         }
