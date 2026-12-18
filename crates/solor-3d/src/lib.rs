@@ -18,9 +18,9 @@ pub use visibility::{Aabb, BoundingSphere, Frustum};
 mod gpu;
 #[cfg(all(feature = "gpu", not(target_arch = "wasm32")))]
 pub use gpu::{
-    Blend, Cull, Depth, DynamicMesh, Frame, Instance, InstanceList, Instances, Material,
-    MaterialBindings, MaterialBuilder, Mesh, SkinWeights, SkinnedMesh, TargetFormat, Texture,
-    Uniform, Viewport,
+    Blend, Cull, Depth, DynamicMesh, Frame, GpuInstances, Instance, InstanceData, InstanceList,
+    Instances, Material, MaterialBindings, MaterialBuilder, Mesh, SkinWeights, SkinnedMesh,
+    TargetFormat, Texture, Uniform, Viewport,
 };
 #[cfg(all(feature = "gpu", not(target_arch = "wasm32")))]
 pub use wgpu;

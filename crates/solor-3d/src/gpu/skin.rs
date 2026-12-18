@@ -110,7 +110,7 @@ impl Geometry {
         let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("3D skin"),
             layout: &pipeline.get_bind_group_layout(0),
-            entries: &[(0, &bind), (1, &matrices), (2, &mesh.0.vertices)].map(
+            entries: &[(0, &bind), (1, &matrices), (2, &mesh.0.vertices.buffer)].map(
                 |(binding, buffer)| wgpu::BindGroupEntry {
                     binding,
                     resource: buffer.as_entire_binding(),
@@ -277,10 +277,7 @@ impl SkinnedMesh {
         pass: &mut wgpu::ComputePass<'_>,
         bounds: Aabb,
     ) -> Result<()> {
-        ensure!(
-            bounds.min.is_finite() && bounds.max.is_finite() && bounds.min.cmple(bounds.max).all(),
-            "invalid skinned mesh bounds"
-        );
+        ensure!(bounds.is_valid(), "invalid skinned mesh bounds");
         self.dispatch(pass);
         self.mesh.set_bounds(bounds);
         Ok(())

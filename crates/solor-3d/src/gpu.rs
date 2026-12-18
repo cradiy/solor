@@ -12,11 +12,13 @@ use wgpu::util::DeviceExt;
 
 mod bindings;
 mod frame;
+mod gpu_instances;
 mod instances;
 mod material;
 mod skin;
 use bindings::MaterialGroup;
 pub use bindings::{MaterialBindings, Uniform};
+pub use gpu_instances::GpuInstances;
 pub use instances::{InstanceList, Instances};
 pub use material::{Blend, Cull, Depth, MaterialBuilder};
 pub use skin::{SkinWeights, SkinnedMesh};
@@ -126,7 +128,7 @@ impl DynamicMesh {
             self.mesh.set_bounds(after);
         }
         self.queue.write_buffer(
-            &self.mesh.0.vertices,
+            &self.mesh.0.vertices.buffer,
             (range.start * size_of::<Vertex>()) as u64,
             bytemuck::cast_slice(&self.geometry().vertices()[range]),
         );
@@ -156,9 +158,34 @@ enum MeshBounds {
 struct MeshData {
     bounds: MeshBounds,
     device: wgpu::Device,
-    vertices: wgpu::Buffer,
-    indices: Option<wgpu::Buffer>,
+    vertices: BufferRegion,
+    indices: Option<(BufferRegion, wgpu::IndexFormat)>,
     count: u32,
+}
+
+struct BufferRegion {
+    buffer: wgpu::Buffer,
+    bytes: Range<u64>,
+}
+
+impl BufferRegion {
+    fn whole(buffer: wgpu::Buffer) -> Self {
+        Self {
+            bytes: 0..buffer.size(),
+            buffer,
+        }
+    }
+
+    fn retain(slice: wgpu::BufferSlice<'_>) -> Self {
+        Self {
+            buffer: slice.buffer().clone(),
+            bytes: slice.offset()..slice.offset() + slice.size(),
+        }
+    }
+
+    fn slice(&self) -> wgpu::BufferSlice<'_> {
+        self.buffer.slice(self.bytes.clone())
+    }
 }
 
 impl Mesh {
@@ -176,13 +203,32 @@ impl Mesh {
         }
     }
 
+    /// Packed [vertex data](Vertex::layout) for this mesh, including its byte offset.
+    pub fn vertex_buffer(&self) -> wgpu::BufferSlice<'_> {
+        self.0.vertices.slice()
+    }
+
+    /// Index data relative to the start of [Self::vertex_buffer].
+    pub fn index_buffer(&self) -> Option<(wgpu::BufferSlice<'_>, wgpu::IndexFormat)> {
+        self.0
+            .indices
+            .as_ref()
+            .map(|(region, format)| (region.slice(), *format))
+    }
+
+    /// Binds vertex slot zero and the optional index buffer for custom or indirect draws.
+    pub fn bind(&self, pass: &mut wgpu::RenderPass<'_>) {
+        pass.set_vertex_buffer(0, self.vertex_buffer());
+        if let Some((index, format)) = self.index_buffer() {
+            pass.set_index_buffer(index, format);
+        }
+    }
+
     /// Draws the current geometry using the application's pipeline and bindings.
-    /// Binds [Vertex::layout] at slot zero and the index buffer for indexed meshes.
     /// The caller supplies any per-instance buffers and the instance range.
     pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>, instances: Range<u32>) {
-        pass.set_vertex_buffer(0, self.0.vertices.slice(..));
-        if let Some(index) = &self.0.indices {
-            pass.set_index_buffer(index.slice(..), wgpu::IndexFormat::Uint32);
+        self.bind(pass);
+        if self.0.indices.is_some() {
             pass.draw_indexed(0..self.0.count, 0, instances);
         } else {
             pass.draw(0..self.0.count, instances);
@@ -320,12 +366,17 @@ struct Uniforms {
     light_ambient: [f32; 4],
 }
 
+/// Packed instance input for [Mesh::instances]. For a WGSL storage array,
+/// use `array<f32, 16>`, a packed RGBA word and a u32 flag (72 bytes total).
 #[repr(C)]
-#[derive(Clone, Copy, Pod, Zeroable)]
-struct InstanceData {
-    model: [[f32; 4]; 4],
-    tint: [u8; 4],
-    unlit: u32,
+#[derive(Clone, Copy, Debug, Pod, Zeroable)]
+pub struct InstanceData {
+    /// Model-to-world matrix in column-major order.
+    pub model: [[f32; 4]; 4],
+    /// Straight sRGB tint, in RGBA byte order.
+    pub tint: [u8; 4],
+    /// Set to one to bypass lighting in the built-in shader.
+    pub unlit: u32,
 }
 
 struct Targets {
@@ -504,6 +555,70 @@ impl Viewport {
         self.upload(vertices, Some(indices), bounds, VertexMode::Static)
     }
 
+    /// Shares same-device GPU buffer ranges without copying or reading back their contents.
+    /// Supply packed [vertices](Vertex::layout) and optional zero-based indices relative
+    /// to that slice. Pass the exact triangle data ranges, excluding allocation padding.
+    ///
+    /// The producer must keep indices in range and all generated positions inside
+    /// the model-space `bounds` used for culling. Record GPU writes before drawing.
+    pub fn mesh_from_buffers(
+        &self,
+        vertices: wgpu::BufferSlice<'_>,
+        indices: Option<(wgpu::BufferSlice<'_>, wgpu::IndexFormat)>,
+        bounds: Aabb,
+    ) -> Result<Mesh> {
+        ensure!(bounds.is_valid(), "invalid mesh bounds");
+        let stride = size_of::<Vertex>() as u64;
+        ensure!(
+            vertices
+                .buffer()
+                .usage()
+                .contains(wgpu::BufferUsages::VERTEX)
+                && vertices.offset().is_multiple_of(wgpu::VERTEX_ALIGNMENT)
+                && vertices.size() > 0
+                && vertices.size().is_multiple_of(stride),
+            "expected an aligned VERTEX slice of packed 3D vertices"
+        );
+        let count = if let Some((slice, format)) = indices {
+            let width = u64::from(format.byte_size());
+            ensure!(
+                slice.buffer().usage().contains(wgpu::BufferUsages::INDEX)
+                    && slice.offset().is_multiple_of(width)
+                    && slice.size().is_multiple_of(width),
+                "expected an aligned INDEX slice of {format:?} indices"
+            );
+            slice.size() / width
+        } else {
+            vertices.size() / stride
+        };
+        ensure!(
+            count > 0 && count.is_multiple_of(3),
+            "expected complete triangles"
+        );
+        Ok(self.make_mesh(
+            BufferRegion::retain(vertices),
+            indices.map(|(slice, format)| (BufferRegion::retain(slice), format)),
+            MeshBounds::Static(bounds),
+            u32::try_from(count)?,
+        ))
+    }
+
+    fn make_mesh(
+        &self,
+        vertices: BufferRegion,
+        indices: Option<(BufferRegion, wgpu::IndexFormat)>,
+        bounds: MeshBounds,
+        count: u32,
+    ) -> Mesh {
+        Mesh(Arc::new(MeshData {
+            bounds,
+            device: self.device.clone(),
+            vertices,
+            indices,
+            count,
+        }))
+    }
+
     fn upload(
         &self,
         vertices: &[Vertex],
@@ -541,13 +656,14 @@ impl Viewport {
             VertexMode::Static => MeshBounds::Static(bounds),
             _ => MeshBounds::Dynamic(Mutex::new(bounds)),
         };
-        Ok(Mesh(Arc::new(MeshData {
+        let vertices = buffer(bytemuck::cast_slice(vertices), usage);
+        let indices = indices.map(|i| buffer(bytemuck::cast_slice(i), wgpu::BufferUsages::INDEX));
+        Ok(self.make_mesh(
+            BufferRegion::whole(vertices),
+            indices.map(|i| (BufferRegion::whole(i), wgpu::IndexFormat::Uint32)),
             bounds,
-            device: self.device.clone(),
-            vertices: buffer(bytemuck::cast_slice(vertices), usage),
-            indices: indices.map(|i| buffer(bytemuck::cast_slice(i), wgpu::BufferUsages::INDEX)),
             count,
-        })))
+        ))
     }
 
     /// Begins a transparent frame with a directional light and ambient fill.

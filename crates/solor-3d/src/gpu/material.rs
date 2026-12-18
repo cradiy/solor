@@ -261,14 +261,7 @@ impl MaterialBuilder<'_> {
                 source: wgpu::ShaderSource::Naga(Cow::Owned(module)),
             });
         let vertex = Vertex::layout();
-        let instance = wgpu::VertexBufferLayout {
-            array_stride: size_of::<InstanceData>() as u64,
-            step_mode: wgpu::VertexStepMode::Instance,
-            attributes: &wgpu::vertex_attr_array![
-                4 => Float32x4, 5 => Float32x4, 6 => Float32x4, 7 => Float32x4,
-                8 => Unorm8x4, 9 => Uint32
-            ],
-        };
+        let instance = InstanceData::layout();
         let parameters = wgpu::VertexBufferLayout {
             array_stride: size_of::<[f32; 4]>() as u64,
             step_mode: wgpu::VertexStepMode::Instance,

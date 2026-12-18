@@ -1,4 +1,7 @@
-use super::{CullingBounds, Instance, InstanceData, MeshBounds, Viewport, channels, checked_range};
+use super::{
+    CullingBounds, GpuInstances, Instance, InstanceData, Material, Mesh, MeshBounds, Viewport,
+    channels, checked_range,
+};
 use crate::{Aabb, Frustum, Mat4};
 use anyhow::{Context, Result, ensure};
 use std::{
@@ -102,24 +105,43 @@ impl IndexMut<usize> for InstanceList {
     }
 }
 
-/// Frame input borrowed from a slice, array, vector or retained [InstanceList].
-pub struct Instances<'a> {
-    pub(super) items: &'a [Instance],
-    pub(super) cache: Option<&'a RefCell<Cache>>,
+/// Frame input borrowed from CPU instances, a retained [InstanceList] or GPU batches.
+pub struct Instances<'a>(pub(super) Source<'a>);
+
+pub(super) enum Source<'a> {
+    Cpu {
+        items: &'a [Instance],
+        cache: Option<&'a RefCell<Cache>>,
+    },
+    Gpu(&'a [GpuInstances<'a>]),
+}
+
+impl<'a> Instances<'a> {
+    /// Draws GPU batches in order with one shared camera. A single batch
+    /// can also be passed directly by reference.
+    pub fn gpu(batches: &'a [GpuInstances<'a>]) -> Self {
+        Self(Source::Gpu(batches))
+    }
+}
+
+impl<'a> From<&'a GpuInstances<'a>> for Instances<'a> {
+    fn from(batch: &'a GpuInstances<'a>) -> Self {
+        Self::gpu(std::slice::from_ref(batch))
+    }
 }
 
 impl<'a> From<&'a InstanceList> for Instances<'a> {
     fn from(list: &'a InstanceList) -> Self {
-        Self {
+        Self(Source::Cpu {
             items: &list.items,
             cache: Some(&list.cache),
-        }
+        })
     }
 }
 
 impl<'a> From<&'a [Instance]> for Instances<'a> {
     fn from(items: &'a [Instance]) -> Self {
-        Self { items, cache: None }
+        Self(Source::Cpu { items, cache: None })
     }
 }
 
@@ -494,6 +516,20 @@ impl Viewport {
         })
     }
 
+    pub(super) fn validate_batch(&self, mesh: &Mesh, material: Option<&Material>) -> Result<()> {
+        ensure!(
+            mesh.0.device == self.device,
+            "mesh belongs to a different device"
+        );
+        if let Some(m) = material {
+            ensure!(
+                m.0.device == self.device && m.0.target == self.target,
+                "incompatible material device or target format"
+            );
+        }
+        Ok(())
+    }
+
     fn write_instances<'a>(
         &self,
         buffer: &mut Buffers,
@@ -510,18 +546,9 @@ impl Viewport {
             .context("could not stage 3D instances")?;
         let mut params: Option<Range<usize>> = None;
         for (i, instance) in instances.clone().enumerate() {
-            ensure!(
-                instance.mesh.0.device == self.device,
-                "mesh belongs to a different device"
-            );
-            if let Some(m) = &instance.material {
-                if m.0.pipeline.params {
-                    params.get_or_insert(i..i).end = i + 1;
-                }
-                ensure!(
-                    m.0.device == self.device && m.0.target == self.target,
-                    "incompatible material device or target format"
-                );
+            self.validate_batch(&instance.mesh, instance.material.as_ref())?;
+            if instance.uses_params() {
+                params.get_or_insert(i..i).end = i + 1;
             }
             let data = InstanceData {
                 model: instance.transform.to_cols_array_2d(),

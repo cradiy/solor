@@ -1,14 +1,15 @@
 use super::{
-    Frame, Instance, Instances, Material, Targets, Uniforms, channels,
-    instances::{Buffers, Upload, cull},
+    Frame, GpuInstances, Instance, Instances, Material, Targets, Uniforms, channels,
+    instances::{Buffers, Source, Upload, cull},
 };
 use crate::{Frustum, Vec3};
 use anyhow::{Context, Result, ensure};
 use solor::{DisplayImage, PaintContext, Rgba, raster::DeviceSize, style::ObjectFit};
+use solor_render_gpu::GpuViewport;
 use wgpu::util::DeviceExt;
 
 impl Frame<'_> {
-    /// Skips instances outside the camera before upload. Custom shaders remain
+    /// Skips CPU instances outside the camera before upload. Custom shaders remain
     /// visible unless given [bounds](super::Material::with_bounds). WGSL
     /// `instance_index` refers to the compacted draw order.
     pub fn with_frustum_culling(mut self) -> Self {
@@ -59,17 +60,22 @@ impl Frame<'_> {
         size: DeviceSize,
         instances: impl Into<Instances<'a>>,
     ) -> Result<DisplayImage> {
-        let Instances {
-            items: instances,
-            cache,
-        } = instances.into();
         ensure!(
             self.view.target.supports_image(),
             "custom 3D target requires Frame::draw with a matching render pass"
         );
         let uniforms = self.uniforms(size)?;
-        let matrix = uniforms.view_projection;
-        let projection = self.culling.then_some(matrix);
+        let (instances, cache) = match instances.into().0 {
+            Source::Cpu { items, cache } => (items, cache),
+            Source::Gpu(batches) => {
+                self.prepare_gpu(batches)?;
+                let viewport = &mut self.view.targets.borrow_mut().viewport;
+                return self.render_pass(viewport, size, uniforms, |pass| {
+                    self.draw_gpu(pass, &self.view.group, batches)
+                });
+            }
+        };
+        let projection = self.culling.then_some(uniforms.view_projection);
         let mut retained = cache.map(|c| c.borrow_mut());
         let mut scratch;
         let (selection, upload) = if let Some(cache) = retained.as_deref_mut() {
@@ -99,7 +105,7 @@ impl Frame<'_> {
     /// the viewport's pixel size for projection. The caller controls viewport,
     /// scissor, load/store operations and subsequent pipeline state.
     ///
-    /// Each call uploads a separate snapshot of camera and visible instance data.
+    /// Each call snapshots the camera and any CPU instances. GPU batches are bound directly.
     /// Update shared meshes and material resources in command order. Queue writes
     /// take effect before all draws in the submission.
     pub fn draw<'a>(
@@ -110,7 +116,14 @@ impl Frame<'_> {
     ) -> Result<()> {
         let view = self.view;
         let uniforms = self.uniforms(size)?;
-        let items = instances.into().items;
+        let items = match instances.into().0 {
+            Source::Cpu { items, .. } => items,
+            Source::Gpu(batches) => {
+                self.prepare_gpu(batches)?;
+                self.draw_gpu(pass, &self.camera_group(&uniforms), batches);
+                return Ok(());
+            }
+        };
         let mut visible = view.visible.borrow_mut();
         let filtered = self.culling
             && cull(
@@ -120,23 +133,27 @@ impl Frame<'_> {
             );
         let len = if filtered { visible.len() } else { items.len() };
         let selected = (0..len).map(|i| &items[if filtered { visible[i] } else { i }]);
-        self.prepare_default(selected.clone())?;
+        self.prepare_default(selected.clone().map(|i| i.material.as_ref()))?;
         // Queue writes precede all passes in a submission. Reusing the immediate
         // renderer's buffers here would overwrite earlier draws in the encoder.
         let mut slot = None;
         let Some(buffer) = view.stage_instances(selected.clone(), &mut slot)? else {
             return Ok(());
         };
+        self.draw_batches(pass, &self.camera_group(&uniforms), buffer, selected);
+        Ok(())
+    }
+
+    fn camera_group(&self, uniforms: &Uniforms) -> wgpu::BindGroup {
+        let view = self.view;
         let uniform = view
             .device
             .create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some("3D pass camera"),
-                contents: bytemuck::bytes_of(&uniforms),
+                contents: bytemuck::bytes_of(uniforms),
                 usage: wgpu::BufferUsages::UNIFORM,
             });
-        let group = super::Viewport::camera_group(&view.device, &view.bindings, &uniform);
-        self.draw_batches(pass, &group, buffer, selected);
-        Ok(())
+        super::Viewport::camera_group(&view.device, &view.bindings, &uniform)
     }
 
     fn uniforms(&self, size: DeviceSize) -> Result<Uniforms> {
@@ -159,9 +176,32 @@ impl Frame<'_> {
         })
     }
 
-    fn prepare_default<'a>(&self, mut instances: impl Iterator<Item = &'a Instance>) -> Result<()> {
+    fn prepare_gpu(&self, batches: &[GpuInstances<'_>]) -> Result<()> {
+        for batch in batches {
+            batch.validate(self.view)?;
+        }
+        self.prepare_default(batches.iter().map(|batch| batch.material))
+    }
+
+    fn draw_gpu(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        group: &wgpu::BindGroup,
+        batches: &[GpuInstances<'_>],
+    ) {
+        pass.set_bind_group(0, group, &[]);
+        for batch in batches {
+            self.bind_material(pass, batch.material);
+            batch.draw(pass);
+        }
+    }
+
+    fn prepare_default<'a>(
+        &self,
+        mut materials: impl Iterator<Item = Option<&'a Material>>,
+    ) -> Result<()> {
         let view = self.view;
-        if view.default_material.get().is_none() && instances.any(|i| i.material.is_none()) {
+        if view.default_material.get().is_none() && materials.any(|m| m.is_none()) {
             let material = view.material_builder().lit()?;
             view.default_material.get_or_init(|| material);
         }
@@ -177,7 +217,7 @@ impl Frame<'_> {
         visible: &[usize],
     ) -> Result<DisplayImage> {
         let view = self.view;
-        self.prepare_default(instances.clone())?;
+        self.prepare_default(instances.clone().map(|i| i.material.as_ref()))?;
         let Targets {
             viewport,
             instances: buffer,
@@ -186,6 +226,21 @@ impl Frame<'_> {
             Some(cache) => cache.stage(view, visible, instances.clone())?,
             None => view.stage_instances(instances.clone(), buffer)?,
         };
+        self.render_pass(viewport, size, uniforms, |pass| {
+            if let Some(buffer) = buffer {
+                self.draw_batches(pass, &view.group, buffer, instances);
+            }
+        })
+    }
+
+    fn render_pass(
+        &self,
+        viewport: &mut GpuViewport,
+        size: DeviceSize,
+        uniforms: Uniforms,
+        draw: impl FnOnce(&mut wgpu::RenderPass<'_>),
+    ) -> Result<DisplayImage> {
+        let view = self.view;
         view.queue
             .write_buffer(&view.uniform, 0, bytemuck::bytes_of(&uniforms));
         let [r, g, b, a] = channels(self.clear).map(|x| f64::from(x) / 255.);
@@ -197,11 +252,7 @@ impl Frame<'_> {
                 b: b * a,
                 a,
             },
-            |pass| {
-                if let Some(buffer) = buffer {
-                    self.draw_batches(pass, &view.group, buffer, instances);
-                }
-            },
+            draw,
         )
     }
 
@@ -227,16 +278,18 @@ impl Frame<'_> {
                 end += 1;
             }
             let range = start as u32..end as u32;
-            let Material(material) = instance
-                .material
-                .as_ref()
-                .or_else(|| self.view.default_material.get())
-                .expect("prepared 3D material");
-            pass.set_pipeline(&material.pipeline.raw);
-            if let Some(bindings) = &material.bindings {
-                pass.set_bind_group(1, bindings.group(), &[]);
-            }
+            self.bind_material(pass, instance.material.as_ref());
             instance.mesh.draw(pass, range);
+        }
+    }
+
+    fn bind_material(&self, pass: &mut wgpu::RenderPass<'_>, material: Option<&Material>) {
+        let Material(material) = material
+            .or_else(|| self.view.default_material.get())
+            .expect("prepared 3D material");
+        pass.set_pipeline(&material.pipeline.raw);
+        if let Some(bindings) = &material.bindings {
+            pass.set_bind_group(1, bindings.group(), &[]);
         }
     }
 }

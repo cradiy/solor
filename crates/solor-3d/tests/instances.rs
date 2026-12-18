@@ -950,6 +950,21 @@ fn application_pass_interleaves_two_cameras_and_a_custom_hdr_pipeline() -> anyho
     Ok(())
 }
 
+fn compute_pipeline(device: &wgpu::Device, source: &str) -> wgpu::ComputePipeline {
+    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: None,
+        source: wgpu::ShaderSource::Wgsl(source.into()),
+    });
+    device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        label: None,
+        layout: None,
+        module: &module,
+        entry_point: None,
+        compilation_options: Default::default(),
+        cache: None,
+    })
+}
+
 #[test]
 #[ignore = "requires a GPU adapter"]
 fn application_compute_and_material_share_ordered_skin_poses() -> anyhow::Result<()> {
@@ -964,24 +979,13 @@ fn application_compute_and_material_share_ordered_skin_poses() -> anyhow::Result
     let plane = Geometry::plane([1., 1.])?;
     let shift = |x| Mat4::from_translation(Vec3::X * x);
     let mut skin = plane.upload_skinned(&view, &[SkinWeights::rigid(0); 4], &[shift(10.)])?;
-    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-        label: None,
-        source: wgpu::ShaderSource::Wgsl(
-            "
+    let compute = compute_pipeline(
+        &device,
+        "
             @group(0) @binding(0) var<storage, read_write> pose: array<mat4x4f>;
             @compute @workgroup_size(1) fn step() { pose[0][3].x += 4.; }
-        "
-            .into(),
-        ),
-    });
-    let compute = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-        label: None,
-        layout: None,
-        module: &module,
-        entry_point: None,
-        compilation_options: Default::default(),
-        cache: None,
-    });
+        ",
+    );
     let bind = |layout: &wgpu::BindGroupLayout| {
         device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: None,
@@ -1052,5 +1056,226 @@ fn application_compute_and_material_share_ordered_skin_poses() -> anyhow::Result
     assert_eq!(pixels[16 * 96 + 16], [255, 0, 0, 255]);
     assert_eq!(pixels[16 * 96 + 80], [0, 255, 0, 255]);
     assert_eq!(pixels[16 * 96 + 48], [0, 0, 255, 255]);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires a GPU adapter"]
+fn compute_generated_meshes_share_vertex_and_index_ranges() -> anyhow::Result<()> {
+    use solor_3d::{Aabb, TargetFormat};
+    use solor_render_gpu::GpuTextureSurface;
+    use wgpu::{BufferUsages, IndexFormat};
+
+    let (device, queue) = device()?;
+    let view = Viewport::new(&device, &queue).with_target(TargetFormat {
+        depth: None,
+        ..Default::default()
+    });
+    let arena = device.create_buffer(&wgpu::BufferDescriptor {
+        label: None,
+        size: 132,
+        usage: BufferUsages::STORAGE | BufferUsages::VERTEX | BufferUsages::INDEX,
+        mapped_at_creation: false,
+    });
+    let bounds = Aabb {
+        min: vec3(-0.8, -0.8, 0.),
+        max: vec3(0.8, 0.8, 0.),
+    };
+    let vertices = arena.slice(4..112);
+    let direct = view.mesh_from_buffers(vertices, None, bounds)?;
+    let indexed = |range, format| {
+        view.mesh_from_buffers(vertices, Some((arena.slice(range), format)), bounds)
+    };
+    let short = indexed(114..120, IndexFormat::Uint16)?;
+    let long = indexed(120..132, IndexFormat::Uint32)?;
+    let items = [
+        (&direct, -2., 0xff0000),
+        (&short, 0., 0x00ff00),
+        (&long, 2., 0x0000ff),
+    ]
+    .map(|(mesh, x, color)| {
+        mesh.instance()
+            .unlit()
+            .tint(rgb(color))
+            .transform(Mat4::from_translation(Vec3::X * x))
+    });
+
+    let compute = compute_pipeline(
+        &device,
+        "
+            @group(0) @binding(0) var<storage, read_write> arena: array<u32>;
+            @compute @workgroup_size(3) fn generate(@builtin(local_invocation_index) i: u32) {
+                let p = array(vec2f(-0.8, -0.8), vec2f(0.8, -0.8), vec2f(0., 0.8))[i];
+                let base = 1u + i * 9u;
+                arena[base] = bitcast<u32>(p.x);
+                arena[base + 1u] = bitcast<u32>(p.y);
+                arena[base + 8u] = 0xffffffffu;
+                if i == 0u {
+                    // Two bytes of padding followed by three u16 indices.
+                    arena[28] = 0xffffu;
+                    arena[29] = 0x00020001u;
+                }
+                arena[30u + i] = i;
+            }
+        ",
+    );
+    let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: None,
+        layout: &compute.get_bind_group_layout(0),
+        entries: &[wgpu::BindGroupEntry {
+            binding: 0,
+            resource: arena.as_entire_binding(),
+        }],
+    });
+    let size = DeviceSize {
+        width: 96,
+        height: 32,
+    };
+    let target = color_target(&view, size);
+    let color = target.create_view(&Default::default());
+    let mut encoder = device.create_command_encoder(&Default::default());
+    {
+        let mut pass = encoder.begin_compute_pass(&Default::default());
+        pass.set_pipeline(&compute);
+        pass.set_bind_group(0, &group, &[]);
+        pass.dispatch_workgroups(1, 1, 1);
+    }
+    {
+        let mut pass = color_pass(
+            &mut encoder,
+            &color,
+            wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+        );
+        let camera = Camera::look_at([0., 0., 3.], Vec3::ZERO).orthographic(2., 0.1, 10.);
+        view.frame(camera)
+            .with_frustum_culling()
+            .draw(&mut pass, size, &items)?;
+    }
+    queue.submit([encoder.finish()]);
+    let image = solor::DisplayImage::from(GpuTextureSurface::new(&device, &queue, target)?);
+    let pixels = image.readback()?.pixels();
+    assert_eq!(pixels[16 * 96 + 16], [255, 0, 0, 255]);
+    assert_eq!(pixels[16 * 96 + 48], [0, 255, 0, 255]);
+    assert_eq!(pixels[16 * 96 + 80], [0, 0, 255, 255]);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires a GPU adapter"]
+fn indirect_batches_draw_only_gpu_selected_instances() -> anyhow::Result<()> {
+    use solor_3d::{InstanceData, Instances, TargetFormat, Vertex};
+    use solor_render_gpu::GpuTextureSurface;
+    use wgpu::BufferUsages;
+
+    let (device, queue) = device()?;
+    let view = Viewport::new(&device, &queue).with_target(TargetFormat {
+        depth: None,
+        ..Default::default()
+    });
+    let quad = Geometry::plane([0.6, 0.6])?.upload(&view)?;
+    let triangle = view.mesh(&[
+        Vertex::new([-0.2, -0.2, 0.]),
+        Vertex::new([0.2, -0.2, 0.]),
+        Vertex::new([0., 0.2, 0.]),
+    ])?;
+    let marker = view.material("
+        @vertex fn vs(@location(0) p: vec3f, @location(10) offset: vec4f) -> @builtin(position) vec4f {
+            return vec4f(p.xy + offset.xy, 0., 1.);
+        }
+        @fragment fn fs() -> @location(0) vec4f { return vec4f(0., 0., 1., 1.); }
+    ")?;
+    let compute = compute_pipeline(
+        &device,
+        "
+        struct Item { model: array<f32, 16>, tint: u32, unlit: u32 }
+        struct Output {
+            args: array<u32, 16>,
+            items: array<Item, 3>,
+            marker: vec4f,
+        }
+        @group(0) @binding(0) var<storage, read_write> out: Output;
+        fn place(i: u32, x: f32, tint: u32) {
+            out.items[i].model = array<f32, 16>(
+                1.,0.,0.,0., 0.,1.,0.,0., 0.,0.,1.,0., x,0.,0.,1.);
+            out.items[i].tint = tint;
+            out.items[i].unlit = 1u;
+        }
+        @compute @workgroup_size(1) fn select_visible() {
+            var count = 0u;
+            for (var i = 0u; i < 3u; i++) {
+                let x = array(-2., 8., 2.)[i];
+                if abs(x) > 3. { continue; }
+                place(count, x, select(0xff0000ffu, 0xff00ff00u, x > 0.));
+                count++;
+            }
+            place(2u, 0., 0xffff0000u);
+            out.marker = vec4f(0., 0.625, 0., 0.);
+            out.args = array<u32, 16>(
+                0u, 6u,count,0u,0u,0u, 3u,1u,0u,0u, 6u,0u,0u,0u,0u, 0u);
+        }
+    ",
+    );
+    let stride = size_of::<InstanceData>() as u64;
+    let end = 64 + 3 * stride;
+    let params = end.next_multiple_of(16);
+    let output = device.create_buffer(&wgpu::BufferDescriptor {
+        label: None,
+        size: params + 16,
+        usage: BufferUsages::STORAGE | BufferUsages::VERTEX | BufferUsages::INDIRECT,
+        mapped_at_creation: false,
+    });
+    let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: None,
+        layout: &compute.get_bind_group_layout(0),
+        entries: &[wgpu::BindGroupEntry {
+            binding: 0,
+            resource: output.as_entire_binding(),
+        }],
+    });
+    let last = output.slice(end - stride..end);
+    let batches = [
+        quad.instances(output.slice(64..end))
+            .indirect(output.slice(4..24)),
+        triangle
+            .instances(last)
+            .material(&marker)
+            .params(output.slice(params..))
+            .indirect(output.slice(24..40)),
+        quad.instances(last).indirect(output.slice(40..60)),
+    ];
+    let size = DeviceSize {
+        width: 96,
+        height: 32,
+    };
+    let camera = Camera::look_at([0., 0., 3.], Vec3::ZERO).orthographic(2., 0.1, 10.);
+    let target = color_target(&view, size);
+    let color = target.create_view(&Default::default());
+    let mut encoder = device.create_command_encoder(&Default::default());
+    {
+        let mut pass = encoder.begin_compute_pass(&Default::default());
+        pass.set_pipeline(&compute);
+        pass.set_bind_group(0, &group, &[]);
+        pass.dispatch_workgroups(1, 1, 1);
+    }
+    {
+        let mut pass = color_pass(
+            &mut encoder,
+            &color,
+            wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+        );
+        view.frame(camera)
+            .draw(&mut pass, size, Instances::gpu(&batches))?;
+    }
+    queue.submit([encoder.finish()]);
+    let image = solor::DisplayImage::from(GpuTextureSurface::new(&device, &queue, target)?);
+    let pixels = image.readback()?.pixels();
+    assert_eq!(pixels[16 * 96 + 16], [255, 0, 0, 255]);
+    assert_eq!(pixels[16 * 96 + 80], [0, 255, 0, 255]);
+    assert_eq!(pixels[6 * 96 + 48], [0, 0, 255, 255]);
+    assert_eq!(pixels[16 * 96 + 48], [0; 4]);
+
+    let display = Viewport::new(&device, &queue);
+    let direct = display.frame(camera).render(size, &quad.instances(last))?;
+    assert_eq!(direct.readback()?.pixels()[16 * 96 + 48], [0, 0, 255, 255]);
     Ok(())
 }
