@@ -8,8 +8,9 @@ use solor::{
     platform::{GpuMemoryPolicy, Presentation, ViewRenderer, WindowBackground},
     raster::{DeviceSize, RasterScale},
 };
-use solor_render_gpu::Renderer;
+use solor_render_gpu::{GpuRenderHooks, GpuRequirements, Renderer, WindowGpuContext};
 use std::cell::OnceCell;
+use std::rc::Rc;
 use wgpu::CurrentSurfaceTexture as Acquisition;
 
 pub(crate) struct Native;
@@ -25,14 +26,16 @@ impl Presentation for Native {
 }
 
 pub(crate) struct GpuContext {
+    requirements: GpuRequirements,
     memory_policy: GpuMemoryPolicy,
     instance: OnceCell<wgpu::Instance>,
     hardware: Option<(wgpu::Adapter, wgpu::Device, wgpu::Queue)>,
 }
 
 impl GpuContext {
-    pub(crate) fn new(memory_policy: GpuMemoryPolicy) -> Self {
+    pub(crate) fn new(memory_policy: GpuMemoryPolicy, requirements: GpuRequirements) -> Self {
         Self {
+            requirements,
             memory_policy,
             instance: OnceCell::new(),
             hardware: None,
@@ -49,6 +52,7 @@ pub(crate) struct Presenter {
     configured: bool,
     device: wgpu::Device,
     queue: wgpu::Queue,
+    hooks: Rc<GpuRenderHooks>,
     fills: Renderer,
     clear: wgpu::Color,
 }
@@ -142,6 +146,7 @@ impl Presenter {
     }
 
     pub(crate) fn new(
+        hooks: Rc<GpuRenderHooks>,
         context: &mut GpuContext,
         metal_layer: Retained<CAMetalLayer>,
         background: WindowBackground,
@@ -155,15 +160,17 @@ impl Presenter {
             .clone();
         let surface = native_surface(&instance, &metal_layer)?;
         if context.hardware.is_none() {
-            let adapter =
-                pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-                    compatible_surface: Some(&surface),
-                    ..Default::default()
-                }))?;
+            let adapter = pollster::block_on(context.requirements.request_adapter(
+                &instance,
+                wgpu::Backends::METAL,
+                Some(&surface),
+            ))?;
             if trace {
                 eprintln!("gpu_adapter={:?}", adapter.get_info());
             }
             let descriptor = wgpu::DeviceDescriptor {
+                required_features: context.requirements.features,
+                required_limits: context.requirements.limits.clone(),
                 memory_hints: match context.memory_policy {
                     GpuMemoryPolicy::Performance => wgpu::MemoryHints::Performance,
                     GpuMemoryPolicy::MemoryUsage => wgpu::MemoryHints::MemoryUsage,
@@ -183,7 +190,14 @@ impl Presenter {
         let (alpha_mode, clear) = select_alpha_mode(background, &caps.alpha_modes)?;
         config.alpha_mode = alpha_mode;
         let fills = Renderer::new(device, queue, config.format)?;
+        hooks.attach(WindowGpuContext {
+            adapter: adapter.clone(),
+            device: device.clone(),
+            queue: queue.clone(),
+            format: config.format,
+        });
         Ok(Self {
+            hooks,
             surface,
             instance,
             metal_layer,
@@ -235,7 +249,8 @@ impl ViewRenderer for Presenter {
             Acquisition::Timeout | Acquisition::Occluded => return Ok(None),
             Acquisition::Validation => bail!("GPU surface acquisition failed validation"),
         };
-        self.fills.draw(
+        self.hooks.draw(
+            &mut self.fills,
             &frame,
             &texture.texture.create_view(&Default::default()),
             size,

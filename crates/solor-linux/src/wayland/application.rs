@@ -25,7 +25,7 @@ use solor::{
     raster::Rgba8,
 };
 #[cfg(feature = "gpu")]
-use solor_render_gpu::{GpuFrame, GpuRenderHooks, GpuStage};
+use solor_render_gpu::GpuRenderHooks;
 use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
@@ -321,23 +321,18 @@ impl WaylandApplication {
         let windows = self.factory()?;
         let pacing = request.frame_pacing();
         windows.open_with_surface(request, control, |life, surface| {
-            let owner = Rc::downgrade(life);
-            let hooks = GpuRenderHooks::new(move || {
-                if let Some(life) = owner.upgrade() {
-                    life.gpu_dirty.set(true);
-                    life.revisit.set(true);
-                }
-            });
-            life.gpu_hooks.get_or_init(|| Rc::downgrade(&hooks));
+            let window = life.handle();
+            let hooks = GpuRenderHooks::new(move || window.request_redraw());
             let presenter = super::gpu::Presenter::new(
                 &mut windows.gpu.borrow_mut(),
                 surface,
                 background,
                 pacing,
                 windows.trace_submissions,
-                hooks,
+                hooks.clone(),
             )?;
-            life.gpu_context.get_or_init(|| presenter.context());
+            hooks.attach(presenter.context());
+            life.gpu_hooks.get_or_init(|| Rc::downgrade(&hooks));
             if let Some(output) = presenter.video_output() {
                 life.video_output.get_or_init(|| output);
             }
@@ -364,11 +359,9 @@ type DragEventHandler = Rc<RefCell<dyn FnMut(SystemDragEvent) -> SystemDragRespo
 pub(super) struct WindowLife {
     toplevel: std::cell::OnceCell<XdgToplevel>,
     #[cfg(feature = "gpu")]
-    gpu_context: std::cell::OnceCell<super::WindowGpuContext>,
-    #[cfg(feature = "gpu")]
     gpu_hooks: std::cell::OnceCell<Weak<GpuRenderHooks>>,
-    #[cfg(feature = "gpu")]
-    gpu_dirty: Cell<bool>,
+    pub(super) redraw_requested: Cell<bool>,
+    drawing: Cell<bool>,
     #[cfg(feature = "gpu")]
     video_output: std::cell::OnceCell<std::sync::Arc<dyn solor::platform::VideoOutput>>,
     blur: BlurRequests,
@@ -424,11 +417,9 @@ impl WindowLife {
         Rc::new(Self {
             toplevel: Default::default(),
             #[cfg(feature = "gpu")]
-            gpu_context: Default::default(),
-            #[cfg(feature = "gpu")]
             gpu_hooks: Default::default(),
-            #[cfg(feature = "gpu")]
-            gpu_dirty: Cell::default(),
+            redraw_requested: Cell::default(),
+            drawing: Cell::default(),
             #[cfg(feature = "gpu")]
             video_output: Default::default(),
             blur: match control {
@@ -631,20 +622,6 @@ pub trait WaylandWindowExt {
         listener: impl FnMut([f64; 2]) + 'static,
     ) -> WindowSubscription;
 
-    /// Returns shared handles during root construction and while the GPU window is open.
-    #[cfg(feature = "gpu")]
-    fn gpu_context(&self) -> Option<super::WindowGpuContext>;
-
-    /// Installs one pass callback per stage on an open GPU window. The before-UI
-    /// callback initializes the target. Keep the subscription alive while drawing.
-    /// Use the UI's frame requests to drive animation.
-    #[cfg(feature = "gpu")]
-    fn on_gpu_render(
-        &self,
-        stage: GpuStage,
-        render: impl FnMut(GpuFrame<'_>) -> anyhow::Result<()> + 'static,
-    ) -> anyhow::Result<WindowSubscription>;
-
     /// Requests a token from the user input currently being dispatched to this window.
     /// The UI-thread callback receives `None` when no token is available.
     fn request_activation_token(&self, reply: impl FnOnce(Option<String>) + 'static);
@@ -697,25 +674,6 @@ impl WaylandWindowExt for WindowHandle {
         .unwrap_or_default()
     }
 
-    #[cfg(feature = "gpu")]
-    fn gpu_context(&self) -> Option<super::WindowGpuContext> {
-        self.with_platform_window(|life: &WindowLife| life.gpu_context.get().cloned())
-            .flatten()
-    }
-
-    #[cfg(feature = "gpu")]
-    fn on_gpu_render(
-        &self,
-        stage: GpuStage,
-        render: impl FnMut(GpuFrame<'_>) -> anyhow::Result<()> + 'static,
-    ) -> anyhow::Result<WindowSubscription> {
-        let hooks = self
-            .with_platform_window(|life: &WindowLife| life.gpu_hooks.get()?.upgrade())
-            .flatten()
-            .context("render hooks require an open GPU window")?;
-        Ok(hooks.register(stage, render))
-    }
-
     fn request_activation_token(&self, reply: impl FnOnce(Option<String>) + 'static) {
         let source = self.with_platform_window(|life: &WindowLife| life.activation_source.clone());
         if let Some((activation, id)) = source.flatten() {
@@ -739,6 +697,18 @@ impl WaylandWindowExt for WindowHandle {
 }
 
 impl PlatformWindow for WindowLife {
+    fn request_redraw(&self) {
+        // In-frame requests use the pacer so uncapped rendering still polls input.
+        if !self.redraw_requested.replace(true) && !self.drawing.get() {
+            self.revisit.set(true);
+        }
+    }
+
+    #[cfg(feature = "gpu")]
+    fn renderer_context(&self) -> Option<Rc<dyn std::any::Any>> {
+        Some(self.gpu_hooks.get()?.upgrade()?)
+    }
+
     fn frame_stats(&self) -> Option<FrameStats> {
         Some(FrameStats {
             sampled_at: Instant::now(),
@@ -1728,10 +1698,7 @@ impl Window {
         if self.waiting.is_some() || !matches!(self.mapping, Mapping::Ready | Mapping::Mapped) {
             return Ok(None);
         }
-        #[cfg(feature = "gpu")]
-        if self.life.gpu_dirty.replace(false) {
-            self.dirty = true;
-        }
+        self.dirty |= self.life.redraw_requested.take();
         let redraw = if self.dirty {
             Some(self.start)
         } else {
@@ -1761,14 +1728,22 @@ impl Window {
         }
         self.dirty |= redraw.is_some_and(|time| time <= now);
         if self.dirty {
-            self.present(now, index, size, compositor, qh)?;
+            self.life.drawing.set(true);
+            let result = self.present(now, index, size, compositor, qh);
+            self.life.drawing.set(false);
+            result?;
         }
         #[cfg(feature = "gpu")]
         if let Some(deadline) = self.acquire_retry {
             return Ok(Some(deadline));
         }
         if self.mapping == Mapping::Mapped && !self.dirty && self.waiting.is_none() {
-            Ok(self.pacer.deadline(self.view.next_redraw()))
+            let next = if self.life.redraw_requested.get() {
+                Some(now)
+            } else {
+                self.view.next_redraw()
+            };
+            Ok(self.pacer.deadline(next))
         } else {
             Ok(None)
         }

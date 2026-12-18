@@ -41,7 +41,7 @@ solor-platform = { workspace = true, features = ["gpu"] }
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
 clap = { version = "4", default-features = false, features = ["std", "help", "usage"] }
 
-[target.'cfg(target_os = "linux")'.dev-dependencies]
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dev-dependencies]
 solor-3d.workspace = true
 
 [dev-dependencies]

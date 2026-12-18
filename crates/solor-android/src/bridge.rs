@@ -446,6 +446,8 @@ extern "system" fn attach(
                 *current = Some(Session {
                     ui: None,
                     life: Rc::new(WindowLife {
+                        #[cfg(feature = "gpu")]
+                        gpu_hooks: Default::default(),
                         open: Cell::new(true),
                         state: Default::default(),
                         lifecycle: super::LifecycleState::new(lifecycle_phase(foreground)),

@@ -1,4 +1,4 @@
-use crate::{Aabb, Camera, Geometry, Mat4, Vec3, Vertex};
+use crate::{Aabb, Camera, CameraMatrices, Geometry, Mat4, Vec3, Vertex};
 use anyhow::{Context, Result, ensure};
 use bytemuck::{Pod, Zeroable};
 use solor::{Rgba, rgb, rgba};
@@ -669,6 +669,15 @@ impl Viewport {
 
     /// Begins a transparent frame with a directional light and ambient fill.
     pub fn frame(&self, camera: Camera) -> Frame<'_> {
+        self.begin_frame(FrameCamera::Lens(camera))
+    }
+
+    /// Uses the supplied projection as-is, including its aspect ratio.
+    pub fn frame_with_matrices<'a>(&'a self, camera: &'a CameraMatrices) -> Frame<'a> {
+        self.begin_frame(FrameCamera::Fixed(camera))
+    }
+
+    fn begin_frame<'a>(&'a self, camera: FrameCamera<'a>) -> Frame<'a> {
         Frame {
             view: self,
             camera,
@@ -681,11 +690,16 @@ impl Viewport {
     }
 }
 
+enum FrameCamera<'a> {
+    Lens(Camera),
+    Fixed(&'a CameraMatrices),
+}
+
 /// Settings for a single camera view.
 #[must_use]
 pub struct Frame<'a> {
     view: &'a Viewport,
-    camera: Camera,
+    camera: FrameCamera<'a>,
     clear: Rgba,
     time: f32,
     light: Vec3,

@@ -1,7 +1,8 @@
 use crate::presentation::Frame;
 use anyhow::{Context, Result, bail, ensure};
 use solor::{ViewFrame, layout::Size, platform::WindowBackground, raster::RasterScale};
-use solor_render_gpu::Renderer;
+use solor_render_gpu::{GpuRenderHooks, Renderer, WindowGpuContext};
+use std::rc::Rc;
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
@@ -12,6 +13,7 @@ use wgpu::CurrentSurfaceTexture as Acquisition;
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Bgra8Unorm;
 
 pub(super) struct Startup {
+    adapter: wgpu::Adapter,
     instance: wgpu::Instance,
     device: wgpu::Device,
     queue: wgpu::Queue,
@@ -44,6 +46,7 @@ impl Startup {
             bail!("could not initialize WebGPU pipelines: {error}");
         }
         Ok(Self {
+            adapter,
             instance,
             device,
             queue,
@@ -55,6 +58,7 @@ impl Startup {
         self,
         canvas: HtmlCanvasElement,
         background: WindowBackground,
+        hooks: Rc<GpuRenderHooks>,
     ) -> Result<Presenter> {
         let surface = self
             .instance
@@ -91,7 +95,14 @@ impl Startup {
             device_error.store(true, Ordering::Relaxed);
             log::error!("WebGPU rendering failed: {error}");
         }));
+        hooks.attach(WindowGpuContext {
+            adapter: self.adapter,
+            device: self.device.clone(),
+            queue: self.queue.clone(),
+            format: FORMAT,
+        });
         Ok(Presenter {
+            hooks,
             surface,
             config,
             configured: false,
@@ -105,6 +116,7 @@ impl Startup {
 }
 
 pub(super) struct Presenter {
+    hooks: Rc<GpuRenderHooks>,
     surface: wgpu::Surface<'static>,
     config: wgpu::SurfaceConfiguration,
     configured: bool,
@@ -151,7 +163,8 @@ impl Presenter {
             Acquisition::Lost => bail!("the WebGPU canvas surface was lost"),
             Acquisition::Validation => bail!("could not acquire the WebGPU canvas texture"),
         };
-        self.renderer.draw(
+        self.hooks.draw(
+            &mut self.renderer,
             &frame,
             &texture.texture.create_view(&Default::default()),
             size,

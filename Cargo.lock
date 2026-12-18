@@ -3841,6 +3841,7 @@ dependencies = [
  "solor-macos",
  "solor-macros",
  "solor-render-cpu",
+ "solor-render-gpu",
  "solor-web",
  "url",
 ]

@@ -1,10 +1,10 @@
 //! Orbit a coastal lighthouse with the mouse or arrow keys.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod island;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod scene;
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn main() -> anyhow::Result<()> {
     use scene::{Action, Beacon};
     use solor::{
@@ -16,7 +16,7 @@ fn main() -> anyhow::Result<()> {
         text,
     };
     use solor_game::{GameClock, bindings, game};
-    use solor_platform::{FramePacing, Renderer, WaylandWindowExt, WindowOptions, run_window_with};
+    use solor_platform::{FramePacing, GpuWindowExt, Renderer, WindowOptions, run_window_with};
     use std::time::Duration;
 
     run_window_with(
@@ -131,7 +131,7 @@ fn main() -> anyhow::Result<()> {
     )
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 fn main() -> anyhow::Result<()> {
-    anyhow::bail!("Beacon requires a Linux GPU window")
+    anyhow::bail!("Beacon requires a desktop GPU window")
 }

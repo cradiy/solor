@@ -14,7 +14,7 @@ mod floating;
 #[cfg(feature = "gpu")]
 mod gpu;
 #[cfg(feature = "gpu")]
-pub use gpu::{GpuRequirements, WindowGpuContext};
+use solor_render_gpu::GpuRequirements;
 mod window_view;
 use window_view::WindowView;
 mod input_region;
@@ -537,7 +537,7 @@ impl Window {
             audit.check(&frame)?;
         }
         let animate = frame.request_callback;
-        let callback = animate && self.pacer.uses_callbacks();
+        let callback = (animate || self.life.redraw_requested.get()) && self.pacer.uses_callbacks();
         if frame.damage.is_empty() {
             if callback {
                 // A frame request takes effect at commit, even with no new buffer.

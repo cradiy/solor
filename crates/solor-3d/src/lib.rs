@@ -8,7 +8,7 @@ mod picking;
 mod visibility;
 
 pub use animation::{AnimationClip, Joint, JointTrack, JointTransform, Pose, Skeleton};
-pub use camera::{Camera, Projection};
+pub use camera::{Camera, CameraMatrices, Projection};
 pub use geometry::{Geometry, Vertex};
 pub use glam::{Mat4, Quat, Vec2, Vec3, vec2, vec3};
 pub use picking::{Hit, Ray};

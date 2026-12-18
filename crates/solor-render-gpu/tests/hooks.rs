@@ -2,12 +2,15 @@
 #![cfg(not(target_arch = "wasm32"))]
 
 use anyhow::Result;
+use solor::platform::{PlatformWindow, WindowHandle};
 use solor::{
     DisplayImage, ImageAsset, Styled, Ui, ViewFrame, component, div, image, px,
     raster::{DeviceSize, RasterScale},
     rgb,
 };
-use solor_render_gpu::{GpuFrame, GpuRenderHooks, GpuStage, GpuTextureSurface, Renderer};
+use solor_render_gpu::{
+    GpuFrame, GpuRenderHooks, GpuStage, GpuTextureSurface, GpuWindowExt, Renderer, WindowGpuContext,
+};
 use std::{cell::RefCell, rc::Rc};
 
 #[test]
@@ -68,10 +71,23 @@ fn window_passes_share_one_encoder_without_overwriting_images_or_geometry() -> R
     }))?;
     ui.layout(view, size.at_unit_scale())?;
     let ui_frame = ui.record_frame(view)?;
+    struct Host(Rc<GpuRenderHooks>);
+    impl PlatformWindow for Host {
+        fn is_open(&self) -> bool {
+            true
+        }
+        fn close(&self) {}
+        fn set_close_guard(&self, _: Rc<dyn Fn() -> bool>) {}
+        fn renderer_context(&self) -> Option<Rc<dyn std::any::Any>> {
+            Some(self.0.clone())
+        }
+    }
     let hooks = GpuRenderHooks::new(|| {});
+    let host: Rc<dyn PlatformWindow> = Rc::new(Host(hooks.clone()));
+    let window = WindowHandle::new(Rc::downgrade(&host));
     let install = |stage, content: ViewFrame| {
         let renderer = overlay.clone();
-        hooks.register(stage, move |frame: GpuFrame<'_>| {
+        window.on_gpu_render(stage, move |frame: GpuFrame<'_>| {
             renderer.borrow_mut().encode(
                 frame.encoder,
                 &content,
@@ -82,10 +98,17 @@ fn window_passes_share_one_encoder_without_overwriting_images_or_geometry() -> R
             )
         })
     };
-    let old = install(GpuStage::BeforeUi, tile(0., [0; 4])?);
-    let _scene = install(GpuStage::BeforeUi, tile(0., [255, 0, 0, 255])?);
+    let old = install(GpuStage::BeforeUi, tile(0., [0; 4])?)?;
+    let _scene = install(GpuStage::BeforeUi, tile(0., [255, 0, 0, 255])?)?;
     drop(old);
-    let after = install(GpuStage::AfterUi, tile(16., [0, 0, 255, 255])?);
+    let after = install(GpuStage::AfterUi, tile(16., [0, 0, 255, 255])?)?;
+    hooks.attach(WindowGpuContext {
+        adapter,
+        device: device.clone(),
+        queue: queue.clone(),
+        format,
+    });
+    assert_eq!(window.gpu_context().unwrap().device, device);
     let mut render = || -> Result<Vec<[u8; 4]>> {
         hooks.draw(
             &mut ui_renderer,

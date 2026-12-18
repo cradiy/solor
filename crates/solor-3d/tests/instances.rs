@@ -43,6 +43,19 @@ fn instanced_indexed_mesh_preserves_tint_depth_and_draw_order() -> anyhow::Resul
     assert_eq!(sample(32)?, [0; 4]);
     assert_eq!(sample(48)?, [0, 255, 0, 255]);
     assert_eq!(before.readback()?.pixels()[16 * 64 + 48], [0; 4]);
+
+    let shifted = solor_3d::CameraMatrices::new(
+        Mat4::from_translation(-camera.eye),
+        glam::camera::rh::proj::directx::orthographic(-1., 3., -1., 1., 0.1, 10.),
+    )?;
+    let shifted = view
+        .frame_with_matrices(&shifted)
+        .with_frustum_culling()
+        .light(Vec3::Z, 0.)
+        .render(size, &blocks)?;
+    let shifted = shifted.readback()?;
+    assert_eq!(shifted.pixels()[16 * 64 + 32], [0, 255, 0, 255]);
+    assert_eq!(shifted.pixels()[16 * 64 + 48], [0; 4]);
     Ok(())
 }
 

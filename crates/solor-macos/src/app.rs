@@ -985,6 +985,9 @@ define_class!(
 /// macOS AppKit platform host for Solor windows.
 #[derive(Default)]
 pub struct MacOs {
+    /// Device selection and capabilities shared by GPU windows.
+    #[cfg(feature = "gpu")]
+    pub gpu_requirements: solor_render_gpu::GpuRequirements,
     /// Allocation preference used when the first GPU window opens.
     pub gpu_memory_policy: solor::platform::GpuMemoryPolicy,
     /// Whether to trace GPU adapter selection to stderr.
@@ -1205,6 +1208,7 @@ impl MacOs {
             #[cfg(feature = "gpu")]
             gpu: Rc::new(RefCell::new(crate::gpu::GpuContext::new(
                 self.gpu_memory_policy,
+                self.gpu_requirements.clone(),
             ))),
             #[cfg(feature = "gpu")]
             trace_submissions: self.trace_submissions,

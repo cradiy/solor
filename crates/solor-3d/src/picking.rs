@@ -49,6 +49,13 @@ impl Ray {
         })
     }
 
+    pub(crate) fn segment(origin: Vec3, delta: Vec3) -> Result<Self> {
+        Ok(Self {
+            far: delta.length(),
+            ..Self::new(origin, delta)?
+        })
+    }
+
     pub(crate) fn clipped(mut self, forward: Vec3, near: f32, far: f32) -> Result<Self> {
         let depth = forward.dot(self.direction);
         ensure!(depth > 0., "invalid view direction");
@@ -57,7 +64,7 @@ impl Ray {
         Ok(self)
     }
 
-    /// Perspective eye or corresponding point on the orthographic eye plane.
+    /// World-space starting point from which hit distances are measured.
     pub fn origin(self) -> Vec3 {
         self.origin
     }

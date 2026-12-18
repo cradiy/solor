@@ -157,9 +157,17 @@ impl Frame<'_> {
     }
 
     fn uniforms(&self, size: DeviceSize) -> Result<Uniforms> {
-        let matrix = self
-            .camera
-            .view_projection(size.width as f32 / size.height as f32)?;
+        let (matrix, inverse, eye) = match self.camera {
+            super::FrameCamera::Lens(camera) => {
+                let matrix = camera.view_projection(size.width as f32 / size.height as f32)?;
+                (matrix, matrix.inverse(), camera.eye)
+            }
+            super::FrameCamera::Fixed(camera) => (
+                camera.view_projection(),
+                camera.inverse_view_projection(),
+                camera.eye(),
+            ),
+        };
         let light = self
             .light
             .try_normalize()
@@ -170,8 +178,8 @@ impl Frame<'_> {
         );
         Ok(Uniforms {
             view_projection: matrix,
-            inverse: matrix.inverse(),
-            eye_time: self.camera.eye.extend(self.time).to_array(),
+            inverse,
+            eye_time: eye.extend(self.time).to_array(),
             light_ambient: light.extend(self.ambient).to_array(),
         })
     }

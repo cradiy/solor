@@ -62,10 +62,12 @@ pub use solor::platform::{
     ThermalState, TitleBarControls, WindowBackground, WindowContentSize, WindowControl,
     WindowHandle, WindowInsets, WindowOptions, WindowState, WindowSubscription,
 };
-#[cfg(all(target_os = "linux", feature = "gpu"))]
-pub use solor_linux::{GpuFrame, GpuRequirements, GpuStage, WindowGpuContext};
 #[cfg(target_os = "linux")]
 pub use solor_linux::{WaylandWindowExt, layer_shell, popup, session_lock};
+#[cfg(all(any(target_os = "linux", target_os = "macos"), feature = "gpu"))]
+pub use solor_render_gpu::{GpuAdapter, GpuRequirements};
+#[cfg(feature = "gpu")]
+pub use solor_render_gpu::{GpuFrame, GpuStage, GpuWindowExt, WindowGpuContext};
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 pub use solor_web::{WebView, register_web_font};
 
@@ -503,7 +505,7 @@ impl SystemPlatform {
     }
 
     /// Requires these capabilities when opening the first GPU window.
-    #[cfg(all(target_os = "linux", feature = "gpu"))]
+    #[cfg(all(any(target_os = "linux", target_os = "macos"), feature = "gpu"))]
     #[must_use]
     pub fn with_gpu_requirements(mut self, requirements: GpuRequirements) -> Self {
         self.host.set_gpu_requirements(requirements);

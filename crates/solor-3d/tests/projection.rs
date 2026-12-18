@@ -103,3 +103,38 @@ fn indexed_bounds_follow_referenced_vertices_through_mirrored_shear() -> anyhow:
     );
     Ok(())
 }
+
+#[test]
+fn shifted_and_reverse_projections_pick_the_visible_geometry() -> anyhow::Result<()> {
+    use glam::camera::rh::proj::directx;
+    use solor_3d::{CameraMatrices, Geometry, Mat4};
+
+    let eye = vec3(2., 0., 3.);
+    let view = Mat4::from_translation(-eye);
+    let plane = Geometry::plane([1., 1.])?;
+    let shift = Mat4::from_translation(vec3(0.5, 0., 0.));
+    let fov = std::f32::consts::FRAC_PI_2;
+    for (projection, infinite) in [
+        (directx::perspective(fov, 2., 1., 8.), false),
+        (directx::orthographic(-2., 2., -1., 1., 1., 8.), false),
+        (directx::perspective_infinite_reverse(fov, 2., 1.), true),
+    ] {
+        let camera = CameraMatrices::new(view, shift * projection)?;
+        assert!(camera.eye().abs_diff_eq(eye, 1e-5));
+        let ray = camera.screen_ray([150., 50.], [200., 100.])?;
+        assert!(ray.origin().abs_diff_eq(eye - Vec3::Z, 1e-5));
+        assert!(ray.direction().abs_diff_eq(-Vec3::Z, 1e-5));
+        for (depth, visible) in [(0.5, false), (3., true), (9., infinite)] {
+            let model = Mat4::from_translation(eye - depth * Vec3::Z);
+            assert_eq!(ray.cast(&plane, model).is_some(), visible);
+            assert_eq!(
+                camera
+                    .frustum()
+                    .intersects_aabb(plane.bounds().transformed(model)),
+                visible
+            );
+        }
+    }
+    assert!(CameraMatrices::new(view, Mat4::ZERO).is_err());
+    Ok(())
+}

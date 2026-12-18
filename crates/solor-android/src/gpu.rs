@@ -7,7 +7,8 @@ use solor::{
     platform::{GpuMemoryPolicy, WindowBackground},
     raster::{DeviceSize, RasterScale},
 };
-use solor_render_gpu::Renderer;
+use solor_render_gpu::{GpuRenderHooks, Renderer, WindowGpuContext};
+use std::rc::Rc;
 use wgpu::{
     CurrentSurfaceTexture as Acquisition,
     rwh::{AndroidDisplayHandle, AndroidNdkWindowHandle},
@@ -256,6 +257,7 @@ pub(crate) struct GpuPresenter {
     adapter: wgpu::Adapter,
     device: wgpu::Device,
     queue: wgpu::Queue,
+    hooks: Rc<GpuRenderHooks>,
     fills: Renderer,
     format: wgpu::TextureFormat,
     background: WindowBackground,
@@ -265,6 +267,7 @@ pub(crate) struct GpuPresenter {
 
 impl GpuPresenter {
     pub(crate) fn new(
+        hooks: Rc<GpuRenderHooks>,
         native: surface::Surface,
         background: WindowBackground,
         prefer_transparent: bool,
@@ -373,7 +376,14 @@ impl GpuPresenter {
             }
         };
 
+        hooks.attach(WindowGpuContext {
+            adapter: adapter.clone(),
+            device: device.clone(),
+            queue: queue.clone(),
+            format,
+        });
         Ok(Self {
+            hooks,
             active: Some(ActiveSurface {
                 surface,
                 native,
@@ -512,8 +522,14 @@ impl GpuPresenter {
             Acquisition::Validation => bail!("Android GPU surface acquisition failed validation"),
         };
         let view = texture.texture.create_view(&Default::default());
-        self.fills
-            .draw(frame, &view, physical, effective_scale, self.clear)?;
+        self.hooks.draw(
+            &mut self.fills,
+            frame,
+            &view,
+            physical,
+            effective_scale,
+            self.clear,
+        )?;
         self.queue.present(texture);
         Ok(DrawOutcome::Presented)
     }

@@ -337,6 +337,14 @@ pub enum TitleBarControls {
 
 /// Host-side lifecycle of a window on its event thread.
 pub trait PlatformWindow: std::any::Any {
+    /// Schedules one frame on the host's normal presentation clock.
+    fn request_redraw(&self) {}
+
+    /// Shared renderer state for backend-specific window extensions.
+    fn renderer_context(&self) -> Option<Rc<dyn std::any::Any>> {
+        None
+    }
+
     /// Returns true while the window accepts input and frame requests, including during startup.
     fn is_open(&self) -> bool;
     /// Native video output for this window's rendering device.
@@ -485,6 +493,24 @@ pub trait PlatformWindow: std::any::Any {
 pub struct WindowHandle(Weak<dyn PlatformWindow>);
 
 impl WindowHandle {
+    /// Requests a frame without changing UI state. Repeated requests before a
+    /// frame coalesce. Request again during drawing to animate the next frame.
+    pub fn request_redraw(&self) {
+        if let Some(window) = self.0.upgrade().filter(|window| window.is_open()) {
+            window.request_redraw();
+        }
+    }
+
+    /// Returns the open window's renderer state when its type matches.
+    pub fn renderer_context<T: 'static>(&self) -> Option<Rc<T>> {
+        self.0
+            .upgrade()
+            .filter(|window| window.is_open())?
+            .renderer_context()?
+            .downcast()
+            .ok()
+    }
+
     /// Creates a handle for a host-owned window. The host retains the target for its lifetime.
     pub fn new(window: Weak<dyn PlatformWindow>) -> Self {
         Self(window)

@@ -1,4 +1,8 @@
 //! Draws Solor frames into a GPU texture.
+#[cfg(not(target_arch = "wasm32"))]
+mod adapter;
+#[cfg(not(target_arch = "wasm32"))]
+pub use adapter::{GpuAdapter, GpuRequirements};
 mod backdrop;
 mod bloom;
 mod border;
@@ -8,7 +12,7 @@ pub mod dma_buf;
 mod effect;
 mod hooks;
 mod images;
-pub use hooks::{GpuFrame, GpuRenderHooks, GpuStage};
+pub use hooks::{GpuFrame, GpuRenderHooks, GpuStage, GpuWindowExt, WindowGpuContext};
 #[cfg(not(target_arch = "wasm32"))]
 pub use images::{ImageSampler, ImageTexture, SampledImage};
 mod layers;

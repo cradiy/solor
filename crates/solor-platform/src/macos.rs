@@ -9,6 +9,8 @@ pub(super) struct Host(MacOs);
 
 pub(super) fn select() -> Result<Host> {
     Ok(Host(MacOs {
+        #[cfg(feature = "gpu")]
+        gpu_requirements: Default::default(),
         gpu_memory_policy: Default::default(),
         trace_submissions: std::env::var_os("SOLOR_TRACE_SUBMISSIONS").is_some(),
     }))
@@ -75,6 +77,11 @@ pub(super) fn open_popup<R: Render>(
 }
 
 impl Host {
+    #[cfg(feature = "gpu")]
+    pub(super) fn set_gpu_requirements(&mut self, requirements: super::GpuRequirements) {
+        self.0.gpu_requirements = requirements;
+    }
+
     pub(super) fn set_gpu_memory_policy(&mut self, policy: super::GpuMemoryPolicy) {
         self.0.gpu_memory_policy = policy;
     }

@@ -1,11 +1,59 @@
 use super::{Recording, Renderer};
-use anyhow::Result;
+use anyhow::{Context, Result};
 use solor::{
     ViewFrame,
-    platform::WindowSubscription,
+    platform::{WindowHandle, WindowSubscription},
     raster::{DeviceSize, RasterScale},
 };
 use std::{cell::RefCell, rc::Rc};
+
+/// Shared rendering handles and the presentation format of a GPU window.
+#[derive(Clone, Debug)]
+pub struct WindowGpuContext {
+    /// Adapter selected for the application.
+    pub adapter: wgpu::Adapter,
+    /// Device shared with Solor. Its lifetime is managed by the host.
+    pub device: wgpu::Device,
+    /// Submit work here before Solor samples its results.
+    pub queue: wgpu::Queue,
+    /// Presentation format selected for this surface.
+    pub format: wgpu::TextureFormat,
+}
+
+/// Application rendering on the GPU device used by a window.
+pub trait GpuWindowExt {
+    /// Shared handles once the GPU presenter is ready. WebGPU starts asynchronously.
+    fn gpu_context(&self) -> Option<WindowGpuContext>;
+
+    /// Installs one callback per stage until the subscription is dropped.
+    /// The before-UI pass initializes the target. Call [`WindowHandle::request_redraw`]
+    /// from a callback to render another frame.
+    fn on_gpu_render(
+        &self,
+        stage: GpuStage,
+        render: impl FnMut(GpuFrame<'_>) -> Result<()> + 'static,
+    ) -> Result<WindowSubscription>;
+}
+
+impl GpuWindowExt for WindowHandle {
+    fn gpu_context(&self) -> Option<WindowGpuContext> {
+        self.renderer_context::<GpuRenderHooks>()?
+            .context
+            .get()
+            .cloned()
+    }
+
+    fn on_gpu_render(
+        &self,
+        stage: GpuStage,
+        render: impl FnMut(GpuFrame<'_>) -> Result<()> + 'static,
+    ) -> Result<WindowSubscription> {
+        let hooks = self
+            .renderer_context::<GpuRenderHooks>()
+            .context("render hooks require an open GPU window")?;
+        Ok(hooks.register(stage, render))
+    }
+}
 
 /// Position of an application pass in a GPU window frame.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -52,6 +100,7 @@ type Callback = Rc<RefCell<dyn FnMut(GpuFrame<'_>) -> Result<()>>>;
 
 /// Per-window application passes. Registration changes take effect on the next draw.
 pub struct GpuRenderHooks {
+    context: std::cell::OnceCell<WindowGpuContext>,
     redraw: Box<dyn Fn()>,
     before: RefCell<Option<Callback>>,
     after: RefCell<Option<Callback>>,
@@ -61,10 +110,16 @@ impl GpuRenderHooks {
     /// Creates the hooks for one target. The host schedules a redraw when a stage changes.
     pub fn new(redraw: impl Fn() + 'static) -> Rc<Self> {
         Rc::new(Self {
+            context: Default::default(),
             redraw: Box::new(redraw),
             before: RefCell::default(),
             after: RefCell::default(),
         })
+    }
+
+    /// Publishes the presenter's device and format for the lifetime of this target.
+    pub fn attach(&self, context: WindowGpuContext) {
+        self.context.get_or_init(|| context);
     }
 
     fn slot(&self, stage: GpuStage) -> &RefCell<Option<Callback>> {

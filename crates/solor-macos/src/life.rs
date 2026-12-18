@@ -25,6 +25,10 @@ type DragEventHandler = Rc<RefCell<dyn FnMut(SystemDragEvent) -> SystemDragRespo
 
 /// Shared UI-thread lifecycle and modal tracking for a macOS window.
 pub struct WindowLife {
+    #[cfg(feature = "gpu")]
+    pub(crate) gpu_hooks: std::cell::OnceCell<std::rc::Weak<solor_render_gpu::GpuRenderHooks>>,
+    pub(crate) redraw_requested: Cell<bool>,
+    pub(crate) drawing: Cell<bool>,
     open: Cell<bool>,
     is_popup: bool,
     should_close: RefCell<Option<Rc<dyn Fn() -> bool>>>,
@@ -82,6 +86,10 @@ impl WindowLife {
         on_wake: Rc<dyn Fn()>,
     ) -> Rc<Self> {
         Rc::new(Self {
+            #[cfg(feature = "gpu")]
+            gpu_hooks: Default::default(),
+            redraw_requested: Cell::default(),
+            drawing: Cell::default(),
             open: Cell::new(true),
             is_popup,
             should_close: RefCell::default(),
@@ -334,6 +342,17 @@ impl WindowLife {
 }
 
 impl PlatformWindow for WindowLife {
+    fn request_redraw(&self) {
+        if !self.redraw_requested.replace(true) && !self.drawing.get() {
+            (self.on_wake)();
+        }
+    }
+
+    #[cfg(feature = "gpu")]
+    fn renderer_context(&self) -> Option<Rc<dyn std::any::Any>> {
+        Some(self.gpu_hooks.get()?.upgrade()?)
+    }
+
     fn title_bar_controls(&self) -> TitleBarControls {
         if self.is_popup {
             TitleBarControls::None

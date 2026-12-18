@@ -1,5 +1,5 @@
-use crate::{Ray, Vec2};
-use anyhow::{Result, ensure};
+use crate::{Frustum, Ray, Vec2};
+use anyhow::{Context, Result, ensure};
 use glam::{
     Mat4, Vec3,
     camera::rh::{proj::directx, view},
@@ -133,5 +133,85 @@ impl Camera {
             "degenerate camera basis"
         );
         Ok((projection, view::look_at_mat4(self.eye, self.target, up)))
+    }
+}
+
+/// A fixed right-handed view and projection shared by rendering, culling and picking.
+/// The projection includes the aspect ratio and uses a 0..1 clip depth range.
+#[derive(Clone, Copy, Debug)]
+pub struct CameraMatrices {
+    view_projection: Mat4,
+    inverse: Mat4,
+    eye: Vec3,
+    forward: Vec3,
+}
+
+impl CameraMatrices {
+    /// Resolves an affine world-to-view transform and a view-to-clip projection.
+    /// Reverse depth requires a matching depth comparison and clear value in the render pass.
+    pub fn new(view: Mat4, projection: Mat4) -> Result<Self> {
+        ensure!(
+            view.row(3) == glam::Vec4::W,
+            "expected an affine view matrix"
+        );
+        let world = view.try_inverse().context("singular view matrix")?;
+        let view_projection = projection * view;
+        let inverse = view_projection
+            .try_inverse()
+            .context("singular camera projection")?;
+        ensure!(
+            world.is_finite() && view_projection.is_finite() && inverse.is_finite(),
+            "non-finite camera transform"
+        );
+        Ok(Self {
+            view_projection,
+            inverse,
+            eye: world.w_axis.truncate(),
+            forward: -view.row(2).truncate(),
+        })
+    }
+
+    /// World-space position of the camera.
+    pub fn eye(&self) -> Vec3 {
+        self.eye
+    }
+
+    /// World-to-clip transform, including any lens shift or sampling jitter.
+    pub fn view_projection(&self) -> Mat4 {
+        self.view_projection
+    }
+
+    /// Clip-to-world transform for unprojection.
+    pub fn inverse_view_projection(&self) -> Mat4 {
+        self.inverse
+    }
+
+    /// World-space volume bounded by the projected clip planes.
+    pub fn frustum(&self) -> Frustum {
+        Frustum::from_matrix(self.view_projection)
+    }
+
+    /// Casts from the near plane through a viewport-local point measured from
+    /// the top left. Supports finite and infinite far planes in either depth order.
+    pub fn screen_ray(&self, position: impl Into<Vec2>, size: impl Into<Vec2>) -> Result<Ray> {
+        let size = size.into();
+        ensure!(
+            size.is_finite() && size.min_element() > 0.,
+            "invalid viewport size"
+        );
+        let uv = position.into() / size;
+        let mut near = self.inverse * glam::Vec4::new(2. * uv.x - 1., 1. - 2. * uv.y, 0., 1.);
+        let mut far = near + self.inverse.z_axis;
+        // Keep the endpoints homogeneous until the far plane is identified.
+        let direction = far.truncate() * near.w - near.truncate() * far.w;
+        if self.forward.dot(direction) < 0. {
+            std::mem::swap(&mut near, &mut far);
+        }
+        ensure!(near.w > 0. && far.w >= 0., "invalid camera ray interval");
+        let origin = near.truncate() / near.w;
+        if far.w == 0. {
+            return Ray::new(origin, far.truncate());
+        }
+        Ray::segment(origin, far.truncate() / far.w - origin)
     }
 }
