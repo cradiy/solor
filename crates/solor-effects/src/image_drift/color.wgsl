@@ -1,6 +1,5 @@
 fn compose(uv: vec2f, params: vec4f, size: vec2f) -> vec4f {
-    let inset=min(previous_texel_size()*0.5,vec2f(0.5));
-    let source=sample_previous_linear(clamp(uv,inset,1.-inset));
+    let source=sample_previous_clamped(uv);
     let rgb=source.rgb/max(source.a,0.000001);
     let gray=dot(rgb,vec3f(0.2125,0.7154,0.0721));
     let adjusted=((gray+(rgb-gray)*params.y-0.5)*params.z+0.5)*params.x;

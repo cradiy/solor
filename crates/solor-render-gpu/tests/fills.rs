@@ -1279,6 +1279,69 @@ fn check_image_drift(
                 .any(|p| p[0].abs_diff(next[0]) > 4)
         );
     }
+
+    // Subpixel fractional-scale bounds (1.5x) where origin rounds inward and extent shrinks:
+    // clamped edge sampling must keep solid input uniform without bright edge bands.
+    let scale = RasterScale(1.5);
+    let canvas_logical = Size {
+        width: px(204.),
+        height: px(154.),
+    };
+    let physical = scale.buffer_size(canvas_logical)?;
+    for divisor in [1, 4] {
+        let mut ui = Ui::new();
+        let source = ui.context().signal(solid(255, 0, 0)?);
+        let clock = ui.context().signal(Duration::ZERO);
+        let view = ui.mount(component(move |_| {
+            div().w_full().h_full().child(
+                div()
+                    .absolute()
+                    .left(px(1.1))
+                    .top(px(1.1))
+                    .w(px(199.1))
+                    .h(px(149.1))
+                    .child(
+                        solor_effects::ImageDrift {
+                            adaptive: true,
+                            downsample: divisor,
+                            brightness: 1.,
+                            saturation: 1.,
+                            contrast: 1.,
+                            ..Default::default()
+                        }
+                        .element(source, clock),
+                    ),
+            )
+        }))?;
+        ui.layout(view, canvas_logical)?;
+        ui.flush()?;
+        let frame = ui.record_frame(view)?;
+        let gpu = pixels(device, queue, renderer, &frame, physical, scale)?;
+        let bounds = scale.bounds(
+            Origin {
+                x: px(1.1),
+                y: px(1.1),
+            },
+            Size {
+                width: px(199.1),
+                height: px(149.1),
+            },
+        );
+        let rows = gpu.as_chunks::<4>().0;
+        let stride = physical.width as usize;
+        for y in bounds.top as usize..bounds.bottom as usize {
+            for x in bounds.left as usize..bounds.right as usize {
+                let p = rows[y * stride + x];
+                assert!(
+                    p[0].abs_diff(134) <= 2
+                        && p[1].abs_diff(13) <= 2
+                        && p[2].abs_diff(13) <= 2
+                        && p[3] == 255,
+                    "subpixel 1.5x ImageDrift (divisor={divisor}) edge artifact at ({x},{y}): {p:?}"
+                );
+            }
+        }
+    }
     Ok(())
 }
 

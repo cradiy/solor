@@ -48,3 +48,16 @@ fn solor_sample_layer_linear(tex: texture_2d<f32>, region: vec4f, uv: vec2f, den
 fn sample_previous_linear(uv: vec2f) -> vec4f {
     return solor_sample_layer_linear(solor_second, solor_quads[solor_pair_index].ramp, uv, solor_composition_scale().zw);
 }
+
+fn solor_sample_layer_clamped(tex: texture_2d<f32>, region: vec4f, uv: vec2f, density: vec2f) -> vec4f {
+    let q = solor_quads[solor_pair_index];
+    let extent = round((region.zw - region.xy) * density);
+    if any(extent <= vec2f(0.)) { return vec4f(0.); }
+    let p = ((q.rect.xy + uv * q.rect.zw) * q.viewport.z - region.xy) * density;
+    let at = clamp(p, vec2f(0.5), max(extent - 0.5, vec2f(0.5))) / vec2f(textureDimensions(tex));
+    return textureSampleLevel(tex, solor_bitmap_sampler, at, 0.);
+}
+
+fn sample_previous_clamped(uv: vec2f) -> vec4f {
+    return solor_sample_layer_clamped(solor_second, solor_quads[solor_pair_index].ramp, uv, solor_composition_scale().zw);
+}

@@ -1,11 +1,10 @@
 fn compose(uv: vec2f, params: vec4f, size: vec2f) -> vec4f {
     let d=params.x/size;
-    let inset=min(previous_texel_size()*0.5,vec2f(0.5));
     let diagonal=vec2f(d.x,-d.y);
-    let mean=0.25*(sample_previous_linear(clamp(uv+d,inset,1.-inset))
-        + sample_previous_linear(clamp(uv-d,inset,1.-inset))
-        + sample_previous_linear(clamp(uv+diagonal,inset,1.-inset))
-        + sample_previous_linear(clamp(uv-diagonal,inset,1.-inset)));
+    let mean=0.25*(sample_previous_clamped(uv+d)
+        + sample_previous_clamped(uv-d)
+        + sample_previous_clamped(uv+diagonal)
+        + sample_previous_clamped(uv-diagonal));
     // Decorrelate rounding across passes before the final contrast adjustment.
     let pixel=floor(uv/output_texel_size())+params.x;
     let noise=fract(52.9829189*fract(dot(pixel,vec2f(0.06711056,0.00583715))))-0.5;

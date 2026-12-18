@@ -14,7 +14,6 @@ fn compose(uv: vec2f, params: vec4f, size: vec2f) -> vec4f {
     let field = select(clamp(rotate(pixel,angle),-limit,limit)/size.x, rotate(p,angle), adaptive);
     let speeds = vec4f(0.09,-0.24,0.18,-0.12);
     let widths = vec4f(1.25,0.8,0.5,0.25);
-    let inset = min(layer_texel_size()*0.5,vec2f(0.5));
     var result = vec4f(0.);
     for (var i=0u;i<4u;i++) {
         let phase = params.x*speeds[i];
@@ -29,9 +28,8 @@ fn compose(uv: vec2f, params: vec4f, size: vec2f) -> vec4f {
             if any(at<vec2f(0.)) || any(at>vec2f(1.)) { continue; }
             if adaptive { let e=abs(at*2.-1.); alpha=1.-smoothstep(0.7,1.,max(e.x,e.y)); }
         }
-        at=clamp(at,inset,1.-inset);
-        var layer=sample_first_linear(at);
-        if params.y<1. { layer=mix(sample_second_linear(at),layer,params.y); }
+        var layer=sample_first_clamped(at);
+        if params.y<1. { layer=mix(sample_second_clamped(at),layer,params.y); }
         layer*=alpha;
         result=layer+result*(1.-layer.a);
     }

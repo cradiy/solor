@@ -1091,11 +1091,14 @@ impl<'paint> PaintContext<'paint> {
     /// Both `sample_first(uv)` and `sample_second(uv)` read the nearest texel in the
     /// same normalized domain, with transparent black outside. Samples and results
     /// use premultiplied sRGB. `sample_first_linear(uv)` and `sample_second_linear(uv)`
-    /// interpolate the four surrounding texels with a transparent border.
+    /// interpolate the four surrounding texels with a transparent border, while
+    /// `sample_first_clamped(uv)` and `sample_second_clamped(uv)` clamp to the captured
+    /// region's edge texels instead.
     /// Size is expressed in logical pixels.
     /// `layer_texel_size()` gives the UV offset for one device pixel on each axis.
     /// After downsampling, use `previous_texel_size()` to step across the preceding
-    /// output and `sample_previous_linear(uv)` to interpolate it at the destination.
+    /// output and `sample_previous_linear(uv)` or `sample_previous_clamped(uv)` to
+    /// interpolate it at the destination.
     pub fn with_layer_pair(
         &mut self,
         shader: impl Into<LayerShader>,
@@ -1177,10 +1180,12 @@ impl<'paint> PaintContext<'paint> {
     /// Define WGSL `fn compose(uv: vec2f, params: vec4f, size: vec2f) -> vec4f`.
     /// `sample_backdrop(uv)` reads the nearest pixel of the box before this call, with
     /// transparent black outside. `sample_backdrop_linear(uv)` interpolates that original
-    /// background across all passes. Return premultiplied sRGB to replace the clipped output.
+    /// background across all passes, and `sample_backdrop_clamped(uv)` clamps to edge texels.
+    /// Return premultiplied sRGB to replace the clipped output.
     /// In a chain, `sample_previous(uv)` reads the last pass, or the original background
     /// in the first pass. `sample_previous_linear(uv)` interpolates premultiplied texels
-    /// with a transparent border. `previous_texel_size()` and `output_texel_size()` give the
+    /// with a transparent border, while `sample_previous_clamped(uv)` clamps to the captured
+    /// region's edge texels. `previous_texel_size()` and `output_texel_size()` give the
     /// normalized UV spacing of the input and output texels for the current pass.
     pub fn backdrop_effect(&mut self, shader: impl Into<LayerShader>, params: [f32; 4]) {
         self.record_backdrop_effect(self.origin, self.size, shader.into(), params, None);
