@@ -1,9 +1,10 @@
-use super::{CullingBounds, Instance, InstanceData, Viewport, channels};
+use super::{CullingBounds, Instance, InstanceData, MeshBounds, Viewport, channels, checked_range};
 use crate::{Aabb, Frustum, Mat4};
 use anyhow::{Context, Result, ensure};
 use std::{
     cell::RefCell,
-    ops::{Bound, Deref, Index, IndexMut, Range, RangeBounds},
+    collections::BTreeMap,
+    ops::{Deref, Index, IndexMut, Range, RangeBounds},
 };
 
 /// An ordered list retaining its GPU buffer, meshes and materials across frames.
@@ -41,21 +42,8 @@ impl InstanceList {
         range: impl RangeBounds<usize>,
         mut update: impl FnMut(usize, &mut [f32; 4]),
     ) -> Result<()> {
-        let next = |i: &usize| i.checked_add(1).context("instance range overflow");
-        let start = match range.start_bound() {
-            Bound::Included(&i) => i,
-            Bound::Excluded(i) => next(i)?,
-            Bound::Unbounded => 0,
-        };
-        let end = match range.end_bound() {
-            Bound::Included(i) => next(i)?,
-            Bound::Excluded(&i) => i,
-            Bound::Unbounded => self.items.len(),
-        };
-        let items = self
-            .items
-            .get_mut(start..end)
-            .context("invalid instance range")?;
+        let Range { start, end } = checked_range(range, self.items.len())?;
+        let items = &mut self.items[start..end];
         let upload = &mut self.cache.get_mut().upload;
         if upload.uploaded_samples.is_some() {
             let mut used = (start..end)
@@ -78,6 +66,7 @@ impl InstanceList {
         let cache = self.cache.get_mut();
         cache.projection = None;
         cache.blocks.clear();
+        cache.dynamic.clear();
         cache.upload.invalidate();
         &mut self.items
     }
@@ -243,6 +232,7 @@ pub(super) struct Cache {
     projection: Option<Mat4>,
     filtered: bool,
     blocks: Vec<Block>,
+    dynamic: BTreeMap<usize, Aabb>,
     visible: Vec<usize>,
     upload: Upload,
 }
@@ -256,7 +246,11 @@ impl Cache {
         instances: &[Instance],
     ) -> (Option<&[usize]>, &mut Upload) {
         if let Some(matrix) = projection {
-            if self.projection != projection || !self.visibility_unchanged(matrix, instances) {
+            let deformed = self.refresh_meshes(instances);
+            if self.projection != projection
+                || deformed
+                || !self.visibility_unchanged(matrix, instances)
+            {
                 let mut scratch = view.visible.borrow_mut();
                 let filtered = self.cull(&Frustum::from_matrix(matrix), instances, &mut scratch);
                 if filtered != self.filtered || *scratch != self.visible {
@@ -265,13 +259,53 @@ impl Cache {
                     self.filtered = filtered;
                 }
             }
-        } else if self.filtered {
-            self.upload.invalidate();
-            self.visible.clear();
-            self.filtered = false;
+        } else {
+            self.dynamic.clear();
+            if self.filtered {
+                self.upload.invalidate();
+                self.visible.clear();
+                self.filtered = false;
+            }
         }
         self.projection = projection;
         (self.filtered.then_some(&self.visible), &mut self.upload)
+    }
+
+    // A shared vertex edit can change visibility without touching the instance list.
+    fn refresh_meshes(&mut self, instances: &[Instance]) -> bool {
+        let mut track = |i: usize| {
+            let item = &instances[i];
+            if matches!(item.mesh.0.bounds, MeshBounds::Dynamic(_))
+                && matches!(
+                    item.material.as_ref().map(|m| m.0.culling),
+                    None | Some(CullingBounds::Mesh)
+                )
+            {
+                self.dynamic.entry(i).or_insert_with(|| item.mesh.bounds());
+            } else if !self.dynamic.is_empty() {
+                self.dynamic.remove(&i);
+            }
+        };
+        if self.projection.is_none() {
+            self.blocks.clear();
+            (0..instances.len()).for_each(track);
+            return false;
+        }
+        for range in &self.upload.changes {
+            range.clone().for_each(&mut track);
+        }
+        let mut changed = false;
+        for (&i, previous) in &mut self.dynamic {
+            let current = instances[i].mesh.bounds();
+            if current != *previous {
+                *previous = current;
+                if let Some(block) = self.blocks.get_mut(i / BLOCK_SIZE) {
+                    *block = Block::Edited;
+                }
+                changed = true;
+            }
+        }
+        changed
     }
 
     fn cull(&mut self, frustum: &Frustum, items: &[Instance], visible: &mut Vec<usize>) -> bool {

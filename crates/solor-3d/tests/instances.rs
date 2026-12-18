@@ -580,3 +580,69 @@ fn instance_params_follow_visible_slots_across_material_and_visibility_changes()
     );
     Ok(())
 }
+
+#[test]
+#[ignore = "requires a GPU adapter"]
+fn shared_vertex_edits_refresh_retained_visibility_and_picking() -> anyhow::Result<()> {
+    use solor_3d::{InstanceList, Ray, Vertex};
+
+    let (device, queue) = device()?;
+    let view = Viewport::new(&device, &queue);
+    let camera = Camera::look_at([0., 0., 3.], Vec3::ZERO).orthographic(2., 0.1, 10.);
+    let frame = view.frame(camera).with_frustum_culling();
+    let size = DeviceSize {
+        width: 32,
+        height: 16,
+    };
+    let plane = Geometry::plane([1., 1.])?;
+    let mut vertices = vec![Vertex::new([100., 100., 100.]); 512];
+    let mut indices = Vec::new();
+    for (x, start) in [(10., 126)]
+        .into_iter()
+        .chain((0..9).map(|i| (12. + i as f32, 300 + 4 * i)))
+    {
+        for (i, v) in plane.vertices().iter().enumerate() {
+            vertices[start + i] = *v;
+            vertices[start + i].position.x += x;
+        }
+        indices.extend(plane.indices().unwrap().iter().map(|&i| i + start as u32));
+    }
+    let geometry = Geometry::indexed(vertices, indices)?;
+    geometry.prepare_picking();
+    let mut panel = geometry.into_dynamic(&view)?;
+    let panels = InstanceList::new(vec![panel.mesh().instance().unlit(); 64]);
+    let ray = Ray::new([0., 0., 3.], -Vec3::Z)?;
+    let hit = |p: &solor_3d::DynamicMesh| ray.cast(p.geometry(), Mat4::IDENTITY);
+    let sample = |image: &solor::DisplayImage| image.readback().map(|p| p.pixels()[8 * 32 + 16]);
+    // Warm the list's block bounds before deforming it under a stationary camera.
+    let distant = Camera::look_at([-5., 0., 3.], [-5., 0., 0.]).orthographic(2., 0.1, 10.);
+    view.frame(distant)
+        .with_frustum_culling()
+        .render(size, &panels)?;
+    assert_eq!(sample(&frame.render(size, &panels)?)?, [0; 4]);
+    assert!(hit(&panel).is_none());
+
+    panel.update_vertices(126..=129, |i, v| {
+        *v = plane.vertices()[i - 126].color(rgb(0xff0000));
+    })?;
+    assert_eq!(panels[0].mesh.bounds().min.x, -0.5);
+    assert_eq!(panels[0].mesh.bounds().max.x, 20.5);
+    assert!(hit(&panel).is_some());
+    let snapshot = frame.render(size, &panels)?;
+    panel.update_vertices(126..130, |_, v| {
+        v.uv = [0.25, 0.75].into();
+        *v = v.color(rgb(0x00ff00));
+    })?;
+    assert_eq!(hit(&panel).unwrap().uv.to_array(), [0.25, 0.75]);
+    assert_eq!(sample(&frame.render(size, &panels)?)?, [0, 255, 0, 255]);
+
+    view.frame(camera).render(size, &panels)?;
+    panel.update_vertices(126..130, |_, v| v.position.x += 10.)?;
+    assert_eq!(panel.geometry().bounds().min.x, 9.5);
+    assert!(hit(&panel).is_none());
+    assert_eq!(sample(&frame.render(size, &panels)?)?, [0; 4]);
+    panel.update_vertices(126..130, |_, v| v.position.x -= 10.)?;
+    assert_eq!(sample(&frame.render(size, &panels)?)?, [0, 255, 0, 255]);
+    assert_eq!(sample(&snapshot)?, [255, 0, 0, 255]);
+    Ok(())
+}

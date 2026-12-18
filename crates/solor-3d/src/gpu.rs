@@ -1,11 +1,12 @@
 use crate::{Aabb, Camera, Geometry, Mat4, Vec3, Vertex};
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use bytemuck::{Pod, Zeroable};
 use solor::{Rgba, rgb, rgba};
 use solor_render_gpu::{GpuViewport, ImageSampler};
 use std::{
     cell::{OnceCell, RefCell},
-    sync::Arc,
+    ops::{Bound, Range, RangeBounds},
+    sync::{Arc, Mutex},
 };
 use wgpu::util::DeviceExt;
 
@@ -30,7 +31,91 @@ impl Vertex {
 impl Geometry {
     /// Uploads this geometry once. The GPU mesh has its own lifetime.
     pub fn upload(&self, viewport: &Viewport) -> Result<Mesh> {
-        viewport.upload(self.vertices(), self.indices(), self.bounds())
+        viewport.upload(
+            self.vertices(),
+            self.indices(),
+            MeshBounds::Static(self.bounds()),
+        )
+    }
+
+    /// Retains the CPU geometry for vertex edits and picking. All instances
+    /// created from this mesh share the same GPU buffers.
+    pub fn into_dynamic(self, viewport: &Viewport) -> Result<DynamicMesh> {
+        let mesh = viewport.upload(
+            self.vertices(),
+            self.indices(),
+            MeshBounds::Dynamic(Mutex::new(self.bounds())),
+        )?;
+        Ok(DynamicMesh {
+            mesh,
+            queue: viewport.queue.clone(),
+            vertices: crate::geometry::Deformation::new(self),
+        })
+    }
+}
+
+fn checked_range(range: impl RangeBounds<usize>, len: usize) -> Result<Range<usize>> {
+    let next = |i: &usize| i.checked_add(1).context("range overflow");
+    let start = match range.start_bound() {
+        Bound::Included(&i) => i,
+        Bound::Excluded(i) => next(i)?,
+        Bound::Unbounded => 0,
+    };
+    let end = match range.end_bound() {
+        Bound::Included(i) => next(i)?,
+        Bound::Excluded(&i) => i,
+        Bound::Unbounded => len,
+    };
+    ensure!(
+        start <= end && end <= len,
+        "invalid range {start}..{end} for length {len}"
+    );
+    Ok(start..end)
+}
+
+/// The sole editor of a mesh with fixed triangle topology.
+pub struct DynamicMesh {
+    mesh: Mesh,
+    queue: wgpu::Queue,
+    vertices: crate::geometry::Deformation,
+}
+
+impl DynamicMesh {
+    /// Shared render handle. Instances retain the last upload after the editor is dropped.
+    pub fn mesh(&self) -> &Mesh {
+        &self.mesh
+    }
+
+    /// Current CPU vertices, indices and picking data.
+    pub fn geometry(&self) -> &Geometry {
+        &self.vertices.geometry
+    }
+
+    /// Edits a contiguous range in place before the next render. The callback
+    /// receives the absolute vertex index. Normals are controlled by the caller.
+    pub fn update_vertices(
+        &mut self,
+        range: impl RangeBounds<usize>,
+        update: impl FnMut(usize, &mut Vertex),
+    ) -> Result<()> {
+        let range = checked_range(range, self.geometry().vertices().len())?;
+        if range.is_empty() {
+            return Ok(());
+        }
+        let before = self.geometry().bounds();
+        self.vertices.update(range.clone(), update);
+        let after = self.geometry().bounds();
+        if before != after
+            && let MeshBounds::Dynamic(bounds) = &self.mesh.0.bounds
+        {
+            *bounds.lock().unwrap_or_else(|e| e.into_inner()) = after;
+        }
+        self.queue.write_buffer(
+            &self.mesh.0.vertices,
+            (range.start * size_of::<Vertex>()) as u64,
+            bytemuck::cast_slice(&self.geometry().vertices()[range]),
+        );
+        Ok(())
     }
 }
 
@@ -38,12 +123,17 @@ fn channels(c: Rgba) -> [u8; 4] {
     [c.red, c.green, c.blue, c.alpha]
 }
 
-/// Immutable triangle geometry shared across frames and viewports on the same device.
+/// Triangle geometry shared across frames and viewports on the same device.
 #[derive(Clone)]
 pub struct Mesh(Arc<MeshData>);
 
+enum MeshBounds {
+    Static(Aabb),
+    Dynamic(Mutex<Aabb>),
+}
+
 struct MeshData {
-    bounds: Aabb,
+    bounds: MeshBounds,
     device: wgpu::Device,
     vertices: wgpu::Buffer,
     indices: Option<wgpu::Buffer>,
@@ -51,9 +141,12 @@ struct MeshData {
 }
 
 impl Mesh {
-    /// Model-space bounds retained after the CPU geometry is dropped.
+    /// Current model-space bounds of the rendered triangles.
     pub fn bounds(&self) -> Aabb {
-        self.0.bounds
+        match &self.0.bounds {
+            MeshBounds::Static(bounds) => *bounds,
+            MeshBounds::Dynamic(bounds) => *bounds.lock().unwrap_or_else(|e| e.into_inner()),
+        }
     }
 
     /// Creates an instance with identity transform and the default lit material.
@@ -290,16 +383,21 @@ impl Viewport {
     /// Uploads a triangle list. Every three vertices form one triangle.
     pub fn mesh(&self, vertices: &[Vertex]) -> Result<Mesh> {
         let bounds = crate::geometry::mesh_bounds(vertices, None)?;
-        self.upload(vertices, None, bounds)
+        self.upload(vertices, None, MeshBounds::Static(bounds))
     }
 
     /// Uploads a triangle list with reusable vertices and zero-based indices.
     pub fn indexed_mesh(&self, vertices: &[Vertex], indices: &[u32]) -> Result<Mesh> {
         let bounds = crate::geometry::mesh_bounds(vertices, Some(indices))?;
-        self.upload(vertices, Some(indices), bounds)
+        self.upload(vertices, Some(indices), MeshBounds::Static(bounds))
     }
 
-    fn upload(&self, vertices: &[Vertex], indices: Option<&[u32]>, bounds: Aabb) -> Result<Mesh> {
+    fn upload(
+        &self,
+        vertices: &[Vertex],
+        indices: Option<&[u32]>,
+        bounds: MeshBounds,
+    ) -> Result<Mesh> {
         let count = u32::try_from(indices.map_or(vertices.len(), <[u32]>::len))?;
         let limit = self.device.limits().max_buffer_size;
         ensure!(
@@ -320,10 +418,14 @@ impl Viewport {
                     usage,
                 })
         };
+        let mut usage = wgpu::BufferUsages::VERTEX;
+        if matches!(bounds, MeshBounds::Dynamic(_)) {
+            usage |= wgpu::BufferUsages::COPY_DST;
+        }
         Ok(Mesh(Arc::new(MeshData {
             bounds,
             device: self.device.clone(),
-            vertices: buffer(bytemuck::cast_slice(vertices), wgpu::BufferUsages::VERTEX),
+            vertices: buffer(bytemuck::cast_slice(vertices), usage),
             indices: indices.map(|i| buffer(bytemuck::cast_slice(i), wgpu::BufferUsages::INDEX)),
             count,
         })))

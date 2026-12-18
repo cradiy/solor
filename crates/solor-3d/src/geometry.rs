@@ -2,6 +2,11 @@ use crate::{Aabb, Vec2, Vec3, picking::PickIndex};
 use anyhow::{Result, ensure};
 use std::sync::OnceLock;
 
+#[cfg(all(feature = "gpu", not(target_arch = "wasm32")))]
+mod deformation;
+#[cfg(all(feature = "gpu", not(target_arch = "wasm32")))]
+pub(crate) use deformation::Deformation;
+
 /// A mesh vertex. A zero normal selects flat shading in the built-in material.
 #[derive(Clone, Copy, Debug)]
 #[cfg_attr(
