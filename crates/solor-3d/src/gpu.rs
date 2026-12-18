@@ -2,16 +2,20 @@ use crate::{Aabb, Camera, Geometry, Mat4, Vec3, Vertex};
 use anyhow::{Result, ensure};
 use bytemuck::{Pod, Zeroable};
 use solor::{DisplayImage, Rgba, rgb, rgba};
-use solor_render_gpu::{GpuViewport, ImageSampler, SampledImage};
+use solor_render_gpu::{GpuViewport, ImageSampler};
 use std::{
     cell::{OnceCell, RefCell},
     sync::Arc,
 };
 use wgpu::util::DeviceExt;
 
+mod bindings;
 mod frame;
 mod instances;
+use bindings::MaterialGroup;
+pub use bindings::{MaterialBindings, Uniform};
 pub use instances::{InstanceList, Instances};
+pub use solor_render_gpu::ImageTexture as Texture;
 
 impl Vertex {
     /// Sets a straight sRGB vertex color.
@@ -62,7 +66,7 @@ impl Mesh {
     }
 }
 
-/// A reusable mesh shader with an optional base color texture.
+/// A reusable mesh shader and its bound resources.
 #[derive(Clone)]
 pub struct Material(Arc<MaterialData>);
 
@@ -70,7 +74,7 @@ pub struct Material(Arc<MaterialData>);
 struct MaterialData {
     culling: CullingBounds,
     pipeline: wgpu::RenderPipeline,
-    texture: Option<SampledImage>,
+    bindings: Option<MaterialGroup>,
     device: wgpu::Device,
     samples: u32,
 }
@@ -330,7 +334,7 @@ impl Viewport {
         Ok(Material(Arc::new(MaterialData {
             culling: CullingBounds::Mesh,
             pipeline: pipeline.clone(),
-            texture: Some(texture),
+            bindings: Some(MaterialGroup::Base(texture)),
             device: self.device.clone(),
             samples: self.targets.borrow().viewport.sample_count(),
         })))
@@ -349,7 +353,7 @@ impl Viewport {
         Ok(Material(Arc::new(MaterialData {
             culling: CullingBounds::AlwaysVisible,
             pipeline: self.compile(source, fragment, &[Some(&self.bindings)])?,
-            texture: None,
+            bindings: None,
             device: self.device.clone(),
             samples: self.targets.borrow().viewport.sample_count(),
         })))

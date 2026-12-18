@@ -8,7 +8,7 @@ pub mod dma_buf;
 mod effect;
 mod images;
 #[cfg(not(target_arch = "wasm32"))]
-pub use images::{ImageSampler, SampledImage};
+pub use images::{ImageSampler, ImageTexture, SampledImage};
 mod layers;
 mod masks;
 mod pair;

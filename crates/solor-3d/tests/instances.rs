@@ -359,3 +359,76 @@ fn moving_camera_preserves_compacted_shader_indices_after_edits() -> anyhow::Res
     compare(&list, 8., 74)?;
     Ok(())
 }
+
+#[test]
+#[ignore = "requires a GPU adapter"]
+fn retained_materials_share_uniform_updates_but_keep_distinct_textures() -> anyhow::Result<()> {
+    use solor::ImageSampling;
+    use solor_3d::{InstanceList, MaterialBindings};
+
+    let (device, queue) = device()?;
+    let view = Viewport::new(&device, &queue);
+    let quad = Geometry::plane([1., 1.])?.upload(&view)?;
+    let camera = Camera::look_at([0., 0., 3.], Vec3::ZERO);
+    let size = DeviceSize {
+        width: 16,
+        height: 8,
+    };
+    let weight = view.uniform(0.0_f32)?;
+    let bitmap = view.texture(ImageAsset::from_rgba8(
+        2,
+        1,
+        vec![255, 0, 0, 255, 0, 0, 255, 255],
+    )?)?;
+    let bindings = MaterialBindings::new()
+        .uniform(0, &weight)
+        .texture(1, &bitmap)
+        .texture(
+            2,
+            &view.texture(view.frame(camera).clear(rgb(0x00ff00)).render(size, &[])?)?,
+        )
+        .sampler(3, ImageSampling::Nearest)
+        .sampler(4, ImageSampling::Linear);
+    let material = view.material_with(
+        r#"
+        @group(1) @binding(0) var<uniform> weight: f32;
+        @group(1) @binding(1) var a: texture_2d<f32>;
+        @group(1) @binding(2) var b: texture_2d<f32>;
+        @group(1) @binding(3) var point: sampler;
+        @group(1) @binding(4) var bilinear: sampler;
+
+        @vertex fn vs(@location(0) p: vec3f, @location(7) origin: vec4f) -> @builtin(position) vec4f {
+            return vec4f(p.xy + origin.xy, 0., 1.);
+        }
+
+        @fragment fn fs() -> @location(0) vec4f {
+            let uv = vec2f(0.375, 0.5);
+            return mix(textureSample(a, point, uv), textureSample(b, bilinear, uv), weight);
+        }
+        "#, &bindings)?;
+    assert!(material.with_bindings(&MaterialBindings::new()).is_err());
+    let other = material.with_bindings(&bindings.texture(2, &bitmap))?;
+    let panels = InstanceList::new(vec![
+        quad.instance()
+            .material(&material)
+            .transform(Mat4::from_translation(-Vec3::X * 0.5)),
+        quad.instance()
+            .material(&other)
+            .transform(Mat4::from_translation(Vec3::X * 0.5)),
+    ]);
+    let frame = view.frame(camera);
+    let before = frame.render(size, &panels)?;
+    weight.write(1.);
+    let after = frame.render(size, &panels)?;
+    let left = 4 * 16 + 4;
+    let right = 4 * 16 + 12;
+    let pixels = before.readback()?.pixels();
+    assert_eq!(pixels[left], [255, 0, 0, 255]);
+    assert_eq!(pixels[right], pixels[left]);
+    let pixels = after.readback()?.pixels();
+    assert_eq!(pixels[left], [0, 255, 0, 255]);
+    let [r, g, b, a] = pixels[right];
+    assert!(r.abs_diff(191) <= 1 && b.abs_diff(64) <= 1);
+    assert_eq!([g, a], [0, 255]);
+    Ok(())
+}

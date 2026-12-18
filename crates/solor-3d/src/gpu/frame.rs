@@ -160,8 +160,8 @@ impl Frame<'_> {
                         .or_else(|| view.default_material.get())
                         .expect("prepared 3D material");
                     pass.set_pipeline(&material.pipeline);
-                    if let Some(texture) = &material.texture {
-                        pass.set_bind_group(1, texture.group(), &[]);
+                    if let Some(bindings) = &material.bindings {
+                        pass.set_bind_group(1, bindings.group(), &[]);
                     }
                     pass.set_vertex_buffer(0, mesh.vertices.slice(..));
                     if let Some(index) = &mesh.indices {

@@ -87,6 +87,45 @@ pub struct ImageSampler {
     sampler: wgpu::Sampler,
 }
 
+/// A filterable 2D image that retains its source snapshot independently of the sampler.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone)]
+pub struct ImageTexture {
+    view: wgpu::TextureView,
+    owner: Option<std::sync::Arc<dyn ImageSurface>>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl ImageTexture {
+    /// Uploads a bitmap once or shares a GPU surface on the same device.
+    pub fn new(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        image: impl Into<DisplayImage>,
+    ) -> Result<Self> {
+        let (view, owner) = match image.into() {
+            DisplayImage::Surface(surface) => {
+                let texture = surface_texture(device, surface.as_ref())
+                    .ok_or_else(|| anyhow::anyhow!("expected a GPU image on the same device"))?;
+                (texture.create_view(&Default::default()), Some(surface))
+            }
+            image @ DisplayImage::Bitmap(_) => {
+                let source = TextureSource::Bitmap(image);
+                let texture =
+                    Texture::allocate(device, source.extent(device)?, source.texture_usage());
+                source.upload(queue, &texture)?;
+                (texture.create_view(&Default::default()), None)
+            }
+        };
+        Ok(Self { view, owner })
+    }
+
+    /// Keep the image alive while sampling this view so the source cannot recycle it.
+    pub fn view(&self) -> &wgpu::TextureView {
+        &self.view
+    }
+}
+
 /// A binding that keeps its source snapshot valid across subsequent frames.
 #[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone)]
@@ -117,7 +156,17 @@ struct Texture {
 
 impl Texture {
     fn new(sampler: &ImageSampler, extent: wgpu::Extent3d, usage: wgpu::TextureUsages) -> Self {
-        let pixels = sampler.device.create_texture(&wgpu::TextureDescriptor {
+        let pixels = Self::allocate(&sampler.device, extent, usage);
+        let group = sampler.bind(&pixels);
+        Texture { pixels, group }
+    }
+
+    fn allocate(
+        device: &wgpu::Device,
+        extent: wgpu::Extent3d,
+        usage: wgpu::TextureUsages,
+    ) -> wgpu::Texture {
+        device.create_texture(&wgpu::TextureDescriptor {
             label: Some("Solor image"),
             size: extent,
             mip_level_count: 1,
@@ -126,23 +175,7 @@ impl Texture {
             format: wgpu::TextureFormat::Rgba8Unorm,
             usage,
             view_formats: &[],
-        });
-        let group = sampler.bind(&pixels);
-        Texture { pixels, group }
-    }
-
-    fn upload(&self, queue: &wgpu::Queue, source: &TextureSource) -> Result<()> {
-        queue.write_texture(
-            self.pixels.as_image_copy(),
-            &source.pixels()?,
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(self.pixels.width() * 4),
-                rows_per_image: None,
-            },
-            self.pixels.size(),
-        );
-        Ok(())
+        })
     }
 }
 
@@ -153,6 +186,20 @@ pub(super) enum TextureSource {
 }
 
 impl TextureSource {
+    fn upload(&self, queue: &wgpu::Queue, pixels: &wgpu::Texture) -> Result<()> {
+        queue.write_texture(
+            pixels.as_image_copy(),
+            &self.pixels()?,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(pixels.width() * 4),
+                rows_per_image: None,
+            },
+            pixels.size(),
+        );
+        Ok(())
+    }
+
     fn dimensions(&self) -> DeviceSize {
         match self {
             Self::Bitmap(asset) => asset.dimensions(),
@@ -269,39 +316,25 @@ impl ImageSampler {
     /// Uploads a bitmap once or binds a GPU surface on the same device directly.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn prepare(&self, image: impl Into<DisplayImage>) -> Result<SampledImage> {
-        match image.into() {
-            DisplayImage::Surface(surface) => {
-                let texture = surface_texture(&self.device, surface.as_ref()).ok_or_else(|| {
-                    anyhow::anyhow!("expected a GPU image on the sampler's device")
-                })?;
-                Ok(SampledImage {
-                    group: self.bind(texture),
-                    _owner: Some(surface),
-                })
-            }
-            image @ DisplayImage::Bitmap(_) => {
-                let source = TextureSource::Bitmap(image);
-                let texture =
-                    Texture::new(self, source.extent(&self.device)?, source.texture_usage());
-                texture.upload(&self.queue, &source)?;
-                Ok(SampledImage {
-                    group: texture.group,
-                    _owner: None,
-                })
-            }
-        }
+        let image = ImageTexture::new(&self.device, &self.queue, image)?;
+        Ok(SampledImage {
+            group: self.bind_view(image.view()),
+            _owner: image.owner,
+        })
     }
 
     fn bind(&self, pixels: &wgpu::Texture) -> wgpu::BindGroup {
+        self.bind_view(&pixels.create_view(&Default::default()))
+    }
+
+    fn bind_view(&self, view: &wgpu::TextureView) -> wgpu::BindGroup {
         self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("Solor image"),
             layout: &self.bindings,
             entries: &[
                 wgpu::BindGroupEntry {
                     binding: 0,
-                    resource: wgpu::BindingResource::TextureView(
-                        &pixels.create_view(&Default::default()),
-                    ),
+                    resource: wgpu::BindingResource::TextureView(view),
                 },
                 wgpu::BindGroupEntry {
                     binding: 1,
@@ -382,7 +415,7 @@ impl Images {
                         {
                             return Ok(entry.insert(texture).group.clone());
                         }
-                        texture.upload(queue, entry.key())?;
+                        entry.key().upload(queue, &texture.pixels)?;
                         entry.insert(texture)
                     }
                 };
