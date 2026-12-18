@@ -14,12 +14,18 @@ mod macos;
 mod web;
 
 type Clock = Box<dyn Fn() -> LocalBoxFuture<'static, Result<Option<PlaybackTimeline>>>>;
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(crate) type RaiseHandler = Box<dyn Fn() -> Result<()>>;
 
 /// Publishes application snapshots and routes system commands to an application handler.
 pub struct MediaSession {
     id: String,
     name: String,
     clock: Option<Clock>,
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    desktop_entry: Option<String>,
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    on_raise: Option<RaiseHandler>,
 }
 
 impl MediaSession {
@@ -29,6 +35,8 @@ impl MediaSession {
             id: id.into(),
             name: name.into(),
             clock: None,
+            desktop_entry: None,
+            on_raise: None,
         }
     }
 
@@ -46,6 +54,22 @@ impl MediaSession {
         self
     }
 
+    /// Associates a desktop entry name (basename without `.desktop`) so Linux
+    /// MPRIS hosts can match the application's `.desktop` icon and metadata.
+    pub fn with_desktop_entry(mut self, entry: impl Into<String>) -> Self {
+        let raw = entry.into();
+        let trimmed = raw.strip_suffix(".desktop").unwrap_or(&raw).trim();
+        self.desktop_entry = (!trimmed.is_empty()).then(|| trimmed.to_owned());
+        self
+    }
+
+    /// Registers a handler invoked when the system media control asks to raise
+    /// or focus the application window (enables MPRIS `CanRaise`).
+    pub fn with_raise(mut self, on_raise: impl Fn() -> Result<()> + 'static) -> Self {
+        self.on_raise = Some(Box::new(on_raise));
+        self
+    }
+
     /// Serves the supplied playback state until the stream ends or this future is dropped.
     /// The handler receives actions enabled by the latest snapshot.
     pub async fn publish(
@@ -54,6 +78,26 @@ impl MediaSession {
         on_command: impl Fn(MediaCommand) -> Result<()> + 'static,
     ) -> Result<()> {
         self.run(updates, on_command, |_| true).await
+    }
+
+    /// Publishes the transport, clock, and metadata of a player once a source is opened.
+    pub async fn publish_player(self, player: &impl MediaControls) -> Result<()> {
+        let clock = player.clone();
+        let transport = player.clone();
+        let source = player.clone();
+        let updates = player
+            .updates()
+            .skip_while(|p| std::future::ready(p.source.is_none()));
+        self.with_clock(async move || clock.timeline().await)
+            .run(
+                updates,
+                move |cmd| transport.control(cmd),
+                move |p| {
+                    let live = source.playback();
+                    (live.source.is_none() && p.source.is_none()) || p.same_source(&live)
+                },
+            )
+            .await
     }
 
     async fn run(
@@ -86,7 +130,14 @@ impl MediaSession {
         )))]
         {
             let _ = (
-                self.id, self.name, self.clock, updates, on_command, is_current,
+                self.id,
+                self.name,
+                self.clock,
+                self.desktop_entry,
+                self.on_raise,
+                updates,
+                on_command,
+                is_current,
             );
             Err(std::io::Error::new(
                 std::io::ErrorKind::Unsupported,
@@ -103,21 +154,7 @@ pub async fn publish(
     session_id: &str,
     display_name: &str,
 ) -> Result<()> {
-    let clock = player.clone();
-    let transport = player.clone();
-    let source = player.clone();
-    let updates = player
-        .updates()
-        .skip_while(|p| std::future::ready(p.source.is_none()));
     MediaSession::new(session_id, display_name)
-        .with_clock(async move || clock.timeline().await)
-        .run(
-            updates,
-            move |cmd| transport.control(cmd),
-            move |p| {
-                let live = source.playback();
-                (live.source.is_none() && p.source.is_none()) || p.same_source(&live)
-            },
-        )
+        .publish_player(player)
         .await
 }

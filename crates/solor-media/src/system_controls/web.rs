@@ -146,6 +146,7 @@ pub(super) async fn publish(
         id: _id,
         name,
         clock,
+        ..
     } = session;
     let mut updates = pin!(updates);
     let Some(mut snapshot) = updates.next().await else {

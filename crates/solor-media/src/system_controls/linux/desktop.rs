@@ -1,4 +1,4 @@
-use super::super::Clock;
+use super::super::{Clock, RaiseHandler};
 use super::artwork::EmbeddedCover;
 use mpris_server::{
     LocalPlayerInterface, LocalRootInterface, LoopStatus, Metadata, PlaybackStatus, Time, TrackId,
@@ -26,6 +26,8 @@ pub(super) fn status(playback: &Playback) -> PlaybackStatus {
 
 pub(super) struct Desktop {
     identity: String,
+    desktop_entry: String,
+    on_raise: Option<RaiseHandler>,
     clock: Option<Clock>,
     on_command: Box<dyn Fn(MediaCommand) -> anyhow::Result<()>>,
     pub is_current: Box<dyn Fn(&Playback) -> bool>,
@@ -40,12 +42,16 @@ pub(super) struct Desktop {
 impl Desktop {
     pub(super) fn new(
         identity: String,
+        desktop_entry: String,
+        on_raise: Option<RaiseHandler>,
         clock: Option<Clock>,
         on_command: impl Fn(MediaCommand) -> anyhow::Result<()> + 'static,
         is_current: impl Fn(&Playback) -> bool + 'static,
     ) -> Self {
         Self {
             identity,
+            desktop_entry,
+            on_raise,
             clock,
             on_command: Box::new(on_command),
             is_current: Box::new(is_current),
@@ -143,15 +149,24 @@ macro_rules! fixed_properties {
 
 impl LocalRootInterface for Desktop {
     fixed_properties! {
-        can_quit: bool = false, can_raise: bool = false, fullscreen: bool = false,
+        can_quit: bool = false, fullscreen: bool = false,
         can_set_fullscreen: bool = false, has_track_list: bool = false,
-        desktop_entry: String = String::new(), supported_uri_schemes: Vec<String> = Vec::new(),
+        supported_uri_schemes: Vec<String> = Vec::new(),
         supported_mime_types: Vec<String> = Vec::new(),
+    }
+    async fn can_raise(&self) -> fdo::Result<bool> {
+        Ok(self.on_raise.is_some())
+    }
+    async fn desktop_entry(&self) -> fdo::Result<String> {
+        Ok(self.desktop_entry.clone())
     }
     async fn identity(&self) -> fdo::Result<String> {
         Ok(self.identity.clone())
     }
     async fn raise(&self) -> fdo::Result<()> {
+        if let Some(on_raise) = &self.on_raise {
+            on_raise().map_err(failed)?;
+        }
         Ok(())
     }
     async fn quit(&self) -> fdo::Result<()> {
@@ -275,3 +290,7 @@ impl LocalPlayerInterface for Desktop {
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[path = "../../../tests/unit/linux_controls.rs"]
+mod tests;

@@ -20,7 +20,14 @@ pub(super) async fn publish(
     let Some(mut snapshot) = updates.next().await else {
         return Ok(());
     };
-    let desktop = Desktop::new(session.name, session.clock, on_command, is_current);
+    let desktop = Desktop::new(
+        session.name,
+        session.desktop_entry.unwrap_or_default(),
+        session.on_raise,
+        session.clock,
+        on_command,
+        is_current,
+    );
     let server = LocalServer::new(&session.id, desktop).await?;
     let publish = async {
         let mut number = 0;
