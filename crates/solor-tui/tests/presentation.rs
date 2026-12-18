@@ -36,11 +36,8 @@ fn mounted_widgets_edit_and_activate_from_terminal_input() -> Result<()> {
     let mut buf = Vec::new();
     view.draw(&mut buf, 60, 2)?;
     let out = String::from_utf8(buf)?;
-    assert!(
-        out.contains("Draft") && out.contains("Apply") && out.contains("Waiting"),
-        "{out:?}"
-    );
-    view.event(key(KeyCode::Char('a')))?;
+    assert!(out.contains("Apply") && out.contains("Waiting"), "{out:?}");
+    view.event(key(KeyCode::Char('你')))?;
     view.event(Event::Paste("bc".to_string()))?;
     view.event(key(KeyCode::Tab))?;
     view.draw(&mut Vec::new(), 60, 2)?;
@@ -48,7 +45,7 @@ fn mounted_widgets_edit_and_activate_from_terminal_input() -> Result<()> {
     let mut buf = Vec::new();
     view.draw(&mut buf, 60, 2)?;
     let out = String::from_utf8(buf)?;
-    assert!(out.contains("abc"), "{out:?}");
+    assert!(out.contains("你") && out.contains("bc"), "{out:?}");
     Ok(())
 }
 
@@ -201,6 +198,88 @@ fn terminal_elides_paths_and_clamped_labels_on_grapheme_boundaries() -> Result<(
     let out = String::from_utf8(buf)?;
     for label in ["…n.txt", "e\u{301}bc….中", "Base…"] {
         assert!(out.contains(label), "{label}: {out:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn the_cell_caret_stays_inside_a_scrolled_edit() -> Result<()> {
+    let mut view = Tui::default().mount(
+        Ui::new(),
+        component(|cx| {
+            let state = cx.signal(TextInputState::new(""));
+            div().w_full().text_input(state).auto_focus().child(
+                text(state)
+                    .w_full()
+                    .white_space(solor::style::WhiteSpace::Pre),
+            )
+        }),
+    )?;
+    view.draw(&mut Vec::new(), 8, 2)?;
+    view.event(Event::Paste("0123456789abcdefghijklmnopqrstuvwxyz".into()))?;
+    let mut buf = Vec::new();
+    view.draw(&mut buf, 8, 2)?;
+    let out = String::from_utf8(buf)?;
+    assert!(
+        out.contains("tuvwxyz") && out.ends_with("\x1b[1;8H"),
+        "{out:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn kitty_placements_leave_ime_at_the_input_caret() -> Result<()> {
+    let size = solor_tui::WindowSize {
+        columns: 60,
+        rows: 20,
+        width: 900,
+        height: 480,
+    };
+    for canvas in [false, true] {
+        let tui = Tui::default().graphics(GraphicsProtocol::Kitty);
+        let tui = if canvas { tui.canvas_mode() } else { tui };
+        let icon = ImageAsset::from_rgba8(2, 2, [255; 16].to_vec())?;
+        let mut view = tui.mount(
+            Ui::new(),
+            component(move |cx| {
+                let state = cx.signal(TextInputState::new(""));
+                div()
+                    .w_full()
+                    .flex_col()
+                    .child(image(icon.clone()).size(px(32.)))
+                    .child(
+                        div()
+                            .ml(px(40.))
+                            .w(px(280.))
+                            .text_input(state)
+                            .auto_focus()
+                            .child(
+                                text(state)
+                                    .w_full()
+                                    .white_space(solor::style::WhiteSpace::Pre),
+                            ),
+                    )
+            }),
+        )?;
+        let mut buf = Vec::new();
+        view.draw_sized(&mut buf, &size)?;
+        let out = std::str::from_utf8(&buf)?;
+        let end = out.rsplit_once("\x1b\\").unwrap().1;
+        if canvas {
+            assert_eq!(end, "\x1b[3;5H\x1b[?25h");
+        } else {
+            assert_eq!(end, "\x1b[3;6H\x1b[?25h");
+        }
+        buf.clear();
+        view.event(Event::Paste("你".into()))?;
+        view.draw_sized(&mut buf, &size)?;
+        let out = std::str::from_utf8(&buf)?;
+        if canvas {
+            let end = out.rsplit_once("\x1b\\").unwrap().1;
+            assert!(end.starts_with("\x1b[3;") && end.ends_with('H'), "{end:?}");
+        } else {
+            assert!(out.contains("你") && out.ends_with("\x1b[3;8H"), "{out:?}");
+        }
     }
     Ok(())
 }

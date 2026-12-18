@@ -1,13 +1,15 @@
 //! Full-screen terminal presentation of retained Solor views.
 
+mod canvas;
 mod grid;
 mod input;
-mod kitty;
+/// Kitty graphics commands for applications managing their own terminal stream.
+pub mod kitty;
 mod text;
 
 use anyhow::{Result, ensure};
-pub use crossterm::event;
 use crossterm::{cursor, execute, style, terminal};
+pub use crossterm::{event, terminal::WindowSize};
 use futures_core::Stream;
 use solor::{
     Instant, Render, Ui, ViewFrame,
@@ -34,13 +36,13 @@ pub fn run_tui(ui: Ui, root: impl Render) -> Result<()> {
     Tui::default().run(ui, root)
 }
 
-/// Image transport for a terminal session.
+/// Graphics output for a terminal session.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum GraphicsProtocol {
     /// Render text and cell backgrounds only.
     None,
-    /// Transmit RGBA images using Kitty direct transfers.
+    /// Use Kitty for embedded images or for the whole view in canvas mode.
     Kitty,
 }
 
@@ -55,14 +57,22 @@ impl GraphicsProtocol {
     }
 }
 
-/// Terminal host options. By default the host uses [`GraphicsProtocol::detect`].
+/// Terminal host options. The default uses native cells for text, backgrounds and
+/// borders, and [`GraphicsProtocol::detect`] for embedded images.
 #[derive(Default)]
 pub struct Tui {
+    canvas: bool,
     detect: Option<Box<dyn FnOnce() -> GraphicsProtocol>>,
 }
 
 impl Tui {
-    /// Selects the image transport explicitly, bypassing detection.
+    /// Rasterizes the entire view when the selected terminal protocol supports graphics.
+    pub fn canvas_mode(mut self) -> Self {
+        self.canvas = true;
+        self
+    }
+
+    /// Selects the graphics protocol explicitly, bypassing detection.
     pub fn graphics(self, protocol: GraphicsProtocol) -> Self {
         self.detect_graphics(move || protocol)
     }
@@ -78,13 +88,20 @@ impl Tui {
         let graphics = self
             .detect
             .map_or_else(GraphicsProtocol::detect, |detect| detect());
-        ui.set_default_platform_text(Rc::new(text::CellText));
+        let output = if graphics == GraphicsProtocol::Kitty && self.canvas {
+            Output::Canvas(Box::new(canvas::Canvas::new()))
+        } else {
+            ui.set_default_platform_text(Rc::new(text::CellText));
+            Output::Cells(Box::default(), graphics == GraphicsProtocol::Kitty)
+        };
+        ui.set_host_draws_caret(true);
         let mut window = UiWindow::with_renderer(ui, root, Recorder)?;
         window.event(WindowEvent::KeyboardFocus(true))?;
         Ok(TuiView {
             window,
-            grid: Default::default(),
-            kitty: graphics == GraphicsProtocol::Kitty,
+            output,
+            cell: [COL, ROW],
+            cursor: None,
             reset: true,
         })
     }
@@ -142,11 +159,17 @@ impl ViewRenderer for Recorder {
     }
 }
 
-/// A mounted Solor tree and its last successfully submitted terminal grid.
+enum Output {
+    Cells(Box<grid::Grid>, bool),
+    Canvas(Box<canvas::Canvas>),
+}
+
+/// A mounted Solor tree and its last successfully submitted terminal frame.
 pub struct TuiView {
     window: UiWindow<Recorder>,
-    grid: grid::Grid,
-    kitty: bool,
+    output: Output,
+    cell: [f32; 2],
+    cursor: Option<(u16, u16)>,
     reset: bool,
 }
 
@@ -160,36 +183,106 @@ impl Wake for MainThread {
 impl TuiView {
     /// Routes a host event using the last presented layout.
     pub fn event(&mut self, event: event::Event) -> Result<()> {
-        input::dispatch(&mut self.window, event)
+        input::dispatch(&mut self.window, event, self.cell)
     }
 
     /// Writes changes since the previous frame. Returns whether animation is active.
     pub fn draw(&mut self, out: &mut impl Write, columns: u16, rows: u16) -> Result<bool> {
+        self.draw_sized(
+            out,
+            &WindowSize {
+                columns,
+                rows,
+                width: 0,
+                height: 0,
+            },
+        )
+    }
+
+    /// Draws using the reported terminal pixel extent. Zero pixel dimensions use 8 × 16 cells.
+    pub fn draw_sized(&mut self, out: &mut impl Write, window: &WindowSize) -> Result<bool> {
+        let WindowSize {
+            columns,
+            rows,
+            width,
+            height,
+        } = *window;
         ensure!(columns > 0 && rows > 0, "empty terminal viewport");
+        let mut scale = RasterScale::ONE;
+        let mut cell = [COL, ROW];
+        if matches!(self.output, Output::Canvas(_)) && width >= columns && height >= rows {
+            scale = RasterScale(f64::from(height) / (f64::from(rows) * f64::from(ROW)));
+            cell[0] = f32::from(width) / f32::from(columns) / scale.0 as f32;
+        }
         let size = Size {
-            width: px(f32::from(columns) * COL),
-            height: px(f32::from(rows) * ROW),
+            width: px(f32::from(columns) * cell[0]),
+            height: px(f32::from(rows) * cell[1]),
         };
-        let frame = self.window.frame(size, RasterScale(1.))?;
+        let frame = self.window.frame(size, scale)?;
+        let animate = frame.requests_animation_frame();
         let reset = std::mem::replace(&mut self.reset, true);
-        self.grid
-            .present(out, &frame, columns, rows, self.kitty, reset)?;
+        let cursor = frame.caret_bounds().map(|caret| {
+            let x = caret.origin.x.get() / cell[0];
+            let y = (caret.origin.y.get() + caret.size.height.get() * 0.5) / cell[1];
+            (
+                (x.round() as u16).min(columns - 1),
+                (y.floor() as u16).min(rows - 1),
+            )
+        });
+        let changed = match &mut self.output {
+            Output::Cells(grid, kitty) => {
+                grid.present(out, &frame, columns, rows, *kitty, reset)?
+            }
+            Output::Canvas(canvas) => canvas.present(out, frame, size, scale, window, reset)?,
+        };
+        // Terminals anchor IME composition to the cursor even when it is hidden.
+        if reset || changed || cursor != self.cursor {
+            if let Some((x, y)) = cursor {
+                write!(out, "\x1b[{};{}H", y + 1, x + 1)?;
+            }
+            if reset || cursor.is_some() != self.cursor.is_some() {
+                out.write_all(if cursor.is_some() {
+                    b"\x1b[?25h"
+                } else {
+                    b"\x1b[?25l"
+                })?;
+            }
+            out.flush()?;
+        }
         self.window.frame_submitted()?;
+        self.cursor = cursor;
+        self.cell = cell;
         self.reset = false;
-        Ok(frame.requests_animation_frame())
+        Ok(animate)
     }
 
     /// Removes the images owned by this view from the terminal.
     pub fn finish(mut self, out: &mut impl Write) -> io::Result<()> {
-        self.grid.clear_images(out)
+        match &mut self.output {
+            Output::Cells(grid, _) => grid.clear_images(out),
+            Output::Canvas(canvas) => canvas.clear(out),
+        }?;
+        out.flush()
     }
 
     fn run(&mut self, out: &mut impl Write) -> Result<()> {
+        let events = event::EventStream::new();
+        let (cols, rows) = terminal::size()?;
+        self.run_events(out, events, window_size(cols, rows))
+    }
+
+    fn run_events(
+        &mut self,
+        out: &mut impl Write,
+        mut events: impl Stream<Item = io::Result<event::Event>> + Unpin,
+        mut size: WindowSize,
+    ) -> Result<()> {
         let start = Instant::now();
-        let mut events = event::EventStream::new();
+        #[cfg(unix)]
+        let mut queued = None;
         let waker = Waker::from(Arc::new(MainThread(thread::current())));
         let mut cx = Context::from_waker(&waker);
-        let mut size = terminal::size()?;
+
         let mut dirty = true;
         let mut animation = None;
         loop {
@@ -207,14 +300,19 @@ impl TuiView {
                     .next_redraw()
                     .is_some_and(|at| at <= Instant::now())
             {
-                if size.0 != 0 && size.1 != 0 && self.draw(out, size.0, size.1)? {
+                if size.columns != 0 && size.rows != 0 && self.draw_sized(out, &size)? {
                     animation.get_or_insert(now + Duration::from_secs_f64(1. / 60.));
                 } else {
                     animation = None;
                 }
                 dirty = false;
             }
-            match Pin::new(&mut events).poll_next(&mut cx) {
+            let mut poll = || Pin::new(&mut events).poll_next(&mut cx);
+            #[cfg(unix)]
+            let next = queued.take().unwrap_or_else(&mut poll);
+            #[cfg(not(unix))]
+            let next = poll();
+            match next {
                 Poll::Ready(None) => return Ok(()),
                 Poll::Ready(Some(event)) => {
                     let event = event?;
@@ -226,16 +324,13 @@ impl TuiView {
                             return Ok(());
                         }
                         event::Event::Resize(cols, rows) => {
-                            size = (cols, rows);
+                            size = window_size(cols, rows);
                             self.reset = true;
                             dirty = true;
                         }
-                        // Standard Unix terminal input reports a keystroke as one event.
                         #[cfg(unix)]
-                        event::Event::Key(mut k) if k.kind == event::KeyEventKind::Press => {
-                            self.event(event)?;
-                            k.kind = event::KeyEventKind::Release;
-                            self.event(event::Event::Key(k))?;
+                        event::Event::Key(k) if k.kind == event::KeyEventKind::Press => {
+                            queued = input::press(&mut self.window, k, poll)?;
                         }
                         _ => self.event(event)?,
                     }
@@ -243,7 +338,7 @@ impl TuiView {
                 Poll::Pending => {
                     let deadline = animation.into_iter().chain(self.window.next_redraw()).min();
                     match deadline {
-                        Some(at) if size.0 > 0 && size.1 > 0 => {
+                        Some(at) if size.columns > 0 && size.rows > 0 => {
                             thread::park_timeout(at.saturating_duration_since(Instant::now()))
                         }
                         _ => thread::park(),
@@ -253,3 +348,19 @@ impl TuiView {
         }
     }
 }
+
+fn window_size(columns: u16, rows: u16) -> WindowSize {
+    terminal::window_size()
+        .ok()
+        .filter(|s| (s.columns, s.rows) == (columns, rows))
+        .unwrap_or(WindowSize {
+            columns,
+            rows,
+            width: 0,
+            height: 0,
+        })
+}
+
+#[cfg(all(test, unix))]
+#[path = "../tests/unit/input.rs"]
+mod input_tests;

@@ -30,7 +30,7 @@ pub use solor_macros::main;
     feature = "tui",
     any(target_os = "linux", target_os = "macos", target_os = "windows")
 ))]
-pub use solor_tui::{GraphicsProtocol, Tui, run_tui};
+pub use solor_tui::{self as tui, GraphicsProtocol, Tui, run_tui};
 
 /// Bluetooth LE scanning and GATT connections.
 #[cfg(all(target_os = "android", feature = "bluetooth-le"))]

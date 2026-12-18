@@ -407,25 +407,19 @@ pub(crate) struct FrameCaret {
 }
 
 impl FrameCaret {
-    pub(crate) fn new(
-        label: NodeId,
-        input: &TextInputState,
-        selection_color: crate::Rgba,
-        caret_color: Option<crate::Rgba>,
-        caret_width: Pixels,
-    ) -> Self {
+    pub(crate) fn new(label: NodeId, input: &TextInputState, style: &super::InputLabel) -> Self {
         let selection = input.display_selection();
         let head = selection.map_or_else(|| input.reveal_offset(), |s| s.head);
         let anchor = selection.map_or(head, |s| s.anchor);
         Self {
             selected: head.min(anchor)..head.max(anchor),
-            selection_color,
-            caret_color,
-            caret_width,
+            selection_color: style.selection_color.unwrap_or(crate::rgba(0x3684eb60)),
+            caret_color: style.caret_color,
+            caret_width: style.caret_width,
             label,
             head,
             anchor,
-            visible: selection.is_some(),
+            visible: selection.is_some() && !style.host_draws_caret,
             bounds: TextSelectionBounds::default(),
         }
     }

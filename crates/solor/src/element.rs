@@ -158,9 +158,9 @@ impl Element for Text {
             let attrs = style.text.attributes.as_ref();
             input.selection_color = attrs.and_then(|a| a.selection_color);
             input.caret_color = attrs.and_then(|a| a.caret_color);
-            input.caret_width = style
-                .text
-                .caret_width
+            input.caret_width = input
+                .cell_width
+                .or(style.text.caret_width)
                 .unwrap_or(crate::px(1.))
                 .max(crate::px(0.5));
         }
@@ -3692,7 +3692,12 @@ impl IntoElement for Label {
             )?;
             leaf.runs = runs;
             if let Some(input) = input {
-                leaf.bind_input(input, cx.read(input)?.display_runs());
+                leaf.bind_input(
+                    input,
+                    cx.read(input)?.display_runs(),
+                    cx.text_cell_size().map(|cell| cell.width),
+                    cx.host_draws_caret(),
+                );
             } else if has_selection_feature {
                 leaf.selection = Some(Box::new(crate::text::SelectableLabel::new(
                     initial_for_selection,

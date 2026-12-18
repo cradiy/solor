@@ -113,6 +113,13 @@ mod desktop {
                     .help("Use the current terminal"),
             )
             .arg(
+                Arg::new("canvas")
+                    .long("canvas")
+                    .requires("tui")
+                    .action(ArgAction::SetTrue)
+                    .help("Render the entire interface as graphics when supported"),
+            )
+            .arg(
                 Arg::new("graphics")
                     .long("graphics")
                     .requires("tui")
@@ -122,7 +129,10 @@ mod desktop {
             .get_matches();
         let view = notebook(ImageAsset::from_bytes(include_bytes!("moonbound/sky.png"))?);
         if args.get_flag("tui") {
-            let tui = Tui::default();
+            let mut tui = Tui::default();
+            if args.get_flag("canvas") {
+                tui = tui.canvas_mode();
+            }
             match args.get_one::<String>("graphics").map(String::as_str) {
                 Some("kitty") => tui.graphics(GraphicsProtocol::Kitty),
                 Some("none") => tui.graphics(GraphicsProtocol::None),

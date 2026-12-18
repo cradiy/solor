@@ -1,5 +1,9 @@
+mod command;
+mod placeholder;
+
 use crate::grid::Rect;
-use base64::{Engine, engine::general_purpose::STANDARD};
+pub use command::{Action, Command, Reply, Value};
+pub use placeholder::write_placeholders;
 use solor::{ImageAsset, raster::Clip};
 use std::{
     collections::HashMap,
@@ -51,18 +55,13 @@ impl Graphics {
             }
         }
         for (asset, id) in &self.ids {
-            let kind = if next.contains_key(asset) { 'i' } else { 'I' };
-            write!(out, "\x1b_Ga=d,d={kind},i={id},q=2;\x1b\\")?;
+            delete(out, *id, !next.contains_key(asset))?;
         }
         for picture in pictures.iter() {
             let id = match next.get(&picture.asset) {
                 Some(id) => *id,
                 None => {
-                    static NEXT: AtomicU32 = AtomicU32::new(1);
-                    let id = NEXT.fetch_add(1, Ordering::Relaxed);
-                    if id == 0 {
-                        return Err(io::Error::other("Kitty image identifiers exhausted"));
-                    }
+                    let id = next_id()?;
                     upload(out, id, &picture.asset)?;
                     next.insert(picture.asset.clone(), id);
                     id
@@ -70,18 +69,19 @@ impl Graphics {
             };
             let r = picture.rect;
             let s = picture.source;
-            write!(
-                out,
-                "\x1b[{};{}H\x1b_Ga=p,i={id},q=2,C=1,z=-1,c={},r={},x={},y={},w={},h={};\x1b\\",
-                r.y + 1,
-                r.x + 1,
-                r.right - r.x,
-                r.bottom - r.y,
-                s.left,
-                s.top,
-                s.right - s.left,
-                s.bottom - s.top
-            )?;
+            write!(out, "\x1b[{};{}H", r.y + 1, r.x + 1)?;
+            Command::new(Action::Place)
+                .set('i', id)
+                .set('q', 2)
+                .set('C', 1)
+                .set('z', -1)
+                .set('c', (r.right - r.x) as u32)
+                .set('r', (r.bottom - r.y) as u32)
+                .set('x', s.left as u32)
+                .set('y', s.top as u32)
+                .set('w', (s.right - s.left) as u32)
+                .set('h', (s.bottom - s.top) as u32)
+                .write_to(out, &[])?;
         }
         self.ids = next;
         std::mem::swap(&mut self.visible, pictures);
@@ -90,37 +90,39 @@ impl Graphics {
     }
 }
 
-fn upload(out: &mut impl Write, id: u32, asset: &ImageAsset) -> io::Result<()> {
-    let size = asset.dimensions();
-    let mut raw = [0u8; 3072];
-    let mut encoded = [0u8; 4096];
-    let mut chunks = asset.pixels().chunks(raw.len() / 4);
-    write!(
-        out,
-        "\x1b_Ga=t,f=32,i={id},s={},v={},",
-        size.width, size.height
-    )?;
-    while let Some(chunk) = chunks.next() {
-        for (&[r, g, b, a], dst) in chunk.iter().zip(raw.as_chunks_mut::<4>().0) {
-            let straight = |v: u8| {
-                if a == 0 {
-                    0
-                } else {
-                    ((u32::from(v) * 255 + u32::from(a) / 2) / u32::from(a)).min(255) as u8
-                }
-            };
-            dst.copy_from_slice(&[straight(r), straight(g), straight(b), a]);
-        }
-        let len = STANDARD
-            .encode_slice(&raw[..chunk.len() * 4], &mut encoded)
-            .map_err(io::Error::other)?;
-        let more = chunks.len() != 0;
-        write!(out, "q=2,m={};", u8::from(more))?;
-        out.write_all(&encoded[..len])?;
-        out.write_all(b"\x1b\\")?;
-        if more {
-            out.write_all(b"\x1b_G")?;
+/// Allocates a process-local image ID shared with Solor's terminal views.
+pub fn next_id() -> io::Result<u32> {
+    static NEXT: AtomicU32 = AtomicU32::new(1);
+    NEXT.try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
+        .map_err(|_| io::Error::other("Kitty image identifiers exhausted"))
+}
+
+pub(super) fn straight_alpha(bytes: &mut [u8]) {
+    for [r, g, b, a] in bytes.as_chunks_mut::<4>().0 {
+        if *a != 255 && *a != 0 {
+            let alpha = u32::from(*a);
+            for v in [r, g, b] {
+                *v = ((u32::from(*v) * 255 + alpha / 2) / alpha).min(255) as u8;
+            }
         }
     }
-    Ok(())
+}
+
+fn upload(out: &mut impl Write, id: u32, asset: &ImageAsset) -> io::Result<()> {
+    let size = asset.dimensions();
+    Command::new(Action::Transmit)
+        .set('f', 32)
+        .set('i', id)
+        .set('s', size.width)
+        .set('v', size.height)
+        .set('q', 2)
+        .encode(out, asset.pixels().as_flattened(), true)
+}
+
+pub(super) fn delete(out: &mut impl Write, id: u32, free: bool) -> io::Result<()> {
+    Command::new(Action::Delete)
+        .set('d', if free { 'I' } else { 'i' })
+        .set('i', id)
+        .set('q', 2)
+        .write_to(out, &[])
 }

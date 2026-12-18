@@ -258,6 +258,11 @@ impl Context<'_> {
         self.tasks.clipboard.clone()
     }
 
+    /// Whether the host draws the caret and preedit text over the focused editor.
+    pub fn host_draws_caret(&self) -> bool {
+        self.engine.host_draws_caret
+    }
+
     /// Logical dimensions of one character cell on a fixed-grid display.
     pub fn text_cell_size(&self) -> Option<layout::Size> {
         self.engine.cell_size()
@@ -2153,6 +2158,11 @@ impl Ui {
     /// `"glyph unavailable"` instead of substituting a placeholder.
     pub fn reject_missing_glyphs(&mut self) {
         self.engine.reject_missing_glyphs();
+    }
+
+    /// Set before mounting views when the host draws the caret and handles preedit locally.
+    pub fn set_host_draws_caret(&mut self, external: bool) {
+        self.engine.host_draws_caret = external;
     }
 
     /// Installs host text layout before mounting views. Registered and isolated fonts

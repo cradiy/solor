@@ -9,11 +9,17 @@ description = "Terminal host and cell rendering for Solor views"
 [lints]
 workspace = true
 
+[features]
+shader = ["solor-render-cpu/shader"]
+
 [dependencies]
 anyhow.workspace = true
 base64 = "0.22"
 crossterm = { version = "0.29", default-features = false, features = ["bracketed-paste", "event-stream", "windows"] }
+flate2 = "1"
 futures-core = "0.3"
+smallvec.workspace = true
+solor-render-cpu.workspace = true
 solor.workspace = true
 smol_str = "0.3"
 unicode-linebreak = "0.1"

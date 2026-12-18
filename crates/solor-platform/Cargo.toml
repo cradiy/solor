@@ -14,7 +14,7 @@ tui = ["dep:solor-tui"]
 audio-routing = ["solor-android/audio-routing"]
 bluetooth-le = ["solor-android/bluetooth-le"]
 gpu = ["dep:solor-render-gpu", "solor-linux/gpu", "solor-macos/gpu", "solor-web/gpu", "solor-android/gpu"]
-shader = ["solor/shader", "solor-render-cpu/shader", "solor-web/shader"]
+shader = ["solor-tui?/shader", "solor/shader", "solor-render-cpu/shader", "solor-web/shader"]
 sharing = ["solor-android/sharing"]
 usb-host = ["solor-android/usb-host"]
 

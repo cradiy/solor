@@ -388,16 +388,11 @@ impl PointerFrame {
         if let Some(field) = self.geometry.fields.get(&focused) {
             let label = instance.scene.body::<StyledBody<Text>>(field.label).ok()?;
             let input_label = label.content.input.as_ref()?;
-            let color = input_label
-                .selection_color
-                .unwrap_or(crate::rgba(0x3684eb60));
             return Some(crate::text::FrameSelection::Single(
                 crate::text::FrameCaret::new(
                     field.label,
                     state.read(field.source).ok()?,
-                    color,
-                    input_label.caret_color,
-                    input_label.caret_width,
+                    input_label,
                 ),
             ));
         }

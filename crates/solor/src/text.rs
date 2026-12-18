@@ -707,6 +707,7 @@ pub struct Engine {
 pub type SharedEngine = Rc<RefCell<Engine>>;
 
 pub(crate) struct TextSystem {
+    pub(crate) host_draws_caret: bool,
     engine: std::cell::OnceCell<SharedEngine>,
     collection: std::cell::Cell<Option<Box<Fonts>>>,
     pub(crate) platform_family: Option<fn() -> Option<String>>,
@@ -718,6 +719,7 @@ pub(crate) struct TextSystem {
 impl Default for TextSystem {
     fn default() -> Self {
         Self {
+            host_draws_caret: false,
             engine: std::cell::OnceCell::new(),
             collection: std::cell::Cell::new(None),
             platform_family: None,
@@ -1318,6 +1320,8 @@ pub(crate) struct InputLabel {
     pub(crate) selection_color: Option<crate::Rgba>,
     pub(crate) caret_color: Option<crate::Rgba>,
     pub(crate) caret_width: Pixels,
+    pub(crate) cell_width: Option<Pixels>,
+    pub(crate) host_draws_caret: bool,
     scroll: std::cell::Cell<Pixels>,
     scrolled_position: std::cell::Cell<Option<(usize, Pixels)>>,
 }
@@ -1334,6 +1338,8 @@ impl Text {
         &mut self,
         source: crate::Signal<TextInputState>,
         runs: Option<std::sync::Arc<TextRuns>>,
+        cell_width: Option<Pixels>,
+        host_draws_caret: bool,
     ) {
         self.runs = runs;
         self.input = Some(Box::new(InputLabel {
@@ -1341,6 +1347,8 @@ impl Text {
             selection_color: None,
             caret_color: None,
             caret_width: px(1.),
+            cell_width,
+            host_draws_caret,
             scroll: Default::default(),
             scrolled_position: Default::default(),
         }));

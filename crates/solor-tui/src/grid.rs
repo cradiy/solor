@@ -76,7 +76,6 @@ pub(super) struct Grid {
     pictures: Vec<Picture>,
     graphics: Graphics,
     cache: ImageCache,
-    cursor: Option<(usize, usize)>,
 }
 
 impl Grid {
@@ -88,7 +87,7 @@ impl Grid {
         rows: u16,
         kitty: bool,
         reset: bool,
-    ) -> anyhow::Result<()> {
+    ) -> anyhow::Result<bool> {
         let width = usize::from(cols);
         let height = usize::from(rows);
         let len = width * height;
@@ -105,15 +104,6 @@ impl Grid {
         };
         self.pictures.clear();
         self.draw(frame.draws(), viewport, Transform2D::IDENTITY, kitty)?;
-        let cursor = frame
-            .caret_bounds()
-            .map(|caret| {
-                (
-                    edge(caret.origin.x.get(), COL),
-                    edge(caret.origin.y.get(), ROW),
-                )
-            })
-            .filter(|&(x, y)| x < width && y < height);
         // Repaint blank cells on resize too. Erasing the display can evict Kitty images.
         let mut end = None;
         let mut style = None;
@@ -145,22 +135,13 @@ impl Grid {
             out.write_all(b"\x1b[0m")?;
         }
         let changed = self.graphics.sync(out, &mut self.pictures, reset)?;
-        if reset || changed || self.cursor != cursor || end.is_some() {
-            if let Some((x, y)) = cursor {
-                write!(out, "\x1b[{};{}H\x1b[?25h", y + 1, x + 1)?;
-            } else if self.cursor.is_some() || reset {
-                out.write_all(b"\x1b[?25l")?;
-            }
-        }
-        out.flush()?;
-        self.cursor = cursor;
         std::mem::swap(&mut self.cells, &mut self.previous);
-        Ok(())
+        Ok(reset || changed || end.is_some())
     }
 
     pub fn clear_images(&mut self, out: &mut impl Write) -> io::Result<()> {
         self.graphics.sync(out, &mut Vec::new(), false)?;
-        out.flush()
+        Ok(())
     }
 
     // Overwriting either half of a wide grapheme erases the entire character.
