@@ -461,6 +461,7 @@ pub fn run_window<R: Render>(
                     let hooks =
                         solor_render_gpu::GpuRenderHooks::new(move || window.request_redraw());
                     match gpu::GpuPresenter::new(
+                        std::task::Waker::from(life.wake.clone()),
                         hooks.clone(),
                         surface,
                         options.background,

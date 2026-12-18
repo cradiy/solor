@@ -423,7 +423,20 @@ impl WebView {
         let pending = task_pending.clone();
         let poll_tasks = Closure::new(move |_: Event| {
             pending.set(false);
-            dispatch(&task_state, State::poll_tasks);
+            dispatch(&task_state, |state| {
+                #[cfg(feature = "gpu")]
+                if let CanvasRenderer::Gpu(gpu) = state.mounted.renderer()
+                    && gpu.watch.is_lost()
+                {
+                    let hooks = state.life.gpu_hooks.borrow().clone();
+                    if let Some(hooks) = hooks {
+                        hooks.detach_lost();
+                    }
+                    *state.mounted.renderer_mut() = CanvasRenderer::Starting;
+                    State::start_gpu(task_state.clone(), background, budget, true);
+                }
+                state.poll_tasks()
+            });
         });
         listeners.push(Listener::new(task_port.as_ref(), "message", poll_tasks)?);
         task_port.start();
@@ -470,13 +483,7 @@ impl WebView {
         }
         #[cfg(feature = "gpu")]
         if life.is_open() && renderer == Renderer::Gpu {
-            let weak = Rc::downgrade(&view.state);
-            wasm_bindgen_futures::spawn_local(async move {
-                let startup = gpu::Startup::new().await;
-                dispatch(&weak, |state| {
-                    state.finish_gpu_startup(startup, background, budget)
-                });
-            });
+            State::start_gpu(Rc::downgrade(&view.state), background, budget, false);
         }
         let state = Rc::downgrade(&view.state);
         let life = Rc::downgrade(&life);
@@ -627,11 +634,27 @@ struct State {
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 impl State {
     #[cfg(feature = "gpu")]
+    fn start_gpu(
+        weak: Weak<RefCell<Self>>,
+        background: solor::platform::WindowBackground,
+        budget: Option<u64>,
+        recovering: bool,
+    ) {
+        wasm_bindgen_futures::spawn_local(async move {
+            let startup = gpu::Startup::new().await;
+            dispatch(&weak, |state| {
+                state.finish_gpu_startup(startup, background, budget, recovering)
+            });
+        });
+    }
+
+    #[cfg(feature = "gpu")]
     fn finish_gpu_startup(
         &mut self,
         startup: anyhow::Result<gpu::Startup>,
         background: solor::platform::WindowBackground,
         budget: Option<u64>,
+        recovering: bool,
     ) -> BrowserResult<()> {
         let renderer = match startup.and_then(|gpu| {
             let hooks = self
@@ -640,12 +663,13 @@ impl State {
                 .borrow()
                 .clone()
                 .ok_or_else(|| anyhow::anyhow!("missing WebGPU window"))?;
-            gpu.attach(self.canvas.clone(), background, hooks)
+            gpu.attach(self.canvas.clone(), background, hooks, self.waker.clone())
         }) {
             Ok(gpu) => {
                 log::info!("Web renderer: WebGPU");
                 CanvasRenderer::Gpu(Box::new(gpu))
             }
+            Err(error) if recovering => return Err(js_error(error)),
             Err(error) => {
                 self.life.gpu_hooks.take();
                 log::warn!("WebGPU initialization failed, using CPU: {error:#}");

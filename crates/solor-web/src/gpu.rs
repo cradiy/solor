@@ -59,6 +59,7 @@ impl Startup {
         canvas: HtmlCanvasElement,
         background: WindowBackground,
         hooks: Rc<GpuRenderHooks>,
+        wake: std::task::Waker,
     ) -> Result<Presenter> {
         let surface = self
             .instance
@@ -82,26 +83,23 @@ impl Startup {
             view_formats: Vec::new(),
         };
         let failed = Arc::new(AtomicBool::new(false));
-        let device_lost = failed.clone();
-        self.device
-            .set_device_lost_callback(move |reason, message| {
-                if reason != wgpu::DeviceLostReason::Destroyed {
-                    device_lost.store(true, Ordering::Relaxed);
-                    log::error!("WebGPU device lost: {message}");
-                }
-            });
+        let watch = solor_render_gpu::GpuDeviceWatch::new(&self.device, wake);
         let device_error = failed.clone();
         self.device.on_uncaptured_error(Arc::new(move |error| {
             device_error.store(true, Ordering::Relaxed);
             log::error!("WebGPU rendering failed: {error}");
         }));
-        hooks.attach(WindowGpuContext {
-            adapter: self.adapter,
-            device: self.device.clone(),
-            queue: self.queue.clone(),
-            format: FORMAT,
-        });
+        hooks.attach(
+            WindowGpuContext {
+                adapter: self.adapter,
+                device: self.device.clone(),
+                queue: self.queue.clone(),
+                format: FORMAT,
+            },
+            watch.clone(),
+        );
         Ok(Presenter {
+            watch,
             hooks,
             surface,
             config,
@@ -116,6 +114,7 @@ impl Startup {
 }
 
 pub(super) struct Presenter {
+    pub(super) watch: solor_render_gpu::GpuDeviceWatch,
     hooks: Rc<GpuRenderHooks>,
     surface: wgpu::Surface<'static>,
     config: wgpu::SurfaceConfiguration,
@@ -134,6 +133,9 @@ impl Presenter {
         size: Size,
         scale: RasterScale,
     ) -> Result<Frame> {
+        if self.watch.is_lost() {
+            return Ok(Frame::Retry);
+        }
         ensure!(
             !self.failed.load(Ordering::Relaxed),
             "WebGPU device is unavailable"
@@ -150,6 +152,7 @@ impl Presenter {
             self.configured = true;
         }
         let texture = match self.surface.get_current_texture() {
+            _ if self.watch.is_lost() => return Ok(Frame::Retry),
             Acquisition::Success(texture) => texture,
             Acquisition::Suboptimal(texture) => {
                 self.configured = false;
@@ -163,14 +166,18 @@ impl Presenter {
             Acquisition::Lost => bail!("the WebGPU canvas surface was lost"),
             Acquisition::Validation => bail!("could not acquire the WebGPU canvas texture"),
         };
-        self.hooks.draw(
+        let drawn = self.hooks.draw(
             &mut self.renderer,
             &frame,
             &texture.texture.create_view(&Default::default()),
             size,
             scale,
             self.clear,
-        )?;
+        );
+        if self.watch.is_lost() {
+            return Ok(Frame::Retry);
+        }
+        drawn?;
         self.queue.present(texture);
         Ok(Frame::Presented {
             animate: frame.requests_animation_frame(),

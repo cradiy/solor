@@ -70,7 +70,16 @@ impl Camera {
 
     /// World-to-clip transform at the supplied width-to-height ratio.
     pub fn view_projection(&self, aspect: f32) -> Result<Mat4> {
-        let (projection, view) = self.matrices(aspect)?;
+        self.project(aspect, false)
+    }
+
+    /// World-to-clip transform with depth one at the near plane and zero at the far plane.
+    pub fn reverse_view_projection(&self, aspect: f32) -> Result<Mat4> {
+        self.project(aspect, true)
+    }
+
+    pub(crate) fn project(&self, aspect: f32, reverse_z: bool) -> Result<Mat4> {
+        let (projection, view) = self.matrices(aspect, reverse_z)?;
         let matrix = projection * view;
         let determinant = matrix.determinant();
         ensure!(
@@ -88,7 +97,7 @@ impl Camera {
             size.is_finite() && size.min_element() > 0.,
             "invalid viewport size"
         );
-        let (projection, view) = self.matrices(size.x / size.y)?;
+        let (projection, view) = self.matrices(size.x / size.y, false)?;
         let uv = position.into() / size;
         let x = (2. * uv.x - 1.) / projection.x_axis.x;
         let y = (1. - 2. * uv.y) / projection.y_axis.y;
@@ -102,7 +111,7 @@ impl Camera {
         Ray::new(origin, direction)?.clipped(forward, self.near, self.far)
     }
 
-    fn matrices(&self, aspect: f32) -> Result<(Mat4, Mat4)> {
+    fn matrices(&self, aspect: f32, reverse_z: bool) -> Result<(Mat4, Mat4)> {
         ensure!(
             aspect.is_finite() && aspect > 0.,
             "invalid camera aspect ratio"
@@ -111,19 +120,24 @@ impl Camera {
             self.near >= 0. && self.near < self.far && self.far.is_finite(),
             "invalid camera clipping range"
         );
+        let (near, far) = if reverse_z {
+            (self.far, self.near)
+        } else {
+            (self.near, self.far)
+        };
         let projection = match self.projection {
             Projection::Perspective(angle) => {
                 ensure!(
                     self.near > 0. && angle > 0. && angle < std::f32::consts::PI,
                     "invalid perspective lens"
                 );
-                directx::perspective(angle, aspect, self.near, self.far)
+                directx::perspective(angle, aspect, near, far)
             }
             Projection::Orthographic(height) => {
                 let y = height * 0.5;
                 let x = y * aspect;
                 ensure!(x.is_finite() && x > 0., "invalid orthographic span");
-                directx::orthographic(-x, x, -y, y, self.near, self.far)
+                directx::orthographic(-x, x, -y, y, near, far)
             }
         };
         let direction = (self.target - self.eye).normalize_or_zero();

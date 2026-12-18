@@ -222,7 +222,7 @@ impl Block {
     }
 }
 
-pub(super) fn cull(frustum: &Frustum, instances: &[Instance], visible: &mut Vec<usize>) -> bool {
+fn cull(frustum: &Frustum, instances: &[Instance], visible: &mut Vec<usize>) -> bool {
     visible.clear();
     cull_range(frustum, instances, 0, visible, false)
 }
@@ -261,36 +261,43 @@ pub(super) struct Cache {
 
 impl Cache {
     // None selects the entire list. An empty slice means every instance was culled.
-    pub(super) fn select(
-        &mut self,
-        view: &Viewport,
+    pub(super) fn select<'a>(
+        retained: Option<&'a mut Self>,
         projection: Option<Mat4>,
         instances: &[Instance],
-    ) -> (Option<&[usize]>, &mut Upload) {
+        scratch: &'a mut Vec<usize>,
+    ) -> (Option<&'a [usize]>, Option<&'a mut Upload>) {
+        let Some(cache) = retained else {
+            let filtered = projection
+                .is_some_and(|matrix| cull(&Frustum::from_matrix(matrix), instances, scratch));
+            return (filtered.then_some(scratch), None);
+        };
         if let Some(matrix) = projection {
-            let deformed = self.refresh_meshes(instances);
-            if self.projection != projection
+            let deformed = cache.refresh_meshes(instances);
+            if cache.projection != projection
                 || deformed
-                || !self.visibility_unchanged(matrix, instances)
+                || !cache.visibility_unchanged(matrix, instances)
             {
-                let mut scratch = view.visible.borrow_mut();
-                let filtered = self.cull(&Frustum::from_matrix(matrix), instances, &mut scratch);
-                if filtered != self.filtered || *scratch != self.visible {
-                    self.upload.invalidate();
-                    self.visible.clone_from(&scratch);
-                    self.filtered = filtered;
+                let filtered = cache.cull(&Frustum::from_matrix(matrix), instances, scratch);
+                if filtered != cache.filtered || *scratch != cache.visible {
+                    cache.upload.invalidate();
+                    cache.visible.clone_from(scratch);
+                    cache.filtered = filtered;
                 }
             }
         } else {
-            self.dynamic.clear();
-            if self.filtered {
-                self.upload.invalidate();
-                self.visible.clear();
-                self.filtered = false;
+            cache.dynamic.clear();
+            if cache.filtered {
+                cache.upload.invalidate();
+                cache.visible.clear();
+                cache.filtered = false;
             }
         }
-        self.projection = projection;
-        (self.filtered.then_some(&self.visible), &mut self.upload)
+        cache.projection = projection;
+        (
+            cache.filtered.then_some(&cache.visible),
+            Some(&mut cache.upload),
+        )
     }
 
     // A shared vertex edit can change visibility without touching the instance list.
@@ -386,9 +393,11 @@ pub(super) struct Buffers {
 
 #[derive(Default)]
 pub(super) struct Upload {
+    // A caller-owned encoder may retain this version until a later submission.
+    frozen: bool,
     buffer: Option<Buffers>,
     device: Option<wgpu::Device>,
-    uploaded_target: Option<std::sync::Arc<super::TargetFormat>>,
+    uploaded_target: Option<std::sync::Arc<super::Target>>,
     changes: Vec<Range<usize>>,
     params: Vec<Range<usize>>,
 }
@@ -432,6 +441,7 @@ impl Upload {
         view: &Viewport,
         visible: &[usize],
         instances: impl ExactSizeIterator<Item = &'a Instance> + Clone,
+        snapshot: bool,
     ) -> Result<Option<&Buffers>> {
         if instances.len() == 0 {
             self.changes.clear();
@@ -441,6 +451,15 @@ impl Upload {
         if self.device.as_ref() != Some(&view.device) {
             self.buffer = None;
             self.device = Some(view.device.clone());
+            self.invalidate();
+        }
+        if self.frozen
+            && (self.uploaded_target.as_ref() != Some(&view.target)
+                || !self.changes.is_empty()
+                || !self.params.is_empty())
+        {
+            self.buffer = None;
+            self.frozen = false;
             self.invalidate();
         }
         if self.uploaded_target.as_ref() != Some(&view.target) {
@@ -481,6 +500,7 @@ impl Upload {
             self.changes.clear();
             self.params.clear();
         }
+        self.frozen |= snapshot;
         Ok(self.buffer.as_ref())
     }
 }

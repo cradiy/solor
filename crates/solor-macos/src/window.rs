@@ -91,7 +91,7 @@ pub(crate) enum WindowView {
     Cpu(Box<dyn WindowHandler<Rgba8>>, Option<u64>),
     #[cfg(feature = "gpu")]
     Gpu {
-        handler: Box<dyn WindowHandler<crate::gpu::Native>>,
+        handler: Box<solor::platform::UiWindow<crate::gpu::Presenter>>,
         max_dimension: u32,
     },
 }
@@ -1418,12 +1418,13 @@ impl WindowRecord {
         life.gpu_hooks.get_or_init(|| Rc::downgrade(&hooks));
         let presenter = crate::gpu::Presenter::new(
             hooks,
-            &mut gpu.borrow_mut(),
+            gpu,
             metal_layer,
             options.background,
             trace_submissions,
         )?;
-        life.set_video_output(presenter.video_output());
+        life.set_video_output(Some(presenter.video_output()));
+        presenter.publish();
         let max_dimension = presenter.max_dimension();
         let ui_window = solor::platform::UiWindow::with_renderer(ui, root(handle), presenter)?;
         let mut view = WindowView::Gpu {
@@ -1547,12 +1548,13 @@ impl WindowRecord {
         life.gpu_hooks.get_or_init(|| Rc::downgrade(&hooks));
         let presenter = crate::gpu::Presenter::new(
             hooks,
-            &mut gpu.borrow_mut(),
+            gpu,
             metal_layer,
             options.background,
             trace_submissions,
         )?;
-        life.set_video_output(presenter.video_output());
+        life.set_video_output(Some(presenter.video_output()));
+        presenter.publish();
         let max_dimension = presenter.max_dimension();
         let ui_window = solor::platform::UiWindow::with_renderer(ui, root(handle), presenter)?;
         let mut view = WindowView::Gpu {
@@ -1734,6 +1736,26 @@ impl WindowRecord {
         WindowRecord::present_if_dirty(record);
     }
 
+    #[cfg(feature = "gpu")]
+    fn recover_gpu(record: &Rc<RefCell<Self>>, view: &mut WindowView) -> Result<()> {
+        if let WindowView::Gpu {
+            handler,
+            max_dimension,
+        } = view
+            && handler.renderer().watch.is_lost()
+        {
+            let life = record.borrow().life.clone();
+            life.set_video_output(None);
+            let presenter = handler.renderer_mut();
+            presenter.recover()?;
+            *max_dimension = presenter.max_dimension();
+            life.set_video_output(Some(presenter.video_output()));
+            presenter.publish();
+            record.borrow_mut().dirty = true;
+        }
+        Ok(())
+    }
+
     pub(crate) fn poll_tasks(record: &Rc<RefCell<Self>>, waker: &Waker) {
         let mut view = {
             let mut rec = record.borrow_mut();
@@ -1745,6 +1767,9 @@ impl WindowRecord {
         let Some(ref mut v) = view else {
             return;
         };
+        #[cfg(feature = "gpu")]
+        let result = Self::recover_gpu(record, v).and_then(|()| v.poll_tasks(waker));
+        #[cfg(not(feature = "gpu"))]
         let result = v.poll_tasks(waker);
         let mut rec = record.borrow_mut();
         rec.view = view;

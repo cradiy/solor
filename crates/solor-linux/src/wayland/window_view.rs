@@ -11,7 +11,7 @@ use std::{rc::Rc, task::Waker};
 pub(super) enum WindowView {
     Shm(Box<dyn WindowHandler<Rgba8>>, Option<u64>),
     #[cfg(feature = "gpu")]
-    Gpu(Box<dyn WindowHandler<super::gpu::Native>>, u32),
+    Gpu(Box<solor::platform::UiWindow<super::gpu::Presenter>>, u32),
 }
 macro_rules! delegate {
     ($($(#[$meta:meta])* fn $method:ident([$($receiver:tt)*] $this:ident $(,$arg:ident:$ty:ty)*) -> $ret:ty;)+) => {$(

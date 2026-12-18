@@ -367,6 +367,7 @@ impl MaterialBuilder<'_> {
                     depth_write_enabled: Some(self.state.depth == Depth::ReadWrite),
                     depth_compare: Some(match self.state.depth {
                         Depth::Disabled => wgpu::CompareFunction::Always,
+                        _ if view.target.reverse_z => wgpu::CompareFunction::GreaterEqual,
                         _ => wgpu::CompareFunction::LessEqual,
                     }),
                     stencil: Default::default(),

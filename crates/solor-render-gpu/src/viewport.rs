@@ -15,6 +15,7 @@ pub struct GpuViewport {
     device: wgpu::Device,
     queue: wgpu::Queue,
     samples: u32,
+    reverse_z: bool,
     attachments: Option<Attachments>,
     outputs: Outputs,
 }
@@ -28,8 +29,19 @@ struct Attachments {
 impl GpuViewport {
     /// Render pipeline color target. Write premultiplied display colors.
     pub const COLOR_FORMAT: TextureFormat = TextureFormat::Rgba8Unorm;
-    /// Render pipeline depth target, cleared to 1.0 on each frame.
+    /// Default depth target, cleared to 1.0.
     pub const DEPTH_FORMAT: TextureFormat = TextureFormat::Depth24Plus;
+
+    /// Floating-point depth target used by [Self::with_reverse_z].
+    pub const REVERSE_DEPTH_FORMAT: TextureFormat = TextureFormat::Depth32Float;
+
+    /// Uses a floating-point depth buffer cleared to zero. Pipelines must use
+    /// [Self::REVERSE_DEPTH_FORMAT] and compare greater or greater-equal.
+    pub fn with_reverse_z(mut self) -> Self {
+        self.reverse_z = true;
+        self.attachments = None;
+        self
+    }
 
     /// Creates a single-sample viewport. Storage is allocated on the first render.
     pub fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Self {
@@ -37,6 +49,7 @@ impl GpuViewport {
             device: device.clone(),
             queue: queue.clone(),
             samples: 1,
+            reverse_z: false,
             attachments: None,
             outputs: Outputs::default(),
         }
@@ -71,7 +84,11 @@ impl GpuViewport {
             depth: attachment(
                 device,
                 size,
-                Self::DEPTH_FORMAT,
+                if self.reverse_z {
+                    Self::REVERSE_DEPTH_FORMAT
+                } else {
+                    Self::DEPTH_FORMAT
+                },
                 samples,
                 TextureUsages::empty(),
             ),
@@ -106,7 +123,7 @@ impl GpuViewport {
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                     view: &targets.depth,
                     depth_ops: Some(wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(1.),
+                        load: wgpu::LoadOp::Clear(if self.reverse_z { 0. } else { 1. }),
                         store: wgpu::StoreOp::Discard,
                     }),
                     stencil_ops: None,

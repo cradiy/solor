@@ -15,6 +15,47 @@ fn device() -> anyhow::Result<(wgpu::Device, wgpu::Queue)> {
 
 #[test]
 #[ignore = "requires a GPU adapter"]
+fn reverse_depth_preserves_distant_occlusion_with_finite_and_infinite_lenses() -> anyhow::Result<()>
+{
+    use glam::camera::rh::proj::directx;
+    use solor_3d::{CameraMatrices, InstanceList};
+
+    let (device, queue) = device()?;
+    let view = Viewport::new(&device, &queue).with_reverse_z().with_msaa();
+    let quad = Geometry::plane([100_000., 100_000.])?.upload(&view)?;
+    let mut list = InstanceList::new(vec![
+        quad.instance()
+            .unlit()
+            .tint(rgb(0xff0000))
+            .transform(Mat4::from_translation(-Vec3::Z * 100_000.)),
+        quad.instance()
+            .unlit()
+            .tint(rgb(0x00ff00))
+            .transform(Mat4::from_translation(-Vec3::Z * 100_001.)),
+    ]);
+    let camera = Camera::look_at(Vec3::ZERO, -Vec3::Z);
+    let infinite = CameraMatrices::new(
+        Mat4::IDENTITY,
+        directx::perspective_infinite_reverse(1., 1., 0.1),
+    )?;
+    let size = DeviceSize {
+        width: 32,
+        height: 32,
+    };
+    for frame in [
+        view.frame(camera.perspective(1., 0.1, 1_000_000.)),
+        view.frame(camera.orthographic(120_000., 0., 200_000.)),
+        view.frame_with_matrices(&infinite),
+    ] {
+        let image = frame.with_frustum_culling().render(size, &list)?;
+        assert_eq!(image.readback()?.pixels()[16 * 32 + 16], [255, 0, 0, 255]);
+        list.edit().reverse();
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires a GPU adapter"]
 fn instanced_indexed_mesh_preserves_tint_depth_and_draw_order() -> anyhow::Result<()> {
     let (device, queue) = device()?;
     let view = Viewport::new(&device, &queue).with_msaa();

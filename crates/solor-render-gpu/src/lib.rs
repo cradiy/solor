@@ -12,7 +12,9 @@ pub mod dma_buf;
 mod effect;
 mod hooks;
 mod images;
-pub use hooks::{GpuFrame, GpuRenderHooks, GpuStage, GpuWindowExt, WindowGpuContext};
+pub use hooks::{
+    GpuDeviceWatch, GpuFrame, GpuRenderHooks, GpuStage, GpuWindowExt, WindowGpuContext,
+};
 #[cfg(not(target_arch = "wasm32"))]
 pub use images::{ImageSampler, ImageTexture, SampledImage};
 mod layers;

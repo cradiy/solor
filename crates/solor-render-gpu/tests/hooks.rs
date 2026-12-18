@@ -13,6 +13,18 @@ use solor_render_gpu::{
 };
 use std::{cell::RefCell, rc::Rc};
 
+struct Host(Rc<GpuRenderHooks>);
+impl PlatformWindow for Host {
+    fn is_open(&self) -> bool {
+        true
+    }
+    fn close(&self) {}
+    fn set_close_guard(&self, _: Rc<dyn Fn() -> bool>) {}
+    fn renderer_context(&self) -> Option<Rc<dyn std::any::Any>> {
+        Some(self.0.clone())
+    }
+}
+
 #[test]
 #[ignore = "requires a GPU adapter"]
 fn window_passes_share_one_encoder_without_overwriting_images_or_geometry() -> Result<()> {
@@ -71,17 +83,6 @@ fn window_passes_share_one_encoder_without_overwriting_images_or_geometry() -> R
     }))?;
     ui.layout(view, size.at_unit_scale())?;
     let ui_frame = ui.record_frame(view)?;
-    struct Host(Rc<GpuRenderHooks>);
-    impl PlatformWindow for Host {
-        fn is_open(&self) -> bool {
-            true
-        }
-        fn close(&self) {}
-        fn set_close_guard(&self, _: Rc<dyn Fn() -> bool>) {}
-        fn renderer_context(&self) -> Option<Rc<dyn std::any::Any>> {
-            Some(self.0.clone())
-        }
-    }
     let hooks = GpuRenderHooks::new(|| {});
     let host: Rc<dyn PlatformWindow> = Rc::new(Host(hooks.clone()));
     let window = WindowHandle::new(Rc::downgrade(&host));
@@ -102,12 +103,15 @@ fn window_passes_share_one_encoder_without_overwriting_images_or_geometry() -> R
     let _scene = install(GpuStage::BeforeUi, tile(0., [255, 0, 0, 255])?)?;
     drop(old);
     let after = install(GpuStage::AfterUi, tile(16., [0, 0, 255, 255])?)?;
-    hooks.attach(WindowGpuContext {
-        adapter,
-        device: device.clone(),
-        queue: queue.clone(),
-        format,
-    });
+    hooks.attach(
+        WindowGpuContext {
+            adapter,
+            device: device.clone(),
+            queue: queue.clone(),
+            format,
+        },
+        solor_render_gpu::GpuDeviceWatch::new(&device, std::task::Waker::noop().clone()),
+    );
     assert_eq!(window.gpu_context().unwrap().device, device);
     let mut render = || -> Result<Vec<[u8; 4]>> {
         hooks.draw(
@@ -128,5 +132,49 @@ fn window_passes_share_one_encoder_without_overwriting_images_or_geometry() -> R
     assert_eq!(pixels[26], [255; 4]);
     drop(after);
     assert_eq!(render()?[17], [0, 255, 0, 255]);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires a GPU adapter"]
+fn device_loss_invalidates_shared_contexts_before_replacement() -> Result<()> {
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+    let create = || -> Result<_> {
+        let adapter = pollster::block_on(instance.request_adapter(&Default::default()))?;
+        let (device, queue) = pollster::block_on(adapter.request_device(&Default::default()))?;
+        let watch =
+            solor_render_gpu::GpuDeviceWatch::new(&device, std::task::Waker::noop().clone());
+        Ok((
+            WindowGpuContext {
+                adapter,
+                device,
+                queue,
+                format: wgpu::TextureFormat::Rgba8Unorm,
+            },
+            watch,
+        ))
+    };
+    let (first, watch) = create()?;
+    let hooks = GpuRenderHooks::new(|| {});
+    let peer = GpuRenderHooks::new(|| {});
+    let host: Rc<dyn PlatformWindow> = Rc::new(Host(hooks.clone()));
+    let window = WindowHandle::new(Rc::downgrade(&host));
+    hooks.attach(first.clone(), watch.clone());
+    peer.attach(first.clone(), watch);
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let observed = events.clone();
+    let _subscription = window
+        .observe_gpu_context(move |ctx| observed.borrow_mut().push(ctx.map(|ctx| ctx.device)))?;
+    first.device.destroy();
+    let _ = first.device.poll(wgpu::PollType::Poll);
+    assert!(window.gpu_context().is_none());
+    assert!(hooks.detach_lost());
+    assert!(peer.detach_lost());
+    let (second, watch) = create()?;
+    hooks.attach(second.clone(), watch);
+    assert_eq!(
+        *events.borrow(),
+        [Some(first.device), None, Some(second.device)]
+    );
     Ok(())
 }

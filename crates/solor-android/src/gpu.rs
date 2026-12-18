@@ -252,6 +252,9 @@ fn probe_adapter(
 }
 
 pub(crate) struct GpuPresenter {
+    wake: std::task::Waker,
+    watch: solor_render_gpu::GpuDeviceWatch,
+    memory_policy: GpuMemoryPolicy,
     active: Option<ActiveSurface>,
     instance: wgpu::Instance,
     adapter: wgpu::Adapter,
@@ -267,6 +270,7 @@ pub(crate) struct GpuPresenter {
 
 impl GpuPresenter {
     pub(crate) fn new(
+        wake: std::task::Waker,
         hooks: Rc<GpuRenderHooks>,
         native: surface::Surface,
         background: WindowBackground,
@@ -376,13 +380,20 @@ impl GpuPresenter {
             }
         };
 
-        hooks.attach(WindowGpuContext {
-            adapter: adapter.clone(),
-            device: device.clone(),
-            queue: queue.clone(),
-            format,
-        });
+        let watch = solor_render_gpu::GpuDeviceWatch::new(&device, wake.clone());
+        hooks.attach(
+            WindowGpuContext {
+                adapter: adapter.clone(),
+                device: device.clone(),
+                queue: queue.clone(),
+                format,
+            },
+            watch.clone(),
+        );
         Ok(Self {
+            wake,
+            watch,
+            memory_policy,
             hooks,
             active: Some(ActiveSurface {
                 surface,
@@ -402,7 +413,24 @@ impl GpuPresenter {
         })
     }
 
+    pub(crate) fn recover(&mut self) -> Result<()> {
+        if self.watch.is_lost() {
+            self.hooks.detach_lost();
+            if let Some(ActiveSurface {
+                surface, native, ..
+            }) = self.active.take()
+            {
+                drop(surface);
+                self.attach_surface(native)?;
+            }
+        }
+        Ok(())
+    }
+
     fn wait_idle(&self) {
+        if self.watch.is_lost() {
+            return;
+        }
         let _ = self.device.poll(wgpu::PollType::Wait {
             submission_index: None,
             timeout: None,
@@ -410,6 +438,20 @@ impl GpuPresenter {
     }
 
     pub(crate) fn attach_surface(&mut self, native: surface::Surface) -> Result<()> {
+        if self.watch.is_lost() {
+            self.hooks.detach_lost();
+            self.active = None;
+            *self = Self::new(
+                self.wake.clone(),
+                self.hooks.clone(),
+                native,
+                self.background,
+                self.prefer_transparent,
+                self.memory_policy,
+            )
+            .map_err(|(error, _)| error)?;
+            return Ok(());
+        }
         if let Some(active) = &mut self.active
             && active.native.as_ptr() == native.as_ptr()
         {
@@ -466,6 +508,9 @@ impl GpuPresenter {
         size: Size,
         scale: RasterScale,
     ) -> Result<DrawOutcome> {
+        if self.watch.is_lost() {
+            return Ok(DrawOutcome::Retry);
+        }
         let Some(active_ref) = &self.active else {
             return Ok(DrawOutcome::Skipped);
         };
@@ -486,6 +531,7 @@ impl GpuPresenter {
             active.configured = true;
         }
         let texture = match active.surface.get_current_texture() {
+            _ if self.watch.is_lost() => return Ok(DrawOutcome::Retry),
             // Android frequently reports `Suboptimal` on rotated surfaces when SurfaceFlinger
             // performs composition transform; presenting directly avoids per-frame swapchain churn.
             Acquisition::Success(t) | Acquisition::Suboptimal(t) => t,
@@ -522,14 +568,18 @@ impl GpuPresenter {
             Acquisition::Validation => bail!("Android GPU surface acquisition failed validation"),
         };
         let view = texture.texture.create_view(&Default::default());
-        self.hooks.draw(
+        let drawn = self.hooks.draw(
             &mut self.fills,
             frame,
             &view,
             physical,
             effective_scale,
             self.clear,
-        )?;
+        );
+        if self.watch.is_lost() {
+            return Ok(DrawOutcome::Retry);
+        }
+        drawn?;
         self.queue.present(texture);
         Ok(DrawOutcome::Presented)
     }

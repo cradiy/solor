@@ -331,11 +331,9 @@ impl WaylandApplication {
                 windows.trace_submissions,
                 hooks.clone(),
             )?;
-            hooks.attach(presenter.context());
             life.gpu_hooks.get_or_init(|| Rc::downgrade(&hooks));
-            if let Some(output) = presenter.video_output() {
-                life.video_output.get_or_init(|| output);
-            }
+            life.video_output.replace(presenter.video_output());
+            presenter.publish();
             let max_dimension = presenter.max_dimension();
             Ok(WindowView::Gpu(
                 Box::new(solor::platform::UiWindow::with_renderer(
@@ -363,7 +361,7 @@ pub(super) struct WindowLife {
     pub(super) redraw_requested: Cell<bool>,
     drawing: Cell<bool>,
     #[cfg(feature = "gpu")]
-    video_output: std::cell::OnceCell<std::sync::Arc<dyn solor::platform::VideoOutput>>,
+    video_output: RefCell<Option<std::sync::Arc<dyn solor::platform::VideoOutput>>>,
     blur: BlurRequests,
     pub(super) activation: Option<ActivationTarget>,
     activation_source: Option<(Rc<Activation>, ObjectId)>,
@@ -736,7 +734,7 @@ impl PlatformWindow for WindowLife {
 
     #[cfg(feature = "gpu")]
     fn video_output(&self) -> Option<std::sync::Arc<dyn solor::platform::VideoOutput>> {
-        self.video_output.get().cloned()
+        self.video_output.borrow().clone()
     }
 
     fn set_close_guard(&self, handler: Rc<dyn Fn() -> bool>) {
@@ -1058,18 +1056,20 @@ impl EventLoop {
         }
         let compositor: wl_compositor::WlCompositor = globals.bind(&qh, 4..=4, ())?;
         desktop.compositor_handle = Some(compositor.clone());
+        let wake = super::wake::EventWake::new()?;
         let windows = WindowFactory {
             pointer_lock_supported: desktop.pointer_locks.is_some(),
             shell_cpu_pixel_budget: host.shell_cpu_pixel_budget,
             error_handler: Default::default(),
             locks: desktop.locks.clone(),
-            wake: super::wake::EventWake::new()?,
+            wake: wake.clone(),
             inboxes: Default::default(),
             menus: desktop.menus.clone(),
             #[cfg(feature = "gpu")]
             gpu: RefCell::new(super::gpu::GpuContext::new(
                 host.gpu_memory_policy,
                 host.gpu_requirements.clone(),
+                std::task::Waker::from(wake),
             )),
             clipboard: desktop.clipboard.clone(),
             toplevels: Toplevels::default(),
@@ -1458,6 +1458,13 @@ impl EventLoop {
                         window.sync_app_menu(&mut self.desktop.app_menus, wake, pending_menu, &qh);
                     }
                 }
+                #[cfg(feature = "gpu")]
+                if window.failure.is_none()
+                    && window.life.is_open()
+                    && let Err(error) = window.recover_gpu(&self.windows)
+                {
+                    window.record_failure(error.context("recovering GPU window"));
+                }
                 if window.failure.is_none()
                     && window.life.is_open()
                     && let Err(error) = window.view.poll_tasks(&waker)
@@ -1677,6 +1684,36 @@ impl Drop for EventLoop {
 }
 
 impl Window {
+    #[cfg(feature = "gpu")]
+    fn recover_gpu(&mut self, factory: &WindowFactory) -> anyhow::Result<()> {
+        let WindowView::Gpu(view, max) = &mut self.view else {
+            return Ok(());
+        };
+        let presenter = view.renderer_mut();
+        if !presenter.watch_lost() {
+            return Ok(());
+        }
+        self.life.video_output.take();
+        presenter.hooks.detach_lost();
+        if !self.life.is_open() {
+            return Ok(());
+        }
+        presenter.rebuild(
+            &mut factory.gpu.borrow_mut(),
+            self.background,
+            factory.trace_submissions,
+        )?;
+        *max = presenter.max_dimension();
+        self.life.video_output.replace(presenter.video_output());
+        presenter.publish();
+        self.waiting = None;
+        self.acquire_retry = None;
+        self.pacer.reset();
+        self.dirty = true;
+        self.full_damage = true;
+        Ok(())
+    }
+
     fn present_if_due(
         &mut self,
         compositor: &wl_compositor::WlCompositor,

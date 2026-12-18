@@ -2,17 +2,60 @@ use super::{Recording, Renderer};
 use anyhow::{Context, Result};
 use solor::{
     ViewFrame,
-    platform::{WindowHandle, WindowSubscription},
+    platform::{WindowHandle, WindowListeners, WindowSubscription},
     raster::{DeviceSize, RasterScale},
 };
-use std::{cell::RefCell, rc::Rc};
+use std::{
+    cell::RefCell,
+    rc::Rc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    task::Waker,
+};
+
+/// Device-wide loss signal shared by presenters on the same event loop.
+#[derive(Clone)]
+pub struct GpuDeviceWatch(Arc<DeviceState>);
+
+struct DeviceState {
+    lost: AtomicBool,
+    wake: Waker,
+}
+
+impl GpuDeviceWatch {
+    /// Installs the device's sole loss callback and wakes the host on loss.
+    pub fn new(device: &wgpu::Device, wake: Waker) -> Self {
+        let lost = Arc::new(DeviceState {
+            lost: AtomicBool::new(false),
+            wake,
+        });
+        let flag = Arc::downgrade(&lost);
+        device.set_device_lost_callback(move |reason, message| {
+            if let Some(flag) = flag.upgrade()
+                && !flag.lost.swap(true, Ordering::Release)
+            {
+                log::error!("GPU device lost ({reason:?}): {message}");
+                flag.wake.wake_by_ref();
+            }
+        });
+        Self(lost)
+    }
+
+    /// Whether this device can no longer accept work.
+    pub fn is_lost(&self) -> bool {
+        self.0.lost.load(Ordering::Acquire)
+    }
+}
 
 /// Shared rendering handles and the presentation format of a GPU window.
 #[derive(Clone, Debug)]
 pub struct WindowGpuContext {
     /// Adapter selected for the application.
     pub adapter: wgpu::Adapter,
-    /// Device shared with Solor. Its lifetime is managed by the host.
+    /// Device shared with Solor. The host owns its lifetime and loss callback.
+    /// Use [GpuWindowExt::observe_gpu_context] to track replacements.
     pub device: wgpu::Device,
     /// Submit work here before Solor samples its results.
     pub queue: wgpu::Queue,
@@ -24,6 +67,14 @@ pub struct WindowGpuContext {
 pub trait GpuWindowExt {
     /// Shared handles once the GPU presenter is ready. WebGPU starts asynchronously.
     fn gpu_context(&self) -> Option<WindowGpuContext>;
+
+    /// Receives the current device when ready, then `None` on loss and a new
+    /// context after recovery. Rebuild device-owned resources before the next draw.
+    /// The listener runs on the UI thread and remains active across replacements.
+    fn observe_gpu_context(
+        &self,
+        listener: impl FnMut(Option<WindowGpuContext>) + 'static,
+    ) -> Result<WindowSubscription>;
 
     /// Installs one callback per stage until the subscription is dropped.
     /// The before-UI pass initializes the target. Call [`WindowHandle::request_redraw`]
@@ -37,10 +88,20 @@ pub trait GpuWindowExt {
 
 impl GpuWindowExt for WindowHandle {
     fn gpu_context(&self) -> Option<WindowGpuContext> {
-        self.renderer_context::<GpuRenderHooks>()?
-            .context
-            .get()
-            .cloned()
+        self.renderer_context::<GpuRenderHooks>()?.current()
+    }
+
+    fn observe_gpu_context(
+        &self,
+        mut listener: impl FnMut(Option<WindowGpuContext>) + 'static,
+    ) -> Result<WindowSubscription> {
+        let hooks = self
+            .renderer_context::<GpuRenderHooks>()
+            .context("GPU context observation requires a GPU window")?;
+        if let Some(context) = hooks.current() {
+            listener(Some(context));
+        }
+        Ok(hooks.listeners.observe(Box::new(listener)))
     }
 
     fn on_gpu_render(
@@ -100,7 +161,8 @@ type Callback = Rc<RefCell<dyn FnMut(GpuFrame<'_>) -> Result<()>>>;
 
 /// Per-window application passes. Registration changes take effect on the next draw.
 pub struct GpuRenderHooks {
-    context: std::cell::OnceCell<WindowGpuContext>,
+    context: RefCell<Option<(WindowGpuContext, GpuDeviceWatch)>>,
+    listeners: WindowListeners<Option<WindowGpuContext>>,
     redraw: Box<dyn Fn()>,
     before: RefCell<Option<Callback>>,
     after: RefCell<Option<Callback>>,
@@ -111,15 +173,37 @@ impl GpuRenderHooks {
     pub fn new(redraw: impl Fn() + 'static) -> Rc<Self> {
         Rc::new(Self {
             context: Default::default(),
+            listeners: Default::default(),
             redraw: Box::new(redraw),
             before: RefCell::default(),
             after: RefCell::default(),
         })
     }
 
-    /// Publishes the presenter's device and format for the lifetime of this target.
-    pub fn attach(&self, context: WindowGpuContext) {
-        self.context.get_or_init(|| context);
+    fn current(&self) -> Option<WindowGpuContext> {
+        self.context
+            .borrow()
+            .as_ref()
+            .filter(|(_, watch)| !watch.is_lost())
+            .map(|(context, _)| context.clone())
+    }
+
+    /// Publishes the device after its presenter and surface are ready.
+    pub fn attach(&self, context: WindowGpuContext, watch: GpuDeviceWatch) {
+        self.context.replace(Some((context.clone(), watch)));
+        self.listeners.notify(Some(context));
+    }
+
+    /// Invalidates the current context on the UI thread once per lost device.
+    pub fn detach_lost(&self) -> bool {
+        let lost = self
+            .context
+            .borrow_mut()
+            .take_if(|(_, watch)| watch.is_lost());
+        if lost.is_some() {
+            self.listeners.notify(None);
+        }
+        lost.is_some()
     }
 
     fn slot(&self, stage: GpuStage) -> &RefCell<Option<Callback>> {

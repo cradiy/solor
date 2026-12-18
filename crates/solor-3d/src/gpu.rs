@@ -258,7 +258,7 @@ struct MaterialData {
     pipeline: material::Pipeline,
     bindings: Option<MaterialGroup>,
     device: wgpu::Device,
-    target: Arc<TargetFormat>,
+    target: Arc<Target>,
 }
 
 #[derive(Clone, Copy)]
@@ -405,11 +405,22 @@ impl Default for TargetFormat {
     }
 }
 
-impl TargetFormat {
+#[derive(Clone, Default, PartialEq, Eq)]
+struct Target {
+    format: TargetFormat,
+    reverse_z: bool,
+}
+
+impl Target {
     fn supports_image(&self) -> bool {
-        self.colors == [GpuViewport::COLOR_FORMAT]
-            && self.depth == Some(GpuViewport::DEPTH_FORMAT)
-            && matches!(self.samples, 1 | 4)
+        self.format.colors == [GpuViewport::COLOR_FORMAT]
+            && self.format.depth
+                == Some(if self.reverse_z {
+                    GpuViewport::REVERSE_DEPTH_FORMAT
+                } else {
+                    GpuViewport::DEPTH_FORMAT
+                })
+            && matches!(self.format.samples, 1 | 4)
     }
 }
 
@@ -434,7 +445,7 @@ impl TargetFormat {
 pub struct Viewport {
     device: wgpu::Device,
     queue: wgpu::Queue,
-    target: Arc<TargetFormat>,
+    target: Arc<Target>,
     targets: RefCell<Targets>,
     bindings: wgpu::BindGroupLayout,
     sampler: OnceCell<ImageSampler>,
@@ -442,6 +453,7 @@ pub struct Viewport {
     skinning: OnceCell<wgpu::ComputePipeline>,
     uniform: wgpu::Buffer,
     group: wgpu::BindGroup,
+    pass_camera: RefCell<Option<(Uniforms, wgpu::BindGroup)>>,
     visible: RefCell<Vec<usize>>,
     default_material: OnceCell<Material>,
 }
@@ -485,6 +497,7 @@ impl Viewport {
                 instances: None,
             }),
             default_material: OnceCell::new(),
+            pass_camera: RefCell::default(),
             visible: RefCell::default(),
         }
     }
@@ -516,25 +529,47 @@ impl Viewport {
 
     /// Attachment requirements of materials compiled on this viewport.
     pub fn target(&self) -> &TargetFormat {
-        &self.target
+        &self.target.format
     }
 
     /// Enables four samples per pixel. Configure before compiling materials.
     pub fn with_msaa(mut self) -> Self {
-        Arc::make_mut(&mut self.target).samples = 4;
+        Arc::make_mut(&mut self.target).format.samples = 4;
         self.reset_target()
+    }
+
+    /// Reverses built-in camera depth and uses greater-equal depth tests.
+    /// The default depth target becomes 32-bit float, cleared to zero.
+    /// When using [Self::frame_with_matrices], supply a reversed projection.
+    pub fn with_reverse_z(mut self) -> Self {
+        let target = Arc::make_mut(&mut self.target);
+        target.reverse_z = true;
+        if target.format.depth == Some(GpuViewport::DEPTH_FORMAT) {
+            target.format.depth = Some(GpuViewport::REVERSE_DEPTH_FORMAT);
+        }
+        self.reset_target()
+    }
+
+    /// Initial depth for an application-owned [Frame::draw] pass.
+    pub fn depth_clear(&self) -> f32 {
+        if self.target.reverse_z { 0. } else { 1. }
     }
 
     /// Configures materials for [Frame::draw]. Use the default formats with
     /// one or four samples for [Frame::render] and [Frame::paint].
     pub fn with_target(mut self, target: TargetFormat) -> Self {
-        self.target = Arc::new(target);
+        Arc::make_mut(&mut self.target).format = target;
         self.reset_target()
     }
 
     fn reset_target(mut self) -> Self {
         let viewport = GpuViewport::new(&self.device, &self.queue);
-        self.targets.get_mut().viewport = if self.target.samples == 4 {
+        let viewport = if self.target.reverse_z {
+            viewport.with_reverse_z()
+        } else {
+            viewport
+        };
+        self.targets.get_mut().viewport = if self.target.format.samples == 4 {
             viewport.with_msaa()
         } else {
             viewport

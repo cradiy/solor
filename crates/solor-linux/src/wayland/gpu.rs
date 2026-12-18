@@ -17,7 +17,9 @@ use solor::{
     platform::{FramePacing, GpuMemoryPolicy, Presentation, ViewRenderer, WindowBackground},
     raster::RasterScale,
 };
-use solor_render_gpu::{GpuRenderHooks, GpuRequirements, Renderer, WindowGpuContext};
+use solor_render_gpu::{
+    GpuDeviceWatch, GpuRenderHooks, GpuRequirements, Renderer, WindowGpuContext,
+};
 use std::{ptr::NonNull, rc::Rc, sync::Arc};
 use wayland_client::{Proxy, backend::Backend, protocol::wl_surface::WlSurface};
 use wgpu::{
@@ -33,18 +35,25 @@ impl Presentation for Native {
 }
 
 struct Initialized {
+    watch: GpuDeviceWatch,
     instance: wgpu::Instance,
     hardware: Rc<Hardware>,
 }
 
 pub(super) struct GpuContext {
+    wake: std::task::Waker,
     requirements: GpuRequirements,
     memory_policy: GpuMemoryPolicy,
     initialized: Option<Initialized>,
 }
 impl GpuContext {
-    pub(super) fn new(memory_policy: GpuMemoryPolicy, requirements: GpuRequirements) -> Self {
+    pub(super) fn new(
+        memory_policy: GpuMemoryPolicy,
+        requirements: GpuRequirements,
+        wake: std::task::Waker,
+    ) -> Self {
         Self {
+            wake,
             requirements,
             memory_policy,
             initialized: None,
@@ -202,7 +211,9 @@ pub(super) struct Presenter {
     configured: bool,
     hardware: Rc<Hardware>,
     fills: Renderer,
-    hooks: Rc<GpuRenderHooks>,
+    pub(super) hooks: Rc<GpuRenderHooks>,
+    watch: GpuDeviceWatch,
+    pacing: FramePacing,
     clear: wgpu::Color,
 }
 
@@ -226,13 +237,37 @@ fn native_surface(
 }
 
 impl Presenter {
-    pub(super) fn context(&self) -> WindowGpuContext {
-        WindowGpuContext {
-            adapter: self.hardware.adapter.clone(),
-            device: self.hardware.device.clone(),
-            queue: self.hardware.queue.clone(),
-            format: self.config.format,
-        }
+    pub(super) fn watch_lost(&self) -> bool {
+        self.watch.is_lost()
+    }
+
+    pub(super) fn publish(&self) {
+        self.hooks.attach(
+            WindowGpuContext {
+                adapter: self.hardware.adapter.clone(),
+                device: self.hardware.device.clone(),
+                queue: self.hardware.queue.clone(),
+                format: self.config.format,
+            },
+            self.watch.clone(),
+        );
+    }
+
+    pub(super) fn rebuild(
+        &mut self,
+        context: &mut GpuContext,
+        background: WindowBackground,
+        trace: bool,
+    ) -> Result<()> {
+        *self = Self::new(
+            context,
+            &self.window,
+            background,
+            self.pacing,
+            trace,
+            self.hooks.clone(),
+        )?;
+        Ok(())
     }
 
     #[allow(unsafe_code)]
@@ -267,10 +302,16 @@ impl Presenter {
             .backend()
             .upgrade()
             .context("Wayland connection closed")?;
-        let (instance, surface, hardware) = if let Some(initialized) = &context.initialized {
+        context.initialized.take_if(|gpu| gpu.watch.is_lost());
+        let (instance, surface, hardware, watch) = if let Some(initialized) = &context.initialized {
             let instance = initialized.instance.clone();
             let surface = native_surface(&instance, window, &connection)?;
-            (instance, surface, initialized.hardware.clone())
+            (
+                instance,
+                surface,
+                initialized.hardware.clone(),
+                initialized.watch.clone(),
+            )
         } else {
             let candidates = probe_order(wgpu::Backends::from_env());
             let mut capability_error = None;
@@ -314,11 +355,13 @@ impl Presenter {
                 ..Default::default()
             };
             let hardware = Rc::new(Hardware::new(adapter, descriptor)?);
+            let watch = GpuDeviceWatch::new(&hardware.device, context.wake.clone());
             context.initialized = Some(Initialized {
+                watch: watch.clone(),
                 instance: instance.clone(),
                 hardware: hardware.clone(),
             });
-            (instance, surface, hardware)
+            (instance, surface, hardware, watch)
         };
         let adapter = &hardware.adapter;
         let caps = surface.get_capabilities(adapter);
@@ -363,6 +406,8 @@ impl Presenter {
             hardware: hardware.clone(),
             fills,
             hooks,
+            watch,
+            pacing,
             clear,
         })
     }
@@ -377,6 +422,9 @@ impl ViewRenderer for Presenter {
         scale: RasterScale,
         _reset: bool,
     ) -> Result<<Native as Presentation>::Frame<'_>> {
+        if self.watch.is_lost() {
+            return Ok(None);
+        }
         let size = scale.buffer_size(size)?;
         if !self.configured || (self.config.width, self.config.height) != (size.width, size.height)
         {
@@ -386,6 +434,7 @@ impl ViewRenderer for Presenter {
             self.configured = true;
         }
         let texture = match self.surface.get_current_texture() {
+            _ if self.watch.is_lost() => return Ok(None),
             Acquisition::Success(t) => t,
             Acquisition::Suboptimal(t) => {
                 self.configured = false;
@@ -403,14 +452,18 @@ impl ViewRenderer for Presenter {
             Acquisition::Timeout | Acquisition::Occluded => return Ok(None),
             Acquisition::Validation => bail!("GPU surface acquisition failed validation"),
         };
-        self.hooks.draw(
+        let drawn = self.hooks.draw(
             &mut self.fills,
             &frame,
             &texture.texture.create_view(&Default::default()),
             size,
             scale,
             self.clear,
-        )?;
+        );
+        if self.watch.is_lost() {
+            return Ok(None);
+        }
+        drawn?;
         Ok(Some((
             self.hardware.queue.clone(),
             texture,

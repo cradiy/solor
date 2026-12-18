@@ -741,6 +741,10 @@ extern "system" fn poll(mut env: JNIEnv<'_>, _: JClass<'_>) -> jboolean {
                 && let Some(ui) = &mut session.ui
             {
                 let waker = Waker::from(session.life.wake.clone());
+                #[cfg(feature = "gpu")]
+                if let super::Backend::Gpu(presenter) = &mut ui.renderer_mut().backend {
+                    presenter.recover()?;
+                }
                 session.file_drop.poll(ui, &waker, &session.life)?;
                 if session.life.open.get() {
                     ui.poll_tasks(&waker)?;

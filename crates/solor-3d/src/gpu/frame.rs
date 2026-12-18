@@ -1,8 +1,8 @@
 use super::{
     Frame, GpuInstances, Instance, Instances, Material, Targets, Uniforms, channels,
-    instances::{Buffers, Source, Upload, cull},
+    instances::{Buffers, Cache, Source, Upload},
 };
-use crate::{Frustum, Vec3};
+use crate::Vec3;
 use anyhow::{Context, Result, ensure};
 use solor::{DisplayImage, PaintContext, Rgba, raster::DeviceSize, style::ObjectFit};
 use solor_render_gpu::GpuViewport;
@@ -75,19 +75,14 @@ impl Frame<'_> {
                 });
             }
         };
-        let projection = self.culling.then_some(uniforms.view_projection);
         let mut retained = cache.map(|c| c.borrow_mut());
-        let mut scratch;
-        let (selection, upload) = if let Some(cache) = retained.as_deref_mut() {
-            let (visible, upload) = cache.select(self.view, projection, instances);
-            (visible, Some(upload))
-        } else if let Some(matrix) = projection {
-            scratch = self.view.visible.borrow_mut();
-            let filtered = cull(&Frustum::from_matrix(matrix), instances, &mut scratch);
-            (filtered.then_some(scratch.as_slice()), None)
-        } else {
-            (None, None)
-        };
+        let mut scratch = self.view.visible.borrow_mut();
+        let (selection, upload) = Cache::select(
+            retained.as_deref_mut(),
+            self.culling.then_some(uniforms.view_projection),
+            instances,
+            &mut scratch,
+        );
         match selection {
             Some(visible) => self.submit(
                 size,
@@ -105,7 +100,9 @@ impl Frame<'_> {
     /// the viewport's pixel size for projection. The caller controls viewport,
     /// scissor, load/store operations and subsequent pipeline state.
     ///
-    /// Each call snapshots the camera and any CPU instances. GPU batches are bound directly.
+    /// Each call snapshots the camera and CPU instances. Pass an
+    /// [InstanceList](super::InstanceList) to reuse unchanged snapshots across passes.
+    /// GPU batches are bound directly.
     /// Update shared meshes and material resources in command order. Queue writes
     /// take effect before all draws in the submission.
     pub fn draw<'a>(
@@ -116,36 +113,45 @@ impl Frame<'_> {
     ) -> Result<()> {
         let view = self.view;
         let uniforms = self.uniforms(size)?;
-        let items = match instances.into().0 {
-            Source::Cpu { items, .. } => items,
+        let (items, cache) = match instances.into().0 {
+            Source::Cpu { items, cache } => (items, cache),
             Source::Gpu(batches) => {
                 self.prepare_gpu(batches)?;
                 self.draw_gpu(pass, &self.camera_group(&uniforms), batches);
                 return Ok(());
             }
         };
-        let mut visible = view.visible.borrow_mut();
-        let filtered = self.culling
-            && cull(
-                &Frustum::from_matrix(uniforms.view_projection),
-                items,
-                &mut visible,
-            );
-        let len = if filtered { visible.len() } else { items.len() };
-        let selected = (0..len).map(|i| &items[if filtered { visible[i] } else { i }]);
+        let mut retained = cache.map(|c| c.borrow_mut());
+        let mut scratch = view.visible.borrow_mut();
+        let (visible, upload) = Cache::select(
+            retained.as_deref_mut(),
+            self.culling.then_some(uniforms.view_projection),
+            items,
+            &mut scratch,
+        );
+        let len = visible.map_or(items.len(), <[usize]>::len);
+        let selected = (0..len).map(|i| &items[visible.map_or(i, |indices| indices[i])]);
         self.prepare_default(selected.clone().map(|i| i.material.as_ref()))?;
-        // Queue writes precede all passes in a submission. Reusing the immediate
-        // renderer's buffers here would overwrite earlier draws in the encoder.
         let mut slot = None;
-        let Some(buffer) = view.stage_instances(selected.clone(), &mut slot)? else {
-            return Ok(());
+        let buffer = match upload {
+            Some(upload) => {
+                upload.stage(view, visible.unwrap_or_default(), selected.clone(), true)?
+            }
+            None => view.stage_instances(selected.clone(), &mut slot)?,
         };
+        let Some(buffer) = buffer else { return Ok(()) };
         self.draw_batches(pass, &self.camera_group(&uniforms), buffer, selected);
         Ok(())
     }
 
     fn camera_group(&self, uniforms: &Uniforms) -> wgpu::BindGroup {
         let view = self.view;
+        let mut cached = view.pass_camera.borrow_mut();
+        if let Some((previous, group)) = cached.as_ref()
+            && bytemuck::bytes_of(previous) == bytemuck::bytes_of(uniforms)
+        {
+            return group.clone();
+        }
         let uniform = view
             .device
             .create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -153,13 +159,18 @@ impl Frame<'_> {
                 contents: bytemuck::bytes_of(uniforms),
                 usage: wgpu::BufferUsages::UNIFORM,
             });
-        super::Viewport::camera_group(&view.device, &view.bindings, &uniform)
+        let group = super::Viewport::camera_group(&view.device, &view.bindings, &uniform);
+        *cached = Some((*uniforms, group.clone()));
+        group
     }
 
     fn uniforms(&self, size: DeviceSize) -> Result<Uniforms> {
         let (matrix, inverse, eye) = match self.camera {
             super::FrameCamera::Lens(camera) => {
-                let matrix = camera.view_projection(size.width as f32 / size.height as f32)?;
+                let matrix = camera.project(
+                    size.width as f32 / size.height as f32,
+                    self.view.target.reverse_z,
+                )?;
                 (matrix, matrix.inverse(), camera.eye)
             }
             super::FrameCamera::Fixed(camera) => (
@@ -231,7 +242,7 @@ impl Frame<'_> {
             instances: buffer,
         } = &mut *view.targets.borrow_mut();
         let buffer = match upload {
-            Some(cache) => cache.stage(view, visible, instances.clone())?,
+            Some(cache) => cache.stage(view, visible, instances.clone(), false)?,
             None => view.stage_instances(instances.clone(), buffer)?,
         };
         self.render_pass(viewport, size, uniforms, |pass| {
