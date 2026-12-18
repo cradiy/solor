@@ -274,7 +274,7 @@ impl Layer {
             size,
             capture: None,
             view: texture.create_view(&Default::default()),
-            binding: images.bind(device, &texture),
+            binding: images.bind(&texture),
             texture,
         }
     }

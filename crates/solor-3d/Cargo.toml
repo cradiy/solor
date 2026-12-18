@@ -1,0 +1,25 @@
+[package]
+name = "solor-3d"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Camera math and instanced mesh drawing for Solor viewports"
+
+[lints]
+workspace = true
+
+[features]
+default = ["gpu"]
+gpu = ["dep:bytemuck", "glam/bytemuck", "dep:pollster", "dep:solor", "dep:solor-render-gpu", "dep:wgpu"]
+
+[dependencies]
+anyhow.workspace = true
+glam = "0.33"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+bytemuck = { version = "1", features = ["derive"], optional = true }
+pollster = { workspace = true, optional = true }
+solor = { workspace = true, optional = true }
+solor-render-gpu = { workspace = true, optional = true }
+wgpu = { workspace = true, optional = true, features = ["naga-ir"] }

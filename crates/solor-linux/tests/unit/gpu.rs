@@ -107,20 +107,3 @@ fn returns_error_when_all_backends_fail() {
 
     assert_eq!(result, Err("gl failed"));
 }
-
-#[test]
-fn required_gpu_capabilities_are_checked_before_device_creation() {
-    let mut requirements = GpuRequirements {
-        features: wgpu::Features::TIMESTAMP_QUERY,
-        ..Default::default()
-    };
-    let limits = wgpu::Limits::default();
-    assert!(
-        requirements
-            .check(wgpu::Features::empty(), &limits)
-            .is_err()
-    );
-    requirements.check(requirements.features, &limits).unwrap();
-    requirements.limits.max_texture_dimension_3d *= 2;
-    assert!(requirements.check(requirements.features, &limits).is_err());
-}

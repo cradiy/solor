@@ -446,6 +446,9 @@ extern "system" fn attach(
                 *current = Some(Session {
                     ui: None,
                     life: Rc::new(WindowLife {
+                        schedule: Default::default(),
+                        #[cfg(feature = "gpu")]
+                        gpu_hooks: Default::default(),
                         open: Cell::new(true),
                         state: Default::default(),
                         lifecycle: super::LifecycleState::new(lifecycle_phase(foreground)),
@@ -739,6 +742,10 @@ extern "system" fn poll(mut env: JNIEnv<'_>, _: JClass<'_>) -> jboolean {
                 && let Some(ui) = &mut session.ui
             {
                 let waker = Waker::from(session.life.wake.clone());
+                #[cfg(feature = "gpu")]
+                if let super::Backend::Gpu(presenter) = &mut ui.renderer_mut().backend {
+                    presenter.recover()?;
+                }
                 session.file_drop.poll(ui, &waker, &session.life)?;
                 if session.life.open.get() {
                     ui.poll_tasks(&waker)?;
@@ -765,7 +772,6 @@ extern "system" fn draw(mut env: JNIEnv<'_>, _: JClass<'_>, timestamp: jlong) ->
             let Some(session) = session else {
                 return Ok(-1);
             };
-            session.ime_geometry_ready = false;
             let Some(ui) = &mut session.ui else {
                 return Ok(-1);
             };
@@ -775,6 +781,10 @@ extern "system" fn draw(mut env: JNIEnv<'_>, _: JClass<'_>, timestamp: jlong) ->
             if !session.life.open.get() {
                 return Ok(-1);
             }
+            if !session.life.schedule.accept_tick(solor::Instant::now()) {
+                return Ok(0);
+            }
+            session.ime_geometry_ready = false;
             ui.event(WindowEvent::FrameReady(elapsed(
                 &mut session.animation_origin,
                 timestamp,

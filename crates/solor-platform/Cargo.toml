@@ -12,7 +12,7 @@ workspace = true
 [features]
 audio-routing = ["solor-android/audio-routing"]
 bluetooth-le = ["solor-android/bluetooth-le"]
-gpu = ["solor-linux/gpu", "solor-macos/gpu", "solor-web/gpu", "solor-android/gpu"]
+gpu = ["dep:solor-render-gpu", "solor-linux/gpu", "solor-macos/gpu", "solor-web/gpu", "solor-android/gpu"]
 shader = ["solor/shader", "solor-render-cpu/shader", "solor-web/shader"]
 sharing = ["solor-android/sharing"]
 usb-host = ["solor-android/usb-host"]
@@ -21,6 +21,7 @@ usb-host = ["solor-android/usb-host"]
 anyhow.workspace = true
 log.workspace = true
 solor.workspace = true
+solor-render-gpu = { workspace = true, optional = true }
 solor-io.workspace = true
 solor-macros.workspace = true
 url = "2.5"

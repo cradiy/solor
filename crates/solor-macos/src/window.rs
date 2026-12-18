@@ -91,7 +91,7 @@ pub(crate) enum WindowView {
     Cpu(Box<dyn WindowHandler<Rgba8>>, Option<u64>),
     #[cfg(feature = "gpu")]
     Gpu {
-        handler: Box<dyn WindowHandler<crate::gpu::Native>>,
+        handler: Box<solor::platform::UiWindow<crate::gpu::Presenter>>,
         max_dimension: u32,
     },
 }
@@ -261,6 +261,7 @@ pub(crate) struct WindowRecord {
     dirty: bool,
     full_damage: bool,
     wants_animation: bool,
+    redraw_on_tick: bool,
     #[cfg(feature = "gpu")]
     acquire_retry: Option<Instant>,
     failure: Option<anyhow::Error>,
@@ -1343,6 +1344,7 @@ impl WindowRecord {
             !options.native_decorations,
             Rc::new(move || wake_clone.schedule_tick()),
         );
+        life.schedule.set(options.frame_pacing);
         life.initialize_appearance(mtm);
         let handle = life.handle();
         let mut view = WindowView::Cpu(build(handle)?, options.cpu_pixel_budget);
@@ -1407,18 +1409,24 @@ impl WindowRecord {
             !options.native_decorations,
             Rc::new(move || wake_clone.schedule_tick()),
         );
+        life.schedule.set(options.frame_pacing);
         life.initialize_appearance(mtm);
         let handle = life.handle();
         let metal_layer = objc2_quartz_core::CAMetalLayer::layer();
         let (ns_window, ns_view) = init_native_window_and_view(options, &metal_layer, mtm)?;
         metal_layer.setContentsScale(window_scale(&ns_window).0);
+        let window = handle.clone();
+        let hooks = solor_render_gpu::GpuRenderHooks::new(move || window.request_redraw());
+        life.gpu_hooks.get_or_init(|| Rc::downgrade(&hooks));
         let presenter = crate::gpu::Presenter::new(
-            &mut gpu.borrow_mut(),
+            hooks,
+            gpu,
             metal_layer,
             options.background,
             trace_submissions,
         )?;
-        life.set_video_output(presenter.video_output());
+        life.set_video_output(Some(presenter.video_output()));
+        presenter.publish();
         let max_dimension = presenter.max_dimension();
         let ui_window = solor::platform::UiWindow::with_renderer(ui, root(handle), presenter)?;
         let mut view = WindowView::Gpu {
@@ -1537,13 +1545,18 @@ impl WindowRecord {
         let (ns_window, ns_view) =
             init_native_popup_window_and_view(frame, &options, &metal_layer, mtm)?;
         metal_layer.setContentsScale(window_scale(&ns_window).0);
+        let window = handle.clone();
+        let hooks = solor_render_gpu::GpuRenderHooks::new(move || window.request_redraw());
+        life.gpu_hooks.get_or_init(|| Rc::downgrade(&hooks));
         let presenter = crate::gpu::Presenter::new(
-            &mut gpu.borrow_mut(),
+            hooks,
+            gpu,
             metal_layer,
             options.background,
             trace_submissions,
         )?;
-        life.set_video_output(presenter.video_output());
+        life.set_video_output(Some(presenter.video_output()));
+        presenter.publish();
         let max_dimension = presenter.max_dimension();
         let ui_window = solor::platform::UiWindow::with_renderer(ui, root(handle), presenter)?;
         let mut view = WindowView::Gpu {
@@ -1629,6 +1642,7 @@ impl WindowRecord {
             dirty: true,
             full_damage: true,
             wants_animation: false,
+            redraw_on_tick: false,
             #[cfg(feature = "gpu")]
             acquire_retry: None,
             failure: None,
@@ -1663,7 +1677,14 @@ impl WindowRecord {
             &ns_view,
             Rc::new(move || {
                 if let Some(rec) = weak_for_link.upgrade() {
-                    let elapsed = rec.borrow().start.elapsed();
+                    let elapsed = {
+                        let mut window = rec.borrow_mut();
+                        if !window.life.schedule.accept_tick(Instant::now()) {
+                            return;
+                        }
+                        window.dirty |= window.redraw_on_tick;
+                        window.start.elapsed()
+                    };
                     WindowRecord::dispatch_event(&rec, WindowEvent::FrameReady(elapsed));
                     invoke_main_tick();
                 }
@@ -1720,6 +1741,26 @@ impl WindowRecord {
         WindowRecord::present_if_dirty(record);
     }
 
+    #[cfg(feature = "gpu")]
+    fn recover_gpu(record: &Rc<RefCell<Self>>, view: &mut WindowView) -> Result<()> {
+        if let WindowView::Gpu {
+            handler,
+            max_dimension,
+        } = view
+            && handler.renderer().watch.is_lost()
+        {
+            let life = record.borrow().life.clone();
+            life.set_video_output(None);
+            let presenter = handler.renderer_mut();
+            presenter.recover()?;
+            *max_dimension = presenter.max_dimension();
+            life.set_video_output(Some(presenter.video_output()));
+            presenter.publish();
+            record.borrow_mut().dirty = true;
+        }
+        Ok(())
+    }
+
     pub(crate) fn poll_tasks(record: &Rc<RefCell<Self>>, waker: &Waker) {
         let mut view = {
             let mut rec = record.borrow_mut();
@@ -1731,6 +1772,9 @@ impl WindowRecord {
         let Some(ref mut v) = view else {
             return;
         };
+        #[cfg(feature = "gpu")]
+        let result = Self::recover_gpu(record, v).and_then(|()| v.poll_tasks(waker));
+        #[cfg(not(feature = "gpu"))]
         let result = v.poll_tasks(waker);
         let mut rec = record.borrow_mut();
         rec.view = view;
@@ -2125,6 +2169,7 @@ impl WindowRecord {
                 }
                 rec.acquire_retry = None;
             }
+            rec.dirty |= rec.life.redraw_requested.take();
             if !rec.dirty
                 && rec
                     .view
@@ -2148,6 +2193,7 @@ impl WindowRecord {
             return;
         };
 
+        record.borrow().life.drawing.set(true);
         let present_result: Result<PresentOutcome> = (|| match v {
             WindowView::Cpu(h, budget) => {
                 let (effective_scale, physical) = budgeted_raster_target(size, scale, *budget)?;
@@ -2204,12 +2250,14 @@ impl WindowRecord {
         })();
 
         let mut rec = record.borrow_mut();
+        rec.life.drawing.set(false);
         rec.view = view;
         match present_result {
             Ok(PresentOutcome::Presented { animate, uploaded }) => {
                 rec.dirty = false;
                 rec.full_damage = false;
-                rec.wants_animation = animate;
+                rec.redraw_on_tick = rec.life.redraw_requested.take();
+                rec.wants_animation = animate || rec.redraw_on_tick;
                 #[cfg(feature = "gpu")]
                 {
                     rec.acquire_retry = None;

@@ -1361,6 +1361,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "glam"
+version = "0.33.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "37bfe73dc8ec21f54d181e5a60554327ec3f1c600c455a75ccbfc65d2106a6c4"
+dependencies = [
+ "bytemuck",
+]
+
+[[package]]
 name = "glib"
 version = "0.22.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3528,6 +3537,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "solor-3d"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "bytemuck",
+ "glam",
+ "pollster",
+ "solor",
+ "solor-render-gpu",
+ "wgpu",
+]
+
+[[package]]
 name = "solor-android"
 version = "0.1.0"
 dependencies = [
@@ -3572,6 +3594,7 @@ dependencies = [
  "log",
  "smallvec",
  "solor",
+ "solor-3d",
  "solor-effects",
  "solor-game",
  "solor-inspector",
@@ -3818,6 +3841,7 @@ dependencies = [
  "solor-macos",
  "solor-macros",
  "solor-render-cpu",
+ "solor-render-gpu",
  "solor-web",
  "url",
 ]
@@ -3842,6 +3866,7 @@ dependencies = [
  "ash",
  "bytemuck",
  "color",
+ "futures-channel",
  "js-sys",
  "log",
  "naga",
@@ -3852,6 +3877,7 @@ dependencies = [
  "rustix",
  "solor",
  "solor-effects",
+ "solor-io",
  "solor-media-core",
  "solor-render-cpu",
  "solor-shader",

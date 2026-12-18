@@ -25,6 +25,11 @@ type DragEventHandler = Rc<RefCell<dyn FnMut(SystemDragEvent) -> SystemDragRespo
 
 /// Shared UI-thread lifecycle and modal tracking for a macOS window.
 pub struct WindowLife {
+    pub(crate) schedule: solor::platform::FrameSchedule,
+    #[cfg(feature = "gpu")]
+    pub(crate) gpu_hooks: std::cell::OnceCell<std::rc::Weak<solor_render_gpu::GpuRenderHooks>>,
+    pub(crate) redraw_requested: Cell<bool>,
+    pub(crate) drawing: Cell<bool>,
     open: Cell<bool>,
     is_popup: bool,
     should_close: RefCell<Option<Rc<dyn Fn() -> bool>>>,
@@ -54,7 +59,7 @@ pub struct WindowLife {
     app_menu_action_listeners: WindowListeners<String>,
     system_drag_handler: Rc<RefCell<Option<(u64, DragEventHandler)>>>,
     next_drag_handler_token: Cell<u64>,
-    video_output: std::cell::OnceCell<std::sync::Arc<dyn solor::platform::VideoOutput>>,
+    video_output: std::cell::RefCell<Option<std::sync::Arc<dyn solor::platform::VideoOutput>>>,
     revisit: Rc<Cell<bool>>,
     on_wake: Rc<dyn Fn()>,
 }
@@ -82,6 +87,11 @@ impl WindowLife {
         on_wake: Rc<dyn Fn()>,
     ) -> Rc<Self> {
         Rc::new(Self {
+            #[cfg(feature = "gpu")]
+            gpu_hooks: Default::default(),
+            schedule: Default::default(),
+            redraw_requested: Cell::default(),
+            drawing: Cell::default(),
             open: Cell::new(true),
             is_popup,
             should_close: RefCell::default(),
@@ -111,7 +121,7 @@ impl WindowLife {
             app_menu_action_listeners: WindowListeners::default(),
             system_drag_handler: Rc::default(),
             next_drag_handler_token: Cell::new(1),
-            video_output: std::cell::OnceCell::default(),
+            video_output: Default::default(),
             revisit,
             on_wake,
         })
@@ -120,9 +130,9 @@ impl WindowLife {
     #[cfg(feature = "gpu")]
     pub(crate) fn set_video_output(
         &self,
-        output: std::sync::Arc<dyn solor::platform::VideoOutput>,
+        output: Option<std::sync::Arc<dyn solor::platform::VideoOutput>>,
     ) {
-        let _ = self.video_output.set(output);
+        self.video_output.replace(output);
     }
 
     /// Returns a weak handle referencing this window.
@@ -334,6 +344,21 @@ impl WindowLife {
 }
 
 impl PlatformWindow for WindowLife {
+    fn frame_schedule(&self) -> Option<&solor::platform::FrameSchedule> {
+        Some(&self.schedule)
+    }
+
+    fn request_redraw(&self) {
+        if !self.redraw_requested.replace(true) && !self.drawing.get() {
+            (self.on_wake)();
+        }
+    }
+
+    #[cfg(feature = "gpu")]
+    fn renderer_context(&self) -> Option<Rc<dyn std::any::Any>> {
+        Some(self.gpu_hooks.get()?.upgrade()?)
+    }
+
     fn title_bar_controls(&self) -> TitleBarControls {
         if self.is_popup {
             TitleBarControls::None
@@ -349,7 +374,7 @@ impl PlatformWindow for WindowLife {
     }
 
     fn video_output(&self) -> Option<std::sync::Arc<dyn solor::platform::VideoOutput>> {
-        self.video_output.get().cloned()
+        self.video_output.borrow().clone()
     }
 
     fn set_title(&self, title: &str) -> std::io::Result<()> {

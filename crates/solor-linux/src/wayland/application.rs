@@ -24,6 +24,8 @@ use solor::{
     },
     raster::Rgba8,
 };
+#[cfg(feature = "gpu")]
+use solor_render_gpu::GpuRenderHooks;
 use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
@@ -319,17 +321,19 @@ impl WaylandApplication {
         let windows = self.factory()?;
         let pacing = request.frame_pacing();
         windows.open_with_surface(request, control, |life, surface| {
+            let window = life.handle();
+            let hooks = GpuRenderHooks::new(move || window.request_redraw());
             let presenter = super::gpu::Presenter::new(
                 &mut windows.gpu.borrow_mut(),
                 surface,
                 background,
                 pacing,
                 windows.trace_submissions,
+                hooks.clone(),
             )?;
-            life.gpu_context.get_or_init(|| presenter.context());
-            if let Some(output) = presenter.video_output() {
-                life.video_output.get_or_init(|| output);
-            }
+            life.gpu_hooks.get_or_init(|| Rc::downgrade(&hooks));
+            life.video_output.replace(presenter.video_output());
+            presenter.publish();
             let max_dimension = presenter.max_dimension();
             Ok(WindowView::Gpu(
                 Box::new(solor::platform::UiWindow::with_renderer(
@@ -351,11 +355,14 @@ enum BlurRequests {
 type DragEventHandler = Rc<RefCell<dyn FnMut(SystemDragEvent) -> SystemDragResponse>>;
 
 pub(super) struct WindowLife {
+    pub(crate) schedule: solor::platform::FrameSchedule,
     toplevel: std::cell::OnceCell<XdgToplevel>,
     #[cfg(feature = "gpu")]
-    gpu_context: std::cell::OnceCell<super::WindowGpuContext>,
+    gpu_hooks: std::cell::OnceCell<Weak<GpuRenderHooks>>,
+    pub(super) redraw_requested: Cell<bool>,
+    drawing: Cell<bool>,
     #[cfg(feature = "gpu")]
-    video_output: std::cell::OnceCell<std::sync::Arc<dyn solor::platform::VideoOutput>>,
+    video_output: RefCell<Option<std::sync::Arc<dyn solor::platform::VideoOutput>>>,
     blur: BlurRequests,
     pub(super) activation: Option<ActivationTarget>,
     activation_source: Option<(Rc<Activation>, ObjectId)>,
@@ -409,7 +416,10 @@ impl WindowLife {
         Rc::new(Self {
             toplevel: Default::default(),
             #[cfg(feature = "gpu")]
-            gpu_context: Default::default(),
+            gpu_hooks: Default::default(),
+            schedule: Default::default(),
+            redraw_requested: Cell::default(),
+            drawing: Cell::default(),
             #[cfg(feature = "gpu")]
             video_output: Default::default(),
             blur: match control {
@@ -612,10 +622,6 @@ pub trait WaylandWindowExt {
         listener: impl FnMut([f64; 2]) + 'static,
     ) -> WindowSubscription;
 
-    /// Returns shared handles during root construction and while the GPU window is open.
-    #[cfg(feature = "gpu")]
-    fn gpu_context(&self) -> Option<super::WindowGpuContext>;
-
     /// Requests a token from the user input currently being dispatched to this window.
     /// The UI-thread callback receives `None` when no token is available.
     fn request_activation_token(&self, reply: impl FnOnce(Option<String>) + 'static);
@@ -668,12 +674,6 @@ impl WaylandWindowExt for WindowHandle {
         .unwrap_or_default()
     }
 
-    #[cfg(feature = "gpu")]
-    fn gpu_context(&self) -> Option<super::WindowGpuContext> {
-        self.with_platform_window(|life: &WindowLife| life.gpu_context.get().cloned())
-            .flatten()
-    }
-
     fn request_activation_token(&self, reply: impl FnOnce(Option<String>) + 'static) {
         let source = self.with_platform_window(|life: &WindowLife| life.activation_source.clone());
         if let Some((activation, id)) = source.flatten() {
@@ -697,6 +697,22 @@ impl WaylandWindowExt for WindowHandle {
 }
 
 impl PlatformWindow for WindowLife {
+    fn frame_schedule(&self) -> Option<&solor::platform::FrameSchedule> {
+        Some(&self.schedule)
+    }
+
+    fn request_redraw(&self) {
+        // In-frame requests use the pacer so uncapped rendering still polls input.
+        if !self.redraw_requested.replace(true) && !self.drawing.get() {
+            self.revisit.set(true);
+        }
+    }
+
+    #[cfg(feature = "gpu")]
+    fn renderer_context(&self) -> Option<Rc<dyn std::any::Any>> {
+        Some(self.gpu_hooks.get()?.upgrade()?)
+    }
+
     fn frame_stats(&self) -> Option<FrameStats> {
         Some(FrameStats {
             sampled_at: Instant::now(),
@@ -724,7 +740,7 @@ impl PlatformWindow for WindowLife {
 
     #[cfg(feature = "gpu")]
     fn video_output(&self) -> Option<std::sync::Arc<dyn solor::platform::VideoOutput>> {
-        self.video_output.get().cloned()
+        self.video_output.borrow().clone()
     }
 
     fn set_close_guard(&self, handler: Rc<dyn Fn() -> bool>) {
@@ -1046,18 +1062,20 @@ impl EventLoop {
         }
         let compositor: wl_compositor::WlCompositor = globals.bind(&qh, 4..=4, ())?;
         desktop.compositor_handle = Some(compositor.clone());
+        let wake = super::wake::EventWake::new()?;
         let windows = WindowFactory {
             pointer_lock_supported: desktop.pointer_locks.is_some(),
             shell_cpu_pixel_budget: host.shell_cpu_pixel_budget,
             error_handler: Default::default(),
             locks: desktop.locks.clone(),
-            wake: super::wake::EventWake::new()?,
+            wake: wake.clone(),
             inboxes: Default::default(),
             menus: desktop.menus.clone(),
             #[cfg(feature = "gpu")]
             gpu: RefCell::new(super::gpu::GpuContext::new(
                 host.gpu_memory_policy,
                 host.gpu_requirements.clone(),
+                std::task::Waker::from(wake),
             )),
             clipboard: desktop.clipboard.clone(),
             toplevels: Toplevels::default(),
@@ -1227,7 +1245,8 @@ impl WindowFactory {
             modal_parent,
             control.as_ref(),
         );
-        let pacer = super::presentation::FramePacer::new(request.frame_pacing());
+        life.schedule.set(request.frame_pacing());
+        let pacer = super::presentation::FramePacer::new(life.schedule.get());
         life.presented.set(self.presentation.as_ref().map(|_| 0));
         life.preferences.set(self.preferences.get());
         if self.pointer_lock_supported {
@@ -1445,6 +1464,13 @@ impl EventLoop {
                     {
                         window.sync_app_menu(&mut self.desktop.app_menus, wake, pending_menu, &qh);
                     }
+                }
+                #[cfg(feature = "gpu")]
+                if window.failure.is_none()
+                    && window.life.is_open()
+                    && let Err(error) = window.recover_gpu(&self.windows)
+                {
+                    window.record_failure(error.context("recovering GPU window"));
                 }
                 if window.failure.is_none()
                     && window.life.is_open()
@@ -1665,6 +1691,36 @@ impl Drop for EventLoop {
 }
 
 impl Window {
+    #[cfg(feature = "gpu")]
+    fn recover_gpu(&mut self, factory: &WindowFactory) -> anyhow::Result<()> {
+        let WindowView::Gpu(view, max) = &mut self.view else {
+            return Ok(());
+        };
+        let presenter = view.renderer_mut();
+        if !presenter.watch_lost() {
+            return Ok(());
+        }
+        self.life.video_output.take();
+        presenter.hooks.detach_lost();
+        if !self.life.is_open() {
+            return Ok(());
+        }
+        presenter.rebuild(
+            &mut factory.gpu.borrow_mut(),
+            self.background,
+            factory.trace_submissions,
+        )?;
+        *max = presenter.max_dimension();
+        self.life.video_output.replace(presenter.video_output());
+        presenter.publish();
+        self.waiting = None;
+        self.acquire_retry = None;
+        self.pacer.reset();
+        self.dirty = true;
+        self.full_damage = true;
+        Ok(())
+    }
+
     fn present_if_due(
         &mut self,
         compositor: &wl_compositor::WlCompositor,
@@ -1683,9 +1739,30 @@ impl Window {
             self.acquire_retry = Some(deadline);
             return Ok(Some(deadline));
         }
-        if self.waiting.is_some() || !matches!(self.mapping, Mapping::Ready | Mapping::Mapped) {
+        if !matches!(self.mapping, Mapping::Ready | Mapping::Mapped) {
             return Ok(None);
         }
+        let pacing = self.life.schedule.get();
+        if self.pacer.pacing != pacing {
+            let pending = self.waiting.take().is_some() || self.pacer.take_animation();
+            self.frame_clock.clear_refresh();
+            self.pacer = super::presentation::FramePacer::new(pacing);
+            #[cfg(feature = "gpu")]
+            if let WindowView::Gpu(view, _) = &mut self.view {
+                view.renderer_mut().set_pacing(pacing);
+            }
+            if pending {
+                let time = self.frame_clock.sample(self.start.elapsed());
+                self.event(WindowEvent::FrameReady(time));
+                if self.failure.is_some() || !self.life.is_open() {
+                    return Ok(None);
+                }
+            }
+        }
+        if self.waiting.is_some() {
+            return Ok(None);
+        }
+        self.dirty |= self.life.redraw_requested.take();
         let redraw = if self.dirty {
             Some(self.start)
         } else {
@@ -1715,14 +1792,25 @@ impl Window {
         }
         self.dirty |= redraw.is_some_and(|time| time <= now);
         if self.dirty {
-            self.present(now, index, size, compositor, qh)?;
+            self.life.drawing.set(true);
+            let result = self.present(now, index, size, compositor, qh);
+            self.life.drawing.set(false);
+            result?;
         }
         #[cfg(feature = "gpu")]
         if let Some(deadline) = self.acquire_retry {
             return Ok(Some(deadline));
         }
+        if self.pacer.pacing != self.life.schedule.get() {
+            return Ok(Some(now));
+        }
         if self.mapping == Mapping::Mapped && !self.dirty && self.waiting.is_none() {
-            Ok(self.pacer.deadline(self.view.next_redraw()))
+            let next = if self.life.redraw_requested.get() {
+                Some(now)
+            } else {
+                self.view.next_redraw()
+            };
+            Ok(self.pacer.deadline(next))
         } else {
             Ok(None)
         }

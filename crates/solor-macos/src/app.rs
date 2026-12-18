@@ -985,6 +985,9 @@ define_class!(
 /// macOS AppKit platform host for Solor windows.
 #[derive(Default)]
 pub struct MacOs {
+    /// Device selection and capabilities shared by GPU windows.
+    #[cfg(feature = "gpu")]
+    pub gpu_requirements: solor_render_gpu::GpuRequirements,
     /// Allocation preference used when the first GPU window opens.
     pub gpu_memory_policy: solor::platform::GpuMemoryPolicy,
     /// Whether to trace GPU adapter selection to stderr.
@@ -1196,6 +1199,7 @@ impl MacOs {
         app.setActivationPolicy(NSApplicationActivationPolicy::Regular);
         MenuController::install_default_menu_bar(&app, mtm);
 
+        let wake = MacWake::new();
         let state = Rc::new(RefCell::new(AppState {
             mtm,
             app: app.clone(),
@@ -1205,13 +1209,15 @@ impl MacOs {
             #[cfg(feature = "gpu")]
             gpu: Rc::new(RefCell::new(crate::gpu::GpuContext::new(
                 self.gpu_memory_policy,
+                self.gpu_requirements.clone(),
+                std::task::Waker::from(wake.clone()),
             ))),
             #[cfg(feature = "gpu")]
             trace_submissions: self.trace_submissions,
             error_handler: None,
             first_error: None,
             revisit: Rc::new(Cell::new(false)),
-            wake: MacWake::new(),
+            wake,
             redraw_timer: RedrawTimer::default(),
             menu_controller: MenuController::new(mtm),
             host: AppHostHooks::default(),

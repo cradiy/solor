@@ -280,6 +280,9 @@ impl Session {
 }
 
 struct WindowLife {
+    pub(crate) schedule: solor::platform::FrameSchedule,
+    #[cfg(feature = "gpu")]
+    gpu_hooks: std::cell::OnceCell<std::rc::Weak<solor_render_gpu::GpuRenderHooks>>,
     open: Cell<bool>,
     state: PresentationState,
     lifecycle: LifecycleState,
@@ -324,6 +327,19 @@ impl WindowLife {
 }
 
 impl PlatformWindow for WindowLife {
+    fn frame_schedule(&self) -> Option<&solor::platform::FrameSchedule> {
+        Some(&self.schedule)
+    }
+
+    fn request_redraw(&self) {
+        self.wake.request();
+    }
+
+    #[cfg(feature = "gpu")]
+    fn renderer_context(&self) -> Option<Rc<dyn std::any::Any>> {
+        Some(self.gpu_hooks.get()?.upgrade()?)
+    }
+
     fn is_open(&self) -> bool {
         self.open.get()
     }
@@ -419,6 +435,7 @@ pub fn run_window<R: Render>(
         );
         Ok::<_, anyhow::Error>((session.life.clone(), session.pending_surface.take()))
     })?;
+    life.schedule.set(options.frame_pacing);
     if options.inset_handling == InsetHandling::Application {
         life.wake.use_application_insets()?;
         if let Some(insets) = life.state.insets() {
@@ -446,13 +463,21 @@ pub fn run_window<R: Render>(
             {
                 let prefer_transparent = cfg!(feature = "video");
                 if let Some(surface) = pending_surface {
+                    let window = WindowHandle::new(Rc::downgrade(&platform));
+                    let hooks =
+                        solor_render_gpu::GpuRenderHooks::new(move || window.request_redraw());
                     match gpu::GpuPresenter::new(
+                        std::task::Waker::from(life.wake.clone()),
+                        hooks.clone(),
                         surface,
                         options.background,
                         prefer_transparent,
                         GpuMemoryPolicy::MemoryUsage,
                     ) {
-                        Ok(presenter) => Backend::Gpu(Box::new(presenter)),
+                        Ok(presenter) => {
+                            life.gpu_hooks.get_or_init(|| Rc::downgrade(&hooks));
+                            Backend::Gpu(Box::new(presenter))
+                        }
                         Err((error, surface)) => {
                             log::warn!(
                                 "Android GPU initialization failed, falling back to CPU renderer: {error:#}"

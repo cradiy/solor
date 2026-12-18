@@ -13,6 +13,7 @@ pub(super) fn monotonic_ns() -> i128 {
 }
 
 pub(super) struct FramePacer {
+    pub(super) pacing: FramePacing,
     interval: Option<Duration>,
     earliest: Option<Instant>,
     animate: bool,
@@ -20,15 +21,9 @@ pub(super) struct FramePacer {
 
 impl FramePacer {
     pub(super) fn new(pacing: FramePacing) -> Self {
-        let interval = match pacing {
-            FramePacing::Vsync | FramePacing::Limit(0) => None,
-            FramePacing::Limit(fps) => Some(Duration::from_nanos(
-                1_000_000_000_u64.div_ceil(u64::from(fps)),
-            )),
-            FramePacing::Uncapped => Some(Duration::ZERO),
-        };
         Self {
-            interval,
+            pacing,
+            interval: pacing.interval(),
             earliest: None,
             animate: false,
         }

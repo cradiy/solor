@@ -17,7 +17,9 @@ use solor::{
     platform::{FramePacing, GpuMemoryPolicy, Presentation, ViewRenderer, WindowBackground},
     raster::RasterScale,
 };
-use solor_render_gpu::Renderer;
+use solor_render_gpu::{
+    GpuDeviceWatch, GpuRenderHooks, GpuRequirements, Renderer, WindowGpuContext,
+};
 use std::{ptr::NonNull, rc::Rc, sync::Arc};
 use wayland_client::{Proxy, backend::Backend, protocol::wl_surface::WlSurface};
 use wgpu::{
@@ -33,59 +35,25 @@ impl Presentation for Native {
 }
 
 struct Initialized {
+    watch: GpuDeviceWatch,
     instance: wgpu::Instance,
     hardware: Rc<Hardware>,
 }
 
-/// Requirements shared by all GPU windows in one event loop.
-#[derive(Clone, Debug, Default)]
-pub struct GpuRequirements {
-    /// Device features that must be available before the first window opens.
-    pub features: wgpu::Features,
-    /// Requested device limits. Start from `wgpu::Limits::default()` for UI rendering.
-    pub limits: wgpu::Limits,
-}
-
-impl GpuRequirements {
-    fn check(&self, features: wgpu::Features, limits: &wgpu::Limits) -> Result<()> {
-        let missing = self.features - features;
-        anyhow::ensure!(missing.is_empty(), "missing GPU features: {missing:?}");
-        anyhow::ensure!(
-            (self.features & wgpu::Features::all_experimental_mask()).is_empty(),
-            "experimental GPU features require an explicit safety contract"
-        );
-        let mut failure = None;
-        self.limits
-            .check_limits_with_fail_fn(limits, true, |name, requested, supported| {
-                failure = Some(anyhow::anyhow!(
-                    "GPU limit {name}: requested {requested}, supported {supported}"
-                ));
-            });
-        failure.map_or(Ok(()), Err)
-    }
-}
-
-/// Shared rendering handles and the presentation format of a GPU window.
-#[derive(Clone, Debug)]
-pub struct WindowGpuContext {
-    /// Adapter selected for the application.
-    pub adapter: wgpu::Adapter,
-    /// Device shared with Solor. Its lifetime is managed by the host.
-    pub device: wgpu::Device,
-    /// Submit work here before Solor samples its results.
-    pub queue: wgpu::Queue,
-    /// Presentation format selected for this surface.
-    pub format: wgpu::TextureFormat,
-}
-
 pub(super) struct GpuContext {
+    wake: std::task::Waker,
     requirements: GpuRequirements,
     memory_policy: GpuMemoryPolicy,
     initialized: Option<Initialized>,
 }
 impl GpuContext {
-    pub(super) fn new(memory_policy: GpuMemoryPolicy, requirements: GpuRequirements) -> Self {
+    pub(super) fn new(
+        memory_policy: GpuMemoryPolicy,
+        requirements: GpuRequirements,
+        wake: std::task::Waker,
+    ) -> Self {
         Self {
+            wake,
             requirements,
             memory_policy,
             initialized: None,
@@ -243,6 +211,10 @@ pub(super) struct Presenter {
     configured: bool,
     hardware: Rc<Hardware>,
     fills: Renderer,
+    pub(super) hooks: Rc<GpuRenderHooks>,
+    watch: GpuDeviceWatch,
+    pacing: FramePacing,
+    mailbox: bool,
     clear: wgpu::Color,
 }
 
@@ -266,13 +238,54 @@ fn native_surface(
 }
 
 impl Presenter {
-    pub(super) fn context(&self) -> WindowGpuContext {
-        WindowGpuContext {
-            adapter: self.hardware.adapter.clone(),
-            device: self.hardware.device.clone(),
-            queue: self.hardware.queue.clone(),
-            format: self.config.format,
+    fn present_mode(mailbox: bool, pacing: FramePacing) -> wgpu::PresentMode {
+        if mailbox && pacing.interval().is_some() {
+            wgpu::PresentMode::Mailbox
+        } else {
+            wgpu::PresentMode::Fifo
         }
+    }
+
+    pub(super) fn set_pacing(&mut self, pacing: FramePacing) {
+        self.pacing = pacing;
+        let mode = Self::present_mode(self.mailbox, pacing);
+        if self.config.present_mode != mode {
+            self.config.present_mode = mode;
+            self.configured = false;
+        }
+    }
+
+    pub(super) fn watch_lost(&self) -> bool {
+        self.watch.is_lost()
+    }
+
+    pub(super) fn publish(&self) {
+        self.hooks.attach(
+            WindowGpuContext {
+                adapter: self.hardware.adapter.clone(),
+                device: self.hardware.device.clone(),
+                queue: self.hardware.queue.clone(),
+                format: self.config.format,
+            },
+            self.watch.clone(),
+        );
+    }
+
+    pub(super) fn rebuild(
+        &mut self,
+        context: &mut GpuContext,
+        background: WindowBackground,
+        trace: bool,
+    ) -> Result<()> {
+        *self = Self::new(
+            context,
+            &self.window,
+            background,
+            self.pacing,
+            trace,
+            self.hooks.clone(),
+        )?;
+        Ok(())
     }
 
     #[allow(unsafe_code)]
@@ -301,15 +314,22 @@ impl Presenter {
         background: WindowBackground,
         pacing: FramePacing,
         trace: bool,
+        hooks: Rc<GpuRenderHooks>,
     ) -> Result<Self> {
         let connection = window
             .backend()
             .upgrade()
             .context("Wayland connection closed")?;
-        let (instance, surface, hardware) = if let Some(initialized) = &context.initialized {
+        context.initialized.take_if(|gpu| gpu.watch.is_lost());
+        let (instance, surface, hardware, watch) = if let Some(initialized) = &context.initialized {
             let instance = initialized.instance.clone();
             let surface = native_surface(&instance, window, &connection)?;
-            (instance, surface, initialized.hardware.clone())
+            (
+                instance,
+                surface,
+                initialized.hardware.clone(),
+                initialized.watch.clone(),
+            )
         } else {
             let candidates = probe_order(wgpu::Backends::from_env());
             let mut capability_error = None;
@@ -317,17 +337,11 @@ impl Presenter {
                 let probe = (|| -> Result<_> {
                     let instance = instance_for_backends(backends, &connection);
                     let surface = native_surface(&instance, window, &connection)?;
-                    let adapter = pollster::block_on(instance.request_adapter(
-                        &wgpu::RequestAdapterOptions {
-                            compatible_surface: Some(&surface),
-                            ..Default::default()
-                        },
-                    ))
-                    .with_context(|| format!("no compatible GPU adapter for {backends:?}"))?;
-                    if let Err(error) = context.requirements.check(adapter.features(), &adapter.limits()) {
+                    let adapter = pollster::block_on(context.requirements.request_adapter(
+                        &instance, backends, Some(&surface),
+                    )).inspect_err(|error| {
                         capability_error.get_or_insert_with(|| format!("{backends:?}: {error}"));
-                        return Err(error);
-                    }
+                    })?;
                     let device_type = adapter.get_info().device_type;
                     if !is_hardware_adapter(device_type) {
                         log::debug!(
@@ -359,22 +373,21 @@ impl Presenter {
                 ..Default::default()
             };
             let hardware = Rc::new(Hardware::new(adapter, descriptor)?);
+            let watch = GpuDeviceWatch::new(&hardware.device, context.wake.clone());
             context.initialized = Some(Initialized {
+                watch: watch.clone(),
                 instance: instance.clone(),
                 hardware: hardware.clone(),
             });
-            (instance, surface, hardware)
+            (instance, surface, hardware, watch)
         };
         let adapter = &hardware.adapter;
         let caps = surface.get_capabilities(adapter);
         let mut config = surface
             .get_default_config(adapter, 1, 1)
             .context("GPU cannot present to this Wayland surface")?;
-        if !matches!(pacing, FramePacing::Vsync | FramePacing::Limit(0))
-            && caps.present_modes.contains(&wgpu::PresentMode::Mailbox)
-        {
-            config.present_mode = wgpu::PresentMode::Mailbox;
-        }
+        let mailbox = caps.present_modes.contains(&wgpu::PresentMode::Mailbox);
+        config.present_mode = Self::present_mode(mailbox, pacing);
         config.format = caps
             .formats
             .into_iter()
@@ -407,6 +420,10 @@ impl Presenter {
             configured: false,
             hardware: hardware.clone(),
             fills,
+            hooks,
+            watch,
+            mailbox,
+            pacing,
             clear,
         })
     }
@@ -421,6 +438,9 @@ impl ViewRenderer for Presenter {
         scale: RasterScale,
         _reset: bool,
     ) -> Result<<Native as Presentation>::Frame<'_>> {
+        if self.watch.is_lost() {
+            return Ok(None);
+        }
         let size = scale.buffer_size(size)?;
         if !self.configured || (self.config.width, self.config.height) != (size.width, size.height)
         {
@@ -430,6 +450,7 @@ impl ViewRenderer for Presenter {
             self.configured = true;
         }
         let texture = match self.surface.get_current_texture() {
+            _ if self.watch.is_lost() => return Ok(None),
             Acquisition::Success(t) => t,
             Acquisition::Suboptimal(t) => {
                 self.configured = false;
@@ -447,13 +468,18 @@ impl ViewRenderer for Presenter {
             Acquisition::Timeout | Acquisition::Occluded => return Ok(None),
             Acquisition::Validation => bail!("GPU surface acquisition failed validation"),
         };
-        self.fills.draw(
+        let drawn = self.hooks.draw(
+            &mut self.fills,
             &frame,
             &texture.texture.create_view(&Default::default()),
             size,
             scale,
             self.clear,
-        )?;
+        );
+        if self.watch.is_lost() {
+            return Ok(None);
+        }
+        drawn?;
         Ok(Some((
             self.hardware.queue.clone(),
             texture,

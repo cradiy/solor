@@ -137,8 +137,12 @@ fn mount_page<R: Render>(
 
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 struct WindowLife {
+    pub(crate) schedule: solor::platform::FrameSchedule,
     window: web_sys::Window,
     // Window operations can run while an input or frame callback borrows the view.
+    #[cfg(feature = "gpu")]
+    gpu_hooks: RefCell<Option<Rc<solor_render_gpu::GpuRenderHooks>>>,
+    redraw_requested: Cell<bool>,
     open: Cell<bool>,
     pending_title: Cell<Option<String>>,
     pending_a11y_title: Cell<Option<String>>,
@@ -199,6 +203,21 @@ fn color_scheme(dark: bool) -> ColorScheme {
 
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 impl PlatformWindow for WindowLife {
+    fn frame_schedule(&self) -> Option<&solor::platform::FrameSchedule> {
+        Some(&self.schedule)
+    }
+
+    fn request_redraw(&self) {
+        if !self.redraw_requested.replace(true) {
+            let _ = self.wake.try_send(());
+        }
+    }
+
+    #[cfg(feature = "gpu")]
+    fn renderer_context(&self) -> Option<Rc<dyn std::any::Any>> {
+        Some(self.gpu_hooks.borrow().clone()?)
+    }
+
     fn is_open(&self) -> bool {
         self.open.get()
     }
@@ -328,6 +347,10 @@ impl WebView {
         let waker = Waker::from(Arc::new(BrowserWake(wake.clone())));
         let life = Rc::new(WindowLife {
             window: window.clone(),
+            #[cfg(feature = "gpu")]
+            gpu_hooks: Default::default(),
+            schedule: Default::default(),
+            redraw_requested: Cell::default(),
             open: Cell::new(true),
             pending_title: Cell::new(title.map(str::to_owned)),
             pending_a11y_title: Cell::new(None),
@@ -342,8 +365,17 @@ impl WebView {
                 .flatten(),
             wake,
         });
+        life.schedule.set(options.frame_pacing);
         let target = Rc::downgrade(&life);
         let handle = WindowHandle::new(target);
+        #[cfg(feature = "gpu")]
+        if renderer == Renderer::Gpu {
+            let window = handle.clone();
+            life.gpu_hooks
+                .replace(Some(solor_render_gpu::GpuRenderHooks::new(move || {
+                    window.request_redraw()
+                })));
+        }
         let mounted = UiWindow::with_renderer(ui, root(handle), presenter).map_err(js_error)?;
         let auto_enable_a11y = matches!(
             canvas.get_attribute("data-solor-a11y").as_deref(),
@@ -398,7 +430,20 @@ impl WebView {
         let pending = task_pending.clone();
         let poll_tasks = Closure::new(move |_: Event| {
             pending.set(false);
-            dispatch(&task_state, State::poll_tasks);
+            dispatch(&task_state, |state| {
+                #[cfg(feature = "gpu")]
+                if let CanvasRenderer::Gpu(gpu) = state.mounted.renderer()
+                    && gpu.watch.is_lost()
+                {
+                    let hooks = state.life.gpu_hooks.borrow().clone();
+                    if let Some(hooks) = hooks {
+                        hooks.detach_lost();
+                    }
+                    *state.mounted.renderer_mut() = CanvasRenderer::Starting;
+                    State::start_gpu(task_state.clone(), background, budget, true);
+                }
+                state.poll_tasks()
+            });
         });
         listeners.push(Listener::new(task_port.as_ref(), "message", poll_tasks)?);
         task_port.start();
@@ -445,13 +490,7 @@ impl WebView {
         }
         #[cfg(feature = "gpu")]
         if life.is_open() && renderer == Renderer::Gpu {
-            let weak = Rc::downgrade(&view.state);
-            wasm_bindgen_futures::spawn_local(async move {
-                let startup = gpu::Startup::new().await;
-                dispatch(&weak, |state| {
-                    state.finish_gpu_startup(startup, background, budget)
-                });
-            });
+            State::start_gpu(Rc::downgrade(&view.state), background, budget, false);
         }
         let state = Rc::downgrade(&view.state);
         let life = Rc::downgrade(&life);
@@ -602,18 +641,44 @@ struct State {
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 impl State {
     #[cfg(feature = "gpu")]
+    fn start_gpu(
+        weak: Weak<RefCell<Self>>,
+        background: solor::platform::WindowBackground,
+        budget: Option<u64>,
+        recovering: bool,
+    ) {
+        wasm_bindgen_futures::spawn_local(async move {
+            let startup = gpu::Startup::new().await;
+            dispatch(&weak, |state| {
+                state.finish_gpu_startup(startup, background, budget, recovering)
+            });
+        });
+    }
+
+    #[cfg(feature = "gpu")]
     fn finish_gpu_startup(
         &mut self,
         startup: anyhow::Result<gpu::Startup>,
         background: solor::platform::WindowBackground,
         budget: Option<u64>,
+        recovering: bool,
     ) -> BrowserResult<()> {
-        let renderer = match startup.and_then(|gpu| gpu.attach(self.canvas.clone(), background)) {
+        let renderer = match startup.and_then(|gpu| {
+            let hooks = self
+                .life
+                .gpu_hooks
+                .borrow()
+                .clone()
+                .ok_or_else(|| anyhow::anyhow!("missing WebGPU window"))?;
+            gpu.attach(self.canvas.clone(), background, hooks, self.waker.clone())
+        }) {
             Ok(gpu) => {
                 log::info!("Web renderer: WebGPU");
                 CanvasRenderer::Gpu(Box::new(gpu))
             }
+            Err(error) if recovering => return Err(js_error(error)),
             Err(error) => {
+                self.life.gpu_hooks.take();
                 log::warn!("WebGPU initialization failed, using CPU: {error:#}");
                 CanvasRenderer::cpu(self.canvas.clone(), background, budget)?
             }
@@ -655,6 +720,7 @@ impl State {
     fn schedule_redraw(&mut self) -> BrowserResult<()> {
         let deadline = self.mounted.next_redraw();
         let now = Instant::now();
+        self.dirty |= self.life.redraw_requested.take();
         if self.dirty || deadline.is_some_and(|deadline| deadline <= now) {
             if let Some((_, timer)) = self.timer.take() {
                 self.window.clear_timeout_with_handle(timer);
@@ -690,10 +756,14 @@ impl State {
 
     fn on_frame(&mut self) -> BrowserResult<()> {
         self.frame = None;
+        if !self.life.schedule.accept_tick(Instant::now()) {
+            return self.request_frame();
+        }
         let response = self
             .mounted
             .event(WindowEvent::FrameReady(self.start.elapsed()))
             .map_err(js_error)?;
+        self.dirty |= self.life.redraw_requested.take();
         if self.dirty || response.redraw {
             self.dirty = false;
             let rect = self.canvas.get_bounding_client_rect();

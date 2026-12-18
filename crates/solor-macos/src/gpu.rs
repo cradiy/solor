@@ -8,8 +8,11 @@ use solor::{
     platform::{GpuMemoryPolicy, Presentation, ViewRenderer, WindowBackground},
     raster::{DeviceSize, RasterScale},
 };
-use solor_render_gpu::Renderer;
+use solor_render_gpu::{
+    GpuDeviceWatch, GpuRenderHooks, GpuRequirements, Renderer, WindowGpuContext,
+};
 use std::cell::OnceCell;
+use std::rc::Rc;
 use wgpu::CurrentSurfaceTexture as Acquisition;
 
 pub(crate) struct Native;
@@ -25,14 +28,22 @@ impl Presentation for Native {
 }
 
 pub(crate) struct GpuContext {
+    requirements: GpuRequirements,
     memory_policy: GpuMemoryPolicy,
     instance: OnceCell<wgpu::Instance>,
-    hardware: Option<(wgpu::Adapter, wgpu::Device, wgpu::Queue)>,
+    wake: std::task::Waker,
+    hardware: Option<(wgpu::Adapter, wgpu::Device, wgpu::Queue, GpuDeviceWatch)>,
 }
 
 impl GpuContext {
-    pub(crate) fn new(memory_policy: GpuMemoryPolicy) -> Self {
+    pub(crate) fn new(
+        memory_policy: GpuMemoryPolicy,
+        requirements: GpuRequirements,
+        wake: std::task::Waker,
+    ) -> Self {
         Self {
+            wake,
+            requirements,
             memory_policy,
             instance: OnceCell::new(),
             hardware: None,
@@ -49,6 +60,12 @@ pub(crate) struct Presenter {
     configured: bool,
     device: wgpu::Device,
     queue: wgpu::Queue,
+    hooks: Rc<GpuRenderHooks>,
+    shared: Rc<std::cell::RefCell<GpuContext>>,
+    background: WindowBackground,
+    trace: bool,
+    adapter: wgpu::Adapter,
+    pub(crate) watch: GpuDeviceWatch,
     fills: Renderer,
     clear: wgpu::Color,
 }
@@ -130,6 +147,29 @@ pub(crate) fn budgeted_gpu_target(
 }
 
 impl Presenter {
+    pub(crate) fn publish(&self) {
+        self.hooks.attach(
+            WindowGpuContext {
+                adapter: self.adapter.clone(),
+                device: self.device.clone(),
+                queue: self.queue.clone(),
+                format: self.config.format,
+            },
+            self.watch.clone(),
+        );
+    }
+    pub(crate) fn recover(&mut self) -> Result<()> {
+        self.hooks.detach_lost();
+        *self = Self::new(
+            self.hooks.clone(),
+            &self.shared,
+            self.metal_layer.clone(),
+            self.background,
+            self.trace,
+        )?;
+        Ok(())
+    }
+
     pub(crate) fn max_dimension(&self) -> u32 {
         self.device.limits().max_texture_dimension_2d
     }
@@ -142,11 +182,13 @@ impl Presenter {
     }
 
     pub(crate) fn new(
-        context: &mut GpuContext,
+        hooks: Rc<GpuRenderHooks>,
+        shared: &Rc<std::cell::RefCell<GpuContext>>,
         metal_layer: Retained<CAMetalLayer>,
         background: WindowBackground,
         trace: bool,
     ) -> Result<Self> {
+        let mut context = shared.borrow_mut();
         let instance = context
             .instance
             .get_or_init(|| {
@@ -154,16 +196,19 @@ impl Presenter {
             })
             .clone();
         let surface = native_surface(&instance, &metal_layer)?;
+        context.hardware.take_if(|(_, _, _, watch)| watch.is_lost());
         if context.hardware.is_none() {
-            let adapter =
-                pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-                    compatible_surface: Some(&surface),
-                    ..Default::default()
-                }))?;
+            let adapter = pollster::block_on(context.requirements.request_adapter(
+                &instance,
+                wgpu::Backends::METAL,
+                Some(&surface),
+            ))?;
             if trace {
                 eprintln!("gpu_adapter={:?}", adapter.get_info());
             }
             let descriptor = wgpu::DeviceDescriptor {
+                required_features: context.requirements.features,
+                required_limits: context.requirements.limits.clone(),
                 memory_hints: match context.memory_policy {
                     GpuMemoryPolicy::Performance => wgpu::MemoryHints::Performance,
                     GpuMemoryPolicy::MemoryUsage => wgpu::MemoryHints::MemoryUsage,
@@ -171,9 +216,11 @@ impl Presenter {
                 ..Default::default()
             };
             let (device, queue) = pollster::block_on(adapter.request_device(&descriptor))?;
-            context.hardware = Some((adapter, device, queue));
+            let watch = GpuDeviceWatch::new(&device, context.wake.clone());
+            context.hardware = Some((adapter, device, queue, watch));
         }
-        let (adapter, device, queue) = context.hardware.as_ref().expect("initialized GPU hardware");
+        let (adapter, device, queue, watch) =
+            context.hardware.as_ref().expect("initialized GPU hardware");
         let caps = surface.get_capabilities(adapter);
         let mut config = surface
             .get_default_config(adapter, 1, 1)
@@ -184,6 +231,12 @@ impl Presenter {
         config.alpha_mode = alpha_mode;
         let fills = Renderer::new(device, queue, config.format)?;
         Ok(Self {
+            shared: shared.clone(),
+            background,
+            trace,
+            adapter: adapter.clone(),
+            watch: watch.clone(),
+            hooks,
             surface,
             instance,
             metal_layer,
@@ -207,6 +260,9 @@ impl ViewRenderer for Presenter {
         scale: RasterScale,
         _reset: bool,
     ) -> Result<<Native as Presentation>::Frame<'_>> {
+        if self.watch.is_lost() {
+            return Ok(None);
+        }
         let request_callback = frame.requests_animation_frame();
         let size = scale.buffer_size(size)?;
         self.metal_layer.setContentsScale(scale.0);
@@ -218,6 +274,7 @@ impl ViewRenderer for Presenter {
             self.configured = true;
         }
         let texture = match self.surface.get_current_texture() {
+            _ if self.watch.is_lost() => return Ok(None),
             Acquisition::Success(texture) => texture,
             Acquisition::Suboptimal(texture) => {
                 self.configured = false;
@@ -235,13 +292,18 @@ impl ViewRenderer for Presenter {
             Acquisition::Timeout | Acquisition::Occluded => return Ok(None),
             Acquisition::Validation => bail!("GPU surface acquisition failed validation"),
         };
-        self.fills.draw(
+        let drawn = self.hooks.draw(
+            &mut self.fills,
             &frame,
             &texture.texture.create_view(&Default::default()),
             size,
             scale,
             self.clear,
-        )?;
+        );
+        if self.watch.is_lost() {
+            return Ok(None);
+        }
+        drawn?;
         Ok(Some(GpuFrame {
             queue: self.queue.clone(),
             texture,

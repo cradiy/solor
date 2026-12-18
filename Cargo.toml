@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/cargo-solor", "crates/solor-android", "crates/solor-base", "crates/solor", "crates/solor-gallery", "crates/solor-game", "crates/solor-effects", "crates/solor-inspector", "crates/solor-io", "crates/solor-liquid-glass", "crates/solor-macros", "crates/solor-material3", "crates/solor-media-core", "crates/solor-media-backend", "crates/solor-media", "crates/solor-neutral", "crates/solor-linux", "crates/solor-macos", "crates/solor-platform", "crates/solor-render-cpu", "crates/solor-shader", "crates/solor-render-gpu", "crates/solor-web", "crates/solor-widgets"]
+members = ["crates/cargo-solor", "crates/solor-android", "crates/solor-base", "crates/solor", "crates/solor-gallery", "crates/solor-game", "crates/solor-3d", "crates/solor-effects", "crates/solor-inspector", "crates/solor-io", "crates/solor-liquid-glass", "crates/solor-macros", "crates/solor-material3", "crates/solor-media-core", "crates/solor-media-backend", "crates/solor-media", "crates/solor-neutral", "crates/solor-linux", "crates/solor-macos", "crates/solor-platform", "crates/solor-render-cpu", "crates/solor-shader", "crates/solor-render-gpu", "crates/solor-web", "crates/solor-widgets"]
 resolver = "3"
 
 [workspace.package]
@@ -10,6 +10,7 @@ publish = false
 [workspace.dependencies]
 solor-base = { path = "crates/solor-base" }
 solor = { path = "crates/solor", default-features = false }
+solor-3d = { path = "crates/solor-3d", default-features = false }
 solor-game = { path = "crates/solor-game" }
 solor-widgets = { path = "crates/solor-widgets" }
 solor-neutral = { path = "crates/solor-neutral" }
