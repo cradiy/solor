@@ -14,10 +14,12 @@ mod bindings;
 mod frame;
 mod instances;
 mod material;
+mod skin;
 use bindings::MaterialGroup;
 pub use bindings::{MaterialBindings, Uniform};
 pub use instances::{InstanceList, Instances};
 pub use material::{Blend, Cull, Depth, MaterialBuilder};
+pub use skin::{SkinWeights, SkinnedMesh};
 pub use solor_render_gpu::ImageTexture as Texture;
 
 impl Vertex {
@@ -34,7 +36,8 @@ impl Geometry {
         viewport.upload(
             self.vertices(),
             self.indices(),
-            MeshBounds::Static(self.bounds()),
+            self.bounds(),
+            VertexMode::Static,
         )
     }
 
@@ -44,7 +47,8 @@ impl Geometry {
         let mesh = viewport.upload(
             self.vertices(),
             self.indices(),
-            MeshBounds::Dynamic(Mutex::new(self.bounds())),
+            self.bounds(),
+            VertexMode::Dynamic,
         )?;
         Ok(DynamicMesh {
             mesh,
@@ -105,10 +109,8 @@ impl DynamicMesh {
         let before = self.geometry().bounds();
         self.vertices.update(range.clone(), update);
         let after = self.geometry().bounds();
-        if before != after
-            && let MeshBounds::Dynamic(bounds) = &self.mesh.0.bounds
-        {
-            *bounds.lock().unwrap_or_else(|e| e.into_inner()) = after;
+        if before != after {
+            self.mesh.set_bounds(after);
         }
         self.queue.write_buffer(
             &self.mesh.0.vertices,
@@ -127,6 +129,12 @@ fn channels(c: Rgba) -> [u8; 4] {
 #[derive(Clone)]
 pub struct Mesh(Arc<MeshData>);
 
+enum VertexMode {
+    Static,
+    Dynamic,
+    Skinned,
+}
+
 enum MeshBounds {
     Static(Aabb),
     Dynamic(Mutex<Aabb>),
@@ -141,7 +149,13 @@ struct MeshData {
 }
 
 impl Mesh {
-    /// Current model-space bounds of the rendered triangles.
+    fn set_bounds(&self, updated: Aabb) {
+        if let MeshBounds::Dynamic(bounds) = &self.0.bounds {
+            *bounds.lock().unwrap_or_else(|e| e.into_inner()) = updated;
+        }
+    }
+
+    /// Conservative model-space bounds of the rendered triangles.
     pub fn bounds(&self) -> Aabb {
         match &self.0.bounds {
             MeshBounds::Static(bounds) => *bounds,
@@ -318,6 +332,7 @@ pub struct Viewport {
     bindings: wgpu::BindGroupLayout,
     sampler: OnceCell<ImageSampler>,
     pipelines: RefCell<material::Pipelines>,
+    skinning: OnceCell<wgpu::ComputePipeline>,
     uniform: wgpu::Buffer,
     group: wgpu::BindGroup,
     visible: RefCell<Vec<usize>>,
@@ -361,6 +376,7 @@ impl Viewport {
             bindings,
             sampler: OnceCell::new(),
             pipelines: RefCell::default(),
+            skinning: OnceCell::new(),
             uniform,
             group,
             targets: RefCell::new(Targets {
@@ -383,20 +399,21 @@ impl Viewport {
     /// Uploads a triangle list. Every three vertices form one triangle.
     pub fn mesh(&self, vertices: &[Vertex]) -> Result<Mesh> {
         let bounds = crate::geometry::mesh_bounds(vertices, None)?;
-        self.upload(vertices, None, MeshBounds::Static(bounds))
+        self.upload(vertices, None, bounds, VertexMode::Static)
     }
 
     /// Uploads a triangle list with reusable vertices and zero-based indices.
     pub fn indexed_mesh(&self, vertices: &[Vertex], indices: &[u32]) -> Result<Mesh> {
         let bounds = crate::geometry::mesh_bounds(vertices, Some(indices))?;
-        self.upload(vertices, Some(indices), MeshBounds::Static(bounds))
+        self.upload(vertices, Some(indices), bounds, VertexMode::Static)
     }
 
     fn upload(
         &self,
         vertices: &[Vertex],
         indices: Option<&[u32]>,
-        bounds: MeshBounds,
+        bounds: Aabb,
+        mode: VertexMode,
     ) -> Result<Mesh> {
         let count = u32::try_from(indices.map_or(vertices.len(), <[u32]>::len))?;
         let limit = self.device.limits().max_buffer_size;
@@ -418,10 +435,16 @@ impl Viewport {
                     usage,
                 })
         };
-        let mut usage = wgpu::BufferUsages::VERTEX;
-        if matches!(bounds, MeshBounds::Dynamic(_)) {
-            usage |= wgpu::BufferUsages::COPY_DST;
-        }
+        let usage = wgpu::BufferUsages::VERTEX
+            | match mode {
+                VertexMode::Static => wgpu::BufferUsages::empty(),
+                VertexMode::Dynamic => wgpu::BufferUsages::COPY_DST,
+                VertexMode::Skinned => wgpu::BufferUsages::STORAGE,
+            };
+        let bounds = match mode {
+            VertexMode::Static => MeshBounds::Static(bounds),
+            _ => MeshBounds::Dynamic(Mutex::new(bounds)),
+        };
         Ok(Mesh(Arc::new(MeshData {
             bounds,
             device: self.device.clone(),

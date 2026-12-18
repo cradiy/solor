@@ -646,3 +646,105 @@ fn shared_vertex_edits_refresh_retained_visibility_and_picking() -> anyhow::Resu
     assert_eq!(sample(&snapshot)?, [255, 0, 0, 255]);
     Ok(())
 }
+
+#[test]
+#[ignore = "requires a GPU adapter"]
+fn shared_skin_matches_cpu_positions_normals_and_texture_after_pose_changes() -> anyhow::Result<()>
+{
+    use solor_3d::{InstanceList, SkinWeights};
+
+    let (device, queue) = device()?;
+    let view = Viewport::new(&device, &queue);
+    let size = DeviceSize {
+        width: 96,
+        height: 48,
+    };
+    let camera = Camera::look_at([0., 0., 3.], Vec3::ZERO).orthographic(2., 0.1, 10.);
+    let frame = view.frame(camera).light(Vec3::Z, 0.).with_frustum_culling();
+    let material = view.textured(ImageAsset::from_rgba8(
+        2,
+        1,
+        vec![255, 128, 0, 255, 0, 128, 255, 255],
+    )?)?;
+    let plane = Geometry::plane([1., 1.])?;
+    let vertices: Vec<_> = plane
+        .vertices()
+        .iter()
+        .map(|v| v.normal(vec3(1., 0., 1.).normalize()).color(rgb(0x80ffff)))
+        .collect();
+    let indices = plane.indices().unwrap();
+    let geometry = Geometry::indexed(vertices.clone(), indices.to_vec())?;
+    let weights = [
+        SkinWeights::rigid(0),
+        SkinWeights::rigid(0),
+        SkinWeights {
+            joints: [0, 1, 2, 3],
+            weights: [1., 2., 1., 4.],
+        },
+        SkinWeights {
+            joints: [u16::MAX, 1, 2, 3],
+            weights: [0., 0., 1., 1.],
+        },
+    ];
+    let far = [Mat4::from_translation(Vec3::X * 10.); 4];
+    let mut skin = geometry.upload_skinned(&view, &weights, &far)?;
+    let panels = |mesh: &solor_3d::Mesh| {
+        InstanceList::new(
+            [-1., 1.]
+                .map(|x| {
+                    mesh.instance()
+                        .material(&material)
+                        .transform(Mat4::from_translation(Vec3::X * x))
+                })
+                .to_vec(),
+        )
+    };
+    let list = panels(skin.mesh());
+    let blank = frame.render(size, &list)?;
+    assert!(blank.readback()?.pixels().iter().all(|p| *p == [0; 4]));
+
+    let pose = [
+        Mat4::IDENTITY,
+        Mat4::from_scale(vec3(1.5, 0.75, 0.5)),
+        Mat4::from_translation(Vec3::Y * 0.25),
+        Mat4::from_scale(vec3(0.5, 1., 2.)),
+    ];
+    let mut posed = vertices;
+    for (v, influence) in posed.iter_mut().zip(weights) {
+        let mut m = Mat4::ZERO;
+        for (j, w) in influence.joints.into_iter().zip(influence.weights) {
+            if w > 0. {
+                m += pose[j as usize] * w;
+            }
+        }
+        m *= 1. / influence.weights.iter().sum::<f32>();
+        v.position = m.transform_point3(v.position);
+        v.normal = m
+            .inverse()
+            .transpose()
+            .transform_vector3(v.normal)
+            .normalize();
+    }
+    let expected = frame.render(size, &panels(&view.indexed_mesh(&posed, indices)?))?;
+    assert!(expected.readback()?.pixels().iter().any(|p| p[3] == 255));
+    skin.set_pose(&pose)?;
+    assert!(skin.set_pose(&far[..3]).is_err());
+    let actual = frame.render(size, &list)?;
+    skin.set_pose(&far)?;
+    assert_eq!(
+        frame.render(size, &list)?.readback()?.pixels(),
+        blank.readback()?.pixels()
+    );
+    for (a, b) in actual
+        .readback()?
+        .pixels()
+        .iter()
+        .zip(expected.readback()?.pixels())
+    {
+        assert!(
+            a.iter().zip(b).all(|(&x, &y)| x.abs_diff(y) <= 1),
+            "{a:?} vs {b:?}"
+        );
+    }
+    Ok(())
+}
