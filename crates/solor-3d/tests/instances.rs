@@ -802,6 +802,44 @@ fn blended_child_pose_moves_a_retained_mesh_back_into_view() -> anyhow::Result<(
     Ok(())
 }
 
+fn color_target(view: &Viewport, size: DeviceSize) -> wgpu::Texture {
+    view.device().create_texture(&wgpu::TextureDescriptor {
+        label: None,
+        size: wgpu::Extent3d {
+            width: size.width,
+            height: size.height,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: view.target().color,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+            | wgpu::TextureUsages::TEXTURE_BINDING
+            | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+    })
+}
+
+fn color_pass<'a>(
+    encoder: &'a mut wgpu::CommandEncoder,
+    color: &wgpu::TextureView,
+    load: wgpu::LoadOp<wgpu::Color>,
+) -> wgpu::RenderPass<'a> {
+    encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view: color,
+            depth_slice: None,
+            resolve_target: None,
+            ops: wgpu::Operations {
+                load,
+                store: wgpu::StoreOp::Store,
+            },
+        })],
+        ..Default::default()
+    })
+}
+
 #[test]
 #[ignore = "requires a GPU adapter"]
 fn application_pass_interleaves_two_cameras_and_a_custom_hdr_pipeline() -> anyhow::Result<()> {
@@ -817,20 +855,7 @@ fn application_pass_interleaves_two_cameras_and_a_custom_hdr_pipeline() -> anyho
         width: 96,
         height: 32,
     };
-    let target = view.device().create_texture(&wgpu::TextureDescriptor {
-        label: None,
-        size: wgpu::Extent3d {
-            width: size.width,
-            height: size.height,
-            depth_or_array_layers: 1,
-        },
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format: view.target().color,
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
-        view_formats: &[],
-    });
+    let target = color_target(&view, size);
     let color = target.create_view(&Default::default());
     let quad = Geometry::plane([1., 1.])?.upload(&view)?;
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -871,18 +896,11 @@ fn application_pass_interleaves_two_cameras_and_a_custom_hdr_pipeline() -> anyho
     let mut list = InstanceList::new(vec![quad.instance().unlit().tint(rgb(0xff0000))]);
     let mut encoder = device.create_command_encoder(&Default::default());
     {
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: &color,
-                depth_slice: None,
-                resolve_target: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(wgpu::Color::WHITE),
-                    store: wgpu::StoreOp::Store,
-                },
-            })],
-            ..Default::default()
-        });
+        let mut pass = color_pass(
+            &mut encoder,
+            &color,
+            wgpu::LoadOp::Clear(wgpu::Color::WHITE),
+        );
         view.frame(camera(2.))
             .with_frustum_culling()
             .draw(&mut pass, size, &list)?;
@@ -929,5 +947,110 @@ fn application_pass_interleaves_two_cameras_and_a_custom_hdr_pipeline() -> anyho
     assert_eq!(pixels[16], [one, 0, 0, one]);
     assert_eq!(pixels[48], [0, 0, two, one]);
     assert_eq!(pixels[80], [0, one, 0, one]);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires a GPU adapter"]
+fn application_compute_and_material_share_ordered_skin_poses() -> anyhow::Result<()> {
+    use solor_3d::{SkinWeights, TargetFormat};
+    use solor_render_gpu::GpuTextureSurface;
+
+    let (device, queue) = device()?;
+    let view = Viewport::new(&device, &queue).with_target(TargetFormat {
+        depth: None,
+        ..Default::default()
+    });
+    let plane = Geometry::plane([1., 1.])?;
+    let shift = |x| Mat4::from_translation(Vec3::X * x);
+    let mut skin = plane.upload_skinned(&view, &[SkinWeights::rigid(0); 4], &[shift(10.)])?;
+    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: None,
+        source: wgpu::ShaderSource::Wgsl(
+            "
+            @group(0) @binding(0) var<storage, read_write> pose: array<mat4x4f>;
+            @compute @workgroup_size(1) fn step() { pose[0][3].x += 4.; }
+        "
+            .into(),
+        ),
+    });
+    let compute = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        label: None,
+        layout: None,
+        module: &module,
+        entry_point: None,
+        compilation_options: Default::default(),
+        cache: None,
+    });
+    let bind = |layout: &wgpu::BindGroupLayout| {
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: skin.pose_buffer().as_entire_binding(),
+            }],
+        })
+    };
+    let write = bind(&compute.get_bind_group_layout(0));
+    let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: None,
+        entries: &[wgpu::BindGroupLayoutEntry {
+            binding: 0,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Storage { read_only: true },
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        }],
+    });
+    let material = view.material_builder().shader_with_group(
+        "
+        @group(1) @binding(0) var<storage, read> pose: array<mat4x4f>;
+        @vertex fn vs(@location(0) p: vec3f) -> @builtin(position) vec4f {
+            return vec4f(p.x / 3., p.y, 0., 1.);
+        }
+        @fragment fn fs() -> @location(0) vec4f {
+            let x = pose[0][3].x / 2.;
+            return vec4f(max(-x, 0.), max(x, 0.), 1. - abs(x), 1.);
+        }
+    ",
+        &layout,
+        &bind(&layout),
+    )?;
+    let items = [skin.mesh().instance().material(&material)];
+    let camera = Camera::look_at([0., 0., 3.], Vec3::ZERO).orthographic(2., 0.1, 10.);
+    let size = DeviceSize {
+        width: 96,
+        height: 32,
+    };
+    let target = color_target(&view, size);
+    let color = target.create_view(&Default::default());
+    let draw = |encoder: &mut wgpu::CommandEncoder, load| {
+        let mut pass = color_pass(encoder, &color, load);
+        view.frame(camera).draw(&mut pass, size, &items)
+    };
+    let mut encoder = device.create_command_encoder(&Default::default());
+    skin.encode_pose(&mut encoder, &[shift(-2.)])?;
+    draw(&mut encoder, wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT))?;
+    {
+        let mut pass = encoder.begin_compute_pass(&Default::default());
+        pass.set_pipeline(&compute);
+        pass.set_bind_group(0, &write, &[]);
+        pass.dispatch_workgroups(1, 1, 1);
+        skin.dispatch_skinning(&mut pass, plane.bounds().transformed(shift(2.)))?;
+    }
+    draw(&mut encoder, wgpu::LoadOp::Load)?;
+    skin.encode_pose(&mut encoder, &[Mat4::IDENTITY])?;
+    draw(&mut encoder, wgpu::LoadOp::Load)?;
+    queue.submit([encoder.finish()]);
+
+    let image = solor::DisplayImage::from(GpuTextureSurface::new(&device, &queue, target)?);
+    let pixels = image.readback()?.pixels();
+    assert_eq!(pixels[16 * 96 + 16], [255, 0, 0, 255]);
+    assert_eq!(pixels[16 * 96 + 80], [0, 255, 0, 255]);
+    assert_eq!(pixels[16 * 96 + 48], [0, 0, 255, 255]);
     Ok(())
 }

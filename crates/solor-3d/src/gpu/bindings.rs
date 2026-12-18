@@ -67,19 +67,31 @@ impl Material {
         let Some(MaterialGroup::Custom { layout, .. }) = &self.0.bindings else {
             anyhow::bail!("material has no custom binding layout");
         };
-        Ok(Self(Arc::new(MaterialData {
-            bindings: Some(bindings.bind(&self.0.device, layout)?),
-            pipeline: self.0.pipeline.clone(),
-            culling: self.0.culling,
-            device: self.0.device.clone(),
-            target: self.0.target,
-        })))
+        Ok(self.rebind(bindings.bind(&self.0.device, layout)?))
+    }
+
+    /// Reuses a [custom pipeline](super::MaterialBuilder::shader_with_group) with
+    /// another group compatible with its original layout.
+    pub fn with_bind_group(&self, group: &wgpu::BindGroup) -> Result<Self> {
+        ensure!(
+            matches!(self.0.bindings, Some(MaterialGroup::External(_))),
+            "material requires an application bind group layout"
+        );
+        Ok(self.rebind(MaterialGroup::External(group.clone())))
+    }
+
+    fn rebind(&self, group: MaterialGroup) -> Self {
+        Self(Arc::new(MaterialData {
+            bindings: Some(group),
+            ..(*self.0).clone()
+        }))
     }
 }
 
 #[derive(Clone)]
 pub(super) enum MaterialGroup {
     Base(SampledImage),
+    External(wgpu::BindGroup),
     Custom {
         group: wgpu::BindGroup,
         layout: Arc<MaterialLayout>,
@@ -91,7 +103,7 @@ impl MaterialGroup {
     pub(super) fn group(&self) -> &wgpu::BindGroup {
         match self {
             Self::Base(image) => image.group(),
-            Self::Custom { group, .. } => group,
+            Self::Custom { group, .. } | Self::External(group) => group,
         }
     }
 }

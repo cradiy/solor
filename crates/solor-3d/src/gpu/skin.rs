@@ -2,7 +2,7 @@ use super::{Mesh, VertexMode, Viewport};
 use crate::{Aabb, Geometry, Mat4, Vec3};
 use anyhow::{Result, ensure};
 use bytemuck::{Pod, Zeroable};
-use wgpu::BufferUsages;
+use wgpu::{BufferUsages, util::DeviceExt};
 
 /// Up to four joint influences for one vertex, in mesh vertex order.
 #[derive(Clone, Copy, Debug)]
@@ -126,7 +126,7 @@ impl Geometry {
             joint_bounds,
             groups: [x, y],
         };
-        skin.dispatch(pose);
+        skin.submit_pose(pose);
         Ok(skin)
     }
 
@@ -237,12 +237,62 @@ impl SkinnedMesh {
     /// Supply the same number of finite affine matrices as at upload.
     pub fn set_pose(&mut self, pose: &[Mat4]) -> Result<()> {
         let bounds = pose_bounds(&self.joint_bounds, pose)?;
-        self.dispatch(pose);
+        self.submit_pose(pose);
         self.mesh.set_bounds(bounds);
         Ok(())
     }
 
-    fn dispatch(&self, pose: &[Mat4]) {
+    /// Records a snapshot of the matrices and the skinning dispatch in order.
+    /// Draw the mesh after this call. Bounds change at record time, so submit
+    /// encoders in order or set a fresh pose if a recording is discarded.
+    pub fn encode_pose(&mut self, encoder: &mut wgpu::CommandEncoder, pose: &[Mat4]) -> Result<()> {
+        let bounds = pose_bounds(&self.joint_bounds, pose)?;
+        // Queue writes would all run before the first dispatch in this submission.
+        let snapshot = self
+            .mesh
+            .0
+            .device
+            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("3D pose snapshot"),
+                contents: bytemuck::cast_slice(pose),
+                usage: BufferUsages::COPY_SRC,
+            });
+        encoder.copy_buffer_to_buffer(&snapshot, 0, &self.matrices, 0, self.matrices.size());
+        self.dispatch(&mut encoder.begin_compute_pass(&Default::default()));
+        self.mesh.set_bounds(bounds);
+        Ok(())
+    }
+
+    /// Shared storage for application-generated poses, laid out as one WGSL
+    /// `mat4x4f` per joint. After writing, call [Self::dispatch_skinning].
+    pub fn pose_buffer(&self) -> &wgpu::Buffer {
+        &self.matrices
+    }
+
+    /// Skins the mesh using the current [pose buffer](Self::pose_buffer) in an
+    /// open compute pass. Supply conservative model-space bounds for culling.
+    /// Bounds update immediately, as in [Self::encode_pose].
+    pub fn dispatch_skinning(
+        &mut self,
+        pass: &mut wgpu::ComputePass<'_>,
+        bounds: Aabb,
+    ) -> Result<()> {
+        ensure!(
+            bounds.min.is_finite() && bounds.max.is_finite() && bounds.min.cmple(bounds.max).all(),
+            "invalid skinned mesh bounds"
+        );
+        self.dispatch(pass);
+        self.mesh.set_bounds(bounds);
+        Ok(())
+    }
+
+    fn dispatch(&self, pass: &mut wgpu::ComputePass<'_>) {
+        pass.set_pipeline(&self.pipeline);
+        pass.set_bind_group(0, &self.group, &[]);
+        pass.dispatch_workgroups(self.groups[0], self.groups[1], 1);
+    }
+
+    fn submit_pose(&self, pose: &[Mat4]) {
         self.queue
             .write_buffer(&self.matrices, 0, bytemuck::cast_slice(pose));
         let mut encoder = self
@@ -250,12 +300,7 @@ impl SkinnedMesh {
             .0
             .device
             .create_command_encoder(&Default::default());
-        {
-            let mut pass = encoder.begin_compute_pass(&Default::default());
-            pass.set_pipeline(&self.pipeline);
-            pass.set_bind_group(0, &self.group, &[]);
-            pass.dispatch_workgroups(self.groups[0], self.groups[1], 1);
-        }
+        self.dispatch(&mut encoder.begin_compute_pass(&Default::default()));
         self.queue.submit([encoder.finish()]);
     }
 }

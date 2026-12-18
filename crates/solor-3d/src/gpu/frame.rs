@@ -100,7 +100,8 @@ impl Frame<'_> {
     /// scissor, load/store operations and subsequent pipeline state.
     ///
     /// Each call uploads a separate snapshot of camera and visible instance data.
-    /// Keep shared mesh buffers and material resources unchanged until submission.
+    /// Update shared meshes and material resources in command order. Queue writes
+    /// take effect before all draws in the submission.
     pub fn draw<'a>(
         &self,
         pass: &mut wgpu::RenderPass<'_>,

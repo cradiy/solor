@@ -187,6 +187,23 @@ impl MaterialBuilder<'_> {
         Ok(self.finish(pipeline, CullingBounds::AlwaysVisible, group))
     }
 
+    /// Compiles a [mesh shader](Viewport::material) using a native wgpu bind
+    /// group at group 1. The group must match `layout` and use no dynamic offsets.
+    /// Use [Material::with_bind_group] to share this pipeline across resources.
+    pub fn shader_with_group(
+        self,
+        source: &str,
+        layout: &wgpu::BindGroupLayout,
+        group: &wgpu::BindGroup,
+    ) -> Result<Material> {
+        let pipeline = self.compile(source, None, Some(layout))?;
+        Ok(self.finish(
+            pipeline,
+            CullingBounds::AlwaysVisible,
+            Some(MaterialGroup::External(group.clone())),
+        ))
+    }
+
     fn finish(
         self,
         pipeline: Pipeline,
