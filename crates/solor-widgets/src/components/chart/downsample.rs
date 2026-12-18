@@ -40,12 +40,13 @@ pub(crate) fn is_sorted_by_x(points: &[ChartPoint]) -> bool {
 }
 
 /// Returns the subslice index range covering `[x_min, x_max]` plus one neighbor on each side
-/// so polylines and filled areas clip cleanly across viewport boundaries.
-///
-/// Uses `O(log N)` binary search when `points` is sorted ascending by `x`, falling back safely
-/// to the full range for unsorted sequences.
-pub fn visible_slice_indices(points: &[ChartPoint], x_min: f64, x_max: f64) -> Range<usize> {
-    if points.is_empty() || !x_min.is_finite() || !x_max.is_finite() || !is_sorted_by_x(points) {
+/// assuming `points` is already sorted ascending by finite `x` (`O(log N)` without scanning).
+pub(crate) fn visible_slice_indices_sorted(
+    points: &[ChartPoint],
+    x_min: f64,
+    x_max: f64,
+) -> Range<usize> {
+    if points.is_empty() || !x_min.is_finite() || !x_max.is_finite() {
         return 0..points.len();
     }
     let lo_bound = x_min.min(x_max);
@@ -57,25 +58,50 @@ pub fn visible_slice_indices(points: &[ChartPoint], x_min: f64, x_max: f64) -> R
     if start >= end { 0..0 } else { start..end }
 }
 
-/// Downsamples `points` to at most `target` representative points using Largest-Triangle-Three-Buckets
-/// (LTTB), preserving `NaN` gaps and the endpoints and local extrema of each contiguous finite run.
-pub fn lttb_downsample(points: &[ChartPoint], target: usize) -> Vec<ChartPoint> {
+/// Returns the subslice index range covering `[x_min, x_max]` plus one neighbor on each side
+/// so polylines and filled areas clip cleanly across viewport boundaries.
+///
+/// Uses `O(log N)` binary search when `points` is sorted ascending by `x`, falling back safely
+/// to the full range for unsorted sequences.
+pub fn visible_slice_indices(points: &[ChartPoint], x_min: f64, x_max: f64) -> Range<usize> {
+    if points.is_empty() || !x_min.is_finite() || !x_max.is_finite() || !is_sorted_by_x(points) {
+        return 0..points.len();
+    }
+    visible_slice_indices_sorted(points, x_min, x_max)
+}
+
+/// Downsamples `points` into a caller-owned scratch buffer `out`, skipping gap scanning when
+/// `has_nan` is known to be `Some(false)`.
+pub(crate) fn lttb_downsample_into(
+    points: &[ChartPoint],
+    target: usize,
+    has_nan: Option<bool>,
+    out: &mut Vec<ChartPoint>,
+) {
+    out.clear();
     if points.is_empty() || target == 0 {
-        return Vec::new();
+        return;
     }
     if points.len() <= target || target < 3 {
-        return points.to_vec();
+        out.extend_from_slice(points);
+        return;
+    }
+    if has_nan == Some(false) {
+        out.reserve(target);
+        downsample_finite_run(points, target, out);
+        return;
     }
     let runs = split_finite_runs(points);
     if runs.is_empty() {
-        return Vec::new();
+        return;
     }
     let total_finite: usize = runs.iter().map(|r| r.len()).sum();
     if total_finite <= target {
-        return points.to_vec();
+        out.extend_from_slice(points);
+        return;
     }
 
-    let mut out = Vec::with_capacity(target + runs.len());
+    out.reserve(target + runs.len());
     let run_count = runs.len();
     let mut remaining_budget = target;
 
@@ -107,9 +133,16 @@ pub fn lttb_downsample(points: &[ChartPoint], target: usize) -> Vec<ChartPoint> 
                 out.push(run[run.len() - 1]);
             }
         } else {
-            downsample_finite_run(run, share, &mut out);
+            downsample_finite_run(run, share, out);
         }
     }
+}
+
+/// Downsamples `points` to at most `target` representative points using Largest-Triangle-Three-Buckets
+/// (LTTB), preserving `NaN` gaps and the endpoints and local extrema of each contiguous finite run.
+pub fn lttb_downsample(points: &[ChartPoint], target: usize) -> Vec<ChartPoint> {
+    let mut out = Vec::new();
+    lttb_downsample_into(points, target, None, &mut out);
     out
 }
 
@@ -142,13 +175,16 @@ fn downsample_finite_run(data: &[ChartPoint], threshold: usize, out: &mut Vec<Ch
         let range_offs = ((i as f64) * every).floor() as usize + 1;
         let range_to = ((((i + 1) as f64) * every).floor() as usize + 1).min(n - 1);
         let point_a = data[a_idx];
+        let ax = point_a.x;
+        let ay = point_a.y;
+        let dx_avg = ax - avg_x;
+        let dy_avg = avg_y - ay;
+        let base_c = -(dx_avg * ay + dy_avg * ax);
 
         let mut max_area = -1.0_f64;
         let mut next_a_idx = range_offs;
         for (offset, pt) in data[range_offs..range_to].iter().enumerate() {
-            let area = ((point_a.x - avg_x) * (pt.y - point_a.y)
-                - (point_a.x - pt.x) * (avg_y - point_a.y))
-                .abs();
+            let area = (dx_avg * pt.y + dy_avg * pt.x + base_c).abs();
             if area > max_area {
                 max_area = area;
                 next_a_idx = range_offs + offset;

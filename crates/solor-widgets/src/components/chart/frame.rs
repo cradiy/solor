@@ -4,8 +4,9 @@ use std::{rc::Rc, sync::Arc};
 
 use anyhow::Result;
 use solor::{
-    AbsoluteLength, AnyElement, Context, Div, IntoElement, Length, LineCap, PaintContext, Pixels,
-    ReadContext, Rgba, SharedString, Signal, Stroke, StrokeDash, StyleRefinement, Styled, div,
+    AbsoluteLength, AnyElement, Context, Div, FillRule, IntoElement, Length, LineCap, PaintContext,
+    Pixels, ReadContext, Rgba, SharedString, Signal, Stroke, StrokeDash, StyleRefinement, Styled,
+    div,
     layout::{Origin, Size},
     percent, px,
     semantics::Role,
@@ -509,45 +510,51 @@ pub(crate) fn paint_grid_and_axes(
     if w < 1.0 || h < 1.0 {
         return Ok(());
     }
+    let mut dashed_quads: Vec<[Origin; 4]> = Vec::new();
     if grid.horizontal {
         let dash = if grid.dashed { style.grid_dash } else { None };
         for &y in y_ticks {
             let yy = y.clamp(0.0, h);
-            draw_rule_line(
-                cx,
-                Origin {
-                    x: px(0.0),
-                    y: px(yy),
-                },
-                Origin {
-                    x: px(w),
-                    y: px(yy),
-                },
-                style.grid_color,
-                px(1.0),
-                dash,
-            )?;
+            if let Some(d) = dash {
+                append_axis_dash_quads(&mut dashed_quads, 0.0, w, yy, 1.0, true, d);
+            } else {
+                cx.fill_rect(
+                    Origin {
+                        x: px(0.0),
+                        y: px(yy - 0.5),
+                    },
+                    Size {
+                        width: px(w),
+                        height: px(1.0),
+                    },
+                    style.grid_color,
+                )?;
+            }
         }
     }
     if grid.vertical {
         let dash = if grid.dashed { style.grid_dash } else { None };
         for &x in x_ticks {
             let xx = x.clamp(0.0, w);
-            draw_rule_line(
-                cx,
-                Origin {
-                    x: px(xx),
-                    y: px(0.0),
-                },
-                Origin {
-                    x: px(xx),
-                    y: px(h),
-                },
-                style.grid_color,
-                px(1.0),
-                dash,
-            )?;
+            if let Some(d) = dash {
+                append_axis_dash_quads(&mut dashed_quads, 0.0, h, xx, 1.0, false, d);
+            } else {
+                cx.fill_rect(
+                    Origin {
+                        x: px(xx - 0.5),
+                        y: px(0.0),
+                    },
+                    Size {
+                        width: px(1.0),
+                        height: px(h),
+                    },
+                    style.grid_color,
+                )?;
+            }
         }
+    }
+    if !dashed_quads.is_empty() {
+        cx.fill_contours(dashed_quads, style.grid_color, FillRule::NonZero)?;
     }
     if draw_x_baseline {
         cx.fill_rect(
@@ -665,6 +672,84 @@ pub(crate) fn paint_crosshair(
     Ok(())
 }
 
+fn append_axis_dash_quads(
+    out: &mut Vec<[Origin; 4]>,
+    start: f32,
+    end: f32,
+    fixed_coord: f32,
+    width: f32,
+    horizontal: bool,
+    dash: StrokeDash,
+) {
+    let segs = dash.segments();
+    if segs.is_empty() || end <= start || width <= 0.0 || !dash.offset().get().is_finite() {
+        return;
+    }
+    let mut pattern = [0.0_f32; 8];
+    let pat_len = if segs.len().is_multiple_of(2) {
+        for (i, s) in segs.iter().enumerate() {
+            let v = s.get();
+            if !v.is_finite() || v < 0.0 {
+                return;
+            }
+            pattern[i] = v;
+        }
+        segs.len()
+    } else {
+        for (i, s) in segs.iter().enumerate() {
+            let v = s.get();
+            if !v.is_finite() || v < 0.0 {
+                return;
+            }
+            pattern[i] = v;
+            pattern[i + segs.len()] = v;
+        }
+        segs.len() * 2
+    };
+
+    let cycle: f32 = pattern[..pat_len].iter().sum();
+    if cycle <= 0.01 {
+        return;
+    }
+    let half_w = width * 0.5;
+    let phase = dash.offset().get().rem_euclid(cycle);
+    let mut pos = start - phase;
+    let mut idx = 0usize;
+
+    while pos < end {
+        let len = pattern[idx];
+        let seg_end = pos + len;
+        if idx.is_multiple_of(2) && seg_end > start {
+            let a = pos.max(start);
+            let b = seg_end.min(end);
+            if b > a + 0.05 {
+                let quad = if horizontal {
+                    let y0 = px(fixed_coord - half_w);
+                    let y1 = px(fixed_coord + half_w);
+                    [
+                        Origin { x: px(a), y: y0 },
+                        Origin { x: px(b), y: y0 },
+                        Origin { x: px(b), y: y1 },
+                        Origin { x: px(a), y: y1 },
+                    ]
+                } else {
+                    let x0 = px(fixed_coord - half_w);
+                    let x1 = px(fixed_coord + half_w);
+                    [
+                        Origin { x: x0, y: px(a) },
+                        Origin { x: x1, y: px(a) },
+                        Origin { x: x1, y: px(b) },
+                        Origin { x: x0, y: px(b) },
+                    ]
+                };
+                out.push(quad);
+            }
+        }
+        pos = seg_end;
+        idx = (idx + 1) % pat_len;
+    }
+}
+
 pub(crate) fn draw_rule_line(
     cx: &mut PaintContext<'_>,
     a: Origin,
@@ -673,10 +758,46 @@ pub(crate) fn draw_rule_line(
     width: Pixels,
     dash: Option<StrokeDash>,
 ) -> Result<()> {
+    let horizontal = (a.y.get() - b.y.get()).abs() < 0.01;
+    let vertical = (a.x.get() - b.x.get()).abs() < 0.01;
     if let Some(dash) = dash {
+        if horizontal {
+            let mut quads = Vec::with_capacity(64);
+            append_axis_dash_quads(
+                &mut quads,
+                a.x.get().min(b.x.get()),
+                a.x.get().max(b.x.get()),
+                a.y.get(),
+                width.get(),
+                true,
+                dash,
+            );
+            return if quads.is_empty() {
+                Ok(())
+            } else {
+                cx.fill_contours(quads, color, FillRule::NonZero)
+            };
+        }
+        if vertical {
+            let mut quads = Vec::with_capacity(64);
+            append_axis_dash_quads(
+                &mut quads,
+                a.y.get().min(b.y.get()),
+                a.y.get().max(b.y.get()),
+                a.x.get(),
+                width.get(),
+                false,
+                dash,
+            );
+            return if quads.is_empty() {
+                Ok(())
+            } else {
+                cx.fill_contours(quads, color, FillRule::NonZero)
+            };
+        }
         let stroke = Stroke::new(width).with_cap(LineCap::Butt).with_dash(dash);
         cx.stroke_polyline([a, b], stroke, color)
-    } else if (a.y.get() - b.y.get()).abs() < 0.01 {
+    } else if horizontal {
         let min_x = a.x.get().min(b.x.get());
         let len = (a.x.get() - b.x.get()).abs();
         cx.fill_rect(
@@ -690,7 +811,7 @@ pub(crate) fn draw_rule_line(
             },
             color,
         )
-    } else if (a.x.get() - b.x.get()).abs() < 0.01 {
+    } else if vertical {
         let min_y = a.y.get().min(b.y.get());
         let len = (a.y.get() - b.y.get()).abs();
         cx.fill_rect(

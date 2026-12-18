@@ -83,8 +83,10 @@ pub use chart::{
     AreaChart, AreaStackMode, BandScale, BarCategories, BarChart, BarLayout, BarOrientation,
     BarSeries, BarValues, ChartAxisConfig, ChartDataSource, ChartGridConfig, ChartHit,
     ChartHitEntry, ChartLegendPosition, ChartPoint, ChartReadContext, ChartReferenceLine,
-    ChartSeries, ChartStream, ChartViewport, ChartViewportState, CurveMode, LineChart, LinearScale,
-    NumericDomain, PointScale, ReferenceAxis, build_polyline_points, format_tick_value,
+    ChartSeries, ChartStream, ChartViewport, ChartViewportState, CurveMode, DonutChart, LineChart,
+    LinearScale, NumericDomain, PieChart, PieHit, PieSlice, PointScale, ReferenceAxis,
+    ScatterChart, ScatterDataSource, ScatterMarkerShape, ScatterPoint, ScatterSeries, Sparkline,
+    SparklineData, SparklineHit, SparklineKind, build_polyline_points, format_tick_value,
     lttb_downsample, nice_ticks, split_finite_runs, visible_slice_indices,
 };
 pub use checkbox::{Checkbox, CheckedBinding, IntoCheckedProperty};

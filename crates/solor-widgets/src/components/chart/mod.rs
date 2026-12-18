@@ -1,4 +1,5 @@
-//! High-performance themed chart components ([`LineChart`], [`AreaChart`], [`BarChart`])
+//! High-performance themed chart components ([`LineChart`], [`AreaChart`], [`BarChart`],
+//! [`PieChart`], [`DonutChart`], [`ScatterChart`], [`Sparkline`])
 //! with LTTB downsampling, bounded streaming buffers, dashed gridlines/reference lines,
 //! interactive tooltips, and pointer-anchored zoom/pan.
 
@@ -8,7 +9,10 @@ pub mod data;
 pub mod downsample;
 pub mod frame;
 pub mod line;
+pub mod pie;
 pub mod scale;
+pub mod scatter;
+pub mod sparkline;
 pub mod viewport;
 mod xy;
 
@@ -23,5 +27,10 @@ pub use downsample::{
 };
 pub use frame::{ChartAxisConfig, ChartGridConfig, ChartHit, ChartHitEntry, ChartLegendPosition};
 pub use line::LineChart;
+pub use pie::{DonutChart, PieChart, PieHit, PieSlice};
 pub use scale::{BandScale, LinearScale, NumericDomain, PointScale, format_tick_value, nice_ticks};
+pub use scatter::{
+    ScatterChart, ScatterDataSource, ScatterMarkerShape, ScatterPoint, ScatterSeries,
+};
+pub use sparkline::{Sparkline, SparklineData, SparklineHit, SparklineKind};
 pub use viewport::{ChartViewport, ChartViewportState};

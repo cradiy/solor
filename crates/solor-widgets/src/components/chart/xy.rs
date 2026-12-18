@@ -1,24 +1,21 @@
 //! Shared XY coordinate plotting, caching, downsampling, and interaction controller
 //! powering [`super::LineChart`] and [`super::AreaChart`].
-use std::{cell::RefCell, rc::Rc};
+use std::{cell::RefCell, ops::Range, rc::Rc};
 
 use anyhow::Result;
 use solor::{
-    AnyElement, Fill, Instant, Length, LineCap, Rgba, SharedString, Signal, Stroke,
+    AnyElement, Context, Fill, Instant, Length, LineCap, Rgba, SharedString, Signal, Stroke,
     StyleRefinement, Styled, color_stop, div, gradient_bottom_to_top,
     keyboard::{Key, KeyState, NamedKey},
     layout::{Origin, Size},
     px,
-    style::{Cursor, Property},
+    style::{Cursor, PointerEvents, Property},
     text,
 };
 
 use super::{
-    data::{ChartPoint, ChartReadContext, ChartReferenceLine, ChartSeries, CurveMode},
-    downsample::{
-        build_polyline_points, is_sorted_by_x, lttb_downsample, split_finite_runs,
-        visible_slice_indices,
-    },
+    data::{ChartPoint, ChartReadContext, ChartReferenceLine, ChartSeries, CurveMode, SeriesIndex},
+    downsample::{build_polyline_points, lttb_downsample_into, split_finite_runs},
     frame::{
         AxisTickLabel, ChartAxisConfig, ChartDecorator, ChartGridConfig, ChartHit, ChartHitEntry,
         ChartHoverCallback, ChartLegendPosition, ChartStyleHook, LegendItemSpec,
@@ -27,13 +24,12 @@ use super::{
         paint_crosshair, paint_grid_and_axes, paint_reference_lines,
     },
     scale::{LinearScale, NumericDomain, format_tick_value, nice_ticks},
-    viewport::ChartViewportState,
+    viewport::{ChartViewport, ChartViewportState},
 };
 use crate::appearance::{
     ChartSpec, ChartStyle, UnstyledTheme, WidgetTheme, WidgetThemeRuntime, color_with_alpha,
     resolve_widget_theme,
 };
-use solor::Context;
 
 /// Stacking behavior for multi-series [`super::AreaChart`] plots.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -112,150 +108,285 @@ struct XyGeometryCache {
     areas: Vec<BuiltAreaPolygon>,
     strokes: Vec<BuiltStrokeRun>,
     dots: Vec<(Origin, Rgba)>,
+    lttb_scratch: Vec<ChartPoint>,
+    origins_scratch: Vec<Origin>,
 }
 
-struct ResolvedXyFrame<'a> {
-    slices: Vec<(usize, &'a [ChartPoint], u64)>,
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct ViewportKey {
+    x_min_bits: Option<u64>,
+    x_max_bits: Option<u64>,
+    min_zoom_bits: u64,
+    max_zoom_bits: u64,
+    follow_latest: bool,
+}
+
+impl From<ChartViewport> for ViewportKey {
+    fn from(vp: ChartViewport) -> Self {
+        Self {
+            x_min_bits: vp.x_domain.map(|(a, _)| a.to_bits()),
+            x_max_bits: vp.x_domain.map(|(_, b)| b.to_bits()),
+            min_zoom_bits: vp.min_zoom.to_bits(),
+            max_zoom_bits: vp.max_zoom.to_bits(),
+            follow_latest: vp.follow_latest,
+        }
+    }
+}
+
+#[derive(Clone)]
+struct XyFrameMeta {
+    stamps: Rc<[u64]>,
+    hidden_mask: u64,
+    viewport_key: ViewportKey,
+    ranges: Rc<[Range<usize>]>,
+    has_nan: Rc<[bool]>,
     full_x: NumericDomain,
     eff_x: NumericDomain,
     y_domain: NumericDomain,
-    revisions: Vec<u64>,
     has_data: bool,
+}
+
+struct XySharedCache {
+    series_indexes: Vec<Option<(u64, SeriesIndex)>>,
+    last_meta: Option<XyFrameMeta>,
+    meta_lttb_scratch: Vec<ChartPoint>,
+    meta_sum_scratch: Vec<f64>,
+}
+
+impl XySharedCache {
+    fn new(series_count: usize) -> Self {
+        Self {
+            series_indexes: vec![None; series_count],
+            last_meta: None,
+            meta_lttb_scratch: Vec::with_capacity(256),
+            meta_sum_scratch: Vec::with_capacity(256),
+        }
+    }
+
+    fn with_series_slice<R>(
+        &mut self,
+        idx: usize,
+        series: &ChartSeries,
+        cx: &impl ChartReadContext,
+        f: impl FnOnce(&[ChartPoint], &SeriesIndex, &[ChartPoint], usize, u64) -> R,
+    ) -> Result<R> {
+        let slot = &mut self.series_indexes[idx];
+        series.data.with_data(cx, |active, stream_opt, stamp| {
+            if let Some((stream_idx, full_storage, active_offset)) = stream_opt {
+                f(active, stream_idx, full_storage, active_offset, stamp)
+            } else {
+                let rebuild = slot.as_ref().is_none_or(|(s, _)| *s != stamp);
+                if rebuild {
+                    *slot = Some((stamp, SeriesIndex::build(active)));
+                }
+                let idx_ref = &slot.as_ref().expect("populated index").1;
+                f(active, idx_ref, active, 0, stamp)
+            }
+        })
+    }
 }
 
 fn is_hidden(mask: u64, index: usize) -> bool {
     index < 64 && (mask & (1_u64 << index)) != 0
 }
 
-fn resolve_full_x_domain(
-    raw_series: &[(&[ChartPoint], u64)],
-    hidden_mask: u64,
-    x_axis: &ChartAxisConfig,
-) -> Option<NumericDomain> {
-    let any_visible = raw_series
-        .iter()
-        .enumerate()
-        .any(|(i, (pts, _))| !is_hidden(hidden_mask, i) && !pts.is_empty());
+#[derive(Clone, Copy)]
+struct XyAxesSpec<'a> {
+    x_axis: &'a ChartAxisConfig,
+    y_axis: &'a ChartAxisConfig,
+    kind: XyPlotKind,
+}
 
-    let mut min = f64::INFINITY;
-    let mut max = f64::NEG_INFINITY;
-    let mut found = false;
-    for (idx, (pts, _)) in raw_series.iter().enumerate() {
-        if any_visible && is_hidden(hidden_mask, idx) {
-            continue;
+fn resolve_xy_meta(
+    series_list: &[ChartSeries],
+    cx: &impl ChartReadContext,
+    hidden_mask: u64,
+    axes: XyAxesSpec<'_>,
+    viewport: &ChartViewportState,
+    shared: &Rc<RefCell<XySharedCache>>,
+) -> Result<XyFrameMeta> {
+    let XyAxesSpec {
+        x_axis,
+        y_axis,
+        kind,
+    } = axes;
+    let vp_snap = viewport.viewport(cx)?;
+    let vp_key = ViewportKey::from(vp_snap);
+
+    let mut stamps = Vec::with_capacity(series_list.len());
+    for s in series_list {
+        stamps.push(s.data.stamp(cx)?);
+    }
+
+    {
+        let cache = shared.borrow();
+        if let Some(meta) = &cache.last_meta
+            && meta.hidden_mask == hidden_mask
+            && meta.viewport_key == vp_key
+            && meta.stamps.as_ref() == stamps.as_slice()
+        {
+            return Ok(meta.clone());
         }
-        for pt in *pts {
-            if pt.x.is_finite() {
-                min = min.min(pt.x);
-                max = max.max(pt.x);
-                found = true;
+    }
+
+    let mut cache = shared.borrow_mut();
+
+    // Pass 1: derive X domain and structural flags using O(1) index metadata.
+    let mut x_min = f64::INFINITY;
+    let mut x_max = f64::NEG_INFINITY;
+    let mut all_x_min = f64::INFINITY;
+    let mut all_x_max = f64::NEG_INFINITY;
+    let mut any_visible = false;
+    let mut has_nan = Vec::with_capacity(series_list.len());
+
+    for (i, ser) in series_list.iter().enumerate() {
+        let (len, has_fx, sx_min, sx_max, s_nan) =
+            cache.with_series_slice(i, ser, cx, |active, idx, _, _, _| {
+                (
+                    active.len(),
+                    idx.has_finite_x,
+                    idx.x_min,
+                    idx.x_max,
+                    idx.has_nan,
+                )
+            })?;
+        has_nan.push(s_nan);
+        let visible = !is_hidden(hidden_mask, i);
+        if visible && len > 0 {
+            any_visible = true;
+        }
+        if has_fx {
+            all_x_min = all_x_min.min(sx_min);
+            all_x_max = all_x_max.max(sx_max);
+            if visible {
+                x_min = x_min.min(sx_min);
+                x_max = x_max.max(sx_max);
             }
         }
     }
-    let mut domain = if found {
-        NumericDomain { min, max }
-    } else if let (Some(a), Some(b)) = (x_axis.min, x_axis.max) {
-        NumericDomain::new(a, b)?
+    if !any_visible {
+        x_min = all_x_min;
+        x_max = all_x_max;
+    }
+
+    let mut full_x = if x_min.is_finite() && x_max.is_finite() {
+        NumericDomain {
+            min: x_min,
+            max: x_max,
+        }
+    } else if let (Some(a), Some(b)) = (x_axis.min, x_axis.max)
+        && let Some(dom) = NumericDomain::new(a, b)
+    {
+        dom
     } else {
-        return None;
+        let fallback = NumericDomain { min: 0.0, max: 1.0 };
+        let meta = XyFrameMeta {
+            stamps: Rc::from(stamps),
+            hidden_mask,
+            viewport_key: vp_key,
+            ranges: Rc::from(vec![0..0; series_list.len()]),
+            has_nan: Rc::from(has_nan),
+            full_x: fallback,
+            eff_x: fallback,
+            y_domain: fallback,
+            has_data: false,
+        };
+        cache.last_meta = Some(meta.clone());
+        return Ok(meta);
     };
+
     if let Some(a) = x_axis.min
         && a.is_finite()
     {
-        domain.min = a;
+        full_x.min = a;
     }
     if let Some(b) = x_axis.max
         && b.is_finite()
     {
-        domain.max = b;
+        full_x.max = b;
     }
-    Some(NumericDomain::new(domain.min, domain.max)?.normalize())
-}
-
-fn resolve_xy_frame<'a>(
-    series_list: &'a [ChartSeries],
-    cx: &'a impl ChartReadContext,
-    hidden_mask: u64,
-    x_axis: &ChartAxisConfig,
-    y_axis: &ChartAxisConfig,
-    viewport: &ChartViewportState,
-    kind: XyPlotKind,
-) -> Result<ResolvedXyFrame<'a>> {
-    let mut raw_series = Vec::with_capacity(series_list.len());
-    let mut revisions = Vec::with_capacity(series_list.len());
-    for s in series_list {
-        let (pts, rev) = s.data.read(cx)?;
-        raw_series.push((pts, rev));
-        revisions.push(rev);
-    }
-
-    let Some(full_x) = resolve_full_x_domain(&raw_series, hidden_mask, x_axis) else {
-        let fallback = NumericDomain { min: 0.0, max: 1.0 };
-        return Ok(ResolvedXyFrame {
-            slices: Vec::new(),
-            full_x: fallback,
-            eff_x: fallback,
-            y_domain: fallback,
-            revisions,
-            has_data: false,
-        });
-    };
-
+    let full_x = full_x.normalize();
     let eff_x = viewport.effective_x_domain(cx, full_x)?;
-    let any_visible = raw_series
-        .iter()
-        .enumerate()
-        .any(|(i, (pts, _))| !is_hidden(hidden_mask, i) && !pts.is_empty());
 
-    let mut slices = Vec::with_capacity(series_list.len());
+    // Pass 2: binary visible slices + O(N/256) block Y extrema.
+    let mut ranges = Vec::with_capacity(series_list.len());
     let mut y_min = f64::INFINITY;
     let mut y_max = f64::NEG_INFINITY;
     let mut has_finite_y = false;
 
-    for (idx, (pts, rev)) in raw_series.iter().enumerate() {
-        let range = visible_slice_indices(pts, eff_x.min, eff_x.max);
-        let slice = &pts[range];
-        slices.push((idx, slice, *rev));
-        if any_visible && is_hidden(hidden_mask, idx) {
-            continue;
-        }
-        for pt in slice {
-            if pt.y.is_finite() {
-                y_min = y_min.min(pt.y);
-                y_max = y_max.max(pt.y);
-                has_finite_y = true;
-            }
+    for (i, ser) in series_list.iter().enumerate() {
+        let count_for_y = !any_visible || !is_hidden(hidden_mask, i);
+        let (range, extrema) =
+            cache.with_series_slice(i, ser, cx, |active, idx, full_storage, offset, _| {
+                let r = idx.visible_range(active, eff_x.min, eff_x.max);
+                let ex = if count_for_y {
+                    idx.y_extrema_in_range(full_storage, offset, r.clone())
+                } else {
+                    None
+                };
+                (r, ex)
+            })?;
+        ranges.push(range);
+        if let Some((lo, hi)) = extrema {
+            y_min = y_min.min(lo);
+            y_max = y_max.max(hi);
+            has_finite_y = true;
         }
     }
 
-    // Stacked AreaChart accumulates visible series heights on the reference grid.
+    // Stacked AreaChart: compute upper cumulative sum via O(log N) indexed sampling.
     if let XyPlotKind::Area {
         stack_mode: AreaStackMode::Stacked,
         ..
     } = kind
         && has_finite_y
-        && let Some((_, ref_slice, _)) = slices
-            .iter()
-            .find(|(idx, s, _)| !is_hidden(hidden_mask, *idx) && !s.is_empty())
+        && let Some(primary_idx) =
+            (0..series_list.len()).find(|&i| !is_hidden(hidden_mask, i) && !ranges[i].is_empty())
     {
-        let grid_pts = lttb_downsample(ref_slice, 256);
-        let mut max_sum = 0.0_f64;
-        for pt in &grid_pts {
-            if !pt.x.is_finite() {
+        let primary_range = ranges[primary_idx].clone();
+        let primary_has_nan = has_nan[primary_idx];
+        let mut lttb_buf = std::mem::take(&mut cache.meta_lttb_scratch);
+        let mut sum_buf = std::mem::take(&mut cache.meta_sum_scratch);
+        lttb_buf.clear();
+        sum_buf.clear();
+
+        cache.with_series_slice(
+            primary_idx,
+            &series_list[primary_idx],
+            cx,
+            |active, _, _, _, _| {
+                lttb_downsample_into(
+                    &active[primary_range],
+                    256,
+                    Some(primary_has_nan),
+                    &mut lttb_buf,
+                );
+            },
+        )?;
+        lttb_buf.retain(|pt| pt.x.is_finite());
+        sum_buf.resize(lttb_buf.len(), 0.0);
+
+        for (i, ser) in series_list.iter().enumerate() {
+            if is_hidden(hidden_mask, i) || ranges[i].is_empty() {
                 continue;
             }
-            let mut sum = 0.0_f64;
-            for (idx, slice, _) in &slices {
-                if !is_hidden(hidden_mask, *idx)
-                    && let Some(val) = sample_y_at_x(slice, pt.x)
-                {
-                    sum += val.max(0.0);
+            let r = ranges[i].clone();
+            cache.with_series_slice(i, ser, cx, |active, idx, _, _, _| {
+                let slice = &active[r];
+                for (k, pt) in lttb_buf.iter().enumerate() {
+                    if let Some(val) = idx.sample_y(slice, pt.x) {
+                        sum_buf[k] += val.max(0.0);
+                    }
                 }
-            }
-            max_sum = max_sum.max(sum);
+            })?;
         }
+
+        let max_sum = sum_buf.iter().copied().fold(0.0_f64, f64::max);
         y_min = 0.0;
         y_max = max_sum.max(1e-6);
+
+        cache.meta_lttb_scratch = lttb_buf;
+        cache.meta_sum_scratch = sum_buf;
     }
 
     let mut y_domain = if has_finite_y {
@@ -291,56 +422,19 @@ fn resolve_xy_frame<'a>(
     }
     let y_domain = y_domain.normalize();
 
-    Ok(ResolvedXyFrame {
-        slices,
+    let meta = XyFrameMeta {
+        stamps: Rc::from(stamps),
+        hidden_mask,
+        viewport_key: vp_key,
+        ranges: Rc::from(ranges),
+        has_nan: Rc::from(has_nan),
         full_x,
         eff_x,
         y_domain,
-        revisions,
         has_data: has_finite_y,
-    })
-}
-
-fn sample_y_at_x(points: &[ChartPoint], target_x: f64) -> Option<f64> {
-    if points.is_empty() || !target_x.is_finite() {
-        return None;
-    }
-    if !is_sorted_by_x(points) {
-        let mut best: Option<(f64, f64)> = None;
-        for pt in points {
-            if pt.is_finite() {
-                let d = (pt.x - target_x).abs();
-                if best.is_none_or(|(bd, _)| d < bd) {
-                    best = Some((d, pt.y));
-                }
-            }
-        }
-        return best.map(|(_, y)| y);
-    }
-
-    let idx = points.partition_point(|p| p.x < target_x);
-    if idx < points.len() && (points[idx].x - target_x).abs() <= 1e-9 {
-        return points[idx].y.is_finite().then_some(points[idx].y);
-    }
-    if idx == 0 {
-        let first = points[0];
-        return ((first.x - target_x).abs() <= 1e-9 && first.y.is_finite()).then_some(first.y);
-    }
-    if idx >= points.len() {
-        let last = points[points.len() - 1];
-        return ((last.x - target_x).abs() <= 1e-9 && last.y.is_finite()).then_some(last.y);
-    }
-    let left = points[idx - 1];
-    let right = points[idx];
-    if !left.is_finite() || !right.is_finite() {
-        return None;
-    }
-    let span = right.x - left.x;
-    if span.abs() <= 1e-9 {
-        return Some(left.y);
-    }
-    let t = (target_x - left.x) / span;
-    Some(left.y + t * (right.y - left.y))
+    };
+    cache.last_meta = Some(meta.clone());
+    Ok(meta)
 }
 
 fn format_axis_val(axis: &ChartAxisConfig, value: f64, step: f64) -> SharedString {
@@ -373,13 +467,15 @@ type XyHoverEmitter = Rc<dyn Fn(&mut Context<'_>, Option<f64>, Size) -> Result<(
 fn rebuild_geometry_cache(
     cache: &mut XyGeometryCache,
     key: XyCacheKey,
-    frame: &ResolvedXyFrame<'_>,
+    meta: &XyFrameMeta,
     series_list: &[ChartSeries],
     style: &ChartStyle,
     spec: XyEvalSpec<'_>,
-    size: Size,
-) {
+    ctx_and_shared: (&impl ChartReadContext, &Rc<RefCell<XySharedCache>>),
+) -> Result<()> {
     let hidden_mask = key.hidden_mask;
+    let w = f32::from_bits(key.width_bits);
+    let h = f32::from_bits(key.height_bits);
     let XyEvalSpec {
         kind,
         curve,
@@ -391,44 +487,56 @@ fn rebuild_geometry_cache(
     cache.dots.clear();
     cache.key = Some(key);
 
-    let w = size.width.get();
-    let h = size.height.get();
-    if w < 1.0 || h < 1.0 || !frame.has_data {
-        return;
+    if w < 1.0 || h < 1.0 || !meta.has_data {
+        return Ok(());
     }
 
-    let x_scale = LinearScale::new(frame.eff_x, 0.0, w);
-    let y_scale = LinearScale::new(frame.y_domain, h, 0.0);
+    let x_scale = LinearScale::new(meta.eff_x, 0.0, w);
+    let y_scale = LinearScale::new(meta.y_domain, h, 0.0);
     let budget = max_render_points.max(16);
+    let (cx, shared) = ctx_and_shared;
+    let mut shared_ref = shared.borrow_mut();
 
     if let XyPlotKind::Area {
         stack_mode: AreaStackMode::Stacked,
         default_fill_opacity,
     } = kind
     {
-        let visible_slices: Vec<(usize, &[ChartPoint])> = frame
-            .slices
-            .iter()
-            .filter(|(idx, s, _)| !is_hidden(hidden_mask, *idx) && !s.is_empty())
-            .map(|(idx, s, _)| (*idx, *s))
+        let visible_indices: Vec<usize> = (0..series_list.len())
+            .filter(|&i| !is_hidden(hidden_mask, i) && !meta.ranges[i].is_empty())
             .collect();
-        let Some((_, primary)) = visible_slices.first().copied() else {
-            return;
+        let Some(&primary_idx) = visible_indices.first() else {
+            return Ok(());
         };
-        let grid_pts = lttb_downsample(primary, budget);
-        let finite_xs: Vec<f64> = grid_pts
-            .into_iter()
+        let primary_range = meta.ranges[primary_idx].clone();
+        let primary_nan = meta.has_nan[primary_idx];
+        shared_ref.with_series_slice(
+            primary_idx,
+            &series_list[primary_idx],
+            cx,
+            |active, _, _, _, _| {
+                lttb_downsample_into(
+                    &active[primary_range],
+                    budget,
+                    Some(primary_nan),
+                    &mut cache.lttb_scratch,
+                );
+            },
+        )?;
+        let finite_xs: Vec<f64> = cache
+            .lttb_scratch
+            .iter()
             .filter(|p| p.is_finite())
             .map(|p| p.x)
             .collect();
         if finite_xs.len() < 2 {
-            return;
+            return Ok(());
         }
 
         let mut cumulative = vec![0.0_f64; finite_xs.len()];
         let mut prev_curve: Option<Rc<[Origin]>> = None;
 
-        for (idx, slice) in visible_slices {
+        for idx in visible_indices {
             let color = series_list[idx]
                 .color
                 .unwrap_or_else(|| style.series_color(idx));
@@ -436,17 +544,26 @@ fn rebuild_geometry_cache(
             let fill_alpha = series_list[idx]
                 .fill_opacity
                 .unwrap_or(default_fill_opacity);
+            let range = meta.ranges[idx].clone();
 
-            let mut upper_raw = Vec::with_capacity(finite_xs.len());
-            for (k, &x_val) in finite_xs.iter().enumerate() {
-                let add = sample_y_at_x(slice, x_val).unwrap_or(0.0).max(0.0);
-                cumulative[k] += add;
-                upper_raw.push(Origin {
-                    x: px(x_scale.value_to_px(x_val)),
-                    y: px(y_scale.value_to_px(cumulative[k])),
-                });
-            }
-            let upper_curve = build_polyline_points(&upper_raw, curve);
+            cache.origins_scratch.clear();
+            shared_ref.with_series_slice(
+                idx,
+                &series_list[idx],
+                cx,
+                |active, s_idx, _, _, _| {
+                    let slice = &active[range];
+                    for (k, &x_val) in finite_xs.iter().enumerate() {
+                        let add = s_idx.sample_y(slice, x_val).unwrap_or(0.0).max(0.0);
+                        cumulative[k] += add;
+                        cache.origins_scratch.push(Origin {
+                            x: px(x_scale.value_to_px(x_val)),
+                            y: px(y_scale.value_to_px(cumulative[k])),
+                        });
+                    }
+                },
+            )?;
+            let upper_curve = build_polyline_points(&cache.origins_scratch, curve);
             let lower_points: Rc<[Origin]> = match &prev_curve {
                 Some(prev) => Rc::clone(prev),
                 None => {
@@ -483,151 +600,216 @@ fn rebuild_geometry_cache(
             });
             prev_curve = Some(upper_curve);
         }
-        return;
+        return Ok(());
     }
 
-    let baseline_val = if frame.y_domain.min <= 0.0 && frame.y_domain.max >= 0.0 {
+    let baseline_val = if meta.y_domain.min <= 0.0 && meta.y_domain.max >= 0.0 {
         0.0
     } else {
-        frame.y_domain.min
+        meta.y_domain.min
     };
     let baseline_y = px(y_scale.value_to_px(baseline_val).clamp(0.0, h));
 
-    for (idx, slice, _) in &frame.slices {
-        if is_hidden(hidden_mask, *idx) || slice.is_empty() {
+    for (idx, series) in series_list.iter().enumerate() {
+        let range = meta.ranges[idx].clone();
+        if is_hidden(hidden_mask, idx) || range.is_empty() {
             continue;
         }
-        let series = &series_list[*idx];
-        let color = series.color.unwrap_or_else(|| style.series_color(*idx));
+        let color = series.color.unwrap_or_else(|| style.series_color(idx));
         let stroke_width = series.stroke_width.unwrap_or(px(2.25));
-        let downsampled = lttb_downsample(slice, budget);
-        let runs = split_finite_runs(&downsampled);
+        let has_nan = meta.has_nan[idx];
+        shared_ref.with_series_slice(idx, series, cx, |active, _, _, _, _| {
+            lttb_downsample_into(
+                &active[range],
+                budget,
+                Some(has_nan),
+                &mut cache.lttb_scratch,
+            );
+        })?;
 
-        for run in runs {
-            if run.is_empty() {
-                continue;
-            }
-            let raw_origins: Vec<Origin> = run
-                .iter()
-                .map(|pt| Origin {
+        let downsampled_len = cache.lttb_scratch.len();
+        let draw_dots = match kind {
+            XyPlotKind::Line { show_dots } => series.show_dots.unwrap_or(show_dots),
+            XyPlotKind::Area { .. } => series.show_dots.unwrap_or(false),
+        };
+
+        if !has_nan {
+            cache.origins_scratch.clear();
+            cache
+                .origins_scratch
+                .extend(cache.lttb_scratch.iter().map(|pt| Origin {
                     x: px(x_scale.value_to_px(pt.x)),
                     y: px(y_scale.value_to_px(pt.y)),
-                })
-                .collect();
-
-            let draw_dots = match kind {
-                XyPlotKind::Line { show_dots } => series.show_dots.unwrap_or(show_dots),
-                XyPlotKind::Area { .. } => series.show_dots.unwrap_or(false),
-            };
-            if draw_dots && downsampled.len() <= 72 {
-                for &origin in &raw_origins {
+                }));
+            if draw_dots && downsampled_len <= 72 {
+                for &origin in &cache.origins_scratch {
                     cache.dots.push((origin, color));
                 }
             }
-
-            if raw_origins.len() == 1 {
-                cache.dots.push((raw_origins[0], color));
+            if cache.origins_scratch.len() == 1 {
+                cache.dots.push((cache.origins_scratch[0], color));
                 continue;
             }
-
-            let poly_points = build_polyline_points(&raw_origins, curve);
-            if let XyPlotKind::Area {
-                stack_mode: AreaStackMode::None,
-                default_fill_opacity,
-            } = kind
-                && poly_points.len() >= 2
-            {
-                let fill_alpha = series.fill_opacity.unwrap_or(default_fill_opacity);
-                let mut area_poly = Vec::with_capacity(poly_points.len() + 2);
-                area_poly.extend_from_slice(&poly_points);
-                area_poly.push(Origin {
-                    x: poly_points[poly_points.len() - 1].x,
-                    y: baseline_y,
-                });
-                area_poly.push(Origin {
-                    x: poly_points[0].x,
-                    y: baseline_y,
-                });
-                cache.areas.push(BuiltAreaPolygon {
-                    points: Rc::from(area_poly),
-                    fill: make_gradient_fill(color, fill_alpha),
-                });
-            }
-
-            let mut stroke = Stroke::new(stroke_width).with_cap(LineCap::Round);
-            if let Some(dash) = series.dash {
-                stroke = stroke.with_cap(LineCap::Butt).with_dash(dash);
-            }
-            cache.strokes.push(BuiltStrokeRun {
-                points: poly_points,
-                stroke,
-                color,
-            });
-        }
-    }
-}
-
-fn find_nearest_x_in_slices(slices: &[&(usize, &[ChartPoint], u64)], target_x: f64) -> Option<f64> {
-    let mut best: Option<(f64, f64)> = None;
-    for &(_, slice, _) in slices {
-        if slice.is_empty() {
-            continue;
-        }
-        if is_sorted_by_x(slice) {
-            let pos = slice.partition_point(|p| p.x < target_x);
-            for cand_idx in [pos.saturating_sub(1), pos] {
-                if let Some(pt) = slice.get(cand_idx)
-                    && pt.is_finite()
+            if cache.origins_scratch.len() >= 2 {
+                let poly_points = build_polyline_points(&cache.origins_scratch, curve);
+                if let XyPlotKind::Area {
+                    stack_mode: AreaStackMode::None,
+                    default_fill_opacity,
+                } = kind
+                    && poly_points.len() >= 2
                 {
-                    let dist = (pt.x - target_x).abs();
-                    if best.is_none_or(|(bd, _)| dist < bd) {
-                        best = Some((dist, pt.x));
-                    }
+                    let fill_alpha = series.fill_opacity.unwrap_or(default_fill_opacity);
+                    let mut area_poly = Vec::with_capacity(poly_points.len() + 2);
+                    area_poly.extend_from_slice(&poly_points);
+                    area_poly.push(Origin {
+                        x: poly_points[poly_points.len() - 1].x,
+                        y: baseline_y,
+                    });
+                    area_poly.push(Origin {
+                        x: poly_points[0].x,
+                        y: baseline_y,
+                    });
+                    cache.areas.push(BuiltAreaPolygon {
+                        points: Rc::from(area_poly),
+                        fill: make_gradient_fill(color, fill_alpha),
+                    });
                 }
+                let mut stroke = Stroke::new(stroke_width).with_cap(LineCap::Round);
+                if let Some(dash) = series.dash {
+                    stroke = stroke.with_cap(LineCap::Butt).with_dash(dash);
+                }
+                cache.strokes.push(BuiltStrokeRun {
+                    points: poly_points,
+                    stroke,
+                    color,
+                });
             }
         } else {
-            for pt in slice.iter() {
-                if pt.is_finite() {
-                    let dist = (pt.x - target_x).abs();
-                    if best.is_none_or(|(bd, _)| dist < bd) {
-                        best = Some((dist, pt.x));
+            let runs = split_finite_runs(&cache.lttb_scratch);
+            for run in runs {
+                if run.is_empty() {
+                    continue;
+                }
+                cache.origins_scratch.clear();
+                cache.origins_scratch.extend(run.iter().map(|pt| Origin {
+                    x: px(x_scale.value_to_px(pt.x)),
+                    y: px(y_scale.value_to_px(pt.y)),
+                }));
+                if draw_dots && downsampled_len <= 72 {
+                    for &origin in &cache.origins_scratch {
+                        cache.dots.push((origin, color));
                     }
                 }
+                if cache.origins_scratch.len() == 1 {
+                    cache.dots.push((cache.origins_scratch[0], color));
+                    continue;
+                }
+                let poly_points = build_polyline_points(&cache.origins_scratch, curve);
+                if let XyPlotKind::Area {
+                    stack_mode: AreaStackMode::None,
+                    default_fill_opacity,
+                } = kind
+                    && poly_points.len() >= 2
+                {
+                    let fill_alpha = series.fill_opacity.unwrap_or(default_fill_opacity);
+                    let mut area_poly = Vec::with_capacity(poly_points.len() + 2);
+                    area_poly.extend_from_slice(&poly_points);
+                    area_poly.push(Origin {
+                        x: poly_points[poly_points.len() - 1].x,
+                        y: baseline_y,
+                    });
+                    area_poly.push(Origin {
+                        x: poly_points[0].x,
+                        y: baseline_y,
+                    });
+                    cache.areas.push(BuiltAreaPolygon {
+                        points: Rc::from(area_poly),
+                        fill: make_gradient_fill(color, fill_alpha),
+                    });
+                }
+                let mut stroke = Stroke::new(stroke_width).with_cap(LineCap::Round);
+                if let Some(dash) = series.dash {
+                    stroke = stroke.with_cap(LineCap::Butt).with_dash(dash);
+                }
+                cache.strokes.push(BuiltStrokeRun {
+                    points: poly_points,
+                    stroke,
+                    color,
+                });
             }
         }
     }
-    best.map(|(_, x)| x)
+    Ok(())
+}
+
+fn find_nearest_x(
+    series_list: &[ChartSeries],
+    meta: &XyFrameMeta,
+    hidden_mask: u64,
+    target_x: f64,
+    cx: &impl ChartReadContext,
+    shared: &Rc<RefCell<XySharedCache>>,
+) -> Result<Option<f64>> {
+    let mut best: Option<(f64, f64)> = None;
+    let mut cache = shared.borrow_mut();
+    for (idx, ser) in series_list.iter().enumerate() {
+        let range = meta.ranges[idx].clone();
+        if is_hidden(hidden_mask, idx) || range.is_empty() {
+            continue;
+        }
+        let cand = cache.with_series_slice(idx, ser, cx, |active, s_idx, _, _, _| {
+            s_idx.nearest_x(&active[range], target_x)
+        })?;
+        if let Some(cx_val) = cand {
+            let dist = (cx_val - target_x).abs();
+            if best.is_none_or(|(bd, _)| dist < bd) {
+                best = Some((dist, cx_val));
+            }
+        }
+    }
+    Ok(best.map(|(_, x)| x))
+}
+
+#[derive(Clone, Copy)]
+struct XyHitTarget {
+    snap_x: f64,
+    hidden_mask: u64,
+    plot_size: Size,
 }
 
 fn build_hit_at_x(
-    frame: &ResolvedXyFrame<'_>,
+    meta: &XyFrameMeta,
     series_list: &[ChartSeries],
     style: &ChartStyle,
     spec: XyEvalSpec<'_>,
-    hidden_mask: u64,
-    snap_x: f64,
-    plot_size: Size,
-) -> Option<ChartHit> {
+    target: XyHitTarget,
+    ctx_and_shared: (&impl ChartReadContext, &Rc<RefCell<XySharedCache>>),
+) -> Result<Option<ChartHit>> {
     let XyEvalSpec {
         kind,
         x_axis,
         y_axis,
         ..
     } = spec;
+    let XyHitTarget {
+        snap_x,
+        hidden_mask,
+        plot_size,
+    } = target;
     let w = plot_size.width.get();
     let h = plot_size.height.get();
     if w < 1.0 || h < 1.0 || !snap_x.is_finite() {
-        return None;
+        return Ok(None);
     }
-    let x_scale = LinearScale::new(frame.eff_x, 0.0, w);
-    let y_scale = LinearScale::new(frame.y_domain, h, 0.0);
+    let x_scale = LinearScale::new(meta.eff_x, 0.0, w);
+    let y_scale = LinearScale::new(meta.y_domain, h, 0.0);
     let x_px = x_scale.value_to_px(snap_x);
     let x_fraction = (x_px / w).clamp(0.0, 1.0);
 
-    let y_step = frame.y_domain.span() / (y_axis.tick_count.max(2) as f64);
-    let x_step = frame.eff_x.span() / (x_axis.tick_count.max(2) as f64);
+    let y_step = meta.y_domain.span() / (y_axis.tick_count.max(2) as f64);
+    let x_step = meta.eff_x.span() / (x_axis.tick_count.max(2) as f64);
 
-    let mut entries = Vec::new();
+    let mut entries = Vec::with_capacity(series_list.len());
     let mut cumulative_y = 0.0_f64;
     let is_stacked = matches!(
         kind,
@@ -637,11 +819,18 @@ fn build_hit_at_x(
         }
     );
 
-    for (idx, slice, _) in &frame.slices {
-        if is_hidden(hidden_mask, *idx) {
+    let (cx, shared) = ctx_and_shared;
+    let mut cache = shared.borrow_mut();
+
+    for (idx, ser) in series_list.iter().enumerate() {
+        let range = meta.ranges[idx].clone();
+        if is_hidden(hidden_mask, idx) || range.is_empty() {
             continue;
         }
-        let Some(val) = sample_y_at_x(slice, snap_x) else {
+        let sampled = cache.with_series_slice(idx, ser, cx, |active, s_idx, _, _, _| {
+            s_idx.sample_y(&active[range], snap_x)
+        })?;
+        let Some(val) = sampled else {
             continue;
         };
         let plotted_y = if is_stacked {
@@ -651,12 +840,10 @@ fn build_hit_at_x(
             val
         };
         let y_px = y_scale.value_to_px(plotted_y).clamp(0.0, h);
-        let color = series_list[*idx]
-            .color
-            .unwrap_or_else(|| style.series_color(*idx));
+        let color = ser.color.unwrap_or_else(|| style.series_color(idx));
         entries.push(ChartHitEntry {
-            series_index: *idx,
-            name: series_list[*idx].name.clone(),
+            series_index: idx,
+            name: ser.name.clone(),
             color,
             value: val,
             formatted_value: format_axis_val(y_axis, val, y_step),
@@ -665,11 +852,11 @@ fn build_hit_at_x(
     }
 
     if entries.is_empty() {
-        return None;
+        return Ok(None);
     }
 
     let anchor_y_px = entries.iter().map(|e| e.y_px).sum::<f32>() / entries.len() as f32;
-    Some(ChartHit {
+    Ok(Some(ChartHit {
         x: snap_x,
         x_label: format_axis_val(x_axis, snap_x, x_step),
         x_fraction,
@@ -677,43 +864,108 @@ fn build_hit_at_x(
         x_px,
         y_px: anchor_y_px,
         entries,
-    })
+    }))
 }
 
 fn step_snap_x(
-    frame: &ResolvedXyFrame<'_>,
+    series_list: &[ChartSeries],
+    meta: &XyFrameMeta,
     hidden_mask: u64,
     current_x: Option<f64>,
     step_delta: isize,
-) -> Option<f64> {
-    let primary = frame
-        .slices
-        .iter()
-        .find(|(idx, s, _)| !is_hidden(hidden_mask, *idx) && !s.is_empty())
-        .map(|(_, s, _)| *s)?;
-    let finite_xs: Vec<f64> = primary
-        .iter()
-        .filter(|p| p.is_finite())
-        .map(|p| p.x)
-        .collect();
-    if finite_xs.is_empty() {
-        return None;
-    }
-    let next_idx = match current_x {
-        None => {
-            if step_delta < 0 {
-                finite_xs.len() - 1
-            } else {
-                0
-            }
-        }
-        Some(cur) => {
-            let pos = finite_xs.partition_point(|&x| x < cur);
-            let cur_idx = pos.min(finite_xs.len() - 1);
-            (cur_idx as isize + step_delta).clamp(0, (finite_xs.len() - 1) as isize) as usize
-        }
+    cx_and_shared: (&impl ChartReadContext, &Rc<RefCell<XySharedCache>>),
+) -> Result<Option<f64>> {
+    let Some(primary_idx) = (0..series_list.len())
+        .find(|&idx| !is_hidden(hidden_mask, idx) && !meta.ranges[idx].is_empty())
+    else {
+        return Ok(None);
     };
-    Some(finite_xs[next_idx])
+    let range = meta.ranges[primary_idx].clone();
+    let (cx, shared) = cx_and_shared;
+    let mut cache = shared.borrow_mut();
+    cache.with_series_slice(
+        primary_idx,
+        &series_list[primary_idx],
+        cx,
+        |active, idx, _, _, _| {
+            let slice = &active[range];
+            if idx.is_sorted_by_x && !idx.has_nan {
+                if slice.is_empty() {
+                    return None;
+                }
+                let next_idx = match current_x {
+                    None => {
+                        if step_delta < 0 {
+                            slice.len() - 1
+                        } else {
+                            0
+                        }
+                    }
+                    Some(cur) => {
+                        let pos = slice.partition_point(|p| p.x < cur);
+                        let cur_idx = pos.min(slice.len() - 1);
+                        (cur_idx as isize + step_delta).clamp(0, (slice.len() - 1) as isize)
+                            as usize
+                    }
+                };
+                return Some(slice[next_idx].x);
+            }
+            let finite_xs: Vec<f64> = slice
+                .iter()
+                .filter(|p| p.is_finite())
+                .map(|p| p.x)
+                .collect();
+            if finite_xs.is_empty() {
+                return None;
+            }
+            let next_idx = match current_x {
+                None => {
+                    if step_delta < 0 {
+                        finite_xs.len() - 1
+                    } else {
+                        0
+                    }
+                }
+                Some(cur) => {
+                    let pos = finite_xs.partition_point(|&x| x < cur);
+                    let cur_idx = pos.min(finite_xs.len() - 1);
+                    (cur_idx as isize + step_delta).clamp(0, (finite_xs.len() - 1) as isize)
+                        as usize
+                }
+            };
+            Some(finite_xs[next_idx])
+        },
+    )
+}
+
+fn first_or_last_finite_x(
+    series_list: &[ChartSeries],
+    meta: &XyFrameMeta,
+    hidden_mask: u64,
+    first: bool,
+    cx_and_shared: (&impl ChartReadContext, &Rc<RefCell<XySharedCache>>),
+) -> Result<Option<f64>> {
+    let Some(primary_idx) = (0..series_list.len())
+        .find(|&idx| !is_hidden(hidden_mask, idx) && !meta.ranges[idx].is_empty())
+    else {
+        return Ok(None);
+    };
+    let range = meta.ranges[primary_idx].clone();
+    let (cx, shared) = cx_and_shared;
+    let mut cache = shared.borrow_mut();
+    cache.with_series_slice(
+        primary_idx,
+        &series_list[primary_idx],
+        cx,
+        |active, _, _, _, _| {
+            let slice = &active[range];
+            if first {
+                slice.iter().find(|p| p.is_finite()).map(|p| p.x)
+            } else {
+                slice.iter().rev().find(|p| p.is_finite()).map(|p| p.x)
+            }
+        },
+    )
 }
 
 pub(crate) fn render_xy_chart(cfg: XyChartConfig, cx: &mut Context<'_>) -> AnyElement {
@@ -747,6 +999,7 @@ pub(crate) fn render_xy_chart(cfg: XyChartConfig, cx: &mut Context<'_>) -> AnyEl
     let focus_visible = cx.signal(false);
 
     let series_rc = Rc::new(cfg.series);
+    let shared_cache = Rc::new(RefCell::new(XySharedCache::new(series_rc.len())));
     let x_axis_rc = Rc::new(cfg.x_axis);
     let y_axis_rc = Rc::new(cfg.y_axis);
     let refs_rc = Rc::new(cfg.reference_lines);
@@ -786,25 +1039,37 @@ pub(crate) fn render_xy_chart(cfg: XyChartConfig, cx: &mut Context<'_>) -> AnyEl
         let series = Rc::clone(&series_rc);
         let x_ax = Rc::clone(&x_axis_rc);
         let y_ax = Rc::clone(&y_axis_rc);
+        let shared = Rc::clone(&shared_cache);
         let viewport = viewport.clone();
         cx.derived(move |r| {
             let mask = *r.read(hidden_mask)?;
-            let frame = resolve_xy_frame(&series, r, mask, &x_ax, &y_ax, &viewport, kind)?;
-            if !frame.has_data || !y_ax.visible {
+            let meta = resolve_xy_meta(
+                &series,
+                r,
+                mask,
+                XyAxesSpec {
+                    x_axis: &x_ax,
+                    y_axis: &y_ax,
+                    kind,
+                },
+                &viewport,
+                &shared,
+            )?;
+            if !meta.has_data || !y_ax.visible {
                 return Ok(Vec::new());
             }
-            let ticks = nice_ticks(frame.y_domain.min, frame.y_domain.max, y_ax.tick_count);
+            let ticks = nice_ticks(meta.y_domain.min, meta.y_domain.max, y_ax.tick_count);
             let step = if ticks.len() >= 2 {
                 ticks[1] - ticks[0]
             } else {
                 1.0
             };
-            let span = frame.y_domain.span().max(f64::EPSILON);
+            let span = meta.y_domain.span().max(f64::EPSILON);
             Ok(ticks
                 .into_iter()
                 .enumerate()
                 .filter_map(|(i, v)| {
-                    let frac = ((v - frame.y_domain.min) / span) as f32;
+                    let frac = ((v - meta.y_domain.min) / span) as f32;
                     (-0.02..=1.02)
                         .contains(&frac)
                         .then(|| AxisTickLabel::new(i, format_axis_val(&y_ax, v, step), frac))
@@ -818,25 +1083,37 @@ pub(crate) fn render_xy_chart(cfg: XyChartConfig, cx: &mut Context<'_>) -> AnyEl
         let series = Rc::clone(&series_rc);
         let x_ax = Rc::clone(&x_axis_rc);
         let y_ax = Rc::clone(&y_axis_rc);
+        let shared = Rc::clone(&shared_cache);
         let viewport = viewport.clone();
         cx.derived(move |r| {
             let mask = *r.read(hidden_mask)?;
-            let frame = resolve_xy_frame(&series, r, mask, &x_ax, &y_ax, &viewport, kind)?;
-            if !frame.has_data || !x_ax.visible {
+            let meta = resolve_xy_meta(
+                &series,
+                r,
+                mask,
+                XyAxesSpec {
+                    x_axis: &x_ax,
+                    y_axis: &y_ax,
+                    kind,
+                },
+                &viewport,
+                &shared,
+            )?;
+            if !meta.has_data || !x_ax.visible {
                 return Ok(Vec::new());
             }
-            let ticks = nice_ticks(frame.eff_x.min, frame.eff_x.max, x_ax.tick_count);
+            let ticks = nice_ticks(meta.eff_x.min, meta.eff_x.max, x_ax.tick_count);
             let step = if ticks.len() >= 2 {
                 ticks[1] - ticks[0]
             } else {
                 1.0
             };
-            let span = frame.eff_x.span().max(f64::EPSILON);
+            let span = meta.eff_x.span().max(f64::EPSILON);
             Ok(ticks
                 .into_iter()
                 .enumerate()
                 .filter_map(|(i, v)| {
-                    let frac = ((v - frame.eff_x.min) / span) as f32;
+                    let frac = ((v - meta.eff_x.min) / span) as f32;
                     (-0.02..=1.02)
                         .contains(&frac)
                         .then(|| AxisTickLabel::new(i, format_axis_val(&x_ax, v, step), frac))
@@ -850,11 +1127,23 @@ pub(crate) fn render_xy_chart(cfg: XyChartConfig, cx: &mut Context<'_>) -> AnyEl
         let series = Rc::clone(&series_rc);
         let x_ax = Rc::clone(&x_axis_rc);
         let y_ax = Rc::clone(&y_axis_rc);
+        let shared = Rc::clone(&shared_cache);
         let viewport = viewport.clone();
         cx.derived(move |r| {
             let mask = *r.read(hidden_mask)?;
-            let frame = resolve_xy_frame(&series, r, mask, &x_ax, &y_ax, &viewport, kind)?;
-            Ok(!frame.has_data)
+            let meta = resolve_xy_meta(
+                &series,
+                r,
+                mask,
+                XyAxesSpec {
+                    x_axis: &x_ax,
+                    y_axis: &y_ax,
+                    kind,
+                },
+                &viewport,
+                &shared,
+            )?;
+            Ok(!meta.has_data)
         })
         .expect("chart empty visibility")
     };
@@ -863,6 +1152,7 @@ pub(crate) fn render_xy_chart(cfg: XyChartConfig, cx: &mut Context<'_>) -> AnyEl
         let series = Rc::clone(&series_rc);
         let x_ax = Rc::clone(&x_axis_rc);
         let y_ax = Rc::clone(&y_axis_rc);
+        let shared = Rc::clone(&shared_cache);
         let viewport = viewport.clone();
         cx.derived(move |r| {
             let Some(snap_x) = *r.read(inspected_x)? else {
@@ -871,12 +1161,23 @@ pub(crate) fn render_xy_chart(cfg: XyChartConfig, cx: &mut Context<'_>) -> AnyEl
             let mask = *r.read(hidden_mask)?;
             let size = *r.read(plot_size_sig)?;
             let style = r.read(style_sig)?;
-            let frame = resolve_xy_frame(&series, r, mask, &x_ax, &y_ax, &viewport, kind)?;
-            if !frame.has_data {
+            let meta = resolve_xy_meta(
+                &series,
+                r,
+                mask,
+                XyAxesSpec {
+                    x_axis: &x_ax,
+                    y_axis: &y_ax,
+                    kind,
+                },
+                &viewport,
+                &shared,
+            )?;
+            if !meta.has_data {
                 return Ok(None);
             }
-            Ok(build_hit_at_x(
-                &frame,
+            build_hit_at_x(
+                &meta,
                 &series,
                 style,
                 XyEvalSpec {
@@ -886,10 +1187,13 @@ pub(crate) fn render_xy_chart(cfg: XyChartConfig, cx: &mut Context<'_>) -> AnyEl
                     x_axis: &x_ax,
                     y_axis: &y_ax,
                 },
-                mask,
-                snap_x,
-                size,
-            ))
+                XyHitTarget {
+                    snap_x,
+                    hidden_mask: mask,
+                    plot_size: size,
+                },
+                (r, &shared),
+            )
         })
         .expect("chart hit")
     };
@@ -921,12 +1225,14 @@ pub(crate) fn render_xy_chart(cfg: XyChartConfig, cx: &mut Context<'_>) -> AnyEl
         height: px(180.0),
     }));
 
-    let paint_canvas = {
+    // Base canvas NEVER reads `hit_sig` / `inspected_x` so hover relies on Solor's retained paint cache.
+    let base_canvas = {
         let series = Rc::clone(&series_rc);
         let x_ax = Rc::clone(&x_axis_rc);
         let y_ax = Rc::clone(&y_axis_rc);
         let refs = Rc::clone(&refs_rc);
         let cache_rc = Rc::clone(&geometry_cache);
+        let shared = Rc::clone(&shared_cache);
         let recorded_bounds = Rc::clone(&last_recorded_bounds);
         let viewport = viewport.clone();
         div().w_full().h_full().paint(move |paint_cx| {
@@ -941,13 +1247,23 @@ pub(crate) fn render_xy_chart(cfg: XyChartConfig, cx: &mut Context<'_>) -> AnyEl
             let (style, has_data, x_scale, y_scale, x_tick_px, y_tick_px) = {
                 let style = paint_cx.read(style_sig)?.clone();
                 let mask = *paint_cx.read(hidden_mask)?;
-                let frame =
-                    resolve_xy_frame(&series, paint_cx, mask, &x_ax, &y_ax, &viewport, kind)?;
-                let x_scale = LinearScale::new(frame.eff_x, 0.0, w);
-                let y_scale = LinearScale::new(frame.y_domain, h, 0.0);
+                let meta = resolve_xy_meta(
+                    &series,
+                    paint_cx,
+                    mask,
+                    XyAxesSpec {
+                        x_axis: &x_ax,
+                        y_axis: &y_ax,
+                        kind,
+                    },
+                    &viewport,
+                    &shared,
+                )?;
+                let x_scale = LinearScale::new(meta.eff_x, 0.0, w);
+                let y_scale = LinearScale::new(meta.y_domain, h, 0.0);
 
-                let y_tick_px: Vec<f32> = if frame.has_data && grid.horizontal {
-                    nice_ticks(frame.y_domain.min, frame.y_domain.max, y_ax.tick_count)
+                let y_tick_px: Vec<f32> = if meta.has_data && grid.horizontal {
+                    nice_ticks(meta.y_domain.min, meta.y_domain.max, y_ax.tick_count)
                         .into_iter()
                         .map(|v| y_scale.value_to_px(v))
                         .filter(|&y| y >= -1.0 && y <= h + 1.0)
@@ -955,8 +1271,8 @@ pub(crate) fn render_xy_chart(cfg: XyChartConfig, cx: &mut Context<'_>) -> AnyEl
                 } else {
                     Vec::new()
                 };
-                let x_tick_px: Vec<f32> = if frame.has_data && grid.vertical {
-                    nice_ticks(frame.eff_x.min, frame.eff_x.max, x_ax.tick_count)
+                let x_tick_px: Vec<f32> = if meta.has_data && grid.vertical {
+                    nice_ticks(meta.eff_x.min, meta.eff_x.max, x_ax.tick_count)
                         .into_iter()
                         .map(|v| x_scale.value_to_px(v))
                         .filter(|&x| x >= -1.0 && x <= w + 1.0)
@@ -965,16 +1281,16 @@ pub(crate) fn render_xy_chart(cfg: XyChartConfig, cx: &mut Context<'_>) -> AnyEl
                     Vec::new()
                 };
 
-                if frame.has_data {
+                if meta.has_data {
                     let series_colors: Vec<Rgba> = (0..series.len())
                         .map(|i| series[i].color.unwrap_or_else(|| style.series_color(i)))
                         .collect();
                     let key = XyCacheKey {
-                        revisions: frame.revisions.clone(),
-                        x_min_bits: frame.eff_x.min.to_bits(),
-                        x_max_bits: frame.eff_x.max.to_bits(),
-                        y_min_bits: frame.y_domain.min.to_bits(),
-                        y_max_bits: frame.y_domain.max.to_bits(),
+                        revisions: meta.stamps.to_vec(),
+                        x_min_bits: meta.eff_x.min.to_bits(),
+                        x_max_bits: meta.eff_x.max.to_bits(),
+                        y_min_bits: meta.y_domain.min.to_bits(),
+                        y_max_bits: meta.y_domain.max.to_bits(),
                         width_bits: w.to_bits(),
                         height_bits: h.to_bits(),
                         hidden_mask: mask,
@@ -986,7 +1302,7 @@ pub(crate) fn render_xy_chart(cfg: XyChartConfig, cx: &mut Context<'_>) -> AnyEl
                         rebuild_geometry_cache(
                             &mut cache,
                             key,
-                            &frame,
+                            &meta,
                             &series,
                             &style,
                             XyEvalSpec {
@@ -996,18 +1312,11 @@ pub(crate) fn render_xy_chart(cfg: XyChartConfig, cx: &mut Context<'_>) -> AnyEl
                                 x_axis: &x_ax,
                                 y_axis: &y_ax,
                             },
-                            size,
-                        );
+                            (paint_cx, &shared),
+                        )?;
                     }
                 }
-                (
-                    style,
-                    frame.has_data,
-                    x_scale,
-                    y_scale,
-                    x_tick_px,
-                    y_tick_px,
-                )
+                (style, meta.has_data, x_scale, y_scale, x_tick_px, y_tick_px)
             };
 
             if !matches!(style.plot_bg, Fill::Solid(c) if c.alpha == 0) {
@@ -1029,34 +1338,40 @@ pub(crate) fn render_xy_chart(cfg: XyChartConfig, cx: &mut Context<'_>) -> AnyEl
 
             paint_reference_lines(paint_cx, &style, &refs, Some(x_scale), y_scale)?;
 
-            {
-                let cache = cache_rc.borrow();
-                paint_cx.with_clip(Origin::default(), size, |clipped| {
-                    for area in &cache.areas {
-                        clipped.fill_polygon(Rc::clone(&area.points), area.fill.clone())?;
-                    }
-                    for run in &cache.strokes {
-                        clipped.stroke_polyline(Rc::clone(&run.points), run.stroke, run.color)?;
-                    }
-                    for &(origin, color) in &cache.dots {
-                        clipped.fill_circle(origin, px(4.0), style.dot_stroke_color)?;
-                        clipped.fill_circle(origin, px(2.75), color)?;
-                    }
-                    Ok(())
-                })?;
-            }
+            let cache = cache_rc.borrow();
+            paint_cx.with_clip(Origin::default(), size, |clipped| {
+                for area in &cache.areas {
+                    clipped.fill_polygon(Rc::clone(&area.points), area.fill.clone())?;
+                }
+                for run in &cache.strokes {
+                    clipped.stroke_polyline(Rc::clone(&run.points), run.stroke, run.color)?;
+                }
+                for &(origin, color) in &cache.dots {
+                    clipped.fill_circle(origin, px(4.0), style.dot_stroke_color)?;
+                    clipped.fill_circle(origin, px(2.75), color)?;
+                }
+                Ok(())
+            })
+        })
+    };
 
-            if let Some(hit) = paint_cx.read(hit_sig)?.clone() {
+    let hover_overlay = div()
+        .absolute()
+        .inset(px(0.0))
+        .pointer_events(PointerEvents::None)
+        .paint(move |paint_cx| {
+            let hit_opt = paint_cx.read(hit_sig)?.clone();
+            if let Some(hit) = hit_opt {
+                let style = paint_cx.read(style_sig)?.clone();
                 paint_crosshair(paint_cx, &style, &hit, true)?;
             }
             Ok(())
-        })
-    };
+        });
 
     let empty_overlay = div()
         .absolute()
         .inset(px(0.0))
-        .pointer_events(solor::style::PointerEvents::None)
+        .pointer_events(PointerEvents::None)
         .visible_when(empty_visible_sig)
         .items_center()
         .justify_center()
@@ -1072,46 +1387,61 @@ pub(crate) fn render_xy_chart(cfg: XyChartConfig, cx: &mut Context<'_>) -> AnyEl
         let series = Rc::clone(&series_rc);
         let x_ax = Rc::clone(&x_axis_rc);
         let y_ax = Rc::clone(&y_axis_rc);
+        let shared = Rc::clone(&shared_cache);
         let last_emitted = Rc::clone(&last_emitted_x);
         let on_hover = on_hover.clone();
         let viewport = viewport.clone();
         Rc::new(
             move |cx: &mut Context<'_>, next_x: Option<f64>, bounds: Size| -> Result<()> {
-                cx.set(plot_size_sig, bounds)?;
-                if *cx.read(inspected_x)? != next_x {
-                    cx.set(inspected_x, next_x)?;
+                if *cx.read(plot_size_sig)? != bounds {
+                    cx.set(plot_size_sig, bounds)?;
                 }
-                if let Some(cb) = &on_hover {
-                    let changed = *last_emitted.borrow() != next_x;
-                    if changed {
-                        *last_emitted.borrow_mut() = next_x;
-                        if let Some(x) = next_x {
-                            let hit = {
-                                let mask = *cx.read(hidden_mask)?;
-                                let style = cx.read(style_sig)?.clone();
-                                let frame = resolve_xy_frame(
-                                    &series, cx, mask, &x_ax, &y_ax, &viewport, kind,
-                                )?;
-                                build_hit_at_x(
-                                    &frame,
-                                    &series,
-                                    &style,
-                                    XyEvalSpec {
-                                        kind,
-                                        curve,
-                                        max_render_points,
-                                        x_axis: &x_ax,
-                                        y_axis: &y_ax,
-                                    },
-                                    mask,
-                                    x,
-                                    bounds,
-                                )
-                            };
-                            cb(hit.as_ref(), cx)?;
-                        } else {
-                            cb(None, cx)?;
-                        }
+                if *cx.read(inspected_x)? == next_x {
+                    return Ok(());
+                }
+                cx.set(inspected_x, next_x)?;
+                if let Some(cb) = &on_hover
+                    && *last_emitted.borrow() != next_x
+                {
+                    *last_emitted.borrow_mut() = next_x;
+                    if let Some(x) = next_x {
+                        let hit = {
+                            let mask = *cx.read(hidden_mask)?;
+                            let style = cx.read(style_sig)?;
+                            let meta = resolve_xy_meta(
+                                &series,
+                                cx,
+                                mask,
+                                XyAxesSpec {
+                                    x_axis: &x_ax,
+                                    y_axis: &y_ax,
+                                    kind,
+                                },
+                                &viewport,
+                                &shared,
+                            )?;
+                            build_hit_at_x(
+                                &meta,
+                                &series,
+                                style,
+                                XyEvalSpec {
+                                    kind,
+                                    curve,
+                                    max_render_points,
+                                    x_axis: &x_ax,
+                                    y_axis: &y_ax,
+                                },
+                                XyHitTarget {
+                                    snap_x: x,
+                                    hidden_mask: mask,
+                                    plot_size: bounds,
+                                },
+                                (cx, &shared),
+                            )?
+                        };
+                        cb(hit.as_ref(), cx)?;
+                    } else {
+                        cb(None, cx)?;
                     }
                 }
                 Ok(())
@@ -1139,7 +1469,8 @@ pub(crate) fn render_xy_chart(cfg: XyChartConfig, cx: &mut Context<'_>) -> AnyEl
         .track_focus(focus)
         .on_focus_visible(move |v, cx| cx.set(focus_visible, v))
         .cursor(Property::from_signal(cursor_sig, |&c| c))
-        .child(paint_canvas)
+        .child(base_canvas)
+        .child(hover_overlay)
         .child(empty_overlay);
 
     if tooltip_enabled {
@@ -1152,12 +1483,12 @@ pub(crate) fn render_xy_chart(cfg: XyChartConfig, cx: &mut Context<'_>) -> AnyEl
     }
     plot_area = bind_focus_outline(plot_area, active_ring);
 
-    // Interaction handlers
     plot_area = plot_area
         .on_hover_position({
             let series = Rc::clone(&series_rc);
             let x_ax = Rc::clone(&x_axis_rc);
             let y_ax = Rc::clone(&y_axis_rc);
+            let shared = Rc::clone(&shared_cache);
             let emit = Rc::clone(&emit_hover);
             let viewport = viewport.clone();
             move |hover, cx| {
@@ -1174,18 +1505,24 @@ pub(crate) fn render_xy_chart(cfg: XyChartConfig, cx: &mut Context<'_>) -> AnyEl
                 }
                 let snap = {
                     let mask = *cx.read(hidden_mask)?;
-                    let frame = resolve_xy_frame(&series, cx, mask, &x_ax, &y_ax, &viewport, kind)?;
-                    if !frame.has_data {
+                    let meta = resolve_xy_meta(
+                        &series,
+                        cx,
+                        mask,
+                        XyAxesSpec {
+                            x_axis: &x_ax,
+                            y_axis: &y_ax,
+                            kind,
+                        },
+                        &viewport,
+                        &shared,
+                    )?;
+                    if !meta.has_data {
                         None
                     } else {
-                        let x_scale = LinearScale::new(frame.eff_x, 0.0, w);
+                        let x_scale = LinearScale::new(meta.eff_x, 0.0, w);
                         let target_x = x_scale.px_to_value(hover.position.x.get());
-                        let visible_refs: Vec<&(usize, &[ChartPoint], u64)> = frame
-                            .slices
-                            .iter()
-                            .filter(|(idx, s, _)| !is_hidden(mask, *idx) && !s.is_empty())
-                            .collect();
-                        find_nearest_x_in_slices(&visible_refs, target_x)
+                        find_nearest_x(&series, &meta, mask, target_x, cx, &shared)?
                     }
                 };
                 emit(cx, snap, bounds)
@@ -1196,6 +1533,7 @@ pub(crate) fn render_xy_chart(cfg: XyChartConfig, cx: &mut Context<'_>) -> AnyEl
             let series = Rc::clone(&series_rc);
             let x_ax = Rc::clone(&x_axis_rc);
             let y_ax = Rc::clone(&y_axis_rc);
+            let shared = Rc::clone(&shared_cache);
             let viewport = viewport.clone();
             move |event, cx| {
                 if !event.is_primary_action() {
@@ -1203,7 +1541,7 @@ pub(crate) fn render_xy_chart(cfg: XyChartConfig, cx: &mut Context<'_>) -> AnyEl
                 }
                 cx.focus(focus)?;
                 let bounds = event.bounds().size;
-                let pos = event.sample.position;
+                let pos = event.local_position();
                 if zoomable && viewport.record_click_is_double(Instant::now(), pos) {
                     viewport.reset(cx)?;
                     return emit(cx, None, bounds);
@@ -1211,21 +1549,27 @@ pub(crate) fn render_xy_chart(cfg: XyChartConfig, cx: &mut Context<'_>) -> AnyEl
                 let w = bounds.width.get();
                 let (has_data, zoomed, snap) = {
                     let mask = *cx.read(hidden_mask)?;
-                    let frame = resolve_xy_frame(&series, cx, mask, &x_ax, &y_ax, &viewport, kind)?;
-                    let zoomed = viewport.zoom_level(cx, frame.full_x)? > 1.001;
-                    let snap = if w >= 1.0 && frame.has_data && (!pannable || !zoomed) {
-                        let x_scale = LinearScale::new(frame.eff_x, 0.0, w);
+                    let meta = resolve_xy_meta(
+                        &series,
+                        cx,
+                        mask,
+                        XyAxesSpec {
+                            x_axis: &x_ax,
+                            y_axis: &y_ax,
+                            kind,
+                        },
+                        &viewport,
+                        &shared,
+                    )?;
+                    let zoomed = viewport.zoom_level(cx, meta.full_x)? > 1.001;
+                    let snap = if w >= 1.0 && meta.has_data && (!pannable || !zoomed) {
+                        let x_scale = LinearScale::new(meta.eff_x, 0.0, w);
                         let target_x = x_scale.px_to_value(pos.x.get());
-                        let visible_refs: Vec<&(usize, &[ChartPoint], u64)> = frame
-                            .slices
-                            .iter()
-                            .filter(|(idx, s, _)| !is_hidden(mask, *idx) && !s.is_empty())
-                            .collect();
-                        find_nearest_x_in_slices(&visible_refs, target_x)
+                        find_nearest_x(&series, &meta, mask, target_x, cx, &shared)?
                     } else {
                         None
                     };
-                    (frame.has_data, zoomed, snap)
+                    (meta.has_data, zoomed, snap)
                 };
                 if pannable && zoomed {
                     viewport.begin_drag(event.pointer_id(), pos.x.get());
@@ -1244,12 +1588,12 @@ pub(crate) fn render_xy_chart(cfg: XyChartConfig, cx: &mut Context<'_>) -> AnyEl
             let series = Rc::clone(&series_rc);
             let x_ax = Rc::clone(&x_axis_rc);
             let y_ax = Rc::clone(&y_axis_rc);
+            let shared = Rc::clone(&shared_cache);
             let emit = Rc::clone(&emit_hover);
             let viewport = viewport.clone();
             move |event, cx| {
-                let Some(dx) =
-                    viewport.move_drag_dx(event.pointer_id(), event.sample.position.x.get())
-                else {
+                let pos = event.local_position();
+                let Some(dx) = viewport.move_drag_dx(event.pointer_id(), pos.x.get()) else {
                     return Ok(());
                 };
                 let bounds = event.bounds().size;
@@ -1259,21 +1603,27 @@ pub(crate) fn render_xy_chart(cfg: XyChartConfig, cx: &mut Context<'_>) -> AnyEl
                 }
                 let (has_data, zoomed, full_x, snap) = {
                     let mask = *cx.read(hidden_mask)?;
-                    let frame = resolve_xy_frame(&series, cx, mask, &x_ax, &y_ax, &viewport, kind)?;
-                    let zoomed = viewport.zoom_level(cx, frame.full_x)? > 1.001;
-                    let snap = if frame.has_data && !(pannable && zoomed) {
-                        let x_scale = LinearScale::new(frame.eff_x, 0.0, w);
-                        let target_x = x_scale.px_to_value(event.sample.position.x.get());
-                        let visible_refs: Vec<&(usize, &[ChartPoint], u64)> = frame
-                            .slices
-                            .iter()
-                            .filter(|(idx, s, _)| !is_hidden(mask, *idx) && !s.is_empty())
-                            .collect();
-                        find_nearest_x_in_slices(&visible_refs, target_x)
+                    let meta = resolve_xy_meta(
+                        &series,
+                        cx,
+                        mask,
+                        XyAxesSpec {
+                            x_axis: &x_ax,
+                            y_axis: &y_ax,
+                            kind,
+                        },
+                        &viewport,
+                        &shared,
+                    )?;
+                    let zoomed = viewport.zoom_level(cx, meta.full_x)? > 1.001;
+                    let snap = if meta.has_data && !(pannable && zoomed) {
+                        let x_scale = LinearScale::new(meta.eff_x, 0.0, w);
+                        let target_x = x_scale.px_to_value(pos.x.get());
+                        find_nearest_x(&series, &meta, mask, target_x, cx, &shared)?
                     } else {
                         None
                     };
-                    (frame.has_data, zoomed, frame.full_x, snap)
+                    (meta.has_data, zoomed, meta.full_x, snap)
                 };
                 if !has_data {
                     return Ok(());
@@ -1312,6 +1662,7 @@ pub(crate) fn render_xy_chart(cfg: XyChartConfig, cx: &mut Context<'_>) -> AnyEl
             let series = Rc::clone(&series_rc);
             let x_ax = Rc::clone(&x_axis_rc);
             let y_ax = Rc::clone(&y_axis_rc);
+            let shared = Rc::clone(&shared_cache);
             let viewport = viewport.clone();
             move |event, cx| {
                 if !zoomable {
@@ -1323,16 +1674,29 @@ pub(crate) fn render_xy_chart(cfg: XyChartConfig, cx: &mut Context<'_>) -> AnyEl
                 }
                 let full_x = {
                     let mask = *cx.read(hidden_mask)?;
-                    let frame = resolve_xy_frame(&series, cx, mask, &x_ax, &y_ax, &viewport, kind)?;
-                    if !frame.has_data {
+                    let meta = resolve_xy_meta(
+                        &series,
+                        cx,
+                        mask,
+                        XyAxesSpec {
+                            x_axis: &x_ax,
+                            y_axis: &y_ax,
+                            kind,
+                        },
+                        &viewport,
+                        &shared,
+                    )?;
+                    if !meta.has_data {
                         return Ok(());
                     }
-                    frame.full_x
+                    meta.full_x
                 };
                 let bounds = event.pointer.bounds().size;
-                cx.set(plot_size_sig, bounds)?;
+                if *cx.read(plot_size_sig)? != bounds {
+                    cx.set(plot_size_sig, bounds)?;
+                }
                 let w = bounds.width.get().max(1.0);
-                let anchor = (event.pointer.sample.position.x.get() / w).clamp(0.0, 1.0);
+                let anchor = (event.pointer.local_position().x.get() / w).clamp(0.0, 1.0);
                 let factor = f64::from(-dy * 0.0045).clamp(-1.8, 1.8).exp();
                 viewport.zoom_at(cx, factor, f64::from(anchor), full_x)?;
                 Ok(())
@@ -1342,6 +1706,7 @@ pub(crate) fn render_xy_chart(cfg: XyChartConfig, cx: &mut Context<'_>) -> AnyEl
             let series = Rc::clone(&series_rc);
             let x_ax = Rc::clone(&x_axis_rc);
             let y_ax = Rc::clone(&y_axis_rc);
+            let shared = Rc::clone(&shared_cache);
             let emit = emit_hover;
             let bounds_ref = last_recorded_bounds;
             move |event, cx| {
@@ -1359,35 +1724,52 @@ pub(crate) fn render_xy_chart(cfg: XyChartConfig, cx: &mut Context<'_>) -> AnyEl
                 let op = {
                     let mask = *cx.read(hidden_mask)?;
                     let cur = *cx.read(inspected_x)?;
-                    let frame = resolve_xy_frame(&series, cx, mask, &x_ax, &y_ax, &viewport, kind)?;
-                    if !frame.has_data {
+                    let meta = resolve_xy_meta(
+                        &series,
+                        cx,
+                        mask,
+                        XyAxesSpec {
+                            x_axis: &x_ax,
+                            y_axis: &y_ax,
+                            kind,
+                        },
+                        &viewport,
+                        &shared,
+                    )?;
+                    if !meta.has_data {
                         KeyOp::None
                     } else {
                         match &event.key {
-                            Key::Named(NamedKey::ArrowLeft) => {
-                                KeyOp::Inspect(step_snap_x(&frame, mask, cur, -step))
-                            }
-                            Key::Named(NamedKey::ArrowRight) => {
-                                KeyOp::Inspect(step_snap_x(&frame, mask, cur, step))
-                            }
-                            Key::Named(NamedKey::Home) => KeyOp::Inspect(
-                                frame
-                                    .slices
-                                    .iter()
-                                    .find(|(i, s, _)| !is_hidden(mask, *i) && !s.is_empty())
-                                    .and_then(|(_, s, _)| {
-                                        s.iter().find(|p| p.is_finite()).map(|p| p.x)
-                                    }),
-                            ),
-                            Key::Named(NamedKey::End) => KeyOp::Inspect(
-                                frame
-                                    .slices
-                                    .iter()
-                                    .find(|(i, s, _)| !is_hidden(mask, *i) && !s.is_empty())
-                                    .and_then(|(_, s, _)| {
-                                        s.iter().rev().find(|p| p.is_finite()).map(|p| p.x)
-                                    }),
-                            ),
+                            Key::Named(NamedKey::ArrowLeft) => KeyOp::Inspect(step_snap_x(
+                                &series,
+                                &meta,
+                                mask,
+                                cur,
+                                -step,
+                                (cx, &shared),
+                            )?),
+                            Key::Named(NamedKey::ArrowRight) => KeyOp::Inspect(step_snap_x(
+                                &series,
+                                &meta,
+                                mask,
+                                cur,
+                                step,
+                                (cx, &shared),
+                            )?),
+                            Key::Named(NamedKey::Home) => KeyOp::Inspect(first_or_last_finite_x(
+                                &series,
+                                &meta,
+                                mask,
+                                true,
+                                (cx, &shared),
+                            )?),
+                            Key::Named(NamedKey::End) => KeyOp::Inspect(first_or_last_finite_x(
+                                &series,
+                                &meta,
+                                mask,
+                                false,
+                                (cx, &shared),
+                            )?),
                             Key::Named(NamedKey::Escape) => KeyOp::Inspect(None),
                             Key::Character('+' | '=') if zoomable => KeyOp::Zoom(1.35),
                             Key::Character('-' | '_') if zoomable => KeyOp::Zoom(1.0 / 1.35),
@@ -1405,8 +1787,19 @@ pub(crate) fn render_xy_chart(cfg: XyChartConfig, cx: &mut Context<'_>) -> AnyEl
                     KeyOp::Zoom(factor) => {
                         let full_x = {
                             let mask = *cx.read(hidden_mask)?;
-                            resolve_xy_frame(&series, cx, mask, &x_ax, &y_ax, &viewport, kind)?
-                                .full_x
+                            resolve_xy_meta(
+                                &series,
+                                cx,
+                                mask,
+                                XyAxesSpec {
+                                    x_axis: &x_ax,
+                                    y_axis: &y_ax,
+                                    kind,
+                                },
+                                &viewport,
+                                &shared,
+                            )?
+                            .full_x
                         };
                         viewport.zoom_at(cx, factor, 0.5, full_x)?;
                         cx.prevent_default();

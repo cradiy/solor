@@ -30,13 +30,15 @@ use solor_widgets::{
     CalendarState, Card, ChartAxisConfig, ChartGridConfig, ChartLegendPosition, ChartPoint,
     ChartReferenceLine, ChartSeries, ChartStream, ChartViewportState, Checkbox, ColorPicker,
     ColorPickerState, ColorPickerTrigger, Combobox, ComboboxOption, CommandItem, CommandPalette,
-    ControlSize, CurveMode, DatePicker, Drawer, DrawerSide, FloatingToolbar, IconSource, LineChart,
-    ListItem, NavigationBar, NavigationBarItem, NavigationRail, NavigationRailItem, NumberInput,
-    Progress, ProgressShape, RadioGroup, RadioOption, ReorderState, ReorderableList, SearchBar,
-    Segment, Segmented, Select, SelectOption, Slider, SplitButton, Switch, Tab, TabItem, TabStrip,
-    Table, TableAlign, TableColumn, TableRow, TableSort, Tabs, Tag, TagsInput, TagsInputState,
-    TextInput, TextSelectionHandle, TextView, ThemeMode, ThemePalette, ToolbarItem, TreeCheckMode,
-    TreeNode, TreeView, WidgetTheme, WidgetThemeRuntime, YearMonth, apply_reorder,
+    ControlSize, CurveMode, DatePicker, DonutChart, Drawer, DrawerSide, FloatingToolbar,
+    IconSource, LineChart, ListItem, NavigationBar, NavigationBarItem, NavigationRail,
+    NavigationRailItem, NumberInput, PieSlice, Progress, ProgressShape, RadioGroup, RadioOption,
+    ReorderState, ReorderableList, ScatterChart, ScatterMarkerShape, ScatterPoint, ScatterSeries,
+    SearchBar, Segment, Segmented, Select, SelectOption, Slider, Sparkline, SparklineKind,
+    SplitButton, Switch, Tab, TabItem, TabStrip, Table, TableAlign, TableColumn, TableRow,
+    TableSort, Tabs, Tag, TagsInput, TagsInputState, TextInput, TextSelectionHandle, TextView,
+    ThemeMode, ThemePalette, ToolbarItem, TreeCheckMode, TreeNode, TreeView, WidgetTheme,
+    WidgetThemeRuntime, YearMonth, apply_reorder,
 };
 
 use crate::label;
@@ -1994,6 +1996,173 @@ fn charts_showcase(
         .y_axis(ChartAxisConfig::new().include_zero(false))
         .height(px(210.));
 
+    let donut_selected = cx.signal(SharedString::from_static("Click a slice to inspect"));
+    let donut_chart = DonutChart::new([
+        PieSlice::new("Rendering", 980.0),
+        PieSlice::new("Layout", 540.0),
+        PieSlice::new("Text Cache", 490.0),
+        PieSlice::new("Textures", 390.0),
+    ])
+    .corner_radius(px(4.))
+    .hover_offset(px(7.))
+    .center_content(
+        div()
+            .flex_col()
+            .items_center()
+            .gap(px(2.))
+            .child(label("2.4 GB", 15.0, 20.0))
+            .child(
+                text(donut_selected)
+                    .text_size(px(10.5))
+                    .line_height(px(14.))
+                    .text_color(muted_fg),
+            ),
+    )
+    .on_select(move |hit, cx| {
+        cx.set(
+            donut_selected,
+            SharedString::from(format!("{} ({:.0}%)", hit.label, hit.percentage)),
+        )
+    })
+    .height(px(210.));
+
+    let scatter_a: Vec<ScatterPoint> = vec![
+        ScatterPoint::new(12.0, 44.0)
+            .with_size(120.0)
+            .with_label("us-east"),
+        ScatterPoint::new(18.0, 58.0)
+            .with_size(240.0)
+            .with_label("eu-west"),
+        ScatterPoint::new(26.0, 67.0)
+            .with_size(310.0)
+            .with_label("ap-south"),
+        ScatterPoint::new(34.0, 51.0)
+            .with_size(170.0)
+            .with_label("us-west"),
+        ScatterPoint::new(43.0, 79.0)
+            .with_size(420.0)
+            .with_label("eu-central"),
+        ScatterPoint::new(52.0, 84.0)
+            .with_size(360.0)
+            .with_label("ap-east"),
+    ];
+    let scatter_b: Vec<ScatterPoint> = vec![
+        ScatterPoint::new(15.0, 31.0).with_size(90.0),
+        ScatterPoint::new(23.0, 47.0).with_size(190.0),
+        ScatterPoint::new(31.0, 39.0).with_size(140.0),
+        ScatterPoint::new(40.0, 63.0).with_size(275.0),
+        ScatterPoint::new(48.0, 56.0).with_size(210.0),
+    ];
+    let scatter_chart = ScatterChart::new([
+        ScatterSeries::new("Edge Nodes", scatter_a).shape(ScatterMarkerShape::Circle),
+        ScatterSeries::new("Core Relays", scatter_b).shape(ScatterMarkerShape::Diamond),
+    ])
+    .bubble_radius_range(px(5.0), px(15.0))
+    .zoomable(true)
+    .pannable(true)
+    .height(px(210.));
+
+    let spark_hover_sig = cx.signal(SharedString::from_static("Hover area sparkline"));
+    let spark_row = div()
+        .flex_row()
+        .flex_wrap()
+        .items_stretch()
+        .gap(px(12.))
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(170.))
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap(px(10.))
+                .p(px(10.))
+                .rounded(px(10.))
+                .border(px(1.))
+                .border_color(border_color)
+                .child(
+                    div()
+                        .flex_col()
+                        .gap(px(2.))
+                        .child(label("Frame Rate", 11.5, 16.0).text_color(muted_fg))
+                        .child(label("119.4 fps", 15.0, 20.0)),
+                )
+                .child(
+                    Sparkline::new(vec![108.0, 112.0, 110.0, 116.0, 118.0, 117.0, 120.0, 119.4])
+                        .kind(SparklineKind::Line)
+                        .curve(CurveMode::Smooth)
+                        .show_end_dot(true)
+                        .width(px(96.))
+                        .height(px(34.)),
+                ),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(170.))
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap(px(10.))
+                .p(px(10.))
+                .rounded(px(10.))
+                .border(px(1.))
+                .border_color(border_color)
+                .child(
+                    div()
+                        .flex_col()
+                        .gap(px(2.))
+                        .child(label("GPU Memory", 11.5, 16.0).text_color(muted_fg))
+                        .child(
+                            text(spark_hover_sig)
+                                .text_size(px(12.0))
+                                .line_height(px(18.)),
+                        ),
+                )
+                .child(
+                    Sparkline::new(vec![28.0, 34.0, 31.0, 42.0, 39.0, 48.0, 45.0, 51.0])
+                        .kind(SparklineKind::Area)
+                        .curve(CurveMode::Smooth)
+                        .reference_value(40.0)
+                        .interactive(true)
+                        .on_hover(move |hit, cx| {
+                            let label = match hit {
+                                Some(h) => SharedString::from(format!("{:.1} MB", h.value)),
+                                None => SharedString::from_static("Hover area sparkline"),
+                            };
+                            cx.set(spark_hover_sig, label)
+                        })
+                        .width(px(96.))
+                        .height(px(34.)),
+                ),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(170.))
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap(px(10.))
+                .p(px(10.))
+                .rounded(px(10.))
+                .border(px(1.))
+                .border_color(border_color)
+                .child(
+                    div()
+                        .flex_col()
+                        .gap(px(2.))
+                        .child(label("Net Delta", 11.5, 16.0).text_color(muted_fg))
+                        .child(label("+14.2%", 15.0, 20.0)),
+                )
+                .child(
+                    Sparkline::new(vec![4.0, -2.0, 6.0, 9.0, -4.0, 7.0, 11.0, 14.2])
+                        .kind(SparklineKind::Bar)
+                        .width(px(96.))
+                        .height(px(34.)),
+                ),
+        );
+
     let panel = |title: &'static str, body: Div| {
         div()
             .flex_col()
@@ -2016,6 +2185,15 @@ fn charts_showcase(
         "BarChart (Grouped + Positive/Negative)",
         div().child(bar_chart),
     );
+    let donut_panel = panel(
+        "DonutChart (Center KPI + Interactive Legend)",
+        div().child(donut_chart),
+    );
+    let scatter_panel = panel(
+        "ScatterChart (Shapes + Bubble Size + Zoom/Pan)",
+        div().child(scatter_chart),
+    );
+    let spark_panel = panel("Sparkline (Line / Area / Bar KPI Strip)", spark_row);
     let stream_panel = panel(
         "Streaming LineChart (20,000+ pts + LTTB + Zoom/Pan)",
         div()
@@ -2074,6 +2252,9 @@ fn charts_showcase(
             .child(line_panel)
             .child(area_panel)
             .child(bar_panel)
+            .child(donut_panel)
+            .child(scatter_panel)
+            .child(spark_panel)
             .child(stream_panel)
     } else {
         div()
@@ -2094,8 +2275,17 @@ fn charts_showcase(
                     .items_stretch()
                     .gap(px(12.))
                     .child(bar_panel.flex_1().min_w(px(280.)))
+                    .child(donut_panel.flex_1().min_w(px(280.))),
+            )
+            .child(
+                div()
+                    .flex_row()
+                    .items_stretch()
+                    .gap(px(12.))
+                    .child(scatter_panel.flex_1().min_w(px(280.)))
                     .child(stream_panel.flex_1().min_w(px(280.))),
             )
+            .child(spark_panel)
     }
 }
 

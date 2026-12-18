@@ -1,5 +1,5 @@
 //! Static, reactive, and bounded-stream data sources for charts.
-use std::sync::Arc;
+use std::{cell::RefCell, ops::Range, rc::Rc, sync::Arc};
 
 use anyhow::Result;
 use solor::{
@@ -7,6 +7,8 @@ use solor::{
     keyboard::KeyDownContext,
     pointer::{PointerDownContext, ScrollContext},
 };
+
+use super::downsample::visible_slice_indices_sorted;
 
 /// Read-only signal access shared across [`ReadContext`], [`Context`], [`PaintContext`], and
 /// event handler contexts when inspecting [`ChartStream`] or [`super::ChartViewportState`].
@@ -92,20 +94,286 @@ impl ChartPoint {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
-struct ChartStreamInner {
-    points: Vec<ChartPoint>,
+pub(crate) const INDEX_BLOCK_SIZE: usize = 256;
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct BlockExtremes {
+    pub y_min: f64,
+    pub y_max: f64,
+    pub has_finite_y: bool,
+}
+
+impl BlockExtremes {
+    const EMPTY: Self = Self {
+        y_min: f64::INFINITY,
+        y_max: f64::NEG_INFINITY,
+        has_finite_y: false,
+    };
+
+    #[inline]
+    fn push_y(&mut self, y: f64) {
+        if y.is_finite() {
+            self.y_min = self.y_min.min(y);
+            self.y_max = self.y_max.max(y);
+            self.has_finite_y = true;
+        }
+    }
+}
+
+/// Precomputed per-series structural metadata and 256-point block Y extrema enabling
+/// `O(log N)` binary visible slicing, `O(N/256)` Y-domain queries, and zero-rescan `LTTB`.
+#[derive(Clone, Debug)]
+pub(crate) struct SeriesIndex {
+    pub len: usize,
+    pub is_sorted_by_x: bool,
+    pub has_nan: bool,
+    pub x_min: f64,
+    pub x_max: f64,
+    pub has_finite_x: bool,
+    pub last_finite_x: f64,
+    pub blocks: Vec<BlockExtremes>,
+}
+
+impl SeriesIndex {
+    pub fn build(points: &[ChartPoint]) -> Self {
+        let mut idx = Self {
+            len: 0,
+            is_sorted_by_x: true,
+            has_nan: false,
+            x_min: f64::INFINITY,
+            x_max: f64::NEG_INFINITY,
+            has_finite_x: false,
+            last_finite_x: f64::NEG_INFINITY,
+            blocks: Vec::with_capacity(points.len().div_ceil(INDEX_BLOCK_SIZE)),
+        };
+        idx.extend_tail(points, 0);
+        idx
+    }
+
+    pub fn extend_tail(&mut self, all_points: &[ChartPoint], old_len: usize) {
+        debug_assert_eq!(self.len, old_len);
+        for (i, pt) in all_points.iter().enumerate().skip(old_len) {
+            if !pt.is_finite() {
+                self.has_nan = true;
+            }
+            if pt.x.is_finite() {
+                if pt.x < self.last_finite_x {
+                    self.is_sorted_by_x = false;
+                }
+                self.last_finite_x = pt.x;
+                self.x_min = self.x_min.min(pt.x);
+                self.x_max = self.x_max.max(pt.x);
+                self.has_finite_x = true;
+            }
+            let block_idx = i / INDEX_BLOCK_SIZE;
+            if block_idx >= self.blocks.len() {
+                self.blocks.push(BlockExtremes::EMPTY);
+            }
+            self.blocks[block_idx].push_y(pt.y);
+        }
+        self.len = all_points.len();
+    }
+
+    #[inline]
+    pub fn visible_range(&self, points: &[ChartPoint], x_min: f64, x_max: f64) -> Range<usize> {
+        if points.is_empty() || !self.is_sorted_by_x {
+            return 0..points.len();
+        }
+        visible_slice_indices_sorted(points, x_min, x_max)
+    }
+
+    pub fn y_extrema_in_range(
+        &self,
+        full_storage: &[ChartPoint],
+        active_offset: usize,
+        range_in_active: Range<usize>,
+    ) -> Option<(f64, f64)> {
+        let g_start = (active_offset + range_in_active.start).min(full_storage.len());
+        let g_end = (active_offset + range_in_active.end).min(full_storage.len());
+        if g_start >= g_end {
+            return None;
+        }
+        if self.blocks.len() != full_storage.len().div_ceil(INDEX_BLOCK_SIZE) {
+            let mut y_min = f64::INFINITY;
+            let mut y_max = f64::NEG_INFINITY;
+            let mut found = false;
+            for pt in &full_storage[g_start..g_end] {
+                if pt.y.is_finite() {
+                    y_min = y_min.min(pt.y);
+                    y_max = y_max.max(pt.y);
+                    found = true;
+                }
+            }
+            return found.then_some((y_min, y_max));
+        }
+
+        let mut y_min = f64::INFINITY;
+        let mut y_max = f64::NEG_INFINITY;
+        let mut found = false;
+
+        let first_block_start = g_start.div_ceil(INDEX_BLOCK_SIZE) * INDEX_BLOCK_SIZE;
+        let head_end = first_block_start.min(g_end);
+        for pt in &full_storage[g_start..head_end] {
+            if pt.y.is_finite() {
+                y_min = y_min.min(pt.y);
+                y_max = y_max.max(pt.y);
+                found = true;
+            }
+        }
+        if head_end >= g_end {
+            return found.then_some((y_min, y_max));
+        }
+
+        let start_block = head_end / INDEX_BLOCK_SIZE;
+        let end_block = g_end / INDEX_BLOCK_SIZE;
+        for blk in &self.blocks[start_block..end_block] {
+            if blk.has_finite_y {
+                y_min = y_min.min(blk.y_min);
+                y_max = y_max.max(blk.y_max);
+                found = true;
+            }
+        }
+
+        let tail_start = end_block * INDEX_BLOCK_SIZE;
+        for pt in &full_storage[tail_start..g_end] {
+            if pt.y.is_finite() {
+                y_min = y_min.min(pt.y);
+                y_max = y_max.max(pt.y);
+                found = true;
+            }
+        }
+
+        found.then_some((y_min, y_max))
+    }
+
+    pub fn nearest_x(&self, slice: &[ChartPoint], target_x: f64) -> Option<f64> {
+        if slice.is_empty() {
+            return None;
+        }
+        if self.is_sorted_by_x && !self.has_nan {
+            let pos = slice.partition_point(|p| p.x < target_x);
+            let mut best: Option<(f64, f64)> = None;
+            for cand_idx in [pos.saturating_sub(1), pos] {
+                if let Some(pt) = slice.get(cand_idx) {
+                    let dist = (pt.x - target_x).abs();
+                    if best.is_none_or(|(bd, _)| dist < bd) {
+                        best = Some((dist, pt.x));
+                    }
+                }
+            }
+            return best.map(|(_, x)| x);
+        }
+        if self.is_sorted_by_x {
+            let pos = slice.partition_point(|p| !p.x.is_finite() || p.x < target_x);
+            let mut best: Option<(f64, f64)> = None;
+            let lo = pos.saturating_sub(4);
+            let hi = (pos + 4).min(slice.len());
+            for pt in &slice[lo..hi] {
+                if pt.is_finite() {
+                    let dist = (pt.x - target_x).abs();
+                    if best.is_none_or(|(bd, _)| dist < bd) {
+                        best = Some((dist, pt.x));
+                    }
+                }
+            }
+            if best.is_some() {
+                return best.map(|(_, x)| x);
+            }
+        }
+        let mut best: Option<(f64, f64)> = None;
+        for pt in slice {
+            if pt.is_finite() {
+                let dist = (pt.x - target_x).abs();
+                if best.is_none_or(|(bd, _)| dist < bd) {
+                    best = Some((dist, pt.x));
+                }
+            }
+        }
+        best.map(|(_, x)| x)
+    }
+
+    pub fn sample_y(&self, slice: &[ChartPoint], target_x: f64) -> Option<f64> {
+        if slice.is_empty() || !target_x.is_finite() {
+            return None;
+        }
+        if self.is_sorted_by_x {
+            let idx = slice.partition_point(|p| p.x < target_x);
+            if idx < slice.len() && (slice[idx].x - target_x).abs() <= 1e-9 {
+                return slice[idx].y.is_finite().then_some(slice[idx].y);
+            }
+            if idx == 0 {
+                let first = slice[0];
+                return ((first.x - target_x).abs() <= 1e-9 && first.y.is_finite())
+                    .then_some(first.y);
+            }
+            if idx >= slice.len() {
+                let last = slice[slice.len() - 1];
+                return ((last.x - target_x).abs() <= 1e-9 && last.y.is_finite()).then_some(last.y);
+            }
+            let left = slice[idx - 1];
+            let right = slice[idx];
+            if !left.is_finite() || !right.is_finite() {
+                return None;
+            }
+            let span = right.x - left.x;
+            if span.abs() <= 1e-9 {
+                return Some(left.y);
+            }
+            let t = (target_x - left.x) / span;
+            return Some(left.y + t * (right.y - left.y));
+        }
+
+        let mut best: Option<(f64, f64)> = None;
+        for pt in slice {
+            if pt.is_finite() {
+                let d = (pt.x - target_x).abs();
+                if best.is_none_or(|(bd, _)| d < bd) {
+                    best = Some((d, pt.y));
+                }
+            }
+        }
+        best.map(|(_, y)| y)
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct StreamBuffer {
+    storage: Vec<ChartPoint>,
+    head: usize,
     max_points: usize,
-    revision: u64,
+    index: SeriesIndex,
+}
+
+impl StreamBuffer {
+    #[inline]
+    pub fn active(&self) -> &[ChartPoint] {
+        &self.storage[self.head..]
+    }
+
+    #[inline]
+    pub fn full_storage(&self) -> &[ChartPoint] {
+        &self.storage
+    }
+
+    #[inline]
+    pub fn head_offset(&self) -> usize {
+        self.head
+    }
+
+    #[inline]
+    pub fn index(&self) -> &SeriesIndex {
+        &self.index
+    }
 }
 
 /// Bounded sliding-window stream handle for high-frequency live chart updates.
 ///
-/// Backed by a contiguous buffer so binary slicing and LTTB downsampling operate directly on slices
-/// with amortized `O(1)` eviction.
+/// Backed by a double-buffered contiguous window with incremental 256-point block extrema so
+/// appends and evictions run in amortized `O(1)` with zero full-series clones.
 #[derive(Clone, Copy, Debug)]
 pub struct ChartStream {
-    state: Signal<ChartStreamInner>,
+    buffer: Signal<Rc<RefCell<StreamBuffer>>>,
+    revision: Signal<u64>,
 }
 
 impl ChartStream {
@@ -121,17 +389,24 @@ impl ChartStream {
         initial: impl IntoIterator<Item = ChartPoint>,
     ) -> Self {
         let cap = max_points.max(1);
-        let mut points: Vec<ChartPoint> = initial.into_iter().collect();
-        if points.len() > cap {
-            let drop_count = points.len() - cap;
-            points.drain(..drop_count);
+        let mut storage: Vec<ChartPoint> = initial.into_iter().collect();
+        if storage.len() > cap {
+            let drop_count = storage.len() - cap;
+            storage.drain(..drop_count);
         }
+        let target_cap = cap.saturating_mul(2).min(cap.saturating_add(65_536));
+        if storage.capacity() < target_cap {
+            storage.reserve(target_cap - storage.len());
+        }
+        let index = SeriesIndex::build(&storage);
         Self {
-            state: cx.signal(ChartStreamInner {
-                points,
+            buffer: cx.signal(Rc::new(RefCell::new(StreamBuffer {
+                storage,
+                head: 0,
                 max_points: cap,
-                revision: 0,
-            }),
+                index,
+            }))),
+            revision: cx.signal(0),
         }
     }
 
@@ -146,52 +421,99 @@ impl ChartStream {
         cx: &mut Context<'_>,
         points: impl IntoIterator<Item = ChartPoint>,
     ) -> Result<()> {
-        let mut next = cx.read(self.state)?.clone();
-        let before = next.points.len();
-        next.points.extend(points);
-        if next.points.len() == before {
+        let buf_rc = Rc::clone(cx.read(self.buffer)?);
+        let changed = {
+            let mut buf = buf_rc.borrow_mut();
+            let old_len = buf.storage.len();
+            let old_head = buf.head;
+            buf.storage.extend(points);
+            if buf.storage.len() == old_len {
+                false
+            } else {
+                let active_len = buf.storage.len() - buf.head;
+                if active_len > buf.max_points {
+                    buf.head = buf.storage.len() - buf.max_points;
+                }
+                let must_compact = buf.head >= buf.max_points
+                    || (buf.head > old_head && (!buf.index.is_sorted_by_x || buf.index.has_nan));
+                if must_compact {
+                    let head = buf.head;
+                    buf.storage.drain(..head);
+                    buf.head = 0;
+                    buf.index = SeriesIndex::build(&buf.storage);
+                } else {
+                    let mut idx = std::mem::replace(&mut buf.index, SeriesIndex::build(&[]));
+                    idx.extend_tail(&buf.storage, old_len);
+                    if buf.head > 0 {
+                        if idx.is_sorted_by_x && !idx.has_nan {
+                            idx.x_min = buf.storage[buf.head].x;
+                            idx.x_max = buf.storage[buf.storage.len() - 1].x;
+                            idx.has_finite_x = true;
+                        } else {
+                            let head = buf.head;
+                            buf.storage.drain(..head);
+                            buf.head = 0;
+                            idx = SeriesIndex::build(&buf.storage);
+                        }
+                    }
+                    buf.index = idx;
+                }
+                true
+            }
+        };
+        if !changed {
             return Ok(());
         }
-        if next.points.len() > next.max_points {
-            let excess = next.points.len() - next.max_points;
-            next.points.drain(..excess);
-        }
-        next.revision = next.revision.wrapping_add(1);
-        cx.set(self.state, next)
+        let next_rev = (*cx.read(self.revision)?).wrapping_add(1);
+        cx.set(self.revision, next_rev)
     }
 
     /// Clears all buffered samples and increments the stream revision.
     pub fn clear(&self, cx: &mut Context<'_>) -> Result<()> {
-        let mut next = cx.read(self.state)?.clone();
-        if next.points.is_empty() {
+        let buf_rc = Rc::clone(cx.read(self.buffer)?);
+        let was_empty = {
+            let mut buf = buf_rc.borrow_mut();
+            if buf.active().is_empty() {
+                true
+            } else {
+                buf.storage.clear();
+                buf.head = 0;
+                buf.index = SeriesIndex::build(&[]);
+                false
+            }
+        };
+        if was_empty {
             return Ok(());
         }
-        next.points.clear();
-        next.revision = next.revision.wrapping_add(1);
-        cx.set(self.state, next)
+        let next_rev = (*cx.read(self.revision)?).wrapping_add(1);
+        cx.set(self.revision, next_rev)
     }
 
     /// Number of retained samples currently in the stream.
     pub fn len(&self, cx: &impl ChartReadContext) -> Result<usize> {
-        Ok(cx.read_sig(self.state)?.points.len())
+        let _ = cx.read_sig(self.revision)?;
+        Ok(cx.read_sig(self.buffer)?.borrow().active().len())
     }
 
     /// Returns `true` when the stream buffer contains no samples.
     pub fn is_empty(&self, cx: &impl ChartReadContext) -> Result<bool> {
-        Ok(cx.read_sig(self.state)?.points.is_empty())
+        let _ = cx.read_sig(self.revision)?;
+        Ok(cx.read_sig(self.buffer)?.borrow().active().is_empty())
     }
 
     /// Monotonic revision counter bumped on every mutating append or clear.
     pub fn revision(&self, cx: &impl ChartReadContext) -> Result<u64> {
-        Ok(cx.read_sig(self.state)?.revision)
+        Ok(*cx.read_sig(self.revision)?)
     }
 
-    pub(crate) fn read_slice_and_revision<'a>(
+    pub(crate) fn with_buffer<R>(
         &self,
-        cx: &'a impl ChartReadContext,
-    ) -> Result<(&'a [ChartPoint], u64)> {
-        let inner = cx.read_sig(self.state)?;
-        Ok((&inner.points, inner.revision))
+        cx: &impl ChartReadContext,
+        f: impl FnOnce(&StreamBuffer, u64) -> R,
+    ) -> Result<R> {
+        let rev = *cx.read_sig(self.revision)?;
+        let buf = cx.read_sig(self.buffer)?.borrow();
+        Ok(f(&buf, rev))
     }
 }
 
@@ -207,19 +529,41 @@ pub enum ChartDataSource {
 }
 
 impl ChartDataSource {
-    pub(crate) fn read<'a>(
-        &'a self,
-        cx: &'a impl ChartReadContext,
-    ) -> Result<(&'a [ChartPoint], u64)> {
+    pub(crate) fn stamp(&self, cx: &impl ChartReadContext) -> Result<u64> {
         match self {
-            Self::Static(slice) => Ok((slice.as_ref(), 0)),
+            Self::Static(slice) => {
+                Ok(((slice.as_ptr() as usize as u64) << 16) ^ (slice.len() as u64))
+            }
             Self::Signal(sig) => {
                 let slice = cx.read_sig(*sig)?;
-                // Encode pointer + length as a fast change stamp for Signal slices.
-                let stamp = ((slice.as_ptr() as usize as u64) << 16) ^ (slice.len() as u64);
-                Ok((slice.as_ref(), stamp))
+                Ok(((slice.as_ptr() as usize as u64) << 16) ^ (slice.len() as u64))
             }
-            Self::Stream(stream) => stream.read_slice_and_revision(cx),
+            Self::Stream(stream) => stream.revision(cx),
+        }
+    }
+
+    pub(crate) fn with_data<R>(
+        &self,
+        cx: &impl ChartReadContext,
+        f: impl FnOnce(&[ChartPoint], Option<(&SeriesIndex, &[ChartPoint], usize)>, u64) -> R,
+    ) -> Result<R> {
+        match self {
+            Self::Static(slice) => {
+                let stamp = ((slice.as_ptr() as usize as u64) << 16) ^ (slice.len() as u64);
+                Ok(f(slice.as_ref(), None, stamp))
+            }
+            Self::Signal(sig) => {
+                let slice = cx.read_sig(*sig)?;
+                let stamp = ((slice.as_ptr() as usize as u64) << 16) ^ (slice.len() as u64);
+                Ok(f(slice.as_ref(), None, stamp))
+            }
+            Self::Stream(stream) => stream.with_buffer(cx, |buf, rev| {
+                f(
+                    buf.active(),
+                    Some((buf.index(), buf.full_storage(), buf.head_offset())),
+                    rev,
+                )
+            }),
         }
     }
 }

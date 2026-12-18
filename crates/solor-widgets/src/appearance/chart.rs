@@ -1,5 +1,5 @@
 //! Typed visual appearance specs and styles for chart widgets
-//! (`LineChart`, `AreaChart`, `BarChart`).
+//! (`LineChart`, `AreaChart`, `BarChart`, `PieChart`, `DonutChart`, `ScatterChart`, `Sparkline`).
 use std::rc::Rc;
 
 use solor::{
@@ -18,7 +18,9 @@ pub struct ChartSpec<'a> {
     pub variant: Option<&'a str>,
 }
 
-/// Complete resolved visual style for [`crate::LineChart`], [`crate::AreaChart`], and [`crate::BarChart`].
+/// Complete resolved visual style for chart widgets
+/// ([`crate::LineChart`], [`crate::AreaChart`], [`crate::BarChart`], [`crate::PieChart`],
+/// [`crate::DonutChart`], [`crate::ScatterChart`], [`crate::Sparkline`]).
 #[derive(Clone, Debug, PartialEq)]
 pub struct ChartStyle {
     /// Outer container background fill.

@@ -4,12 +4,12 @@ use std::{cell::RefCell, ops::Range, rc::Rc};
 
 use anyhow::Result;
 use solor::{
-    AnyElement, Context, Div, Fill, Instant, IntoElement, Length, Pixels, ReadContext, Render,
+    AnyElement, Context, Div, FillRule, Instant, IntoElement, Length, Pixels, ReadContext, Render,
     Rgba, SharedString, Signal, StrokeDash, StyleRefinement, Styled, div,
     keyboard::{Key, KeyState, NamedKey},
     layout::{Origin, Size},
     px,
-    style::{Corners, Cursor, PointerEvents, Property},
+    style::{Background, Corners, Cursor, PointerEvents, Property},
     text,
 };
 
@@ -262,15 +262,6 @@ impl Styled for BarChart {
     }
 }
 
-struct ResolvedBarFrame<'a> {
-    cats: &'a [SharedString],
-    cat_range: Range<usize>,
-    full_cat_domain: NumericDomain,
-    value_slices: Vec<(usize, &'a [f64])>,
-    val_domain: NumericDomain,
-    has_data: bool,
-}
-
 fn is_hidden(mask: u64, index: usize) -> bool {
     index < 64 && (mask & (1_u64 << index)) != 0
 }
@@ -294,6 +285,173 @@ fn format_val(cfg: &ChartAxisConfig, value: f64, step: f64) -> SharedString {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct BarViewportKey {
+    x_min_bits: Option<u64>,
+    x_max_bits: Option<u64>,
+    min_zoom_bits: u64,
+    max_zoom_bits: u64,
+    follow_latest: bool,
+}
+
+#[derive(Clone)]
+struct BarMeta {
+    cats_stamp: u64,
+    values_stamps: Rc<[u64]>,
+    hidden_mask: u64,
+    viewport_key: BarViewportKey,
+    cat_range: Range<usize>,
+    full_cat_domain: NumericDomain,
+    val_domain: NumericDomain,
+    has_data: bool,
+}
+
+struct BarDrawCommand {
+    origin: Origin,
+    size: Size,
+    radii: Corners<Pixels>,
+    color: Rgba,
+}
+
+struct BarSeriesBatch {
+    color: Rgba,
+    contours: Vec<Rc<[Origin]>>,
+}
+
+const BAR_BATCH_THRESHOLD: usize = 48;
+
+fn bar_rect_contour(origin: Origin, size: Size, radii: Corners<Pixels>) -> Rc<[Origin]> {
+    const ARC: [(f32, f32); 4] = [
+        (1.0, 0.0),
+        (0.866_025_4, 0.5),
+        (0.5, 0.866_025_4),
+        (0.0, 1.0),
+    ];
+    let x0 = origin.x.get();
+    let y0 = origin.y.get();
+    let w = size.width.get().max(0.0);
+    let h = size.height.get().max(0.0);
+    let x1 = x0 + w;
+    let y1 = y0 + h;
+    let max_r = 0.5 * w.min(h);
+    let tl = radii.top_left.get().max(0.0).min(max_r);
+    let tr = radii.top_right.get().max(0.0).min(max_r);
+    let br = radii.bottom_right.get().max(0.0).min(max_r);
+    let bl = radii.bottom_left.get().max(0.0).min(max_r);
+
+    if tl <= 0.5 && tr <= 0.5 && br <= 0.5 && bl <= 0.5 {
+        return Rc::from([
+            Origin {
+                x: px(x0),
+                y: px(y0),
+            },
+            Origin {
+                x: px(x1),
+                y: px(y0),
+            },
+            Origin {
+                x: px(x1),
+                y: px(y1),
+            },
+            Origin {
+                x: px(x0),
+                y: px(y1),
+            },
+        ]);
+    }
+
+    let mut pts = Vec::with_capacity(16);
+    if tl > 0.5 {
+        let (cx, cy) = (x0 + tl, y0 + tl);
+        for &(c, s) in &ARC {
+            pts.push(Origin {
+                x: px(cx - c * tl),
+                y: px(cy - s * tl),
+            });
+        }
+    } else {
+        pts.push(Origin {
+            x: px(x0),
+            y: px(y0),
+        });
+    }
+    if tr > 0.5 {
+        let (cx, cy) = (x1 - tr, y0 + tr);
+        for &(c, s) in &ARC {
+            pts.push(Origin {
+                x: px(cx + s * tr),
+                y: px(cy - c * tr),
+            });
+        }
+    } else {
+        pts.push(Origin {
+            x: px(x1),
+            y: px(y0),
+        });
+    }
+    if br > 0.5 {
+        let (cx, cy) = (x1 - br, y1 - br);
+        for &(c, s) in &ARC {
+            pts.push(Origin {
+                x: px(cx + c * br),
+                y: px(cy + s * br),
+            });
+        }
+    } else {
+        pts.push(Origin {
+            x: px(x1),
+            y: px(y1),
+        });
+    }
+    if bl > 0.5 {
+        let (cx, cy) = (x0 + bl, y1 - bl);
+        for &(c, s) in &ARC {
+            pts.push(Origin {
+                x: px(cx - s * bl),
+                y: px(cy + c * bl),
+            });
+        }
+    } else {
+        pts.push(Origin {
+            x: px(x0),
+            y: px(y1),
+        });
+    }
+    Rc::from(pts)
+}
+
+struct BarRuleCommand {
+    a: Origin,
+    b: Origin,
+    color: Rgba,
+    dash: Option<StrokeDash>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct BarGeomKey {
+    cats_stamp: u64,
+    values_stamps: Vec<u64>,
+    cat_start: usize,
+    cat_end: usize,
+    val_min_bits: u64,
+    val_max_bits: u64,
+    width_bits: u32,
+    height_bits: u32,
+    hidden_mask: u64,
+    series_colors: Vec<Rgba>,
+    ref_line_color: Rgba,
+}
+
+#[derive(Default)]
+struct BarGeometryCache {
+    key: Option<BarGeomKey>,
+    x_ticks: Vec<f32>,
+    y_ticks: Vec<f32>,
+    bars: Vec<BarDrawCommand>,
+    batches: Vec<BarSeriesBatch>,
+    ref_rules: Vec<BarRuleCommand>,
+}
+
 #[derive(Clone, Copy)]
 struct BarFrameSpec<'a> {
     orientation: BarOrientation,
@@ -304,156 +462,184 @@ struct BarFrameSpec<'a> {
 
 type BarHoverEmitter = Rc<dyn Fn(&mut Context<'_>, Option<usize>, Size) -> Result<()>>;
 
-fn resolve_bar_frame<'a>(
-    categories: &'a BarCategories,
-    series: &'a [BarSeries],
-    cx: &'a impl ChartReadContext,
+fn resolve_bar_meta(
+    categories: &BarCategories,
+    series: &[BarSeries],
+    cx: &impl ChartReadContext,
     hidden_mask: u64,
     spec: BarFrameSpec<'_>,
-    viewport: &ChartViewportState,
-) -> Result<ResolvedBarFrame<'a>> {
+    viewport_and_cache: (&ChartViewportState, &Rc<RefCell<Option<BarMeta>>>),
+) -> Result<BarMeta> {
+    let (viewport, meta_cache) = viewport_and_cache;
+    let vp_snap = viewport.viewport(cx)?;
+    let vp_key = BarViewportKey {
+        x_min_bits: vp_snap.x_domain.map(|(a, _)| a.to_bits()),
+        x_max_bits: vp_snap.x_domain.map(|(_, b)| b.to_bits()),
+        min_zoom_bits: vp_snap.min_zoom.to_bits(),
+        max_zoom_bits: vp_snap.max_zoom.to_bits(),
+        follow_latest: vp_snap.follow_latest,
+    };
+
+    let cats = categories.read(cx)?;
+    let cats_stamp = ((cats.as_ptr() as usize as u64) << 16) ^ (cats.len() as u64);
+    let mut values_stamps = Vec::with_capacity(series.len());
+    let mut raw_values = Vec::with_capacity(series.len());
+    for s in series {
+        let sl = s.values.read(cx)?;
+        values_stamps.push(((sl.as_ptr() as usize as u64) << 16) ^ (sl.len() as u64));
+        raw_values.push(sl);
+    }
+
+    if let Some(cached) = meta_cache.borrow().as_ref()
+        && cached.cats_stamp == cats_stamp
+        && cached.hidden_mask == hidden_mask
+        && cached.viewport_key == vp_key
+        && cached.values_stamps.as_ref() == values_stamps.as_slice()
+    {
+        return Ok(cached.clone());
+    }
+
     let BarFrameSpec {
         orientation,
         layout,
         x_axis,
         y_axis,
     } = spec;
-    let cats = categories.read(cx)?;
-    let mut raw_values = Vec::with_capacity(series.len());
-    for s in series {
-        raw_values.push(s.values.read(cx)?);
-    }
 
-    if cats.is_empty() || series.is_empty() {
+    let meta = if cats.is_empty() || series.is_empty() {
         let fallback = NumericDomain { min: 0.0, max: 1.0 };
-        return Ok(ResolvedBarFrame {
-            cats,
+        BarMeta {
+            cats_stamp,
+            values_stamps: Rc::from(values_stamps),
+            hidden_mask,
+            viewport_key: vp_key,
             cat_range: 0..0,
             full_cat_domain: fallback,
-            value_slices: Vec::new(),
             val_domain: fallback,
             has_data: false,
-        });
-    }
+        }
+    } else {
+        let full_cat_domain = NumericDomain {
+            min: 0.0,
+            max: cats.len() as f64,
+        };
+        let eff_cat = viewport.effective_x_domain(cx, full_cat_domain)?;
+        let start_idx =
+            (eff_cat.min.floor() as isize).clamp(0, cats.len().saturating_sub(1) as isize) as usize;
+        let end_idx = (eff_cat.max.ceil() as isize)
+            .clamp((start_idx + 1) as isize, cats.len() as isize) as usize;
+        let cat_range = start_idx..end_idx;
 
-    let full_cat_domain = NumericDomain {
-        min: 0.0,
-        max: cats.len() as f64,
-    };
-    let eff_cat = viewport.effective_x_domain(cx, full_cat_domain)?;
-    let start_idx =
-        (eff_cat.min.floor() as isize).clamp(0, cats.len().saturating_sub(1) as isize) as usize;
-    let end_idx =
-        (eff_cat.max.ceil() as isize).clamp((start_idx + 1) as isize, cats.len() as isize) as usize;
-    let cat_range = start_idx..end_idx;
+        let any_visible = (0..series.len()).any(|i| !is_hidden(hidden_mask, i));
+        let mut val_min = 0.0_f64;
+        let mut val_max = 0.0_f64;
+        let mut any_finite = false;
 
-    let any_visible = (0..series.len()).any(|i| !is_hidden(hidden_mask, i));
-    let mut visible_values = Vec::new();
-    let mut val_min = 0.0_f64;
-    let mut val_max = 0.0_f64;
-    let mut any_finite = false;
-
-    for (i, slice) in raw_values.iter().enumerate() {
-        visible_values.push((i, *slice));
-    }
-
-    for cat_idx in cat_range.clone() {
-        let (mut pos_sum, mut neg_sum) = (0.0_f64, 0.0_f64);
-        for (idx, slice) in &visible_values {
-            if any_visible && is_hidden(hidden_mask, *idx) {
-                continue;
-            }
-            let Some(&v) = slice.get(cat_idx) else {
-                continue;
-            };
-            if !v.is_finite() {
-                continue;
-            }
-            any_finite = true;
-            match layout {
-                BarLayout::Grouped => {
-                    val_min = val_min.min(v);
-                    val_max = val_max.max(v);
+        for cat_idx in cat_range.clone() {
+            let (mut pos_sum, mut neg_sum) = (0.0_f64, 0.0_f64);
+            for (idx, slice) in raw_values.iter().enumerate() {
+                if any_visible && is_hidden(hidden_mask, idx) {
+                    continue;
                 }
-                BarLayout::Stacked => {
-                    if v >= 0.0 {
-                        pos_sum += v;
-                    } else {
-                        neg_sum += v;
+                let Some(&v) = slice.get(cat_idx) else {
+                    continue;
+                };
+                if !v.is_finite() {
+                    continue;
+                }
+                any_finite = true;
+                match layout {
+                    BarLayout::Grouped => {
+                        val_min = val_min.min(v);
+                        val_max = val_max.max(v);
+                    }
+                    BarLayout::Stacked => {
+                        if v >= 0.0 {
+                            pos_sum += v;
+                        } else {
+                            neg_sum += v;
+                        }
                     }
                 }
             }
+            if layout == BarLayout::Stacked {
+                val_min = val_min.min(neg_sum);
+                val_max = val_max.max(pos_sum);
+            }
         }
-        if layout == BarLayout::Stacked {
-            val_min = val_min.min(neg_sum);
-            val_max = val_max.max(pos_sum);
-        }
-    }
 
-    let val_cfg = value_axis_config(orientation, x_axis, y_axis);
-    let mut val_domain = if any_finite {
-        let mut dom = NumericDomain {
-            min: val_min,
-            max: val_max,
+        let val_cfg = value_axis_config(orientation, x_axis, y_axis);
+        let mut val_domain = if any_finite {
+            let mut dom = NumericDomain {
+                min: val_min,
+                max: val_max,
+            };
+            if val_cfg.include_zero {
+                dom = dom.include_zero();
+            }
+            dom.padded(0.06)
+        } else {
+            NumericDomain { min: 0.0, max: 1.0 }
         };
-        if val_cfg.include_zero {
-            dom = dom.include_zero();
+
+        if let Some(min_o) = val_cfg.min
+            && min_o.is_finite()
+        {
+            val_domain.min = min_o;
         }
-        dom.padded(0.06)
-    } else {
-        NumericDomain { min: 0.0, max: 1.0 }
+        if let Some(max_o) = val_cfg.max
+            && max_o.is_finite()
+        {
+            val_domain.max = max_o;
+        }
+        let val_domain = val_domain.normalize();
+        let has_data = any_finite && !cat_range.is_empty();
+
+        BarMeta {
+            cats_stamp,
+            values_stamps: Rc::from(values_stamps),
+            hidden_mask,
+            viewport_key: vp_key,
+            cat_range,
+            full_cat_domain,
+            val_domain,
+            has_data,
+        }
     };
 
-    if let Some(min_o) = val_cfg.min
-        && min_o.is_finite()
-    {
-        val_domain.min = min_o;
-    }
-    if let Some(max_o) = val_cfg.max
-        && max_o.is_finite()
-    {
-        val_domain.max = max_o;
-    }
-    let val_domain = val_domain.normalize();
-
-    let has_data = any_finite && !cat_range.is_empty();
-    Ok(ResolvedBarFrame {
-        cats,
-        cat_range,
-        full_cat_domain,
-        value_slices: visible_values,
-        val_domain,
-        has_data,
-    })
+    *meta_cache.borrow_mut() = Some(meta.clone());
+    Ok(meta)
 }
 
 fn build_bar_hit(
-    frame: &ResolvedBarFrame<'_>,
+    categories: &BarCategories,
     series: &[BarSeries],
+    cx: &impl ChartReadContext,
+    meta: &BarMeta,
     style: &ChartStyle,
     spec: BarFrameSpec<'_>,
-    hidden_mask: u64,
-    global_cat_idx: usize,
-    plot_size: Size,
-) -> Option<ChartHit> {
+    target: (usize, Size),
+) -> Result<Option<ChartHit>> {
+    let (global_cat_idx, plot_size) = target;
     let BarFrameSpec {
         orientation,
         layout,
         x_axis,
         y_axis,
     } = spec;
-    if !frame.has_data || !frame.cat_range.contains(&global_cat_idx) {
-        return None;
+    if !meta.has_data || !meta.cat_range.contains(&global_cat_idx) {
+        return Ok(None);
     }
     let w = plot_size.width.get();
     let h = plot_size.height.get();
     if w < 1.0 || h < 1.0 {
-        return None;
+        return Ok(None);
     }
-    let local_idx = global_cat_idx - frame.cat_range.start;
-    let vis_count = frame.cat_range.len();
+    let cats = categories.read(cx)?;
+    let local_idx = global_cat_idx - meta.cat_range.start;
+    let vis_count = meta.cat_range.len();
     let val_cfg = value_axis_config(orientation, x_axis, y_axis);
-    let val_step = frame.val_domain.span() / val_cfg.tick_count.max(2) as f64;
+    let val_step = meta.val_domain.span() / val_cfg.tick_count.max(2) as f64;
 
     let (x_px, default_y_px, x_fraction) = match orientation {
         BarOrientation::Vertical => {
@@ -469,16 +655,17 @@ fn build_bar_hit(
     };
 
     let val_scale = match orientation {
-        BarOrientation::Vertical => LinearScale::new(frame.val_domain, h, 0.0),
-        BarOrientation::Horizontal => LinearScale::new(frame.val_domain, 0.0, w),
+        BarOrientation::Vertical => LinearScale::new(meta.val_domain, h, 0.0),
+        BarOrientation::Horizontal => LinearScale::new(meta.val_domain, 0.0, w),
     };
 
-    let mut entries = Vec::new();
+    let mut entries = Vec::with_capacity(series.len());
     let mut pos_stack = 0.0_f64;
-    for (idx, slice) in &frame.value_slices {
-        if is_hidden(hidden_mask, *idx) {
+    for (idx, ser) in series.iter().enumerate() {
+        if is_hidden(meta.hidden_mask, idx) {
             continue;
         }
+        let slice = ser.values.read(cx)?;
         let Some(&val) = slice.get(global_cat_idx) else {
             continue;
         };
@@ -496,16 +683,14 @@ fn build_bar_hit(
                 }
             }
         };
-        let color = series[*idx]
-            .color
-            .unwrap_or_else(|| style.series_color(*idx));
+        let color = ser.color.unwrap_or_else(|| style.series_color(idx));
         let entry_y = match orientation {
             BarOrientation::Vertical => val_scale.value_to_px(plotted_val).clamp(0.0, h),
             BarOrientation::Horizontal => default_y_px,
         };
         entries.push(ChartHitEntry {
-            series_index: *idx,
-            name: series[*idx].name.clone(),
+            series_index: idx,
+            name: ser.name.clone(),
             color,
             value: val,
             formatted_value: format_val(val_cfg, val, val_step),
@@ -514,18 +699,18 @@ fn build_bar_hit(
     }
 
     if entries.is_empty() {
-        return None;
+        return Ok(None);
     }
     let anchor_y = entries.iter().map(|e| e.y_px).sum::<f32>() / entries.len() as f32;
-    Some(ChartHit {
+    Ok(Some(ChartHit {
         x: global_cat_idx as f64,
-        x_label: frame.cats[global_cat_idx].clone(),
+        x_label: cats[global_cat_idx].clone(),
         x_fraction,
         y_fraction: (anchor_y / h).clamp(0.0, 1.0),
         x_px,
         y_px: anchor_y,
         entries,
-    })
+    }))
 }
 
 fn category_tick_step(count: usize, horizontal_cats: bool) -> usize {
@@ -581,6 +766,9 @@ impl Render for BarChart {
         let zoomable = self.zoomable;
         let pannable = self.pannable;
 
+        let meta_cache: Rc<RefCell<Option<BarMeta>>> = Rc::new(RefCell::new(None));
+        let geom_cache = Rc::new(RefCell::new(BarGeometryCache::default()));
+
         let series_meta: Vec<(SharedString, Rgba)> = {
             let s = cx.read(style_sig).expect("bar chart initial style");
             series_rc
@@ -610,10 +798,11 @@ impl Render for BarChart {
             let series = Rc::clone(&series_rc);
             let x_ax = Rc::clone(&x_axis_rc);
             let y_ax = Rc::clone(&y_axis_rc);
+            let meta_c = Rc::clone(&meta_cache);
             let viewport = viewport.clone();
             cx.derived(move |r| {
                 let mask = *r.read(hidden_mask)?;
-                let frame = resolve_bar_frame(
+                let meta = resolve_bar_meta(
                     &cats,
                     &series,
                     r,
@@ -624,26 +813,26 @@ impl Render for BarChart {
                         x_axis: &x_ax,
                         y_axis: &y_ax,
                     },
-                    &viewport,
+                    (&viewport, &meta_c),
                 )?;
-                if !frame.has_data || !y_ax.visible {
+                if !meta.has_data || !y_ax.visible {
                     return Ok(Vec::new());
                 }
                 match orientation {
                     BarOrientation::Vertical => {
                         let ticks =
-                            nice_ticks(frame.val_domain.min, frame.val_domain.max, y_ax.tick_count);
+                            nice_ticks(meta.val_domain.min, meta.val_domain.max, y_ax.tick_count);
                         let step = if ticks.len() >= 2 {
                             ticks[1] - ticks[0]
                         } else {
                             1.0
                         };
-                        let span = frame.val_domain.span().max(f64::EPSILON);
+                        let span = meta.val_domain.span().max(f64::EPSILON);
                         Ok(ticks
                             .into_iter()
                             .enumerate()
                             .filter_map(|(i, v)| {
-                                let frac = ((v - frame.val_domain.min) / span) as f32;
+                                let frac = ((v - meta.val_domain.min) / span) as f32;
                                 (-0.02..=1.02).contains(&frac).then(|| {
                                     AxisTickLabel::new(i, format_val(&y_ax, v, step), frac)
                                 })
@@ -651,15 +840,16 @@ impl Render for BarChart {
                             .collect())
                     }
                     BarOrientation::Horizontal => {
-                        let count = frame.cat_range.len();
+                        let cat_slice = cats.read(r)?;
+                        let count = meta.cat_range.len();
                         let band = BandScale::new(count, 0.0, 1.0);
                         let step = category_tick_step(count, false);
                         Ok((0..count)
                             .step_by(step)
                             .map(|local_i| {
-                                let global_i = frame.cat_range.start + local_i;
+                                let global_i = meta.cat_range.start + local_i;
                                 let frac = 1.0 - band.center(local_i);
-                                AxisTickLabel::new(local_i, frame.cats[global_i].clone(), frac)
+                                AxisTickLabel::new(local_i, cat_slice[global_i].clone(), frac)
                             })
                             .collect())
                     }
@@ -673,10 +863,11 @@ impl Render for BarChart {
             let series = Rc::clone(&series_rc);
             let x_ax = Rc::clone(&x_axis_rc);
             let y_ax = Rc::clone(&y_axis_rc);
+            let meta_c = Rc::clone(&meta_cache);
             let viewport = viewport.clone();
             cx.derived(move |r| {
                 let mask = *r.read(hidden_mask)?;
-                let frame = resolve_bar_frame(
+                let meta = resolve_bar_meta(
                     &cats,
                     &series,
                     r,
@@ -687,23 +878,24 @@ impl Render for BarChart {
                         x_axis: &x_ax,
                         y_axis: &y_ax,
                     },
-                    &viewport,
+                    (&viewport, &meta_c),
                 )?;
-                if !frame.has_data || !x_ax.visible {
+                if !meta.has_data || !x_ax.visible {
                     return Ok(Vec::new());
                 }
                 match orientation {
                     BarOrientation::Vertical => {
-                        let count = frame.cat_range.len();
+                        let cat_slice = cats.read(r)?;
+                        let count = meta.cat_range.len();
                         let band = BandScale::new(count, 0.0, 1.0);
                         let step = category_tick_step(count, true);
                         Ok((0..count)
                             .step_by(step)
                             .map(|local_i| {
-                                let global_i = frame.cat_range.start + local_i;
+                                let global_i = meta.cat_range.start + local_i;
                                 AxisTickLabel::new(
                                     local_i,
-                                    frame.cats[global_i].clone(),
+                                    cat_slice[global_i].clone(),
                                     band.center(local_i),
                                 )
                             })
@@ -711,18 +903,18 @@ impl Render for BarChart {
                     }
                     BarOrientation::Horizontal => {
                         let ticks =
-                            nice_ticks(frame.val_domain.min, frame.val_domain.max, x_ax.tick_count);
+                            nice_ticks(meta.val_domain.min, meta.val_domain.max, x_ax.tick_count);
                         let step = if ticks.len() >= 2 {
                             ticks[1] - ticks[0]
                         } else {
                             1.0
                         };
-                        let span = frame.val_domain.span().max(f64::EPSILON);
+                        let span = meta.val_domain.span().max(f64::EPSILON);
                         Ok(ticks
                             .into_iter()
                             .enumerate()
                             .filter_map(|(i, v)| {
-                                let frac = ((v - frame.val_domain.min) / span) as f32;
+                                let frac = ((v - meta.val_domain.min) / span) as f32;
                                 (-0.02..=1.02).contains(&frac).then(|| {
                                     AxisTickLabel::new(i, format_val(&x_ax, v, step), frac)
                                 })
@@ -739,10 +931,11 @@ impl Render for BarChart {
             let series = Rc::clone(&series_rc);
             let x_ax = Rc::clone(&x_axis_rc);
             let y_ax = Rc::clone(&y_axis_rc);
+            let meta_c = Rc::clone(&meta_cache);
             let viewport = viewport.clone();
             cx.derived(move |r| {
                 let mask = *r.read(hidden_mask)?;
-                let frame = resolve_bar_frame(
+                let meta = resolve_bar_meta(
                     &cats,
                     &series,
                     r,
@@ -753,9 +946,9 @@ impl Render for BarChart {
                         x_axis: &x_ax,
                         y_axis: &y_ax,
                     },
-                    &viewport,
+                    (&viewport, &meta_c),
                 )?;
-                Ok(!frame.has_data)
+                Ok(!meta.has_data)
             })
             .expect("bar empty vis")
         };
@@ -765,6 +958,7 @@ impl Render for BarChart {
             let series = Rc::clone(&series_rc);
             let x_ax = Rc::clone(&x_axis_rc);
             let y_ax = Rc::clone(&y_axis_rc);
+            let meta_c = Rc::clone(&meta_cache);
             let viewport = viewport.clone();
             cx.derived(move |r| {
                 let Some(cat_idx) = *r.read(hovered_cat)? else {
@@ -779,10 +973,8 @@ impl Render for BarChart {
                     x_axis: &x_ax,
                     y_axis: &y_ax,
                 };
-                let frame = resolve_bar_frame(&cats, &series, r, mask, spec, &viewport)?;
-                Ok(build_bar_hit(
-                    &frame, &series, style, spec, mask, cat_idx, size,
-                ))
+                let meta = resolve_bar_meta(&cats, &series, r, mask, spec, (&viewport, &meta_c))?;
+                build_bar_hit(&cats, &series, r, &meta, style, spec, (cat_idx, size))
             })
             .expect("bar chart hit")
         };
@@ -813,12 +1005,89 @@ impl Render for BarChart {
             height: px(180.0),
         }));
 
-        let paint_canvas = {
+        let hover_band_underlay = {
+            let cats = Rc::clone(&cats_rc);
+            let series = Rc::clone(&series_rc);
+            let x_ax = Rc::clone(&x_axis_rc);
+            let y_ax = Rc::clone(&y_axis_rc);
+            let meta_c = Rc::clone(&meta_cache);
+            let viewport = viewport.clone();
+            div()
+                .absolute()
+                .inset(px(0.0))
+                .pointer_events(PointerEvents::None)
+                .paint(move |paint_cx| {
+                    let Some(hover_idx) = *paint_cx.read(hovered_cat)? else {
+                        return Ok(());
+                    };
+                    let size = paint_cx.size;
+                    let w = size.width.get();
+                    let h = size.height.get();
+                    if w < 1.0 || h < 1.0 {
+                        return Ok(());
+                    }
+                    let mask = *paint_cx.read(hidden_mask)?;
+                    let meta = resolve_bar_meta(
+                        &cats,
+                        &series,
+                        paint_cx,
+                        mask,
+                        BarFrameSpec {
+                            orientation,
+                            layout,
+                            x_axis: &x_ax,
+                            y_axis: &y_ax,
+                        },
+                        (&viewport, &meta_c),
+                    )?;
+                    if !meta.has_data || !meta.cat_range.contains(&hover_idx) {
+                        return Ok(());
+                    }
+                    let fill = paint_cx.read(style_sig)?.bar_hover_fill;
+                    let local_i = hover_idx - meta.cat_range.start;
+                    match orientation {
+                        BarOrientation::Vertical => {
+                            let band = BandScale::new(meta.cat_range.len(), 0.0, w);
+                            paint_cx.fill_rect(
+                                Origin {
+                                    x: px(band.band_start(local_i)),
+                                    y: px(0.0),
+                                },
+                                Size {
+                                    width: px(band.band_width()),
+                                    height: px(h),
+                                },
+                                fill,
+                            )?;
+                        }
+                        BarOrientation::Horizontal => {
+                            let band = BandScale::new(meta.cat_range.len(), 0.0, h);
+                            paint_cx.fill_rect(
+                                Origin {
+                                    x: px(0.0),
+                                    y: px(band.band_start(local_i)),
+                                },
+                                Size {
+                                    width: px(w),
+                                    height: px(band.band_width()),
+                                },
+                                fill,
+                            )?;
+                        }
+                    }
+                    Ok(())
+                })
+        };
+
+        // Base canvas NEVER reads `hovered_cat`, letting Solor replay retained bar draws on hover.
+        let base_canvas = {
             let cats = Rc::clone(&cats_rc);
             let series = Rc::clone(&series_rc);
             let x_ax = Rc::clone(&x_axis_rc);
             let y_ax = Rc::clone(&y_axis_rc);
             let refs = Rc::clone(&refs_rc);
+            let meta_c = Rc::clone(&meta_cache);
+            let geom_c = Rc::clone(&geom_cache);
             let recorded_bounds = Rc::clone(&last_recorded_bounds);
             let viewport = viewport.clone();
             div().w_full().h_full().paint(move |paint_cx| {
@@ -830,24 +1099,10 @@ impl Render for BarChart {
                 }
                 *recorded_bounds.borrow_mut() = size;
 
-                struct BarDrawCommand {
-                    origin: Origin,
-                    size: Size,
-                    radii: Corners<Pixels>,
-                    color: Rgba,
-                }
-                struct RuleDrawCommand {
-                    a: Origin,
-                    b: Origin,
-                    color: Rgba,
-                    dash: Option<StrokeDash>,
-                }
-
-                let (style, has_data, x_ticks, y_ticks, hover_band, bars, ref_rules) = {
+                let (style, has_data) = {
                     let style = paint_cx.read(style_sig)?.clone();
                     let mask = *paint_cx.read(hidden_mask)?;
-                    let hover_opt = *paint_cx.read(hovered_cat)?;
-                    let frame = resolve_bar_frame(
+                    let meta = resolve_bar_meta(
                         &cats,
                         &series,
                         paint_cx,
@@ -858,296 +1113,412 @@ impl Render for BarChart {
                             x_axis: &x_ax,
                             y_axis: &y_ax,
                         },
-                        &viewport,
+                        (&viewport, &meta_c),
                     )?;
-
-                    let val_cfg = value_axis_config(orientation, &x_ax, &y_ax);
-                    let val_scale = match orientation {
-                        BarOrientation::Vertical => LinearScale::new(frame.val_domain, h, 0.0),
-                        BarOrientation::Horizontal => LinearScale::new(frame.val_domain, 0.0, w),
+                    let series_colors: Vec<Rgba> = (0..series.len())
+                        .map(|i| series[i].color.unwrap_or_else(|| style.series_color(i)))
+                        .collect();
+                    let key = BarGeomKey {
+                        cats_stamp: meta.cats_stamp,
+                        values_stamps: meta.values_stamps.to_vec(),
+                        cat_start: meta.cat_range.start,
+                        cat_end: meta.cat_range.end,
+                        val_min_bits: meta.val_domain.min.to_bits(),
+                        val_max_bits: meta.val_domain.max.to_bits(),
+                        width_bits: w.to_bits(),
+                        height_bits: h.to_bits(),
+                        hidden_mask: mask,
+                        series_colors,
+                        ref_line_color: style.reference_line_color,
                     };
 
-                    let val_ticks: Vec<f32> = if frame.has_data {
-                        nice_ticks(
-                            frame.val_domain.min,
-                            frame.val_domain.max,
-                            val_cfg.tick_count,
-                        )
-                        .into_iter()
-                        .map(|v| val_scale.value_to_px(v))
-                        .filter(|&p| {
-                            let lim = match orientation {
-                                BarOrientation::Vertical => h,
-                                BarOrientation::Horizontal => w,
-                            };
-                            p >= -1.0 && p <= lim + 1.0
-                        })
-                        .collect()
-                    } else {
-                        Vec::new()
-                    };
+                    let mut gc = geom_c.borrow_mut();
+                    if gc.key.as_ref() != Some(&key) {
+                        gc.key = Some(key);
+                        gc.bars.clear();
+                        gc.batches.clear();
+                        gc.ref_rules.clear();
+                        gc.x_ticks.clear();
+                        gc.y_ticks.clear();
 
-                    let (x_ticks, y_ticks) = match orientation {
-                        BarOrientation::Vertical => (Vec::new(), val_ticks),
-                        BarOrientation::Horizontal => (val_ticks, Vec::new()),
-                    };
+                        let val_cfg = value_axis_config(orientation, &x_ax, &y_ax);
+                        let val_scale = match orientation {
+                            BarOrientation::Vertical => LinearScale::new(meta.val_domain, h, 0.0),
+                            BarOrientation::Horizontal => LinearScale::new(meta.val_domain, 0.0, w),
+                        };
 
-                    if !frame.has_data {
-                        (style, false, x_ticks, y_ticks, None, Vec::new(), Vec::new())
-                    } else {
-                        let hover_band = hover_opt.filter(|idx| frame.cat_range.contains(idx)).map(
-                            |hover_idx| {
-                                let local_i = hover_idx - frame.cat_range.start;
+                        let val_ticks: Vec<f32> = if meta.has_data {
+                            nice_ticks(meta.val_domain.min, meta.val_domain.max, val_cfg.tick_count)
+                                .into_iter()
+                                .map(|v| val_scale.value_to_px(v))
+                                .filter(|&p| {
+                                    let lim = match orientation {
+                                        BarOrientation::Vertical => h,
+                                        BarOrientation::Horizontal => w,
+                                    };
+                                    p >= -1.0 && p <= lim + 1.0
+                                })
+                                .collect()
+                        } else {
+                            Vec::new()
+                        };
+                        match orientation {
+                            BarOrientation::Vertical => gc.y_ticks = val_ticks,
+                            BarOrientation::Horizontal => gc.x_ticks = val_ticks,
+                        }
+
+                        if meta.has_data {
+                            let mut active_series: Vec<(usize, &[f64])> =
+                                Vec::with_capacity(series.len());
+                            for (i, s) in series.iter().enumerate() {
+                                if !is_hidden(mask, i) {
+                                    active_series.push((i, s.values.read(paint_cx)?));
+                                }
+                            }
+                            if !active_series.is_empty() {
+                                let vis_count = meta.cat_range.len();
+                                let use_batch =
+                                    vis_count * active_series.len() > BAR_BATCH_THRESHOLD;
+                                if use_batch {
+                                    gc.batches = active_series
+                                        .iter()
+                                        .map(|&(ser_idx, _)| BarSeriesBatch {
+                                            color: series[ser_idx]
+                                                .color
+                                                .unwrap_or_else(|| style.series_color(ser_idx)),
+                                            contours: Vec::with_capacity(vis_count),
+                                        })
+                                        .collect();
+                                }
+                                let zero_px = val_scale.value_to_px(
+                                    0.0_f64.clamp(meta.val_domain.min, meta.val_domain.max),
+                                );
                                 match orientation {
                                     BarOrientation::Vertical => {
-                                        let band = BandScale::new(frame.cat_range.len(), 0.0, w);
-                                        (
-                                            Origin {
-                                                x: px(band.band_start(local_i)),
-                                                y: px(0.0),
-                                            },
-                                            Size {
-                                                width: px(band.band_width()),
-                                                height: px(h),
-                                            },
-                                            style.bar_hover_fill,
-                                        )
-                                    }
-                                    BarOrientation::Horizontal => {
-                                        let band = BandScale::new(frame.cat_range.len(), 0.0, h);
-                                        (
-                                            Origin {
-                                                x: px(0.0),
-                                                y: px(band.band_start(local_i)),
-                                            },
-                                            Size {
-                                                width: px(w),
-                                                height: px(band.band_width()),
-                                            },
-                                            style.bar_hover_fill,
-                                        )
-                                    }
-                                }
-                            },
-                        );
+                                        let cat_band = BandScale::new(vis_count, 0.0, w);
+                                        let cat_w = cat_band.band_width().max(1.0);
+                                        let sub_band =
+                                            BandScale::new(active_series.len(), 0.0, cat_w)
+                                                .padding(0.14, 0.0);
 
-                        let active_series: Vec<(usize, &[f64])> = frame
-                            .value_slices
-                            .iter()
-                            .filter(|(i, _)| !is_hidden(mask, *i))
-                            .copied()
-                            .collect();
-
-                        let mut bars = Vec::new();
-                        if !active_series.is_empty() {
-                            let vis_count = frame.cat_range.len();
-                            let zero_px = val_scale.value_to_px(
-                                0.0_f64.clamp(frame.val_domain.min, frame.val_domain.max),
-                            );
-                            match orientation {
-                                BarOrientation::Vertical => {
-                                    let cat_band = BandScale::new(vis_count, 0.0, w);
-                                    let cat_w = cat_band.band_width().max(1.0);
-                                    let sub_band = BandScale::new(active_series.len(), 0.0, cat_w)
-                                        .padding(0.14, 0.0);
-
-                                    for (local_i, global_i) in frame.cat_range.clone().enumerate() {
-                                        let band_x = cat_band.band_start(local_i);
-                                        let (mut pos_acc, mut neg_acc) = (0.0_f64, 0.0_f64);
-                                        for (sub_i, &(ser_idx, values)) in
-                                            active_series.iter().enumerate()
+                                        for (local_i, global_i) in
+                                            meta.cat_range.clone().enumerate()
                                         {
-                                            let Some(&v) = values.get(global_i) else {
-                                                continue;
-                                            };
-                                            if !v.is_finite() {
-                                                continue;
-                                            }
-                                            let color = series[ser_idx]
-                                                .color
-                                                .unwrap_or_else(|| style.series_color(ser_idx));
-                                            let (rect_x, rect_w, y_a, y_b, radii) = match layout {
-                                                BarLayout::Grouped => {
-                                                    let bx = band_x + sub_band.band_start(sub_i);
-                                                    let bw = sub_band.band_width().max(1.0);
-                                                    let yv = val_scale.value_to_px(v);
-                                                    let r = bar_radius.min(px(bw * 0.5));
-                                                    let corners = if v >= 0.0 {
-                                                        Corners {
-                                                            top_left: r,
-                                                            top_right: r,
-                                                            bottom_right: px(0.0),
-                                                            bottom_left: px(0.0),
-                                                        }
-                                                    } else {
-                                                        Corners {
-                                                            top_left: px(0.0),
-                                                            top_right: px(0.0),
-                                                            bottom_right: r,
-                                                            bottom_left: r,
-                                                        }
-                                                    };
-                                                    (
-                                                        bx,
-                                                        bw,
-                                                        yv.min(zero_px),
-                                                        yv.max(zero_px),
-                                                        corners,
-                                                    )
+                                            let band_x = cat_band.band_start(local_i);
+                                            let (mut pos_acc, mut neg_acc) = (0.0_f64, 0.0_f64);
+                                            for (sub_i, &(ser_idx, values)) in
+                                                active_series.iter().enumerate()
+                                            {
+                                                let Some(&v) = values.get(global_i) else {
+                                                    continue;
+                                                };
+                                                if !v.is_finite() {
+                                                    continue;
                                                 }
-                                                BarLayout::Stacked => {
-                                                    let (base_v, top_v) = if v >= 0.0 {
-                                                        let b = pos_acc;
-                                                        pos_acc += v;
-                                                        (b, pos_acc)
-                                                    } else {
-                                                        let b = neg_acc;
-                                                        neg_acc += v;
-                                                        (b, neg_acc)
-                                                    };
-                                                    let y0 = val_scale.value_to_px(base_v);
-                                                    let y1 = val_scale.value_to_px(top_v);
-                                                    let r = bar_radius.min(px(cat_w * 0.5));
-                                                    let corners =
-                                                        if sub_i + 1 == active_series.len() {
-                                                            if v >= 0.0 {
-                                                                Corners {
-                                                                    top_left: r,
-                                                                    top_right: r,
-                                                                    bottom_right: px(0.0),
-                                                                    bottom_left: px(0.0),
-                                                                }
-                                                            } else {
-                                                                Corners {
-                                                                    top_left: px(0.0),
-                                                                    top_right: px(0.0),
-                                                                    bottom_right: r,
-                                                                    bottom_left: r,
-                                                                }
+                                                let color = series[ser_idx]
+                                                    .color
+                                                    .unwrap_or_else(|| style.series_color(ser_idx));
+                                                let (rect_x, rect_w, y_a, y_b, radii) = match layout
+                                                {
+                                                    BarLayout::Grouped => {
+                                                        let bx =
+                                                            band_x + sub_band.band_start(sub_i);
+                                                        let bw = sub_band.band_width().max(1.0);
+                                                        let yv = val_scale.value_to_px(v);
+                                                        let r = bar_radius.min(px(bw * 0.5));
+                                                        let corners = if v >= 0.0 {
+                                                            Corners {
+                                                                top_left: r,
+                                                                top_right: r,
+                                                                bottom_right: px(0.0),
+                                                                bottom_left: px(0.0),
                                                             }
                                                         } else {
-                                                            Corners::all(px(0.0))
+                                                            Corners {
+                                                                top_left: px(0.0),
+                                                                top_right: px(0.0),
+                                                                bottom_right: r,
+                                                                bottom_left: r,
+                                                            }
                                                         };
-                                                    (band_x, cat_w, y0.min(y1), y0.max(y1), corners)
-                                                }
-                                            };
-                                            let rect_h = (y_b - y_a).max(0.0);
-                                            if rect_h > 0.0 {
-                                                bars.push(BarDrawCommand {
-                                                    origin: Origin {
+                                                        (
+                                                            bx,
+                                                            bw,
+                                                            yv.min(zero_px),
+                                                            yv.max(zero_px),
+                                                            corners,
+                                                        )
+                                                    }
+                                                    BarLayout::Stacked => {
+                                                        let (base_v, top_v) = if v >= 0.0 {
+                                                            let b = pos_acc;
+                                                            pos_acc += v;
+                                                            (b, pos_acc)
+                                                        } else {
+                                                            let b = neg_acc;
+                                                            neg_acc += v;
+                                                            (b, neg_acc)
+                                                        };
+                                                        let y0 = val_scale.value_to_px(base_v);
+                                                        let y1 = val_scale.value_to_px(top_v);
+                                                        let r = bar_radius.min(px(cat_w * 0.5));
+                                                        let corners =
+                                                            if sub_i + 1 == active_series.len() {
+                                                                if v >= 0.0 {
+                                                                    Corners {
+                                                                        top_left: r,
+                                                                        top_right: r,
+                                                                        bottom_right: px(0.0),
+                                                                        bottom_left: px(0.0),
+                                                                    }
+                                                                } else {
+                                                                    Corners {
+                                                                        top_left: px(0.0),
+                                                                        top_right: px(0.0),
+                                                                        bottom_right: r,
+                                                                        bottom_left: r,
+                                                                    }
+                                                                }
+                                                            } else {
+                                                                Corners::all(px(0.0))
+                                                            };
+                                                        (
+                                                            band_x,
+                                                            cat_w,
+                                                            y0.min(y1),
+                                                            y0.max(y1),
+                                                            corners,
+                                                        )
+                                                    }
+                                                };
+                                                let rect_h = (y_b - y_a).max(0.0);
+                                                if rect_h > 0.0 {
+                                                    let origin = Origin {
                                                         x: px(rect_x),
                                                         y: px(y_a),
-                                                    },
-                                                    size: Size {
+                                                    };
+                                                    let size = Size {
                                                         width: px(rect_w),
                                                         height: px(rect_h),
-                                                    },
-                                                    radii,
-                                                    color,
-                                                });
+                                                    };
+                                                    if use_batch {
+                                                        gc.batches[sub_i].contours.push(
+                                                            bar_rect_contour(origin, size, radii),
+                                                        );
+                                                    } else {
+                                                        gc.bars.push(BarDrawCommand {
+                                                            origin,
+                                                            size,
+                                                            radii,
+                                                            color,
+                                                        });
+                                                    }
+                                                }
                                             }
                                         }
                                     }
-                                }
-                                BarOrientation::Horizontal => {
-                                    let cat_band = BandScale::new(vis_count, 0.0, h);
-                                    let cat_h = cat_band.band_width().max(1.0);
-                                    let sub_band = BandScale::new(active_series.len(), 0.0, cat_h)
-                                        .padding(0.14, 0.0);
+                                    BarOrientation::Horizontal => {
+                                        let cat_band = BandScale::new(vis_count, 0.0, h);
+                                        let cat_h = cat_band.band_width().max(1.0);
+                                        let sub_band =
+                                            BandScale::new(active_series.len(), 0.0, cat_h)
+                                                .padding(0.14, 0.0);
 
-                                    for (local_i, global_i) in frame.cat_range.clone().enumerate() {
-                                        let band_y = cat_band.band_start(local_i);
-                                        let (mut pos_acc, mut neg_acc) = (0.0_f64, 0.0_f64);
-                                        for (sub_i, &(ser_idx, values)) in
-                                            active_series.iter().enumerate()
+                                        for (local_i, global_i) in
+                                            meta.cat_range.clone().enumerate()
                                         {
-                                            let Some(&v) = values.get(global_i) else {
-                                                continue;
-                                            };
-                                            if !v.is_finite() {
-                                                continue;
-                                            }
-                                            let color = series[ser_idx]
-                                                .color
-                                                .unwrap_or_else(|| style.series_color(ser_idx));
-                                            let (rect_y, rect_h, x_a, x_b, radii) = match layout {
-                                                BarLayout::Grouped => {
-                                                    let by = band_y + sub_band.band_start(sub_i);
-                                                    let bh = sub_band.band_width().max(1.0);
-                                                    let xv = val_scale.value_to_px(v);
-                                                    let r = bar_radius.min(px(bh * 0.5));
-                                                    let corners = if v >= 0.0 {
-                                                        Corners {
-                                                            top_left: px(0.0),
-                                                            top_right: r,
-                                                            bottom_right: r,
-                                                            bottom_left: px(0.0),
-                                                        }
-                                                    } else {
-                                                        Corners {
-                                                            top_left: r,
-                                                            top_right: px(0.0),
-                                                            bottom_right: px(0.0),
-                                                            bottom_left: r,
-                                                        }
-                                                    };
-                                                    (
-                                                        by,
-                                                        bh,
-                                                        xv.min(zero_px),
-                                                        xv.max(zero_px),
-                                                        corners,
-                                                    )
+                                            let band_y = cat_band.band_start(local_i);
+                                            let (mut pos_acc, mut neg_acc) = (0.0_f64, 0.0_f64);
+                                            for (sub_i, &(ser_idx, values)) in
+                                                active_series.iter().enumerate()
+                                            {
+                                                let Some(&v) = values.get(global_i) else {
+                                                    continue;
+                                                };
+                                                if !v.is_finite() {
+                                                    continue;
                                                 }
-                                                BarLayout::Stacked => {
-                                                    let (base_v, top_v) = if v >= 0.0 {
-                                                        let b = pos_acc;
-                                                        pos_acc += v;
-                                                        (b, pos_acc)
-                                                    } else {
-                                                        let b = neg_acc;
-                                                        neg_acc += v;
-                                                        (b, neg_acc)
-                                                    };
-                                                    let x0 = val_scale.value_to_px(base_v);
-                                                    let x1 = val_scale.value_to_px(top_v);
-                                                    let r = bar_radius.min(px(cat_h * 0.5));
-                                                    let corners =
-                                                        if sub_i + 1 == active_series.len() {
-                                                            if v >= 0.0 {
-                                                                Corners {
-                                                                    top_left: px(0.0),
-                                                                    top_right: r,
-                                                                    bottom_right: r,
-                                                                    bottom_left: px(0.0),
-                                                                }
-                                                            } else {
-                                                                Corners {
-                                                                    top_left: r,
-                                                                    top_right: px(0.0),
-                                                                    bottom_right: px(0.0),
-                                                                    bottom_left: r,
-                                                                }
+                                                let color = series[ser_idx]
+                                                    .color
+                                                    .unwrap_or_else(|| style.series_color(ser_idx));
+                                                let (rect_y, rect_h, x_a, x_b, radii) = match layout
+                                                {
+                                                    BarLayout::Grouped => {
+                                                        let by =
+                                                            band_y + sub_band.band_start(sub_i);
+                                                        let bh = sub_band.band_width().max(1.0);
+                                                        let xv = val_scale.value_to_px(v);
+                                                        let r = bar_radius.min(px(bh * 0.5));
+                                                        let corners = if v >= 0.0 {
+                                                            Corners {
+                                                                top_left: px(0.0),
+                                                                top_right: r,
+                                                                bottom_right: r,
+                                                                bottom_left: px(0.0),
                                                             }
                                                         } else {
-                                                            Corners::all(px(0.0))
+                                                            Corners {
+                                                                top_left: r,
+                                                                top_right: px(0.0),
+                                                                bottom_right: px(0.0),
+                                                                bottom_left: r,
+                                                            }
                                                         };
-                                                    (band_y, cat_h, x0.min(x1), x0.max(x1), corners)
-                                                }
-                                            };
-                                            let rect_w = (x_b - x_a).max(0.0);
-                                            if rect_w > 0.0 {
-                                                bars.push(BarDrawCommand {
-                                                    origin: Origin {
+                                                        (
+                                                            by,
+                                                            bh,
+                                                            xv.min(zero_px),
+                                                            xv.max(zero_px),
+                                                            corners,
+                                                        )
+                                                    }
+                                                    BarLayout::Stacked => {
+                                                        let (base_v, top_v) = if v >= 0.0 {
+                                                            let b = pos_acc;
+                                                            pos_acc += v;
+                                                            (b, pos_acc)
+                                                        } else {
+                                                            let b = neg_acc;
+                                                            neg_acc += v;
+                                                            (b, neg_acc)
+                                                        };
+                                                        let x0 = val_scale.value_to_px(base_v);
+                                                        let x1 = val_scale.value_to_px(top_v);
+                                                        let r = bar_radius.min(px(cat_h * 0.5));
+                                                        let corners =
+                                                            if sub_i + 1 == active_series.len() {
+                                                                if v >= 0.0 {
+                                                                    Corners {
+                                                                        top_left: px(0.0),
+                                                                        top_right: r,
+                                                                        bottom_right: r,
+                                                                        bottom_left: px(0.0),
+                                                                    }
+                                                                } else {
+                                                                    Corners {
+                                                                        top_left: r,
+                                                                        top_right: px(0.0),
+                                                                        bottom_right: px(0.0),
+                                                                        bottom_left: r,
+                                                                    }
+                                                                }
+                                                            } else {
+                                                                Corners::all(px(0.0))
+                                                            };
+                                                        (
+                                                            band_y,
+                                                            cat_h,
+                                                            x0.min(x1),
+                                                            x0.max(x1),
+                                                            corners,
+                                                        )
+                                                    }
+                                                };
+                                                let rect_w = (x_b - x_a).max(0.0);
+                                                if rect_w > 0.0 {
+                                                    let origin = Origin {
                                                         x: px(x_a),
                                                         y: px(rect_y),
-                                                    },
-                                                    size: Size {
+                                                    };
+                                                    let size = Size {
                                                         width: px(rect_w),
                                                         height: px(rect_h),
+                                                    };
+                                                    if use_batch {
+                                                        gc.batches[sub_i].contours.push(
+                                                            bar_rect_contour(origin, size, radii),
+                                                        );
+                                                    } else {
+                                                        gc.bars.push(BarDrawCommand {
+                                                            origin,
+                                                            size,
+                                                            radii,
+                                                            color,
+                                                        });
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            for line in refs.iter() {
+                                if !line.value.is_finite() {
+                                    continue;
+                                }
+                                let color = line.color.unwrap_or(style.reference_line_color);
+                                let dash = line.dash.or(Some(StrokeDash::new(px(5.0), px(4.0))));
+                                let draw_along_val = (orientation == BarOrientation::Vertical
+                                    && line.axis == ReferenceAxis::Y)
+                                    || (orientation == BarOrientation::Horizontal
+                                        && line.axis == ReferenceAxis::X);
+                                if draw_along_val {
+                                    let p = val_scale.value_to_px(line.value);
+                                    match orientation {
+                                        BarOrientation::Vertical if p >= -1.0 && p <= h + 1.0 => {
+                                            gc.ref_rules.push(BarRuleCommand {
+                                                a: Origin {
+                                                    x: px(0.0),
+                                                    y: px(p),
+                                                },
+                                                b: Origin { x: px(w), y: px(p) },
+                                                color,
+                                                dash,
+                                            });
+                                        }
+                                        BarOrientation::Horizontal if p >= -1.0 && p <= w + 1.0 => {
+                                            gc.ref_rules.push(BarRuleCommand {
+                                                a: Origin {
+                                                    x: px(p),
+                                                    y: px(0.0),
+                                                },
+                                                b: Origin { x: px(p), y: px(h) },
+                                                color,
+                                                dash,
+                                            });
+                                        }
+                                        _ => {}
+                                    }
+                                } else {
+                                    let idx = line.value.round() as isize;
+                                    if idx >= meta.cat_range.start as isize
+                                        && (idx as usize) < meta.cat_range.end
+                                    {
+                                        let local = idx as usize - meta.cat_range.start;
+                                        match orientation {
+                                            BarOrientation::Vertical => {
+                                                let cx =
+                                                    BandScale::new(meta.cat_range.len(), 0.0, w)
+                                                        .center(local);
+                                                gc.ref_rules.push(BarRuleCommand {
+                                                    a: Origin {
+                                                        x: px(cx),
+                                                        y: px(0.0),
                                                     },
-                                                    radii,
+                                                    b: Origin {
+                                                        x: px(cx),
+                                                        y: px(h),
+                                                    },
                                                     color,
+                                                    dash,
+                                                });
+                                            }
+                                            BarOrientation::Horizontal => {
+                                                let cy =
+                                                    BandScale::new(meta.cat_range.len(), 0.0, h)
+                                                        .center(local);
+                                                gc.ref_rules.push(BarRuleCommand {
+                                                    a: Origin {
+                                                        x: px(0.0),
+                                                        y: px(cy),
+                                                    },
+                                                    b: Origin {
+                                                        x: px(w),
+                                                        y: px(cy),
+                                                    },
+                                                    color,
+                                                    dash,
                                                 });
                                             }
                                         }
@@ -1155,118 +1526,43 @@ impl Render for BarChart {
                                 }
                             }
                         }
-
-                        let mut ref_rules = Vec::new();
-                        for line in refs.iter() {
-                            if !line.value.is_finite() {
-                                continue;
-                            }
-                            let color = line.color.unwrap_or(style.reference_line_color);
-                            let dash = line.dash.or(Some(StrokeDash::new(px(5.0), px(4.0))));
-                            let draw_along_val = (orientation == BarOrientation::Vertical
-                                && line.axis == ReferenceAxis::Y)
-                                || (orientation == BarOrientation::Horizontal
-                                    && line.axis == ReferenceAxis::X);
-                            if draw_along_val {
-                                let p = val_scale.value_to_px(line.value);
-                                match orientation {
-                                    BarOrientation::Vertical if p >= -1.0 && p <= h + 1.0 => {
-                                        ref_rules.push(RuleDrawCommand {
-                                            a: Origin {
-                                                x: px(0.0),
-                                                y: px(p),
-                                            },
-                                            b: Origin { x: px(w), y: px(p) },
-                                            color,
-                                            dash,
-                                        });
-                                    }
-                                    BarOrientation::Horizontal if p >= -1.0 && p <= w + 1.0 => {
-                                        ref_rules.push(RuleDrawCommand {
-                                            a: Origin {
-                                                x: px(p),
-                                                y: px(0.0),
-                                            },
-                                            b: Origin { x: px(p), y: px(h) },
-                                            color,
-                                            dash,
-                                        });
-                                    }
-                                    _ => {}
-                                }
-                            } else {
-                                let idx = line.value.round() as isize;
-                                if idx >= frame.cat_range.start as isize
-                                    && (idx as usize) < frame.cat_range.end
-                                {
-                                    let local = idx as usize - frame.cat_range.start;
-                                    match orientation {
-                                        BarOrientation::Vertical => {
-                                            let cx = BandScale::new(frame.cat_range.len(), 0.0, w)
-                                                .center(local);
-                                            ref_rules.push(RuleDrawCommand {
-                                                a: Origin {
-                                                    x: px(cx),
-                                                    y: px(0.0),
-                                                },
-                                                b: Origin {
-                                                    x: px(cx),
-                                                    y: px(h),
-                                                },
-                                                color,
-                                                dash,
-                                            });
-                                        }
-                                        BarOrientation::Horizontal => {
-                                            let cy = BandScale::new(frame.cat_range.len(), 0.0, h)
-                                                .center(local);
-                                            ref_rules.push(RuleDrawCommand {
-                                                a: Origin {
-                                                    x: px(0.0),
-                                                    y: px(cy),
-                                                },
-                                                b: Origin {
-                                                    x: px(w),
-                                                    y: px(cy),
-                                                },
-                                                color,
-                                                dash,
-                                            });
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        (style, true, x_ticks, y_ticks, hover_band, bars, ref_rules)
                     }
+                    (style, meta.has_data)
                 };
 
-                if !matches!(style.plot_bg, Fill::Solid(c) if c.alpha == 0) {
-                    paint_cx.fill(size, style.plot_bg.clone());
-                }
+                let gc = geom_c.borrow();
                 paint_grid_and_axes(
                     paint_cx,
                     &style,
                     grid,
-                    &x_ticks,
-                    &y_ticks,
+                    &gc.x_ticks,
+                    &gc.y_ticks,
                     x_ax.visible,
                     y_ax.visible,
                 )?;
                 if !has_data {
                     return Ok(());
                 }
-                if let Some((origin, rect_size, fill)) = hover_band {
-                    paint_cx.fill_rect(origin, rect_size, fill)?;
-                }
                 paint_cx.with_clip(Origin::default(), size, |clipped| {
-                    for bar in bars {
-                        clipped.fill_rounded_rect(bar.origin, bar.size, bar.radii, bar.color)?;
+                    if !gc.batches.is_empty() {
+                        for batch in &gc.batches {
+                            if !batch.contours.is_empty() {
+                                clipped.fill_contours(
+                                    batch.contours.iter().cloned(),
+                                    batch.color,
+                                    FillRule::NonZero,
+                                )?;
+                            }
+                        }
+                    } else {
+                        for bar in &gc.bars {
+                            clipped
+                                .fill_rounded_rect(bar.origin, bar.size, bar.radii, bar.color)?;
+                        }
                     }
                     Ok(())
                 })?;
-                for rule in ref_rules {
+                for rule in &gc.ref_rules {
                     draw_rule_line(paint_cx, rule.a, rule.b, rule.color, px(1.25), rule.dash)?;
                 }
                 Ok(())
@@ -1293,15 +1589,19 @@ impl Render for BarChart {
             let series = Rc::clone(&series_rc);
             let x_ax = Rc::clone(&x_axis_rc);
             let y_ax = Rc::clone(&y_axis_rc);
+            let meta_c = Rc::clone(&meta_cache);
             let last_emitted = Rc::clone(&last_emitted_cat);
             let on_hover = on_hover.clone();
             let viewport = viewport.clone();
             Rc::new(
                 move |cx: &mut Context<'_>, next_cat: Option<usize>, bounds: Size| -> Result<()> {
-                    cx.set(plot_size_sig, bounds)?;
-                    if *cx.read(hovered_cat)? != next_cat {
-                        cx.set(hovered_cat, next_cat)?;
+                    if *cx.read(plot_size_sig)? != bounds {
+                        cx.set(plot_size_sig, bounds)?;
                     }
+                    if *cx.read(hovered_cat)? == next_cat {
+                        return Ok(());
+                    }
+                    cx.set(hovered_cat, next_cat)?;
                     if let Some(cb) = &on_hover
                         && *last_emitted.borrow() != next_cat
                     {
@@ -1309,16 +1609,30 @@ impl Render for BarChart {
                         if let Some(cat_idx) = next_cat {
                             let hit = {
                                 let mask = *cx.read(hidden_mask)?;
-                                let style = cx.read(style_sig)?.clone();
+                                let style = cx.read(style_sig)?;
                                 let spec = BarFrameSpec {
                                     orientation,
                                     layout,
                                     x_axis: &x_ax,
                                     y_axis: &y_ax,
                                 };
-                                let frame =
-                                    resolve_bar_frame(&cats, &series, cx, mask, spec, &viewport)?;
-                                build_bar_hit(&frame, &series, &style, spec, mask, cat_idx, bounds)
+                                let meta = resolve_bar_meta(
+                                    &cats,
+                                    &series,
+                                    cx,
+                                    mask,
+                                    spec,
+                                    (&viewport, &meta_c),
+                                )?;
+                                build_bar_hit(
+                                    &cats,
+                                    &series,
+                                    cx,
+                                    &meta,
+                                    style,
+                                    spec,
+                                    (cat_idx, bounds),
+                                )?
                             };
                             cb(hit.as_ref(), cx)?;
                         } else {
@@ -1330,22 +1644,21 @@ impl Render for BarChart {
             )
         };
 
-        let pick_cat_at_pos =
-            move |pos: Origin, bounds: Size, frame: &ResolvedBarFrame<'_>| -> Option<usize> {
-                if !frame.has_data {
-                    return None;
+        let pick_cat_at_pos = move |pos: Origin, bounds: Size, meta: &BarMeta| -> Option<usize> {
+            if !meta.has_data {
+                return None;
+            }
+            let vis = meta.cat_range.len();
+            let local_idx = match orientation {
+                BarOrientation::Vertical => {
+                    BandScale::new(vis, 0.0, bounds.width.get()).index_at_px(pos.x.get())?
                 }
-                let vis = frame.cat_range.len();
-                let local_idx = match orientation {
-                    BarOrientation::Vertical => {
-                        BandScale::new(vis, 0.0, bounds.width.get()).index_at_px(pos.x.get())?
-                    }
-                    BarOrientation::Horizontal => {
-                        BandScale::new(vis, 0.0, bounds.height.get()).index_at_px(pos.y.get())?
-                    }
-                };
-                Some(frame.cat_range.start + local_idx)
+                BarOrientation::Horizontal => {
+                    BandScale::new(vis, 0.0, bounds.height.get()).index_at_px(pos.y.get())?
+                }
             };
+            Some(meta.cat_range.start + local_idx)
+        };
 
         let cursor_sig = {
             let viewport = viewport.clone();
@@ -1363,11 +1676,15 @@ impl Render for BarChart {
         let mut plot_area = div()
             .relative()
             .overflow_hidden()
+            .bg(Property::from_signal(style_sig, |s| {
+                Background::Fixed(s.plot_bg.clone())
+            }))
             .tab_stop(true)
             .track_focus(focus)
             .on_focus_visible(move |v, cx| cx.set(focus_visible, v))
             .cursor(Property::from_signal(cursor_sig, |&c| c))
-            .child(paint_canvas)
+            .child(hover_band_underlay)
+            .child(base_canvas)
             .child(empty_overlay);
 
         if tooltip_enabled {
@@ -1386,6 +1703,7 @@ impl Render for BarChart {
                 let series = Rc::clone(&series_rc);
                 let x_ax = Rc::clone(&x_axis_rc);
                 let y_ax = Rc::clone(&y_axis_rc);
+                let meta_c = Rc::clone(&meta_cache);
                 let emit = Rc::clone(&emit_hover);
                 let viewport = viewport.clone();
                 move |hover, cx| {
@@ -1397,7 +1715,7 @@ impl Render for BarChart {
                     };
                     let cat = {
                         let mask = *cx.read(hidden_mask)?;
-                        let frame = resolve_bar_frame(
+                        let meta = resolve_bar_meta(
                             &cats,
                             &series,
                             cx,
@@ -1408,9 +1726,9 @@ impl Render for BarChart {
                                 x_axis: &x_ax,
                                 y_axis: &y_ax,
                             },
-                            &viewport,
+                            (&viewport, &meta_c),
                         )?;
-                        pick_cat_at_pos(hover.position, hover.size, &frame)
+                        pick_cat_at_pos(hover.position, hover.size, &meta)
                     };
                     emit(cx, cat, hover.size)
                 }
@@ -1420,6 +1738,7 @@ impl Render for BarChart {
                 let series = Rc::clone(&series_rc);
                 let x_ax = Rc::clone(&x_axis_rc);
                 let y_ax = Rc::clone(&y_axis_rc);
+                let meta_c = Rc::clone(&meta_cache);
                 let emit = Rc::clone(&emit_hover);
                 let viewport = viewport.clone();
                 move |event, cx| {
@@ -1428,14 +1747,14 @@ impl Render for BarChart {
                     }
                     cx.focus(focus)?;
                     let bounds = event.bounds().size;
-                    let pos = event.sample.position;
+                    let pos = event.local_position();
                     if zoomable && viewport.record_click_is_double(Instant::now(), pos) {
                         viewport.reset(cx)?;
                         return emit(cx, None, bounds);
                     }
                     let (zoomed, cat) = {
                         let mask = *cx.read(hidden_mask)?;
-                        let frame = resolve_bar_frame(
+                        let meta = resolve_bar_meta(
                             &cats,
                             &series,
                             cx,
@@ -1446,11 +1765,11 @@ impl Render for BarChart {
                                 x_axis: &x_ax,
                                 y_axis: &y_ax,
                             },
-                            &viewport,
+                            (&viewport, &meta_c),
                         )?;
-                        let zoomed = viewport.zoom_level(cx, frame.full_cat_domain)? > 1.001;
+                        let zoomed = viewport.zoom_level(cx, meta.full_cat_domain)? > 1.001;
                         let cat = if !pannable || !zoomed {
-                            pick_cat_at_pos(pos, bounds, &frame)
+                            pick_cat_at_pos(pos, bounds, &meta)
                         } else {
                             None
                         };
@@ -1473,12 +1792,14 @@ impl Render for BarChart {
                 let series = Rc::clone(&series_rc);
                 let x_ax = Rc::clone(&x_axis_rc);
                 let y_ax = Rc::clone(&y_axis_rc);
+                let meta_c = Rc::clone(&meta_cache);
                 let emit = Rc::clone(&emit_hover);
                 let viewport = viewport.clone();
                 move |event, cx| {
+                    let pos = event.local_position();
                     let axis_pos = match orientation {
-                        BarOrientation::Vertical => event.sample.position.x.get(),
-                        BarOrientation::Horizontal => event.sample.position.y.get(),
+                        BarOrientation::Vertical => pos.x.get(),
+                        BarOrientation::Horizontal => pos.y.get(),
                     };
                     let Some(delta) = viewport.move_drag_dx(event.pointer_id(), axis_pos) else {
                         return Ok(());
@@ -1490,7 +1811,7 @@ impl Render for BarChart {
                     };
                     let (zoomed, full_cat_domain, cat) = {
                         let mask = *cx.read(hidden_mask)?;
-                        let frame = resolve_bar_frame(
+                        let meta = resolve_bar_meta(
                             &cats,
                             &series,
                             cx,
@@ -1501,15 +1822,15 @@ impl Render for BarChart {
                                 x_axis: &x_ax,
                                 y_axis: &y_ax,
                             },
-                            &viewport,
+                            (&viewport, &meta_c),
                         )?;
-                        let zoomed = viewport.zoom_level(cx, frame.full_cat_domain)? > 1.001;
+                        let zoomed = viewport.zoom_level(cx, meta.full_cat_domain)? > 1.001;
                         let cat = if !(pannable && zoomed) {
-                            pick_cat_at_pos(event.sample.position, bounds, &frame)
+                            pick_cat_at_pos(pos, bounds, &meta)
                         } else {
                             None
                         };
-                        (zoomed, frame.full_cat_domain, cat)
+                        (zoomed, meta.full_cat_domain, cat)
                     };
                     if pannable && zoomed {
                         viewport.pan_by_fraction(cx, f64::from(-delta / span), full_cat_domain)?;
@@ -1546,6 +1867,7 @@ impl Render for BarChart {
                 let series = Rc::clone(&series_rc);
                 let x_ax = Rc::clone(&x_axis_rc);
                 let y_ax = Rc::clone(&y_axis_rc);
+                let meta_c = Rc::clone(&meta_cache);
                 let viewport = viewport.clone();
                 move |event, cx| {
                     if !zoomable {
@@ -1557,7 +1879,7 @@ impl Render for BarChart {
                     }
                     let full_cat_domain = {
                         let mask = *cx.read(hidden_mask)?;
-                        let frame = resolve_bar_frame(
+                        let meta = resolve_bar_meta(
                             &cats,
                             &series,
                             cx,
@@ -1568,24 +1890,25 @@ impl Render for BarChart {
                                 x_axis: &x_ax,
                                 y_axis: &y_ax,
                             },
-                            &viewport,
+                            (&viewport, &meta_c),
                         )?;
-                        if !frame.has_data {
+                        if !meta.has_data {
                             return Ok(());
                         }
-                        frame.full_cat_domain
+                        meta.full_cat_domain
                     };
                     let bounds = event.pointer.bounds().size;
-                    cx.set(plot_size_sig, bounds)?;
+                    if *cx.read(plot_size_sig)? != bounds {
+                        cx.set(plot_size_sig, bounds)?;
+                    }
+                    let local_pos = event.pointer.local_position();
                     let (pos, span) = match orientation {
-                        BarOrientation::Vertical => (
-                            event.pointer.sample.position.x.get(),
-                            bounds.width.get().max(1.0),
-                        ),
-                        BarOrientation::Horizontal => (
-                            event.pointer.sample.position.y.get(),
-                            bounds.height.get().max(1.0),
-                        ),
+                        BarOrientation::Vertical => {
+                            (local_pos.x.get(), bounds.width.get().max(1.0))
+                        }
+                        BarOrientation::Horizontal => {
+                            (local_pos.y.get(), bounds.height.get().max(1.0))
+                        }
                     };
                     let anchor = (pos / span).clamp(0.0, 1.0);
                     let factor = f64::from(-dy * 0.0045).clamp(-1.8, 1.8).exp();
@@ -1614,7 +1937,7 @@ impl Render for BarChart {
                     let op = {
                         let mask = *cx.read(hidden_mask)?;
                         let cur = *cx.read(hovered_cat)?;
-                        let frame = resolve_bar_frame(
+                        let meta = resolve_bar_meta(
                             &cats,
                             &series,
                             cx,
@@ -1625,13 +1948,13 @@ impl Render for BarChart {
                                 x_axis: &x_ax,
                                 y_axis: &y_ax,
                             },
-                            &viewport,
+                            (&viewport, &meta_cache),
                         )?;
-                        if !frame.has_data {
+                        if !meta.has_data {
                             KeyOp::None
                         } else {
-                            let min_i = frame.cat_range.start;
-                            let max_i = frame.cat_range.end - 1;
+                            let min_i = meta.cat_range.start;
+                            let max_i = meta.cat_range.end - 1;
                             match &event.key {
                                 Key::Named(NamedKey::ArrowLeft) | Key::Named(NamedKey::ArrowUp) => {
                                     let next = match cur {
@@ -1652,10 +1975,10 @@ impl Render for BarChart {
                                 Key::Named(NamedKey::End) => KeyOp::Inspect(Some(max_i)),
                                 Key::Named(NamedKey::Escape) => KeyOp::Inspect(None),
                                 Key::Character('+' | '=') if zoomable => {
-                                    KeyOp::Zoom(1.35, frame.full_cat_domain)
+                                    KeyOp::Zoom(1.35, meta.full_cat_domain)
                                 }
                                 Key::Character('-' | '_') if zoomable => {
-                                    KeyOp::Zoom(1.0 / 1.35, frame.full_cat_domain)
+                                    KeyOp::Zoom(1.0 / 1.35, meta.full_cat_domain)
                                 }
                                 Key::Character('0') if zoomable => KeyOp::Reset,
                                 _ => KeyOp::None,
