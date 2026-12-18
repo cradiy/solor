@@ -89,6 +89,7 @@ pub struct ImageSampler {
 
 /// A binding that keeps its source snapshot valid across subsequent frames.
 #[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone)]
 pub struct SampledImage {
     group: wgpu::BindGroup,
     _owner: Option<std::sync::Arc<dyn ImageSurface>>,

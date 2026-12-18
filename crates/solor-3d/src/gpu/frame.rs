@@ -1,17 +1,10 @@
 use super::{
-    Frame, Instance, Instances, Targets, Uniforms, channels,
+    Frame, Instance, Instances, Material, Mesh, Targets, Uniforms, channels,
     instances::{Upload, cull},
 };
 use crate::{Frustum, Vec3};
 use anyhow::{Context, Result, ensure};
 use solor::{DisplayImage, PaintContext, Rgba, raster::DeviceSize, style::ObjectFit};
-
-impl Instance<'_> {
-    fn same_batch(&self, other: &Self) -> bool {
-        std::ptr::eq(self.mesh, other.mesh)
-            && self.material.map(std::ptr::from_ref) == other.material.map(std::ptr::from_ref)
-    }
-}
 
 impl Frame<'_> {
     /// Skips instances outside the camera before upload. Custom shaders remain
@@ -115,7 +108,7 @@ impl Frame<'_> {
         &self,
         size: DeviceSize,
         uniforms: Uniforms,
-        instances: impl ExactSizeIterator<Item = &'a Instance<'a>> + Clone,
+        instances: impl ExactSizeIterator<Item = &'a Instance> + Clone,
         upload: Option<&mut Upload>,
         visible: &[usize],
     ) -> Result<DisplayImage> {
@@ -160,9 +153,10 @@ impl Frame<'_> {
                         end += 1;
                     }
                     let range = start as u32..end as u32;
-                    let mesh = instance.mesh;
-                    let material = instance
+                    let Mesh(mesh) = &instance.mesh;
+                    let Material(material) = instance
                         .material
+                        .as_ref()
                         .or_else(|| view.default_material.get())
                         .expect("prepared 3D material");
                     pass.set_pipeline(&material.pipeline);

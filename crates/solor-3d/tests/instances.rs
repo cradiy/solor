@@ -61,9 +61,11 @@ fn textured_mesh_preserves_uv_alpha_and_snapshot_when_rendering_again() -> anyho
         2,
         vec![255, 0, 0, 255, 0, 255, 0, 128, 0, 0, 255, 255, 0, 0, 0, 0],
     )?;
-    let paint = view.textured(bitmap)?;
-    let panel = quad.instance().material(&paint).tint(rgba(0xff80ff80));
-    let snapshot = view.textured(frame.render(size, &[panel])?)?;
+    let panel = quad
+        .instance()
+        .material(&view.textured(bitmap)?)
+        .tint(rgba(0xff80ff80));
+    let snapshot = view.textured(frame.render(size, std::slice::from_ref(&panel))?)?;
 
     // Render into the same viewport again before sampling the retained frame.
     let behind = quad.instance().transform(Mat4::from_translation(-Vec3::Z));
@@ -125,7 +127,8 @@ fn mesh_hit_updates_an_embedded_ui_without_recoloring_its_previous_frame() -> an
     let first = view.textured(panel.frame(logical, scale)?)?;
     let screen = quad.instance().material(&first).transform(left).unlit();
     let front = Mat4::from_translation(Vec3::new(-3., 0., 0.5));
-    let displayed = frame.render(size, &[screen, screen.transform(front)])?;
+    let mut screens = [screen.clone(), screen.transform(front)];
+    let displayed = frame.render(size, &screens)?;
     panel.frame_submitted()?;
 
     // The transparent right half of the front screen overlaps the rear button.
@@ -134,10 +137,10 @@ fn mesh_hit_updates_an_embedded_ui_without_recoloring_its_previous_frame() -> an
         [255, 68, 0, 255]
     );
     let ray = camera.screen_ray([12., 12.], [144., 48.])?;
-    let screens = [("rear", &geometry, left), ("front", &geometry, front)];
-    assert_eq!(ray.nearest(screens).unwrap().0, "front");
+    let targets = [("rear", &geometry, left), ("front", &geometry, front)];
+    assert_eq!(ray.nearest(targets).unwrap().0, "front");
     let (target, hit) = ray
-        .nearest_where(screens, |_, hit| hit.uv.max_element() < 0.5)
+        .nearest_where(targets, |_, hit| hit.uv.max_element() < 0.5)
         .unwrap();
     assert_eq!(target, "rear");
     let pointer = PointerSample {
@@ -153,18 +156,15 @@ fn mesh_hit_updates_an_embedded_ui_without_recoloring_its_previous_frame() -> an
         panel.event(WindowEvent::Pointer(input(pointer, PointerButton::Primary)))?;
     }
 
-    let next = view.textured(panel.frame(logical, scale)?)?;
-    let updated = quad.instance().material(&next);
-    let result = frame.render(
-        size,
-        &[
-            screen,
-            updated,
-            updated
-                .unlit()
-                .transform(Mat4::from_translation(Vec3::X * 2.)),
-        ],
-    )?;
+    let updated = quad
+        .instance()
+        .material(&view.textured(panel.frame(logical, scale)?)?);
+    screens[1].clone_from(&updated);
+    let [rear, center] = screens;
+    let right = updated
+        .unlit()
+        .transform(Mat4::from_translation(Vec3::X * 2.));
+    let result = frame.render(size, &[rear, center, right])?;
     panel.frame_submitted()?;
     let pixels = result.readback()?.pixels();
     assert_eq!(pixels[12 * 144 + 12], [255, 68, 0, 255]);
@@ -200,14 +200,14 @@ fn culling_preserves_draw_order_and_shader_displaced_geometry() -> anyhow::Resul
             .unlit()
             .transform(Mat4::from_translation(Vec3::X * x))
     };
-    let offscreen = panel(10.);
+
     let blocks = [
         panel(-1.).tint(rgb(0xff0000)),
-        offscreen,
+        panel(10.),
         panel(-1.).tint(rgb(0x0000ff)),
-        offscreen.material(&shader),
+        panel(10.).material(&shader),
         panel(-2.).tint(rgb(0xffff00)),
-        offscreen,
+        panel(10.),
     ];
     let reference = view.frame(camera).render(size, &blocks)?;
     let frame = view.frame(camera).with_frustum_culling();
@@ -219,11 +219,22 @@ fn culling_preserves_draw_order_and_shader_displaced_geometry() -> anyhow::Resul
     let displaced = quad
         .bounds()
         .transformed(Mat4::from_translation(-9. * Vec3::X));
-    let bounded = shader.with_bounds(displaced);
-    let shifted = frame.render(size, &[offscreen.material(&bounded)])?;
+    let hidden = shader.clone().with_bounds(quad.bounds());
+    let displaced_shader = shader.with_bounds(displaced);
+    let hidden_frame = frame.render(size, &[panel(10.).material(&hidden)])?;
+    assert!(
+        hidden_frame
+            .readback()?
+            .pixels()
+            .iter()
+            .all(|p| *p == [0; 4])
+    );
+    let shifted = frame.render(size, &[panel(10.).material(&displaced_shader)])?;
     assert_eq!(shifted.readback()?.pixels()[16 * 64 + 48], [0, 255, 0, 255]);
-    let clear = frame.render(size, &[offscreen])?;
-    assert!(clear.readback()?.pixels().iter().all(|p| *p == [0; 4]));
+    assert_eq!(
+        frame.render(size, &blocks)?.readback()?.pixels(),
+        pixels.pixels()
+    );
     Ok(())
 }
 
@@ -253,7 +264,7 @@ fn retained_edits_follow_visible_slots_across_frames_and_resizes() -> anyhow::Re
         panel(1.),
         panel(2.),
     ]);
-    let compare = |list: &InstanceList<'_>, camera| -> anyhow::Result<()> {
+    let compare = |list: &InstanceList, camera| -> anyhow::Result<()> {
         let image = view
             .frame(camera)
             .with_frustum_culling()
@@ -264,12 +275,12 @@ fn retained_edits_follow_visible_slots_across_frames_and_resizes() -> anyhow::Re
     };
 
     let first = frame.render(size, &list)?;
-    list[4] = list[4].tint(rgb(0xff0044));
-    list[2] = list[2].tint(rgb(0x112233));
-    list[3] = list[3].tint(rgb(0x0044ff));
+    list[4].tint = rgb(0xff0044);
+    list[2].tint = rgb(0x112233);
+    list[3].tint = rgb(0x0044ff);
     compare(&list, camera)?;
     assert_eq!(first.readback()?.pixels()[8 * 80 + 40], [255; 4]);
-    list[1] = panel(-1.).tint(rgb(0x118844));
+    list[1].clone_from(&panel(-1.).tint(rgb(0x118844)));
     list[2] = panel(-10.);
     compare(&list, camera)?;
     list.edit()
@@ -320,11 +331,13 @@ fn moving_camera_preserves_compacted_shader_indices_after_edits() -> anyhow::Res
             .transform(Mat4::from_translation(Vec3::X * x))
     };
     let mut items = vec![panel(-8.); 64];
-    items.extend([panel(0.); 64]);
-    items.extend([panel(8.); 73]);
+    items.extend(std::iter::repeat_n(panel(0.), 64));
+    items.extend(std::iter::repeat_n(panel(8.), 73));
     items.push(panel(8.).material(&counter));
+    drop(counter);
+    drop(quad);
     let mut list = InstanceList::new(items);
-    let compare = |list: &InstanceList<'_>, x: f32, count: u8| -> anyhow::Result<()> {
+    let compare = |list: &InstanceList, x: f32, count: u8| -> anyhow::Result<()> {
         let camera = Camera::look_at([x, 0., 3.], [x, 0., 0.]).orthographic(2., 0.1, 10.);
         let frame = view.frame(camera).with_frustum_culling();
         let reference = frame.render(size, &list[..])?;
@@ -336,8 +349,8 @@ fn moving_camera_preserves_compacted_shader_indices_after_edits() -> anyhow::Res
     };
     compare(&list, -8., 64)?;
     compare(&list, 0., 64)?;
-    list[4] = panel(8.);
-    list[70] = panel(1.5);
+    list[4].transform = Mat4::from_translation(Vec3::X * 8.);
+    list[70].transform = Mat4::from_translation(Vec3::X * 1.5);
     compare(&list, 8., 74)?;
     compare(&list, 0., 64)?;
     compare(&list, -8., 63)?;

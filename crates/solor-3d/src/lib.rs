@@ -1,5 +1,5 @@
 //! Camera math and depth-tested mesh drawing for Solor.
-//! Upload geometry once, then borrow it for each frame's instances.
+//! Instances share uploaded geometry and materials across frames.
 
 mod camera;
 mod geometry;

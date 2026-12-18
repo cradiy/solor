@@ -6,16 +6,16 @@ use std::{
     ops::{Deref, Index, IndexMut, Range},
 };
 
-/// An ordered list that retains its GPU buffer between frames. Assign through
-/// `list[index]` to update individual instances. Meshes and materials are borrowed.
-pub struct InstanceList<'a> {
-    items: Vec<Instance<'a>>,
+/// An ordered list retaining its GPU buffer, meshes and materials across frames.
+/// Edit individual instances in place, e.g. `list[index].transform = model`.
+pub struct InstanceList {
+    items: Vec<Instance>,
     cache: RefCell<Cache>,
 }
 
-impl<'a> InstanceList<'a> {
+impl InstanceList {
     /// Takes ownership of the instances. The first draw allocates the GPU buffer.
-    pub fn new(items: Vec<Instance<'a>>) -> Self {
+    pub fn new(items: Vec<Instance>) -> Self {
         Self {
             items,
             cache: RefCell::default(),
@@ -24,7 +24,7 @@ impl<'a> InstanceList<'a> {
 
     /// Edits the entire list, including insertion, removal and reordering.
     /// The next draw uploads the full visible list.
-    pub fn edit(&mut self) -> &mut Vec<Instance<'a>> {
+    pub fn edit(&mut self) -> &mut Vec<Instance> {
         let cache = self.cache.get_mut();
         cache.projection = None;
         cache.blocks.clear();
@@ -33,15 +33,15 @@ impl<'a> InstanceList<'a> {
     }
 }
 
-impl<'a> Deref for InstanceList<'a> {
-    type Target = [Instance<'a>];
+impl Deref for InstanceList {
+    type Target = [Instance];
 
     fn deref(&self) -> &Self::Target {
         &self.items
     }
 }
 
-impl<'a, I: std::slice::SliceIndex<[Instance<'a>]>> Index<I> for InstanceList<'a> {
+impl<I: std::slice::SliceIndex<[Instance]>> Index<I> for InstanceList {
     type Output = I::Output;
 
     fn index(&self, i: I) -> &Self::Output {
@@ -49,7 +49,7 @@ impl<'a, I: std::slice::SliceIndex<[Instance<'a>]>> Index<I> for InstanceList<'a
     }
 }
 
-impl IndexMut<usize> for InstanceList<'_> {
+impl IndexMut<usize> for InstanceList {
     fn index_mut(&mut self, i: usize) -> &mut Self::Output {
         let item = &mut self.items[i];
         let cache = self.cache.get_mut();
@@ -65,12 +65,12 @@ impl IndexMut<usize> for InstanceList<'_> {
 
 /// Frame input borrowed from a slice, array, vector or retained [InstanceList].
 pub struct Instances<'a> {
-    pub(super) items: &'a [Instance<'a>],
+    pub(super) items: &'a [Instance],
     pub(super) cache: Option<&'a RefCell<Cache>>,
 }
 
-impl<'a> From<&'a InstanceList<'a>> for Instances<'a> {
-    fn from(list: &'a InstanceList<'a>) -> Self {
+impl<'a> From<&'a InstanceList> for Instances<'a> {
+    fn from(list: &'a InstanceList) -> Self {
         Self {
             items: &list.items,
             cache: Some(&list.cache),
@@ -78,28 +78,28 @@ impl<'a> From<&'a InstanceList<'a>> for Instances<'a> {
     }
 }
 
-impl<'a> From<&'a [Instance<'a>]> for Instances<'a> {
-    fn from(items: &'a [Instance<'a>]) -> Self {
+impl<'a> From<&'a [Instance]> for Instances<'a> {
+    fn from(items: &'a [Instance]) -> Self {
         Self { items, cache: None }
     }
 }
 
-impl<'a, const N: usize> From<&'a [Instance<'a>; N]> for Instances<'a> {
-    fn from(items: &'a [Instance<'a>; N]) -> Self {
+impl<'a, const N: usize> From<&'a [Instance; N]> for Instances<'a> {
+    fn from(items: &'a [Instance; N]) -> Self {
         items.as_slice().into()
     }
 }
 
-impl<'a> From<&'a Vec<Instance<'a>>> for Instances<'a> {
-    fn from(items: &'a Vec<Instance<'a>>) -> Self {
+impl<'a> From<&'a Vec<Instance>> for Instances<'a> {
+    fn from(items: &'a Vec<Instance>) -> Self {
         items.as_slice().into()
     }
 }
 
-impl Instance<'_> {
+impl Instance {
     fn world_bounds(&self) -> Option<Aabb> {
-        let bounds = match self.material.map(|m| m.culling) {
-            None | Some(CullingBounds::Mesh) => self.mesh.bounds,
+        let bounds = match self.material.as_ref().map(|m| m.0.culling) {
+            None | Some(CullingBounds::Mesh) => self.mesh.bounds(),
             Some(CullingBounds::Custom(bounds)) => bounds,
             Some(CullingBounds::AlwaysVisible) => return None,
         };
@@ -125,7 +125,7 @@ enum Block {
 
 impl Block {
     // Return a common visibility only if every instance can use it.
-    fn visibility(&mut self, items: &[Instance<'_>], frustum: &Frustum) -> Option<bool> {
+    fn visibility(&mut self, items: &[Instance], frustum: &Frustum) -> Option<bool> {
         // Wait for a pass without edits before rebuilding a moving block.
         match self {
             Self::Edited => *self = Self::Unindexed,
@@ -141,7 +141,7 @@ impl Block {
         frustum.contains_aabb(bounds).then_some(true)
     }
 
-    fn fit(items: &[Instance<'_>]) -> Self {
+    fn fit(items: &[Instance]) -> Self {
         let mut bounds = Aabb::EMPTY;
         for item in items {
             let Some(b) = item.world_bounds() else {
@@ -157,18 +157,14 @@ impl Block {
     }
 }
 
-pub(super) fn cull(
-    frustum: &Frustum,
-    instances: &[Instance<'_>],
-    visible: &mut Vec<usize>,
-) -> bool {
+pub(super) fn cull(frustum: &Frustum, instances: &[Instance], visible: &mut Vec<usize>) -> bool {
     visible.clear();
     cull_range(frustum, instances, 0, visible, false)
 }
 
 fn cull_range(
     frustum: &Frustum,
-    instances: &[Instance<'_>],
+    instances: &[Instance],
     start: usize,
     visible: &mut Vec<usize>,
     filtered: bool,
@@ -203,7 +199,7 @@ impl Cache {
         &mut self,
         view: &Viewport,
         projection: Option<Mat4>,
-        instances: &[Instance<'_>],
+        instances: &[Instance],
     ) -> (Option<&[usize]>, &mut Upload) {
         if let Some(matrix) = projection {
             if self.projection != projection || !self.visibility_unchanged(matrix, instances) {
@@ -224,12 +220,7 @@ impl Cache {
         (self.filtered.then_some(&self.visible), &mut self.upload)
     }
 
-    fn cull(
-        &mut self,
-        frustum: &Frustum,
-        items: &[Instance<'_>],
-        visible: &mut Vec<usize>,
-    ) -> bool {
+    fn cull(&mut self, frustum: &Frustum, items: &[Instance], visible: &mut Vec<usize>) -> bool {
         // Defer indexing until a list needs a second visibility pass.
         if self.projection.is_none() || items.len() <= BLOCK_SIZE {
             return cull(frustum, items, visible);
@@ -259,7 +250,7 @@ impl Cache {
         cull_range(frustum, &items[pending..], pending, visible, filtered)
     }
 
-    fn visibility_unchanged(&self, matrix: Mat4, instances: &[Instance<'_>]) -> bool {
+    fn visibility_unchanged(&self, matrix: Mat4, instances: &[Instance]) -> bool {
         if self.upload.changes.is_empty() {
             return true;
         }
@@ -321,7 +312,7 @@ impl Upload {
         view: &Viewport,
         samples: u32,
         visible: &[usize],
-        instances: impl ExactSizeIterator<Item = &'a Instance<'a>> + Clone,
+        instances: impl ExactSizeIterator<Item = &'a Instance> + Clone,
     ) -> Result<Option<&wgpu::Buffer>> {
         if instances.len() == 0 {
             self.changes.clear();
@@ -364,7 +355,7 @@ impl Upload {
 impl Viewport {
     pub(super) fn stage_instances<'a, 'b>(
         &self,
-        instances: impl ExactSizeIterator<Item = &'b Instance<'b>>,
+        instances: impl ExactSizeIterator<Item = &'b Instance>,
         slot: &'a mut Option<wgpu::Buffer>,
         samples: u32,
     ) -> Result<Option<&'a wgpu::Buffer>> {
@@ -392,7 +383,7 @@ impl Viewport {
         &self,
         buffer: &wgpu::Buffer,
         start: usize,
-        instances: impl ExactSizeIterator<Item = &'a Instance<'a>>,
+        instances: impl ExactSizeIterator<Item = &'a Instance>,
         samples: u32,
     ) -> Result<()> {
         let stride = size_of::<InstanceData>();
@@ -405,12 +396,12 @@ impl Viewport {
             .context("could not stage 3D instances")?;
         for (i, instance) in instances.enumerate() {
             ensure!(
-                instance.mesh.device == self.device,
+                instance.mesh.0.device == self.device,
                 "mesh belongs to a different device"
             );
-            if let Some(m) = instance.material {
+            if let Some(m) = &instance.material {
                 ensure!(
-                    m.device == self.device && m.samples == samples,
+                    m.0.device == self.device && m.0.samples == samples,
                     "incompatible material device or sample count"
                 );
             }

@@ -3,7 +3,10 @@ use anyhow::{Result, ensure};
 use bytemuck::{Pod, Zeroable};
 use solor::{DisplayImage, Rgba, rgb, rgba};
 use solor_render_gpu::{GpuViewport, ImageSampler, SampledImage};
-use std::cell::{OnceCell, RefCell};
+use std::{
+    cell::{OnceCell, RefCell},
+    sync::Arc,
+};
 use wgpu::util::DeviceExt;
 
 mod frame;
@@ -30,7 +33,10 @@ fn channels(c: Rgba) -> [u8; 4] {
 }
 
 /// Immutable triangle geometry shared across frames and viewports on the same device.
-pub struct Mesh {
+#[derive(Clone)]
+pub struct Mesh(Arc<MeshData>);
+
+struct MeshData {
     bounds: Aabb,
     device: wgpu::Device,
     vertices: wgpu::Buffer,
@@ -41,13 +47,13 @@ pub struct Mesh {
 impl Mesh {
     /// Model-space bounds retained after the CPU geometry is dropped.
     pub fn bounds(&self) -> Aabb {
-        self.bounds
+        self.0.bounds
     }
 
-    /// Borrows this geometry with identity transform and the default lit material.
-    pub fn instance(&self) -> Instance<'_> {
+    /// Creates an instance with identity transform and the default lit material.
+    pub fn instance(&self) -> Instance {
         Instance {
-            mesh: self,
+            mesh: self.clone(),
             material: None,
             transform: Mat4::IDENTITY,
             tint: rgb(0xffffff),
@@ -57,7 +63,11 @@ impl Mesh {
 }
 
 /// A reusable mesh shader with an optional base color texture.
-pub struct Material {
+#[derive(Clone)]
+pub struct Material(Arc<MaterialData>);
+
+#[derive(Clone)]
+struct MaterialData {
     culling: CullingBounds,
     pipeline: wgpu::RenderPipeline,
     texture: Option<SampledImage>,
@@ -76,23 +86,56 @@ impl Material {
     /// Supplies model-space bounds for frustum culling. Include the full
     /// displacement range of any vertex animation performed by the shader.
     pub fn with_bounds(mut self, bounds: Aabb) -> Self {
-        self.culling = CullingBounds::Custom(bounds);
+        Arc::make_mut(&mut self.0).culling = CullingBounds::Custom(bounds);
         self
     }
 }
 
 /// One occurrence of a mesh in a frame. Consecutive instances of the same
 /// mesh and material are drawn together, preserving submission order.
-#[derive(Clone, Copy)]
-pub struct Instance<'a> {
-    mesh: &'a Mesh,
-    material: Option<&'a Material>,
-    transform: Mat4,
-    tint: Rgba,
-    unlit: bool,
+pub struct Instance {
+    /// Shared triangle geometry.
+    pub mesh: Mesh,
+    /// Shared material, or the viewport's default lit material.
+    pub material: Option<Material>,
+    /// Model-to-world matrix.
+    pub transform: Mat4,
+    /// Straight sRGB multiplier for the vertex color.
+    pub tint: Rgba,
+    /// Bypass lighting in the built-in material.
+    pub unlit: bool,
 }
 
-impl<'a> Instance<'a> {
+impl Clone for Instance {
+    fn clone(&self) -> Self {
+        Self {
+            mesh: self.mesh.clone(),
+            material: self.material.clone(),
+            ..*self
+        }
+    }
+
+    #[inline]
+    fn clone_from(&mut self, source: &Self) {
+        // Bulk pose updates can reuse both resource handles.
+        if self.same_batch(source) {
+            self.transform = source.transform;
+            self.tint = source.tint;
+            self.unlit = source.unlit;
+        } else {
+            *self = source.clone();
+        }
+    }
+}
+
+impl Instance {
+    #[inline]
+    fn same_batch(&self, other: &Self) -> bool {
+        let key = |material: &Material| Arc::as_ptr(&material.0);
+        Arc::ptr_eq(&self.mesh.0, &other.mesh.0)
+            && self.material.as_ref().map(key) == other.material.as_ref().map(key)
+    }
+
     /// Sets the model-to-world matrix.
     pub fn transform(mut self, transform: Mat4) -> Self {
         self.transform = transform;
@@ -112,8 +155,8 @@ impl<'a> Instance<'a> {
     }
 
     /// Uses a [textured](Viewport::textured) or [custom](Viewport::material) material.
-    pub fn material(mut self, material: &'a Material) -> Self {
-        self.material = Some(material);
+    pub fn material(mut self, material: &Material) -> Self {
+        self.material = Some(material.clone());
         self
     }
 }
@@ -258,13 +301,13 @@ impl Viewport {
                     usage,
                 })
         };
-        Ok(Mesh {
+        Ok(Mesh(Arc::new(MeshData {
             bounds,
             device: self.device.clone(),
             vertices: buffer(bytemuck::cast_slice(vertices), wgpu::BufferUsages::VERTEX),
             indices: indices.map(|i| buffer(bytemuck::cast_slice(i), wgpu::BufferUsages::INDEX)),
             count,
-        })
+        })))
     }
 
     /// Uses a bitmap or same-device GPU image as the lit base color. UV (0, 0)
@@ -284,13 +327,13 @@ impl Viewport {
             }
         };
         let texture = sampler.prepare(image)?;
-        Ok(Material {
+        Ok(Material(Arc::new(MaterialData {
             culling: CullingBounds::Mesh,
             pipeline: pipeline.clone(),
             texture: Some(texture),
             device: self.device.clone(),
             samples: self.targets.borrow().viewport.sample_count(),
-        })
+        })))
     }
 
     /// Compiles WGSL with one vertex and one fragment entry point. Locations 0–3
@@ -303,13 +346,13 @@ impl Viewport {
     }
 
     fn untextured(&self, source: &str, fragment: Option<&str>) -> Result<Material> {
-        Ok(Material {
+        Ok(Material(Arc::new(MaterialData {
             culling: CullingBounds::AlwaysVisible,
             pipeline: self.compile(source, fragment, &[Some(&self.bindings)])?,
             texture: None,
             device: self.device.clone(),
             samples: self.targets.borrow().viewport.sample_count(),
-        })
+        })))
     }
 
     fn compile(

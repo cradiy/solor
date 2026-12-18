@@ -1,6 +1,6 @@
 use anyhow::Result;
 use solor::{layout::Size, px, rgb};
-use solor_3d::{Camera, Geometry, Mat4, Material, Mesh, Vec3, Viewport, vec3};
+use solor_3d::{Camera, Geometry, InstanceList, Mat4, Mesh, Vec3, Viewport, vec3};
 use solor_game::{DrawContext, Game, UpdateContext};
 use solor_platform::WindowGpuContext;
 
@@ -17,11 +17,9 @@ pub enum Action {
 pub struct Beacon {
     viewport: Viewport,
     island: island::Island,
-    terrain: Mesh,
-    sky: Mesh,
+    scene: InstanceList,
     marker: Mesh,
     selected: Option<Vec3>,
-    coast: Material,
     orbit: Vec3,
     target: Vec3,
     time: f32,
@@ -34,18 +32,36 @@ impl Beacon {
     pub fn new(gpu: WindowGpuContext) -> Result<Self> {
         let viewport = Viewport::new(&gpu.device, &gpu.queue).with_msaa();
         let island = island::build()?;
+        let coast = viewport.material(include_str!("coast.wgsl"))?;
+        let terrain = island.geometry.upload(&viewport)?;
+        let sky = viewport.mesh(&island::sky())?;
         Ok(Self {
-            terrain: island.geometry.upload(&viewport)?,
+            scene: InstanceList::new(vec![
+                terrain.instance().material(&coast),
+                sky.instance().material(&coast),
+            ]),
             island,
-            sky: viewport.mesh(&island::sky())?,
             marker: Geometry::cuboid([0.105; 3])?.upload(&viewport)?,
             selected: None,
-            coast: viewport.material(include_str!("coast.wgsl"))?,
             viewport,
             orbit: HOME,
             target: HOME,
             time: 0.,
         })
+    }
+
+    fn select(&mut self, point: Option<Vec3>) {
+        match (self.selected, point) {
+            (None, Some(_)) => self
+                .scene
+                .edit()
+                .insert(1, self.marker.instance().tint(rgb(0x64fff0))),
+            (Some(_), None) => {
+                self.scene.edit().remove(1);
+            }
+            _ => {}
+        }
+        self.selected = point;
     }
 
     fn camera(&self, size: Size) -> Camera {
@@ -85,7 +101,7 @@ impl Game for Beacon {
                     cx.size,
                     [pointer.position.x.get(), pointer.position.y.get()],
                 );
-                self.selected = hit.map(|(point, _)| point);
+                self.select(hit.map(|(point, _)| point));
                 cx.emit(hit.map(|(_, name)| name));
             }
         }
@@ -96,7 +112,7 @@ impl Game for Beacon {
         self.target.z = self.target.z.clamp(6., 24.);
         if cx.input.pressed(Action::Reset) {
             self.target = HOME;
-            self.selected = None;
+            self.select(None);
             cx.emit(None);
             self.orbit.x = HOME.x
                 + (self.orbit.x - HOME.x)
@@ -104,26 +120,18 @@ impl Game for Beacon {
                     .atan2((self.orbit.x - HOME.x).cos());
         }
         self.orbit = self.orbit.lerp(self.target, 1. - (-20. * dt).exp());
+        if let Some(point) = self.selected {
+            self.scene[1].transform = Mat4::from_translation(point)
+                * Mat4::from_rotation_y(self.time * 1.6)
+                * Mat4::from_rotation_z(std::f32::consts::FRAC_PI_4);
+        }
     }
 
     fn draw(&self, cx: &mut DrawContext) -> Result<()> {
-        let frame = self.viewport.frame(self.camera(cx.size)).time(self.time);
-        let terrain = self.terrain.instance().material(&self.coast);
-        let sky = self.sky.instance().material(&self.coast);
-        if let Some(point) = self.selected {
-            let transform = Mat4::from_translation(point)
-                * Mat4::from_rotation_y(self.time * 1.6)
-                * Mat4::from_rotation_z(std::f32::consts::FRAC_PI_4);
-            let marker = self
-                .marker
-                .instance()
-                .transform(transform)
-                .tint(rgb(0x64fff0));
-            frame
-                .light([0.4, 1., 0.5], 0.65)
-                .paint(cx, &[terrain, marker, sky])
-        } else {
-            frame.paint(cx, &[terrain, sky])
-        }
+        self.viewport
+            .frame(self.camera(cx.size))
+            .time(self.time)
+            .light([0.4, 1., 0.5], 0.65)
+            .paint(cx, &self.scene)
     }
 }
