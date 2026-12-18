@@ -551,9 +551,17 @@ fn instance_params_follow_visible_slots_across_material_and_visibility_changes()
     assert_eq!(sample(&list)?, [white, clear, [0, 255, 0, 255]]);
     list[1] = panel(-1.).material(&paint).params(red);
     assert_eq!(sample(&list)?, [[255, 0, 0, 255], clear, [0, 255, 0, 255]]);
-    list[2].params = blue;
+    *list.params_mut(2) = blue;
     assert_eq!(sample(&list)?, [[255, 0, 0, 255], clear, [0, 0, 255, 255]]);
-    list[0] = panel(0.).material(&paint).params(green);
+
+    list[0] = panel(10.).material(&paint).params(red);
+    *list.params_mut(1) = green;
+    assert_eq!(sample(&list)?, [[0, 255, 0, 255], clear, [0, 0, 255, 255]]);
+    *list.params_mut(0) = green;
+    *list.params_mut(2) = red;
+    assert_eq!(sample(&list)?, [[0, 255, 0, 255], clear, [255, 0, 0, 255]]);
+
+    list[0].transform = Mat4::IDENTITY;
     list[1].clone_from(&panel(-1.).material(&paint).params(blue));
     let image = frame.render(size, &list)?;
     let pixels = image.readback()?.pixels();

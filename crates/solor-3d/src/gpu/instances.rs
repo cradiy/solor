@@ -22,6 +22,19 @@ impl InstanceList {
         }
     }
 
+    /// Edits one instance's shader parameters without invalidating its transform
+    /// or visibility, e.g. `list.params_mut(index)[0] = phase`.
+    pub fn params_mut(&mut self, index: usize) -> &mut [f32; 4] {
+        let item = &mut self.items[index];
+        let upload = &mut self.cache.get_mut().upload;
+        if upload.uploaded_samples.is_some()
+            && item.material.as_ref().is_some_and(|m| m.0.pipeline.params)
+        {
+            mark(&mut upload.params, index);
+        }
+        &mut item.params
+    }
+
     /// Edits the entire list, including insertion, removal and reordering.
     /// The next draw uploads the full visible list.
     pub fn edit(&mut self) -> &mut Vec<Instance> {
@@ -57,7 +70,7 @@ impl IndexMut<usize> for InstanceList {
             *block = Block::Edited;
         }
         if cache.projection.is_some() || cache.upload.uploaded_samples.is_some() {
-            cache.upload.mark(i);
+            mark(&mut cache.upload.changes, i);
         }
         item
     }
@@ -280,36 +293,38 @@ pub(super) struct Upload {
     device: Option<wgpu::Device>,
     uploaded_samples: Option<u32>,
     changes: Vec<Range<usize>>,
+    params: Vec<Range<usize>>,
+}
+
+fn mark(changes: &mut Vec<Range<usize>>, i: usize) {
+    // Bound staging allocations even when the whole list changes in random order.
+    const MAX_WRITES: usize = 16;
+    let pos = changes.partition_point(|range| range.end < i);
+    if let Some(range) = changes.get_mut(pos)
+        && range.start <= i + 1
+    {
+        range.start = range.start.min(i);
+        range.end = range.end.max(i + 1);
+        if let Some(next) = changes.get(pos + 1)
+            && next.start == i + 1
+        {
+            changes[pos].end = changes.remove(pos + 1).end;
+        }
+    } else if changes.len() < MAX_WRITES {
+        changes.insert(pos, i..i + 1);
+    } else {
+        let start = changes[0].start.min(i);
+        let end = changes[MAX_WRITES - 1].end.max(i + 1);
+        changes.truncate(1);
+        changes[0] = start..end;
+    }
 }
 
 impl Upload {
     fn invalidate(&mut self) {
         self.uploaded_samples = None;
         self.changes.clear();
-    }
-
-    fn mark(&mut self, i: usize) {
-        // Bound staging allocations even when the whole list changes in random order.
-        const MAX_WRITES: usize = 16;
-        let pos = self.changes.partition_point(|range| range.end < i);
-        if let Some(range) = self.changes.get_mut(pos)
-            && range.start <= i + 1
-        {
-            range.start = range.start.min(i);
-            range.end = range.end.max(i + 1);
-            if let Some(next) = self.changes.get(pos + 1)
-                && next.start == i + 1
-            {
-                self.changes[pos].end = self.changes.remove(pos + 1).end;
-            }
-        } else if self.changes.len() < MAX_WRITES {
-            self.changes.insert(pos, i..i + 1);
-        } else {
-            let start = self.changes[0].start.min(i);
-            let end = self.changes[MAX_WRITES - 1].end.max(i + 1);
-            self.changes.truncate(1);
-            self.changes[0] = start..end;
-        }
+        self.params.clear();
     }
 
     pub(super) fn stage<'a>(
@@ -321,6 +336,7 @@ impl Upload {
     ) -> Result<Option<&Buffers>> {
         if instances.len() == 0 {
             self.changes.clear();
+            self.params.clear();
             return Ok(None);
         }
         if self.device.as_ref() != Some(&view.device) {
@@ -341,17 +357,30 @@ impl Upload {
                     visible.partition_point(|&key| key < i)
                 }
             };
-            for range in &self.changes {
+            let selection = |range: &Range<usize>| {
                 let start = slot(range.start);
                 let count = slot(range.end) - start;
-                view.write_instances(
-                    buffer,
-                    start,
-                    instances.clone().skip(start).take(count),
-                    samples,
-                )?;
+                (start, instances.clone().skip(start).take(count))
+            };
+            for range in &self.changes {
+                let (start, items) = selection(range);
+                view.write_instances(buffer, start, items, samples)?;
+            }
+            if let Some(target) = &buffer.params {
+                for range in &self.params {
+                    if self
+                        .changes
+                        .iter()
+                        .any(|full| full.start <= range.start && full.end >= range.end)
+                    {
+                        continue;
+                    }
+                    let (start, items) = selection(range);
+                    view.write_params(target, start, items)?;
+                }
             }
             self.changes.clear();
+            self.params.clear();
         }
         Ok(self.buffer.as_ref())
     }
@@ -435,18 +464,33 @@ impl Viewport {
             let target = buffer.params.get_or_insert_with(|| {
                 self.instance_buffer("3D instance parameters", capacity * stride as u64)
             });
-            let offset = (start + range.start) * stride;
-            let bytes = wgpu::BufferSize::new((range.len() * stride) as u64)
-                .context("empty parameter range")?;
-            let mut upload = self
-                .queue
-                .write_buffer_with(target, offset as u64, bytes)
-                .context("could not stage 3D instance parameters")?;
-            for (i, instance) in instances.skip(range.start).take(range.len()).enumerate() {
-                upload
-                    .slice(i * stride..(i + 1) * stride)
-                    .copy_from_slice(bytemuck::bytes_of(&instance.params));
-            }
+            self.write_params(
+                target,
+                start + range.start,
+                instances.skip(range.start).take(range.len()),
+            )?;
+        }
+        Ok(())
+    }
+
+    fn write_params<'a>(
+        &self,
+        target: &wgpu::Buffer,
+        start: usize,
+        instances: impl ExactSizeIterator<Item = &'a Instance>,
+    ) -> Result<()> {
+        let stride = size_of::<[f32; 4]>();
+        let Some(bytes) = wgpu::BufferSize::new((instances.len() * stride) as u64) else {
+            return Ok(());
+        };
+        let mut upload = self
+            .queue
+            .write_buffer_with(target, (start * stride) as u64, bytes)
+            .context("could not stage 3D instance parameters")?;
+        for (i, instance) in instances.enumerate() {
+            upload
+                .slice(i * stride..(i + 1) * stride)
+                .copy_from_slice(bytemuck::bytes_of(&instance.params));
         }
         Ok(())
     }
