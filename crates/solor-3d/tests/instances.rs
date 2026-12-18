@@ -493,3 +493,72 @@ fn translucent_meshes_respect_depth_blending_and_projected_winding() -> anyhow::
     assert_eq!(row[56], [0, 255, 0, 255]);
     Ok(())
 }
+
+#[test]
+#[ignore = "requires a GPU adapter"]
+fn instance_params_follow_visible_slots_across_material_and_visibility_changes()
+-> anyhow::Result<()> {
+    use solor_3d::InstanceList;
+
+    let (device, queue) = device()?;
+    let view = Viewport::new(&device, &queue);
+    let camera = Camera::look_at([0., 0., 3.], Vec3::ZERO).orthographic(2., 0.1, 10.);
+    let frame = view.frame(camera).with_frustum_culling();
+    let size = DeviceSize {
+        width: 32,
+        height: 16,
+    };
+    let quad = Geometry::plane([1., 1.])?.upload(&view)?;
+    let paint = view
+        .material(
+            r#"
+        struct Input {
+            @location(0) position: vec3f,
+            @location(7) origin: vec4f,
+            @location(10) params: vec4f,
+        }
+        struct Output {
+            @builtin(position) clip: vec4f,
+            @location(0) color: vec4f,
+        }
+        @vertex fn vs(in: Input) -> Output {
+            let xy = (in.position.xy + in.origin.xy) * vec2f(0.5, 1.);
+            return Output(vec4f(xy, 0., 1.), in.params);
+        }
+        @fragment fn fs(in: Output) -> @location(0) vec4f { return in.color; }
+    "#,
+        )?
+        .with_bounds(quad.bounds());
+
+    let panel = |x| {
+        quad.instance()
+            .unlit()
+            .transform(Mat4::from_translation(Vec3::X * x))
+    };
+    let red = [1., 0., 0., 1.];
+    let green = [0., 1., 0., 1.];
+    let blue = [0., 0., 1., 1.];
+    let mut list = InstanceList::new(vec![panel(10.), panel(-1.), panel(1.)]);
+    let sample = |list: &InstanceList| -> anyhow::Result<_> {
+        let image = frame.render(size, list)?;
+        let row = &image.readback()?.pixels()[8 * 32..];
+        Ok([row[8], row[16], row[24]])
+    };
+    let white = [255; 4];
+    let clear = [0; 4];
+    assert_eq!(sample(&list)?, [white, clear, white]);
+    list[2] = panel(1.).material(&paint).params(green);
+    assert_eq!(sample(&list)?, [white, clear, [0, 255, 0, 255]]);
+    list[1] = panel(-1.).material(&paint).params(red);
+    assert_eq!(sample(&list)?, [[255, 0, 0, 255], clear, [0, 255, 0, 255]]);
+    list[2].params = blue;
+    assert_eq!(sample(&list)?, [[255, 0, 0, 255], clear, [0, 0, 255, 255]]);
+    list[0] = panel(0.).material(&paint).params(green);
+    list[1].clone_from(&panel(-1.).material(&paint).params(blue));
+    let image = frame.render(size, &list)?;
+    let pixels = image.readback()?.pixels();
+    assert_eq!(pixels[8 * 32 + 8], [0, 0, 255, 255]);
+    assert_eq!(pixels[8 * 32 + 16], [0, 255, 0, 255]);
+    assert_eq!(pixels, frame.render(size, &list[..])?.readback()?.pixels());
+    Ok(())
+}

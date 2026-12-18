@@ -64,6 +64,7 @@ impl Mesh {
             transform: Mat4::IDENTITY,
             tint: rgb(0xffffff),
             unlit: false,
+            params: [0.; 4],
         }
     }
 }
@@ -75,7 +76,7 @@ pub struct Material(Arc<MaterialData>);
 #[derive(Clone)]
 struct MaterialData {
     culling: CullingBounds,
-    pipeline: wgpu::RenderPipeline,
+    pipeline: material::Pipeline,
     bindings: Option<MaterialGroup>,
     device: wgpu::Device,
     samples: u32,
@@ -110,6 +111,8 @@ pub struct Instance {
     pub tint: Rgba,
     /// Bypass lighting in the built-in material.
     pub unlit: bool,
+    /// Custom vertex input at WGSL location 10, initially all zeros.
+    pub params: [f32; 4],
 }
 
 impl Clone for Instance {
@@ -128,6 +131,7 @@ impl Clone for Instance {
             self.transform = source.transform;
             self.tint = source.tint;
             self.unlit = source.unlit;
+            self.params = source.params;
         } else {
             *self = source.clone();
         }
@@ -160,6 +164,13 @@ impl Instance {
         self
     }
 
+    /// Sets the four floats read by a custom vertex shader at `@location(10)`.
+    /// Different values can share a single instanced draw.
+    pub fn params(mut self, params: [f32; 4]) -> Self {
+        self.params = params;
+        self
+    }
+
     /// Uses a [textured](Viewport::textured) or [custom](Viewport::material) material.
     pub fn material(mut self, material: &Material) -> Self {
         self.material = Some(material.clone());
@@ -186,7 +197,7 @@ struct InstanceData {
 
 struct Targets {
     viewport: GpuViewport,
-    instances: Option<wgpu::Buffer>,
+    instances: Option<instances::Buffers>,
 }
 
 /// Persistent resources for a 3D view. Create once on the window's GPU.

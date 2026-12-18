@@ -142,7 +142,10 @@ impl Frame<'_> {
             |pass| {
                 let Some(buffer) = buffer else { return };
                 pass.set_bind_group(0, &view.group, &[]);
-                pass.set_vertex_buffer(1, buffer.slice(..));
+                pass.set_vertex_buffer(1, buffer.data.slice(..));
+                if let Some(params) = &buffer.params {
+                    pass.set_vertex_buffer(2, params.slice(..));
+                }
                 let mut pending = instances.enumerate().peekable();
                 while let Some((start, instance)) = pending.next() {
                     let mut end = start + 1;
@@ -159,7 +162,7 @@ impl Frame<'_> {
                         .as_ref()
                         .or_else(|| view.default_material.get())
                         .expect("prepared 3D material");
-                    pass.set_pipeline(&material.pipeline);
+                    pass.set_pipeline(&material.pipeline.raw);
                     if let Some(bindings) = &material.bindings {
                         pass.set_bind_group(1, bindings.group(), &[]);
                     }

@@ -22,4 +22,4 @@ bytemuck = { version = "1", features = ["derive"], optional = true }
 pollster = { workspace = true, optional = true }
 solor = { workspace = true, optional = true }
 solor-render-gpu = { workspace = true, optional = true }
-wgpu = { workspace = true, optional = true }
+wgpu = { workspace = true, optional = true, features = ["naga-ir"] }

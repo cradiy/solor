@@ -5,7 +5,8 @@ use crate::Vertex;
 use anyhow::Result;
 use solor::DisplayImage;
 use solor_render_gpu::{GpuViewport, ImageSampler};
-use std::{collections::HashMap, sync::Arc};
+use std::{borrow::Cow, collections::HashMap, sync::Arc};
+use wgpu::naga;
 
 /// How premultiplied shader output combines with the color attachment.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -70,7 +71,30 @@ pub(super) struct PipelineState {
     cull: Cull,
 }
 
-pub(super) type Pipelines = HashMap<(PipelineState, bool), wgpu::RenderPipeline>;
+#[derive(Clone)]
+pub(super) struct Pipeline {
+    pub(super) raw: wgpu::RenderPipeline,
+    pub(super) params: bool,
+}
+
+pub(super) type Pipelines = HashMap<(PipelineState, bool), Pipeline>;
+
+fn uses_params(module: &naga::Module) -> bool {
+    let at_params = |binding: &Option<naga::Binding>| {
+        matches!(binding, Some(naga::Binding::Location { location: 10, .. }))
+    };
+    module
+        .entry_points
+        .iter()
+        .filter(|entry| entry.stage == naga::ShaderStage::Vertex)
+        .flat_map(|entry| &entry.function.arguments)
+        .any(|arg| match &module.types[arg.ty].inner {
+            naga::TypeInner::Struct { members, .. } => {
+                members.iter().any(|member| at_params(&member.binding))
+            }
+            _ => at_params(&arg.binding),
+        })
+}
 
 /// Configures rasterization before compiling a material on this viewport.
 #[must_use]
@@ -97,7 +121,8 @@ impl Viewport {
 
     /// Compiles WGSL with one vertex and one fragment entry point. Locations 0–3
     /// are position, normal, UV and color. Locations 4–7 hold the model columns,
-    /// 8 the tint and 9 the unlit flag (0u or 1u). Group 0 binding 0 contains
+    /// 8 the tint, 9 the unlit flag (0u or 1u) and 10 the optional
+    /// [instance parameters](super::Instance::params) as `vec4f`. Group 0 binding 0 contains
     /// view-projection, its inverse, eye.xyz and time, then light.xyz and ambient.
     /// Output premultiplied RGBA.
     pub fn material(&self, source: &str) -> Result<Material> {
@@ -164,7 +189,7 @@ impl MaterialBuilder<'_> {
 
     fn finish(
         self,
-        pipeline: wgpu::RenderPipeline,
+        pipeline: Pipeline,
         culling: CullingBounds,
         bindings: Option<MaterialGroup>,
     ) -> Material {
@@ -177,7 +202,7 @@ impl MaterialBuilder<'_> {
         }))
     }
 
-    fn built_in(&self, texture: Option<&wgpu::BindGroupLayout>) -> Result<wgpu::RenderPipeline> {
+    fn built_in(&self, texture: Option<&wgpu::BindGroupLayout>) -> Result<Pipeline> {
         let key = (self.state, texture.is_some());
         let mut pipelines = self.view.pipelines.borrow_mut();
         if let Some(pipeline) = pipelines.get(&key) {
@@ -198,9 +223,12 @@ impl MaterialBuilder<'_> {
         source: &str,
         fragment: Option<&str>,
         resources: Option<&wgpu::BindGroupLayout>,
-    ) -> Result<wgpu::RenderPipeline> {
+    ) -> Result<Pipeline> {
         let view = self.view;
         let samples = view.targets.borrow().viewport.sample_count();
+        let module = naga::front::wgsl::parse_str(source)
+            .map_err(|error| anyhow::anyhow!(error.emit_to_string(source)))?;
+        let params = uses_params(&module);
         let layouts = [Some(&view.bindings), resources];
         let scope = view.device.push_error_scope(wgpu::ErrorFilter::Validation);
         let layout = view
@@ -213,7 +241,7 @@ impl MaterialBuilder<'_> {
             .device
             .create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some("3D material"),
-                source: wgpu::ShaderSource::Wgsl(source.into()),
+                source: wgpu::ShaderSource::Naga(Cow::Owned(module)),
             });
         let vertex = wgpu::VertexBufferLayout {
             array_stride: size_of::<Vertex>() as u64,
@@ -230,6 +258,12 @@ impl MaterialBuilder<'_> {
                 8 => Unorm8x4, 9 => Uint32
             ],
         };
+        let parameters = wgpu::VertexBufferLayout {
+            array_stride: size_of::<[f32; 4]>() as u64,
+            step_mode: wgpu::VertexStepMode::Instance,
+            attributes: &wgpu::vertex_attr_array![10 => Float32x4],
+        };
+        let buffers = [Some(vertex), Some(instance), Some(parameters)];
         let pipeline = view
             .device
             .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -239,7 +273,7 @@ impl MaterialBuilder<'_> {
                     module: &module,
                     entry_point: None,
                     compilation_options: Default::default(),
-                    buffers: &[Some(vertex), Some(instance)],
+                    buffers: &buffers[..if params { 3 } else { 2 }],
                 },
                 primitive: wgpu::PrimitiveState {
                     cull_mode: match self.state.cull {
@@ -279,6 +313,9 @@ impl MaterialBuilder<'_> {
         if let Some(error) = pollster::block_on(scope.pop()) {
             return Err(error.into());
         }
-        Ok(pipeline)
+        Ok(Pipeline {
+            raw: pipeline,
+            params,
+        })
     }
 }

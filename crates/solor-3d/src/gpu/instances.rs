@@ -269,9 +269,14 @@ impl Cache {
     }
 }
 
+pub(super) struct Buffers {
+    pub(super) data: wgpu::Buffer,
+    pub(super) params: Option<wgpu::Buffer>,
+}
+
 #[derive(Default)]
 pub(super) struct Upload {
-    buffer: Option<wgpu::Buffer>,
+    buffer: Option<Buffers>,
     device: Option<wgpu::Device>,
     uploaded_samples: Option<u32>,
     changes: Vec<Range<usize>>,
@@ -313,7 +318,7 @@ impl Upload {
         samples: u32,
         visible: &[usize],
         instances: impl ExactSizeIterator<Item = &'a Instance> + Clone,
-    ) -> Result<Option<&wgpu::Buffer>> {
+    ) -> Result<Option<&Buffers>> {
         if instances.len() == 0 {
             self.changes.clear();
             return Ok(None);
@@ -327,7 +332,7 @@ impl Upload {
             self.invalidate();
             view.stage_instances(instances, &mut self.buffer, samples)?;
             self.uploaded_samples = Some(samples);
-        } else if let Some(buffer) = &self.buffer {
+        } else if let Some(buffer) = &mut self.buffer {
             // Changes use source indices. The vertex buffer uses compacted draw order.
             let slot = |i| {
                 if visible.is_empty() {
@@ -355,10 +360,10 @@ impl Upload {
 impl Viewport {
     pub(super) fn stage_instances<'a, 'b>(
         &self,
-        instances: impl ExactSizeIterator<Item = &'b Instance>,
-        slot: &'a mut Option<wgpu::Buffer>,
+        instances: impl ExactSizeIterator<Item = &'b Instance> + Clone,
+        slot: &'a mut Option<Buffers>,
         samples: u32,
-    ) -> Result<Option<&'a wgpu::Buffer>> {
+    ) -> Result<Option<&'a Buffers>> {
         let count = u32::try_from(instances.len())?;
         let stride = size_of::<InstanceData>();
         let Some(bytes) = wgpu::BufferSize::new(u64::from(count) * stride as u64) else {
@@ -366,24 +371,29 @@ impl Viewport {
         };
         let limit = self.device.limits().max_buffer_size;
         ensure!(bytes.get() <= limit, "instance buffer exceeds device limit");
-        slot.take_if(|b| b.size() < bytes.get());
-        let buffer = slot.get_or_insert_with(|| {
-            self.device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("3D instances"),
-                size: bytes.get().next_power_of_two().min(limit),
-                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            })
+        slot.take_if(|b| b.data.size() < bytes.get());
+        let buffer = slot.get_or_insert_with(|| Buffers {
+            data: self.instance_buffer("3D instances", bytes.get().next_power_of_two().min(limit)),
+            params: None,
         });
         self.write_instances(buffer, 0, instances, samples)?;
         Ok(Some(buffer))
     }
 
+    fn instance_buffer(&self, label: &str, size: u64) -> wgpu::Buffer {
+        self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some(label),
+            size,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        })
+    }
+
     fn write_instances<'a>(
         &self,
-        buffer: &wgpu::Buffer,
+        buffer: &mut Buffers,
         start: usize,
-        instances: impl ExactSizeIterator<Item = &'a Instance>,
+        instances: impl ExactSizeIterator<Item = &'a Instance> + Clone,
         samples: u32,
     ) -> Result<()> {
         let stride = size_of::<InstanceData>();
@@ -392,14 +402,18 @@ impl Viewport {
         };
         let mut upload = self
             .queue
-            .write_buffer_with(buffer, (start * stride) as u64, bytes)
+            .write_buffer_with(&buffer.data, (start * stride) as u64, bytes)
             .context("could not stage 3D instances")?;
-        for (i, instance) in instances.enumerate() {
+        let mut params: Option<Range<usize>> = None;
+        for (i, instance) in instances.clone().enumerate() {
             ensure!(
                 instance.mesh.0.device == self.device,
                 "mesh belongs to a different device"
             );
             if let Some(m) = &instance.material {
+                if m.0.pipeline.params {
+                    params.get_or_insert(i..i).end = i + 1;
+                }
                 ensure!(
                     m.0.device == self.device && m.0.samples == samples,
                     "incompatible material device or sample count"
@@ -413,6 +427,26 @@ impl Viewport {
             upload
                 .slice(i * stride..(i + 1) * stride)
                 .copy_from_slice(bytemuck::bytes_of(&data));
+        }
+        if let Some(range) = params {
+            // Keep both streams in the same compacted slots, including partial updates.
+            let capacity = buffer.data.size() / stride as u64;
+            let stride = size_of::<[f32; 4]>();
+            let target = buffer.params.get_or_insert_with(|| {
+                self.instance_buffer("3D instance parameters", capacity * stride as u64)
+            });
+            let offset = (start + range.start) * stride;
+            let bytes = wgpu::BufferSize::new((range.len() * stride) as u64)
+                .context("empty parameter range")?;
+            let mut upload = self
+                .queue
+                .write_buffer_with(target, offset as u64, bytes)
+                .context("could not stage 3D instance parameters")?;
+            for (i, instance) in instances.skip(range.start).take(range.len()).enumerate() {
+                upload
+                    .slice(i * stride..(i + 1) * stride)
+                    .copy_from_slice(bytemuck::bytes_of(&instance.params));
+            }
         }
         Ok(())
     }
