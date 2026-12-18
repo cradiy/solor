@@ -748,3 +748,56 @@ fn shared_skin_matches_cpu_positions_normals_and_texture_after_pose_changes() ->
     }
     Ok(())
 }
+
+#[test]
+#[ignore = "requires a GPU adapter"]
+fn blended_child_pose_moves_a_retained_mesh_back_into_view() -> anyhow::Result<()> {
+    use solor_3d::{InstanceList, Joint, JointTrack, JointTransform, Skeleton, SkinWeights};
+    let (device, queue) = device()?;
+    let view = Viewport::new(&device, &queue);
+    let camera = Camera::look_at([0., 0., 3.], Vec3::ZERO).orthographic(2., 0.1, 10.);
+    let frame = view.frame(camera).with_frustum_culling();
+    let size = DeviceSize {
+        width: 64,
+        height: 32,
+    };
+    let rig = Skeleton::new([
+        Joint::default(),
+        Joint {
+            parent: Some(0),
+            bind: JointTransform {
+                translation: Vec3::X,
+                ..Default::default()
+            },
+        },
+    ])?;
+    let slide = rig.clip([JointTrack {
+        translations: vec![(0., 4. * Vec3::X), (1., Vec3::ZERO)],
+        ..Default::default()
+    }])?;
+    let idle = rig.clip([])?;
+    let mut pose = rig.pose();
+    pose.sample(&slide, 0.)?;
+    let mut skin = Geometry::plane([0.5, 0.5])?.upload_skinned(
+        &view,
+        &[SkinWeights::rigid(1); 4],
+        pose.skin_matrices(),
+    )?;
+    let list = InstanceList::new(vec![skin.mesh().instance().unlit()]);
+    assert!(
+        frame
+            .render(size, &list)?
+            .readback()?
+            .pixels()
+            .iter()
+            .all(|p| *p == [0; 4])
+    );
+    pose.sample(&slide, 0.5)?;
+    pose.blend(&idle, 0., 0.5)?;
+    skin.set_pose(pose.skin_matrices())?;
+    let image = frame.render(size, &list)?;
+    let pixels = image.readback()?.pixels();
+    assert_eq!(pixels[16 * 64 + 48], [255; 4]);
+    assert_eq!(pixels[16 * 64 + 32], [0; 4]);
+    Ok(())
+}
