@@ -9,7 +9,8 @@ use solor::{
         TextMaskSink, TextMaskSource, VerticalAlign,
     },
 };
-use std::io;
+use std::{io, ops::Range};
+use unicode_linebreak::linebreaks;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
@@ -36,9 +37,10 @@ impl PlatformText for CellText {
     }
 
     fn layout(&self, req: PlatformTextRequest<'_>) -> layout::Result<PlatformTextLayout> {
-        let wrap = matches!(req.white_space, WhiteSpace::Normal | WhiteSpace::PreWrap);
         let width = req.width.map(|w| (w.get() / COL).floor() * COL);
         let limit = width.unwrap_or(f32::INFINITY);
+        let wrap =
+            width.is_some() && matches!(req.white_space, WhiteSpace::Normal | WhiteSpace::PreWrap);
         let clamp = req.line_clamp.map_or(usize::MAX, |v| v.get());
         let mut lines = Vec::new();
         let mut offset = 0;
@@ -58,35 +60,47 @@ impl PlatformText for CellText {
                 break;
             }
             let mut line = new_line(lines.len());
+            let mut breaks = linebreaks(paragraph).peekable();
+            let mut split = 0;
             for (start, cluster) in paragraph.grapheme_indices(true) {
-                let cells = if cluster == "\t" {
-                    4 - ((line.width / COL) as usize % 4)
-                } else {
-                    cluster.width().clamp(1, 2)
-                };
-                let advance = cells as f32 * COL;
-                if line.width + advance > limit && wrap && !line.glyphs.is_empty() {
-                    lines.push(line);
-                    if lines.len() == clamp {
-                        clipped = true;
-                        break 'paragraphs;
+                if wrap {
+                    while let Some((at, _)) = breaks.next_if(|&(at, _)| at <= start) {
+                        if at == start {
+                            split = line.glyphs.len();
+                        }
                     }
-                    line = new_line(lines.len());
                 }
-                line.glyphs.push(Glyph {
-                    start,
-                    end: start + cluster.len(),
-                    face: 0,
-                    rtl: false,
-                    font_size: px(ROW),
-                    vertical_align: VerticalAlign::Baseline,
-                    id: 0,
-                    x: line.width,
-                    y: 0.,
-                    width: advance,
-                    x_offset: 0.,
-                    y_offset: 0.,
-                });
+                let mut advance = cluster_width(cluster, line.width);
+                if wrap && line.width + advance > limit && !line.glyphs.is_empty() {
+                    if cluster == " " && !paragraph[..start].ends_with(' ') {
+                        // A hanging separator still needs its source range for caret movement.
+                        advance = 0.;
+                    } else {
+                        let mut next = new_line(lines.len() + 1);
+                        if split != 0 && split < line.glyphs.len() {
+                            next.glyphs = line.glyphs.split_off(split);
+                            line.width = next.glyphs[0].x;
+                            reposition(&mut next, 0, 0.);
+                        }
+                        if req.white_space == WhiteSpace::Normal
+                            && let Some(last) = line.glyphs.last_mut()
+                            && &paragraph[last.start..last.end] == " "
+                        {
+                            line.width = last.x;
+                            last.width = 0.;
+                        }
+                        lines.push(line);
+                        if lines.len() == clamp {
+                            clipped = true;
+                            break 'paragraphs;
+                        }
+                        line = next;
+                        split = 0;
+                        advance = cluster_width(cluster, line.width);
+                    }
+                }
+                line.glyphs
+                    .push(glyph(start..start + cluster.len(), line.width, advance));
                 line.width += advance;
             }
             lines.push(line);
@@ -94,28 +108,9 @@ impl PlatformText for CellText {
         }
         let count = lines.len();
         for (i, line) in lines.iter_mut().enumerate() {
-            if req.overflow == TextOverflow::Ellipsis
-                && (line.width > limit || (clipped && i + 1 == count))
-                && limit >= COL
-            {
-                let mut mark = None;
-                while line.width + COL > limit {
-                    let Some(last) = line.glyphs.pop() else { break };
-                    line.width -= last.width;
-                    mark = Some(last);
-                }
-                if let Some(mut glyph) = mark.or_else(|| {
-                    line.glyphs.last().cloned().map(|mut g| {
-                        g.start = g.end;
-                        g
-                    })
-                }) {
-                    glyph.end = glyph.start;
-                    glyph.width = COL;
-                    glyph.x = line.width;
-                    line.glyphs.push(glyph);
-                    line.width += COL;
-                }
+            let clamped = clipped && i + 1 == count && req.overflow == TextOverflow::Ellipsis;
+            if req.overflow != TextOverflow::Clip && (line.width > limit || clamped) {
+                elide(line, req.overflow, limit);
             }
             let extra = (width.unwrap_or(line.width) - line.width).max(0.);
             let shift = match req.alignment {
@@ -133,5 +128,74 @@ impl PlatformText for CellText {
             lines,
             raster: PlatformTextRaster::new(Self),
         })
+    }
+}
+
+fn cluster_width(cluster: &str, x: f32) -> f32 {
+    let cells = if cluster == "\t" {
+        4 - (x / COL) as usize % 4
+    } else {
+        cluster.width().clamp(1, 2)
+    };
+    cells as f32 * COL
+}
+
+fn glyph(range: Range<usize>, x: f32, width: f32) -> Glyph {
+    Glyph {
+        start: range.start,
+        end: range.end,
+        face: 0,
+        rtl: false,
+        font_size: px(ROW),
+        vertical_align: VerticalAlign::Baseline,
+        id: 0,
+        x,
+        y: 0.,
+        width,
+        x_offset: 0.,
+        y_offset: 0.,
+    }
+}
+
+fn elide(line: &mut Line, mode: TextOverflow, limit: f32) {
+    if limit < COL {
+        line.glyphs.clear();
+        line.width = 0.;
+        return;
+    }
+    let glyphs = &mut line.glyphs;
+    let (mut left, mut right) = (0, glyphs.len());
+    let (mut prefix, mut suffix) = (0., 0.);
+    while left < right {
+        let from_right = mode == TextOverflow::EllipsisStart
+            || (mode == TextOverflow::EllipsisMiddle && suffix < prefix);
+        let advance = if from_right {
+            glyphs[right - 1].width
+        } else {
+            glyphs[left].width
+        };
+        if prefix + suffix + advance + COL > limit {
+            break;
+        }
+        if from_right {
+            right -= 1;
+            suffix += advance;
+        } else {
+            left += 1;
+            prefix += advance;
+        }
+    }
+    let boundary = glyphs[..left]
+        .last()
+        .map_or_else(|| glyphs.first().map_or(0, |g| g.start), |g| g.end);
+    glyphs.splice(left..right, [glyph(boundary..boundary, prefix, COL)]);
+    reposition(line, left + 1, prefix + COL);
+}
+
+fn reposition(line: &mut Line, start: usize, x: f32) {
+    line.width = x;
+    for g in &mut line.glyphs[start..] {
+        g.x = line.width;
+        line.width += g.width;
     }
 }

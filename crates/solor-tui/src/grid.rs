@@ -304,8 +304,8 @@ impl Grid {
                             .map_or(0..line.glyphs.len(), |s| s.glyphs.clone());
                         for g in &line.glyphs[range] {
                             let x = ((o.x.get() + g.x) / COL).round() as isize;
-                            let w = edge(g.width, COL).max(1);
-                            if x < clip.x as isize || x as usize + w > clip.right {
+                            let w = edge(g.width, COL);
+                            if w == 0 || x < clip.x as isize || x as usize + w > clip.right {
                                 continue;
                             }
                             let src = &paragraph.text

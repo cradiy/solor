@@ -3986,6 +3986,7 @@ dependencies = [
  "smol_str",
  "solor",
  "solor-widgets",
+ "unicode-linebreak",
  "unicode-segmentation",
  "unicode-width",
 ]

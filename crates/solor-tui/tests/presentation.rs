@@ -139,3 +139,68 @@ fn lune_decodes_chunked_rgba_and_reuses_pixels_on_resize() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn wrapped_words_keep_source_carets_and_cell_boundaries() -> Result<()> {
+    use solor::layout::Query;
+    Tui::default().mount(
+        Ui::new(),
+        component(|cx| {
+            let cell = cx.text_cell_size().unwrap();
+            for width in [4., 6.] {
+                let paragraph = cx
+                    .shape_text(
+                        "Base camp",
+                        &Default::default(),
+                        Query::Exact(cell.width * width),
+                    )
+                    .unwrap();
+                assert_eq!(paragraph.lines.len(), 2);
+                let caret = paragraph.caret_bounds(5, px(1.)).unwrap();
+                assert_eq!((caret.origin.x, caret.origin.y), (px(0.), cell.height));
+                assert_eq!(paragraph.closest_caret(caret.origin), Some(5));
+            }
+            div()
+        }),
+    )?;
+    Ok(())
+}
+
+#[test]
+fn terminal_elides_paths_and_clamped_labels_on_grapheme_boundaries() -> Result<()> {
+    let mut view = Tui::default().mount(
+        Ui::new(),
+        component(|_| {
+            div()
+                .w_full()
+                .h_full()
+                .flex_col()
+                .child(
+                    text("red/green.txt")
+                        .w(px(48.))
+                        .whitespace_nowrap()
+                        .text_ellipsis_start(),
+                )
+                .child(
+                    text("e\u{301}bcdefgh.中")
+                        .w(px(56.))
+                        .whitespace_nowrap()
+                        .text_ellipsis_middle(),
+                )
+                .child(
+                    text("Base camp")
+                        .w(px(48.))
+                        .whitespace_normal()
+                        .line_clamp(std::num::NonZeroUsize::MIN)
+                        .text_ellipsis(),
+                )
+        }),
+    )?;
+    let mut buf = Vec::new();
+    view.draw(&mut buf, 30, 8)?;
+    let out = String::from_utf8(buf)?;
+    for label in ["…n.txt", "e\u{301}bc….中", "Base…"] {
+        assert!(out.contains(label), "{label}: {out:?}");
+    }
+    Ok(())
+}
