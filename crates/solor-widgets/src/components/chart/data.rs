@@ -3,7 +3,7 @@ use std::{cell::RefCell, ops::Range, rc::Rc, sync::Arc};
 
 use anyhow::Result;
 use solor::{
-    Context, PaintContext, Pixels, ReadContext, Rgba, SharedString, Signal, StrokeDash,
+    Context, Fill, PaintContext, Pixels, ReadContext, Rgba, SharedString, Signal, StrokeDash,
     keyboard::KeyDownContext,
     pointer::{PointerDownContext, ScrollContext},
 };
@@ -598,6 +598,16 @@ impl From<ChartStream> for ChartDataSource {
     }
 }
 
+/// Selects which vertical axis a series binds to inside multi-axis charts.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum ChartYAxis {
+    /// Left primary Y axis (default).
+    #[default]
+    Primary,
+    /// Right secondary Y axis for dual-unit or disparate-scale series.
+    Secondary,
+}
+
 /// One named numeric data series rendered inside [`crate::LineChart`] or [`crate::AreaChart`].
 #[derive(Clone, Debug)]
 pub struct ChartSeries {
@@ -615,6 +625,10 @@ pub struct ChartSeries {
     pub show_dots: Option<bool>,
     /// Optional fill opacity override (`0.0..=1.0`) used by [`crate::AreaChart`].
     pub fill_opacity: Option<f32>,
+    /// Optional explicit area fill (such as a vertical linear gradient) overriding the default gradient.
+    pub fill: Option<Fill>,
+    /// Target vertical axis (`Primary` left or `Secondary` right).
+    pub y_axis: ChartYAxis,
 }
 
 impl ChartSeries {
@@ -628,6 +642,8 @@ impl ChartSeries {
             dash: None,
             show_dots: None,
             fill_opacity: None,
+            fill: None,
+            y_axis: ChartYAxis::Primary,
         }
     }
 
@@ -664,6 +680,24 @@ impl ChartSeries {
     /// Overrides top fill opacity (`0.0..=1.0`) when plotted in [`crate::AreaChart`].
     pub fn fill_opacity(mut self, opacity: f32) -> Self {
         self.fill_opacity = Some(opacity.clamp(0.0, 1.0));
+        self
+    }
+
+    /// Sets an explicit [`Fill`] (for example a linear gradient) when plotted in [`crate::AreaChart`].
+    pub fn fill(mut self, fill: impl Into<Fill>) -> Self {
+        self.fill = Some(fill.into());
+        self
+    }
+
+    /// Assigns this series to the `Primary` (left) or `Secondary` (right) Y axis.
+    pub fn y_axis(mut self, axis: ChartYAxis) -> Self {
+        self.y_axis = axis;
+        self
+    }
+
+    /// Convenience helper binding this series to [`ChartYAxis::Secondary`].
+    pub fn secondary_y_axis(mut self) -> Self {
+        self.y_axis = ChartYAxis::Secondary;
         self
     }
 }
@@ -760,8 +794,10 @@ impl From<Signal<Arc<[f64]>>> for BarValues {
     }
 }
 
+pub(crate) type BarColorFn = Rc<dyn Fn(usize, f64) -> Option<Rgba>>;
+
 /// One named series of categorical bars rendered by [`crate::BarChart`].
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct BarSeries {
     /// Display name shown in the legend and tooltip.
     pub name: SharedString,
@@ -769,6 +805,25 @@ pub struct BarSeries {
     pub values: BarValues,
     /// Optional explicit color overriding the theme categorical palette.
     pub color: Option<Rgba>,
+    /// Optional explicit [`Fill`] (such as a gradient) overriding the series solid bar color.
+    pub fill: Option<Fill>,
+    /// Optional per-bar dynamic color callback `(category_index, value) -> Option<Rgba>`.
+    pub color_fn: Option<BarColorFn>,
+    /// Target vertical axis (`Primary` left or `Secondary` right) for vertical bar charts.
+    pub y_axis: ChartYAxis,
+}
+
+impl std::fmt::Debug for BarSeries {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BarSeries")
+            .field("name", &self.name)
+            .field("values", &self.values)
+            .field("color", &self.color)
+            .field("fill", &self.fill)
+            .field("has_color_fn", &self.color_fn.is_some())
+            .field("y_axis", &self.y_axis)
+            .finish()
+    }
 }
 
 impl BarSeries {
@@ -778,12 +833,41 @@ impl BarSeries {
             name: name.into(),
             values: values.into(),
             color: None,
+            fill: None,
+            color_fn: None,
+            y_axis: ChartYAxis::Primary,
         }
     }
 
     /// Overrides the bar fill color from the theme palette.
     pub fn color(mut self, color: Rgba) -> Self {
         self.color = Some(color);
+        self
+    }
+
+    /// Sets an explicit [`Fill`] (such as a linear gradient) for bars in this series.
+    pub fn fill(mut self, fill: impl Into<Fill>) -> Self {
+        self.fill = Some(fill.into());
+        self
+    }
+
+    /// Supplies a per-bar dynamic color callback `(category_index, value) -> Option<Rgba>`.
+    ///
+    /// Returning `None` falls back to `fill`, `color`, or the theme series color.
+    pub fn color_fn(mut self, f: impl Fn(usize, f64) -> Option<Rgba> + 'static) -> Self {
+        self.color_fn = Some(Rc::new(f));
+        self
+    }
+
+    /// Assigns this bar series to the `Primary` (left) or `Secondary` (right) Y axis.
+    pub fn y_axis(mut self, axis: ChartYAxis) -> Self {
+        self.y_axis = axis;
+        self
+    }
+
+    /// Convenience helper binding this bar series to [`ChartYAxis::Secondary`].
+    pub fn secondary_y_axis(mut self) -> Self {
+        self.y_axis = ChartYAxis::Secondary;
         self
     }
 }

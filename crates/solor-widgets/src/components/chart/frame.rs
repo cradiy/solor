@@ -14,14 +14,97 @@ use solor::{
     text,
 };
 
-use super::data::{ChartReferenceLine, ReferenceAxis};
-use super::scale::LinearScale;
+use super::data::{ChartReadContext, ChartReferenceLine, ReferenceAxis};
+use super::scale::{AxisScaleKind, NumericDomain, NumericScale};
 use crate::appearance::{ChartStyle, FocusRingStyle};
 
 pub(crate) type AxisFormatter = Rc<dyn Fn(f64) -> SharedString>;
 pub(crate) type ChartHoverCallback = Rc<dyn Fn(Option<&ChartHit>, &mut Context<'_>) -> Result<()>>;
+pub(crate) type ChartSelectCallback = Rc<dyn Fn(&ChartHit, &mut Context<'_>) -> Result<()>>;
 pub(crate) type ChartStyleHook = Rc<dyn Fn(&mut ChartStyle, &ReadContext<'_>) -> Result<()>>;
 pub(crate) type ChartDecorator = Box<dyn FnOnce(Div, &mut Context<'_>) -> Result<AnyElement>>;
+
+/// Resolved plot viewport geometry passed to custom [`ChartLayerPainter`] callbacks.
+#[derive(Clone, Copy, Debug)]
+pub struct ChartPaintArea {
+    /// Local pixel extent of the plot viewport (`Origin::default()` .. `size`).
+    pub size: Size,
+    /// Active visible X domain for continuous XY/scatter charts, if applicable.
+    pub x_domain: Option<NumericDomain>,
+    /// Active primary (left) Y domain, if applicable.
+    pub y_domain: Option<NumericDomain>,
+    /// Active secondary (right) Y domain when dual Y-axis is present.
+    pub secondary_y_domain: Option<NumericDomain>,
+    /// Mapping mode of the X axis (`Linear` or `Log`).
+    pub x_scale_kind: AxisScaleKind,
+    /// Mapping mode of the primary Y axis (`Linear` or `Log`).
+    pub y_scale_kind: AxisScaleKind,
+    /// Mapping mode of the secondary Y axis (`Linear` or `Log`).
+    pub secondary_y_scale_kind: AxisScaleKind,
+}
+
+impl ChartPaintArea {
+    /// Maps a domain X coordinate to plot-local logical X pixels when `x_domain` is present.
+    pub fn x_to_px(&self, x: f64) -> Option<f32> {
+        self.x_domain.map(|d| {
+            NumericScale::new(d, 0.0, self.size.width.get(), self.x_scale_kind).value_to_px(x)
+        })
+    }
+
+    /// Maps a primary Y domain value to plot-local logical Y pixels (`0.0` at top).
+    pub fn y_to_px(&self, y: f64) -> Option<f32> {
+        self.y_domain.map(|d| {
+            NumericScale::new(d, self.size.height.get(), 0.0, self.y_scale_kind).value_to_px(y)
+        })
+    }
+
+    /// Maps a secondary Y domain value to plot-local logical Y pixels (`0.0` at top).
+    pub fn secondary_y_to_px(&self, y: f64) -> Option<f32> {
+        self.secondary_y_domain.map(|d| {
+            NumericScale::new(d, self.size.height.get(), 0.0, self.secondary_y_scale_kind)
+                .value_to_px(y)
+        })
+    }
+
+    /// Maps an `(x, y)` data point on the primary Y axis to plot-local `Origin`.
+    pub fn point_to_origin(&self, x: f64, y: f64) -> Option<Origin> {
+        Some(Origin {
+            x: px(self.x_to_px(x)?),
+            y: px(self.y_to_px(y)?),
+        })
+    }
+
+    /// Maps an `(x, y)` data point on the secondary Y axis to plot-local `Origin`.
+    pub fn secondary_point_to_origin(&self, x: f64, y: f64) -> Option<Origin> {
+        Some(Origin {
+            x: px(self.x_to_px(x)?),
+            y: px(self.secondary_y_to_px(y)?),
+        })
+    }
+}
+
+/// Custom canvas paint hook invoked inside a chart's retained base layer.
+///
+/// Receives a mutable [`PaintContext`], resolved [`ChartPaintArea`] coordinate domains,
+/// and the active [`ChartStyle`].
+pub type ChartLayerPainter =
+    Rc<dyn Fn(&mut PaintContext<'_>, &ChartPaintArea, &ChartStyle) -> Result<()>>;
+/// Custom floating tooltip card builder invoked once per chart mount.
+///
+/// The passed [`Signal<Option<ChartHit>>`] updates reactively whenever hover or
+/// keyboard inspection changes, while positioning and visibility remain managed
+/// by the chart shell.
+pub type ChartTooltipRenderer =
+    Box<dyn FnOnce(Signal<Option<ChartHit>>, Signal<ChartStyle>, &mut Context<'_>) -> AnyElement>;
+/// Custom interactive legend bar builder invoked once per chart mount.
+pub type ChartLegendRenderer = Box<
+    dyn FnOnce(
+        &[ChartLegendItem],
+        ChartSeriesVisibility,
+        Signal<ChartStyle>,
+        &mut Context<'_>,
+    ) -> AnyElement,
+>;
 
 /// Axis visibility, scale bounds, tick density, and label formatting options.
 #[derive(Clone)]
@@ -40,6 +123,8 @@ pub struct ChartAxisConfig {
     pub max: Option<f64>,
     /// Optional custom formatter converting numeric tick values into labels.
     pub formatter: Option<AxisFormatter>,
+    /// Continuous mapping mode (`Linear` or `Log`).
+    pub scale: AxisScaleKind,
 }
 
 impl Default for ChartAxisConfig {
@@ -52,6 +137,7 @@ impl Default for ChartAxisConfig {
             min: None,
             max: None,
             formatter: None,
+            scale: AxisScaleKind::Linear,
         }
     }
 }
@@ -97,6 +183,20 @@ impl ChartAxisConfig {
     pub fn formatter(mut self, f: impl Fn(f64) -> SharedString + 'static) -> Self {
         self.formatter = Some(Rc::new(f));
         self
+    }
+
+    /// Configures linear or base-10 logarithmic scaling for this axis.
+    pub fn scale(mut self, scale: AxisScaleKind) -> Self {
+        self.scale = scale;
+        if scale == AxisScaleKind::Log {
+            self.include_zero = false;
+        }
+        self
+    }
+
+    /// Convenience helper enabling base-10 logarithmic scaling on this axis.
+    pub fn log_scale(self) -> Self {
+        self.scale(AxisScaleKind::Log)
     }
 }
 
@@ -219,11 +319,96 @@ impl AxisTickLabel {
     }
 }
 
+/// Reactive bitmask controlling which series (or pie slices) are hidden.
+///
+/// Create with [`ChartSeriesVisibility::new`] and pass to one or more charts via
+/// `.visibility(...)` to synchronize legend toggles across dashboards or drive
+/// visibility programmatically.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ChartSeriesVisibility {
+    mask: Signal<u64>,
+}
+
+impl ChartSeriesVisibility {
+    /// Creates a new visibility state with all series visible (`mask == 0`).
+    pub fn new(cx: &mut Context<'_>) -> Self {
+        Self {
+            mask: cx.signal(0_u64),
+        }
+    }
+
+    /// Wraps an existing `Signal<u64>` hidden-bitmask signal.
+    pub fn from_signal(mask: Signal<u64>) -> Self {
+        Self { mask }
+    }
+
+    /// Returns the underlying `u64` hidden-series bitmask signal.
+    pub fn signal(&self) -> Signal<u64> {
+        self.mask
+    }
+
+    /// Reads the current raw hidden-series bitmask.
+    pub fn mask(&self, cx: &impl ChartReadContext) -> Result<u64> {
+        Ok(*cx.read_sig(self.mask)?)
+    }
+
+    /// Returns `true` when series `index` (`0..64`) is currently hidden.
+    pub fn is_hidden(&self, cx: &impl ChartReadContext, index: usize) -> Result<bool> {
+        if index >= 64 {
+            return Ok(false);
+        }
+        Ok((*cx.read_sig(self.mask)? & (1_u64 << index)) != 0)
+    }
+
+    /// Explicitly shows or hides series `index` (`0..64`).
+    pub fn set_hidden(&self, cx: &mut Context<'_>, index: usize, hidden: bool) -> Result<()> {
+        if index >= 64 {
+            return Ok(());
+        }
+        let bit = 1_u64 << index;
+        let cur = *cx.read(self.mask)?;
+        let next = if hidden { cur | bit } else { cur & !bit };
+        if next != cur {
+            cx.set(self.mask, next)?;
+        }
+        Ok(())
+    }
+
+    /// Toggles visibility of series `index` (`0..64`).
+    pub fn toggle(&self, cx: &mut Context<'_>, index: usize) -> Result<()> {
+        if index >= 64 {
+            return Ok(());
+        }
+        let bit = 1_u64 << index;
+        let cur = *cx.read(self.mask)?;
+        cx.set(self.mask, cur ^ bit)
+    }
+
+    /// Resets visibility so all series are shown.
+    pub fn show_all(&self, cx: &mut Context<'_>) -> Result<()> {
+        if *cx.read(self.mask)? != 0 {
+            cx.set(self.mask, 0)?;
+        }
+        Ok(())
+    }
+}
+
+impl From<Signal<u64>> for ChartSeriesVisibility {
+    fn from(mask: Signal<u64>) -> Self {
+        Self::from_signal(mask)
+    }
+}
+
+/// Descriptor for one item in a chart's series or slice legend.
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct LegendItemSpec {
+pub struct ChartLegendItem {
+    /// Zero-based series or slice index matching bits in [`ChartSeriesVisibility`].
     pub index: usize,
+    /// Display name of the series or slice.
     pub name: SharedString,
+    /// Resolved series or slice color.
     pub color: Rgba,
+    /// `true` for bar/area/pie/scatter swatch shapes, `false` for line stroke swatches.
     pub is_bar: bool,
 }
 
@@ -274,8 +459,22 @@ pub(crate) fn compute_tooltip_model(hit: Option<&ChartHit>, plot_size: Size) -> 
     }
 }
 
+pub(crate) fn build_legend_element(
+    items: Vec<ChartLegendItem>,
+    visibility: ChartSeriesVisibility,
+    style: Signal<ChartStyle>,
+    renderer: Option<ChartLegendRenderer>,
+    cx: &mut Context<'_>,
+) -> AnyElement {
+    if let Some(render_fn) = renderer {
+        render_fn(&items, visibility, style, cx)
+    } else {
+        build_legend_bar(items, visibility.signal(), style).into_element()
+    }
+}
+
 pub(crate) fn build_legend_bar(
-    items: Vec<LegendItemSpec>,
+    items: Vec<ChartLegendItem>,
     hidden_mask: Signal<u64>,
     style: Signal<ChartStyle>,
 ) -> Div {
@@ -360,10 +559,46 @@ pub(crate) fn build_y_axis_strip(
         })
 }
 
+pub(crate) fn build_right_y_axis_strip(
+    ticks: Signal<Vec<AxisTickLabel>>,
+    style: Signal<ChartStyle>,
+) -> Div {
+    div()
+        .w(px(50.0))
+        .h_full()
+        .relative()
+        .overflow_hidden()
+        .keyed_children(ticks, move |tick: AxisTickLabel| {
+            let frac = tick.fraction();
+            let mt = if frac > 0.94 {
+                px(-1.0)
+            } else if frac < 0.06 {
+                px(-13.0)
+            } else {
+                px(-7.0)
+            };
+            let top_pct = ((1.0 - frac.clamp(0.0, 1.0)) * 100.0).clamp(0.0, 100.0);
+            div()
+                .absolute()
+                .left(px(6.0))
+                .top(percent(top_pct))
+                .mt(mt)
+                .child(
+                    text(tick.label)
+                        .text_size(Property::from_signal(style, |s| {
+                            AbsoluteLength::from(s.tick_font_size)
+                        }))
+                        .text_color(Property::from_signal(style, |s| s.tick_color))
+                        .whitespace_nowrap(),
+                )
+        })
+}
+
 pub(crate) fn build_x_axis_strip(
     ticks: Signal<Vec<AxisTickLabel>>,
     style: Signal<ChartStyle>,
     left_offset_visible: bool,
+    right_offset_visible: bool,
 ) -> Div {
     let mut strip = div()
         .h(px(22.0))
@@ -393,7 +628,76 @@ pub(crate) fn build_x_axis_strip(
     if left_offset_visible {
         strip = strip.ml(px(50.0));
     }
+    if right_offset_visible {
+        strip = strip.mr(px(50.0));
+    }
     strip
+}
+
+fn build_tooltip_shell(
+    cx: &mut Context<'_>,
+    tooltip_model: Signal<TooltipRenderModel>,
+    content: AnyElement,
+) -> Div {
+    let visible_sig = cx
+        .derived(move |r| Ok(r.read(tooltip_model)?.visible))
+        .expect("chart tooltip visible");
+
+    div()
+        .absolute()
+        .pointer_events(PointerEvents::None)
+        .z_index(10)
+        .visible_when(visible_sig)
+        .left(Property::from_signal(tooltip_model, |m| {
+            Length::from(px(m.left_px))
+        }))
+        .top(Property::from_signal(tooltip_model, |m| {
+            Length::from(px(m.top_px))
+        }))
+        .child(content)
+}
+
+pub(crate) fn build_tooltip_overlay(
+    cx: &mut Context<'_>,
+    series_meta: &[(SharedString, Rgba)],
+    hit_sig: Signal<Option<ChartHit>>,
+    tooltip_model: Signal<TooltipRenderModel>,
+    style: Signal<ChartStyle>,
+    custom_renderer: Option<ChartTooltipRenderer>,
+) -> Div {
+    if let Some(render_fn) = custom_renderer {
+        let content = render_fn(hit_sig, style, cx);
+        build_tooltip_shell(cx, tooltip_model, content)
+    } else {
+        build_tooltip_card(cx, series_meta, tooltip_model, style)
+    }
+}
+
+pub(crate) fn build_empty_overlay(
+    empty_visible_sig: Signal<bool>,
+    empty_label: SharedString,
+    empty_content: Option<AnyElement>,
+    style_sig: Signal<ChartStyle>,
+) -> Div {
+    let display = Property::from_signal(empty_visible_sig, |&v| {
+        if v { Display::Flex } else { Display::None }
+    });
+    let mut overlay = div()
+        .absolute()
+        .inset(px(0.0))
+        .display(display)
+        .items_center()
+        .justify_center();
+    if let Some(content) = empty_content {
+        overlay = overlay.pointer_events(PointerEvents::Auto).child(content);
+    } else {
+        overlay = overlay.pointer_events(PointerEvents::None).child(
+            text(empty_label)
+                .text_size(px(13.0))
+                .text_color(Property::from_signal(style_sig, |s| s.tick_color)),
+        );
+    }
+    overlay
 }
 
 pub(crate) fn build_tooltip_card(
@@ -402,9 +706,6 @@ pub(crate) fn build_tooltip_card(
     tooltip_model: Signal<TooltipRenderModel>,
     style: Signal<ChartStyle>,
 ) -> Div {
-    let visible_sig = cx
-        .derived(move |r| Ok(r.read(tooltip_model)?.visible))
-        .expect("chart tooltip visible");
     let header_sig = cx
         .derived(move |r| Ok(r.read(tooltip_model)?.header.clone()))
         .expect("chart tooltip header");
@@ -460,17 +761,7 @@ pub(crate) fn build_tooltip_card(
         );
     }
 
-    div()
-        .absolute()
-        .pointer_events(PointerEvents::None)
-        .z_index(10)
-        .visible_when(visible_sig)
-        .left(Property::from_signal(tooltip_model, |m| {
-            Length::from(px(m.left_px))
-        }))
-        .top(Property::from_signal(tooltip_model, |m| {
-            Length::from(px(m.top_px))
-        }))
+    let card = div()
         .min_w(px(116.0))
         .px(px(10.0))
         .py(px(8.0))
@@ -493,7 +784,8 @@ pub(crate) fn build_tooltip_card(
                 .text_color(Property::from_signal(style, |s| s.tooltip_muted))
                 .whitespace_nowrap(),
         )
-        .child(rows)
+        .child(rows);
+    build_tooltip_shell(cx, tooltip_model, card.into_element())
 }
 
 pub(crate) fn paint_grid_and_axes(
@@ -582,12 +874,31 @@ pub(crate) fn paint_grid_and_axes(
     Ok(())
 }
 
+pub(crate) fn paint_right_y_baseline(cx: &mut PaintContext<'_>, style: &ChartStyle) -> Result<()> {
+    let w = cx.size.width.get();
+    let h = cx.size.height.get();
+    if w < 1.0 || h < 1.0 {
+        return Ok(());
+    }
+    cx.fill_rect(
+        Origin {
+            x: px((w - 1.0).max(0.0)),
+            y: px(0.0),
+        },
+        Size {
+            width: px(1.0),
+            height: px(h),
+        },
+        style.axis_color,
+    )
+}
+
 pub(crate) fn paint_reference_lines(
     cx: &mut PaintContext<'_>,
     style: &ChartStyle,
     lines: &[ChartReferenceLine],
-    x_scale: Option<LinearScale>,
-    y_scale: LinearScale,
+    x_scale: Option<NumericScale>,
+    y_scale: NumericScale,
 ) -> Result<()> {
     let w = cx.size.width.get();
     let h = cx.size.height.get();
@@ -638,6 +949,155 @@ pub(crate) fn paint_reference_lines(
         }
     }
     Ok(())
+}
+
+pub(crate) fn collect_xy_reference_labels(
+    lines: &[ChartReferenceLine],
+    x_domain: Option<(NumericDomain, AxisScaleKind)>,
+    y_domain: (NumericDomain, AxisScaleKind),
+    out: &mut Vec<PlotLabelItem>,
+) {
+    let y_scale = NumericScale::new(y_domain.0, 1.0, 0.0, y_domain.1);
+    let x_scale = x_domain.map(|(d, kind)| NumericScale::new(d, 0.0, 1.0, kind));
+    for (i, line) in lines.iter().enumerate() {
+        if !line.value.is_finite() {
+            continue;
+        }
+        let Some(label) = &line.label else {
+            continue;
+        };
+        match line.axis {
+            ReferenceAxis::Y => {
+                let y_frac = y_scale.value_to_px(line.value);
+                if (-0.02..=1.02).contains(&y_frac) {
+                    out.push(PlotLabelItem {
+                        id: 100_000 + i,
+                        text: label.clone(),
+                        x_frac_bits: 1.0_f32.to_bits(),
+                        y_frac_bits: y_frac.clamp(0.0, 1.0).to_bits(),
+                        anchor: PlotLabelAnchor::RefHorizontal,
+                        pill: true,
+                    });
+                }
+            }
+            ReferenceAxis::X => {
+                if let Some(xs) = x_scale {
+                    let x_frac = xs.value_to_px(line.value);
+                    if (-0.02..=1.02).contains(&x_frac) {
+                        out.push(PlotLabelItem {
+                            id: 100_000 + i,
+                            text: label.clone(),
+                            x_frac_bits: x_frac.clamp(0.0, 1.0).to_bits(),
+                            y_frac_bits: 0.0_f32.to_bits(),
+                            anchor: PlotLabelAnchor::RefVertical,
+                            pill: true,
+                        });
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum PlotLabelAnchor {
+    RefHorizontal,
+    RefVertical,
+    BarVerticalAbove,
+    BarVerticalBelow,
+    BarHorizontalRight,
+    BarHorizontalLeft,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct PlotLabelItem {
+    pub id: usize,
+    pub text: SharedString,
+    pub x_frac_bits: u32,
+    pub y_frac_bits: u32,
+    pub anchor: PlotLabelAnchor,
+    pub pill: bool,
+}
+
+pub(crate) fn build_plot_labels_overlay(
+    labels_sig: Signal<Vec<PlotLabelItem>>,
+    style_sig: Signal<ChartStyle>,
+) -> Div {
+    div()
+        .absolute()
+        .inset(px(0.0))
+        .pointer_events(PointerEvents::None)
+        .overflow_hidden()
+        .keyed_children(labels_sig, move |item: PlotLabelItem| {
+            let x_frac = f32::from_bits(item.x_frac_bits).clamp(0.0, 1.0);
+            let y_frac = f32::from_bits(item.y_frac_bits).clamp(0.0, 1.0);
+            let est_w = (item.text.len() as f32 * 6.0).clamp(16.0, 96.0);
+            let est_half = est_w * 0.5;
+            let label_node = if item.pill {
+                div()
+                    .px(px(5.0))
+                    .py(px(1.5))
+                    .rounded(px(4.0))
+                    .bg(Property::from_signal(style_sig, |s| {
+                        Background::Fixed(s.reference_label_bg.clone())
+                    }))
+                    .child(
+                        text(item.text)
+                            .text_size(px(10.5))
+                            .text_color(Property::from_signal(style_sig, |s| {
+                                s.reference_label_text
+                            }))
+                            .whitespace_nowrap(),
+                    )
+                    .into_element()
+            } else {
+                text(item.text)
+                    .text_size(px(10.5))
+                    .text_color(Property::from_signal(style_sig, |s| s.tick_color))
+                    .whitespace_nowrap()
+                    .into_element()
+            };
+
+            let node = div().absolute().child(label_node);
+            match item.anchor {
+                PlotLabelAnchor::RefHorizontal => node
+                    .right(px(6.0))
+                    .top(percent(y_frac * 100.0))
+                    .mt(if y_frac < 0.14 { px(4.0) } else { px(-20.0) }),
+                PlotLabelAnchor::RefVertical => node
+                    .left(percent(x_frac * 100.0))
+                    .top(px(4.0))
+                    .ml(if x_frac > 0.84 { px(-56.0) } else { px(6.0) }),
+                PlotLabelAnchor::BarVerticalAbove => node
+                    .left(percent(x_frac * 100.0))
+                    .top(percent(y_frac * 100.0))
+                    .ml(px(-est_half))
+                    .mt(if y_frac < 0.1 { px(2.0) } else { px(-15.0) }),
+                PlotLabelAnchor::BarVerticalBelow => node
+                    .left(percent(x_frac * 100.0))
+                    .top(percent(y_frac * 100.0))
+                    .ml(px(-est_half))
+                    .mt(if y_frac > 0.9 { px(-15.0) } else { px(2.0) }),
+                PlotLabelAnchor::BarHorizontalRight => node
+                    .left(percent(x_frac * 100.0))
+                    .top(percent(y_frac * 100.0))
+                    .ml(if x_frac > 0.88 {
+                        px(-est_w - 4.0)
+                    } else {
+                        px(4.0)
+                    })
+                    .mt(px(-7.0)),
+                PlotLabelAnchor::BarHorizontalLeft => node
+                    .left(percent(x_frac * 100.0))
+                    .top(percent(y_frac * 100.0))
+                    .ml(if x_frac < 0.12 {
+                        px(4.0)
+                    } else {
+                        px(-est_w - 4.0)
+                    })
+                    .mt(px(-7.0)),
+            }
+        })
 }
 
 pub(crate) fn paint_crosshair(
@@ -845,9 +1305,10 @@ pub(crate) fn bind_focus_outline(plot: Div, active_ring: Signal<FocusRingStyle>)
 pub(crate) fn assemble_chart_shell(
     height: Length,
     style: Signal<ChartStyle>,
-    legend_bar: Option<Div>,
+    legend_bar: Option<AnyElement>,
     legend_pos: ChartLegendPosition,
     y_strip: Option<Div>,
+    y_right_strip: Option<Div>,
     plot_area: Div,
     x_strip: Option<Div>,
     accessible_label: SharedString,
@@ -865,6 +1326,9 @@ pub(crate) fn assemble_chart_shell(
         middle = middle.child(y);
     }
     middle = middle.child(plot_area.flex_1().h_full());
+    if let Some(yr) = y_right_strip {
+        middle = middle.child(yr);
+    }
 
     let mut body = div().w_full().h_full().flex_1().gap(px(8.0));
     match legend_pos {

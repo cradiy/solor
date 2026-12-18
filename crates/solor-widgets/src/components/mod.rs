@@ -80,13 +80,15 @@ pub use calendar::{
 };
 pub use card::Card;
 pub use chart::{
-    AreaChart, AreaStackMode, BandScale, BarCategories, BarChart, BarLayout, BarOrientation,
-    BarSeries, BarValues, ChartAxisConfig, ChartDataSource, ChartGridConfig, ChartHit,
-    ChartHitEntry, ChartLegendPosition, ChartPoint, ChartReadContext, ChartReferenceLine,
-    ChartSeries, ChartStream, ChartViewport, ChartViewportState, CurveMode, DonutChart, LineChart,
-    LinearScale, NumericDomain, PieChart, PieHit, PieSlice, PointScale, ReferenceAxis,
-    ScatterChart, ScatterDataSource, ScatterMarkerShape, ScatterPoint, ScatterSeries, Sparkline,
-    SparklineData, SparklineHit, SparklineKind, build_polyline_points, format_tick_value,
+    AreaChart, AreaStackMode, AxisScaleKind, BandScale, BarCategories, BarChart, BarLayout,
+    BarOrientation, BarSeries, BarValues, ChartAxisConfig, ChartDataSource, ChartGridConfig,
+    ChartHit, ChartHitEntry, ChartLayerPainter, ChartLegendItem, ChartLegendPosition,
+    ChartLegendRenderer, ChartPaintArea, ChartPoint, ChartReadContext, ChartReferenceLine,
+    ChartSeries, ChartSeriesVisibility, ChartStream, ChartTooltipRenderer, ChartViewport,
+    ChartViewportState, ChartYAxis, CurveMode, DonutChart, LineChart, LinearScale, NumericDomain,
+    NumericScale, PieChart, PieHit, PieSlice, PointScale, ReferenceAxis, ScatterChart,
+    ScatterDataSource, ScatterMarkerShape, ScatterPoint, ScatterSeries, Sparkline, SparklineData,
+    SparklineHit, SparklineKind, axis_ticks, build_polyline_points, format_tick_value, log_ticks,
     lttb_downsample, nice_ticks, split_finite_runs, visible_slice_indices,
 };
 pub use checkbox::{Checkbox, CheckedBinding, IntoCheckedProperty};

@@ -219,6 +219,200 @@ fn trim_decimal_zeros(mut s: String) -> String {
     s
 }
 
+const LOG_MIN_POSITIVE: f64 = 1e-12;
+
+/// Continuous numeric mapping mode for a chart axis.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum AxisScaleKind {
+    /// Standard uniform linear mapping.
+    #[default]
+    Linear,
+    /// Base-10 logarithmic mapping for strictly positive magnitudes.
+    Log,
+}
+
+/// Generates clean base-10 logarithmic tick positions covering `[min, max]`.
+pub fn log_ticks(min: f64, max: f64, target_count: usize) -> Vec<f64> {
+    let lo = if min.is_finite() {
+        min.max(LOG_MIN_POSITIVE)
+    } else {
+        1.0
+    };
+    let hi = if max.is_finite() && max > lo {
+        max
+    } else {
+        lo * 10.0
+    };
+    let e_min = lo.log10().floor() as i32;
+    let e_max = hi.log10().ceil() as i32;
+    let decades = (e_max - e_min).max(1) as usize;
+    let cap = target_count.clamp(2, MAX_TICKS);
+
+    let mut ticks = Vec::new();
+    if decades <= 2 && cap >= 4 {
+        for e in e_min..=e_max {
+            let base = 10.0_f64.powi(e);
+            for mult in [1.0, 2.0, 5.0] {
+                let v = base * mult;
+                if v >= lo * 0.999 && v <= hi * 1.001 {
+                    ticks.push(v);
+                    if ticks.len() >= MAX_TICKS {
+                        return ticks;
+                    }
+                }
+            }
+        }
+    } else {
+        let step = decades.div_ceil(cap).max(1) as i32;
+        let mut e = e_min;
+        while e <= e_max && ticks.len() < MAX_TICKS {
+            ticks.push(10.0_f64.powi(e));
+            e += step;
+        }
+    }
+    if ticks.len() < 2 { vec![lo, hi] } else { ticks }
+}
+
+/// Generates axis ticks for either linear or base-10 logarithmic scales.
+pub fn axis_ticks(domain: NumericDomain, target_count: usize, kind: AxisScaleKind) -> Vec<f64> {
+    match kind {
+        AxisScaleKind::Linear => nice_ticks(domain.min, domain.max, target_count),
+        AxisScaleKind::Log => log_ticks(domain.min, domain.max, target_count),
+    }
+}
+
+pub(crate) fn pad_axis_domain(
+    raw: NumericDomain,
+    include_zero: bool,
+    explicit_min: Option<f64>,
+    explicit_max: Option<f64>,
+    kind: AxisScaleKind,
+) -> NumericDomain {
+    match kind {
+        AxisScaleKind::Linear => {
+            let mut d = raw;
+            if include_zero {
+                d = d.include_zero();
+            }
+            let padded = d.padded(0.06);
+            let min = explicit_min.unwrap_or(padded.min);
+            let max = explicit_max.unwrap_or(padded.max);
+            NumericDomain::new(min, max).map_or(
+                NumericDomain { min: 0.0, max: 1.0 },
+                NumericDomain::normalize,
+            )
+        }
+        AxisScaleKind::Log => {
+            let min_pos = raw.min.max(LOG_MIN_POSITIVE);
+            let max_pos = if raw.max <= min_pos {
+                min_pos * 10.0
+            } else {
+                raw.max
+            };
+            let lo_log = min_pos.log10();
+            let hi_log = max_pos.log10();
+            let pad = (hi_log - lo_log).max(0.25) * 0.05;
+            let min = explicit_min
+                .unwrap_or_else(|| 10.0_f64.powf(lo_log - pad))
+                .max(LOG_MIN_POSITIVE);
+            let mut max = explicit_max.unwrap_or_else(|| 10.0_f64.powf(hi_log + pad));
+            if max <= min {
+                max = min * 10.0;
+            }
+            NumericDomain { min, max }
+        }
+    }
+}
+
+/// Linear or base-10 logarithmic mapping between a [`NumericDomain`] and pixel range `[range_start, range_end]`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct NumericScale {
+    /// Clamped numeric input domain.
+    pub domain: NumericDomain,
+    /// Pixel coordinate mapped from `domain.min`.
+    pub range_start: f32,
+    /// Pixel coordinate mapped from `domain.max`.
+    pub range_end: f32,
+    /// Continuous mapping mode (`Linear` or `Log`).
+    pub kind: AxisScaleKind,
+}
+
+impl NumericScale {
+    /// Creates a scale mapping `domain` to `[range_start, range_end]` using `kind`.
+    pub fn new(
+        domain: NumericDomain,
+        range_start: f32,
+        range_end: f32,
+        kind: AxisScaleKind,
+    ) -> Self {
+        let clamped = match kind {
+            AxisScaleKind::Linear => domain.normalize(),
+            AxisScaleKind::Log => {
+                let min = domain.min.max(LOG_MIN_POSITIVE);
+                let max = if domain.max <= min {
+                    min * 10.0
+                } else {
+                    domain.max
+                };
+                NumericDomain { min, max }
+            }
+        };
+        Self {
+            domain: clamped,
+            range_start,
+            range_end,
+            kind,
+        }
+    }
+
+    /// Maps `value` to a normalized `0.0..=1.0` fraction across this axis domain.
+    pub fn value_to_fraction(self, value: f64) -> f64 {
+        if !value.is_finite() {
+            return 0.5;
+        }
+        match self.kind {
+            AxisScaleKind::Linear => {
+                let span = self.domain.span();
+                if span <= f64::EPSILON {
+                    0.5
+                } else {
+                    (value - self.domain.min) / span
+                }
+            }
+            AxisScaleKind::Log => {
+                let lo = self.domain.min.log10();
+                let hi = self.domain.max.log10();
+                let span = (hi - lo).max(f64::EPSILON);
+                let v = value.max(LOG_MIN_POSITIVE);
+                (v.log10() - lo) / span
+            }
+        }
+    }
+
+    /// Maps a numeric domain value into local pixel coordinates.
+    pub fn value_to_px(self, value: f64) -> f32 {
+        let t = self.value_to_fraction(value);
+        (f64::from(self.range_start) + t * f64::from(self.range_end - self.range_start)) as f32
+    }
+
+    /// Inverse-maps a local pixel coordinate back into the numeric domain.
+    pub fn px_to_value(self, px_pos: f32) -> f64 {
+        let px_span = f64::from(self.range_end - self.range_start);
+        if px_span.abs() <= f64::EPSILON || !px_pos.is_finite() {
+            return self.domain.min;
+        }
+        let t = (f64::from(px_pos) - f64::from(self.range_start)) / px_span;
+        match self.kind {
+            AxisScaleKind::Linear => self.domain.min + t * self.domain.span(),
+            AxisScaleKind::Log => {
+                let lo = self.domain.min.log10();
+                let hi = self.domain.max.log10();
+                10.0_f64.powf(lo + t * (hi - lo))
+            }
+        }
+    }
+}
+
 /// Linear mapping between a continuous [`NumericDomain`] and pixel range `[range_start, range_end]`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LinearScale {

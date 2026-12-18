@@ -11,7 +11,8 @@ use super::{
     data::{ChartReferenceLine, ChartSeries, CurveMode},
     frame::{
         ChartAxisConfig, ChartDecorator, ChartGridConfig, ChartHit, ChartHoverCallback,
-        ChartLegendPosition, ChartStyleHook,
+        ChartLayerPainter, ChartLegendItem, ChartLegendPosition, ChartLegendRenderer,
+        ChartPaintArea, ChartSeriesVisibility, ChartStyleHook, ChartTooltipRenderer,
     },
     viewport::ChartViewportState,
     xy::{XyChartConfig, XyPlotKind, render_xy_chart},
@@ -41,17 +42,25 @@ impl AreaChart {
                 max_render_points: 512,
                 x_axis: ChartAxisConfig::default(),
                 y_axis: ChartAxisConfig::default().include_zero(true),
+                secondary_y_axis: None,
                 grid: ChartGridConfig::default(),
                 legend: ChartLegendPosition::Top,
                 tooltip: true,
                 reference_lines: Vec::new(),
                 viewport: None,
+                visibility: None,
                 zoomable: false,
                 pannable: false,
                 height: Length::from(px(240.0)),
                 empty_label: SharedString::from_static("No chart data"),
+                empty_content: None,
                 accessible_label: SharedString::from_static("Area chart"),
                 on_hover: None,
+                on_select: None,
+                underlay: None,
+                overlay: None,
+                tooltip_renderer: None,
+                legend_renderer: None,
                 variant: None,
                 theme: None,
                 user_style: StyleRefinement::default(),
@@ -113,6 +122,12 @@ impl AreaChart {
         self
     }
 
+    /// Configures a right-side secondary Y axis for series bound to [`super::ChartYAxis::Secondary`].
+    pub fn secondary_y_axis(mut self, axis: ChartAxisConfig) -> Self {
+        self.cfg.secondary_y_axis = Some(axis);
+        self
+    }
+
     /// Configures horizontal and vertical gridlines.
     pub fn grid(mut self, grid: ChartGridConfig) -> Self {
         self.cfg.grid = grid;
@@ -161,6 +176,47 @@ impl AreaChart {
         self
     }
 
+    /// Connects an external [`ChartSeriesVisibility`] state to synchronize or control hidden series.
+    pub fn visibility(mut self, visibility: impl Into<ChartSeriesVisibility>) -> Self {
+        self.cfg.visibility = Some(visibility.into());
+        self
+    }
+
+    /// Supplies a custom floating tooltip renderer driven by the reactive hover [`ChartHit`] signal.
+    pub fn tooltip_renderer(
+        mut self,
+        f: impl FnOnce(
+            solor::Signal<Option<ChartHit>>,
+            solor::Signal<ChartStyle>,
+            &mut Context<'_>,
+        ) -> AnyElement
+        + 'static,
+    ) -> Self {
+        self.cfg.tooltip_renderer = Some(Box::new(f) as ChartTooltipRenderer);
+        self
+    }
+
+    /// Supplies a custom interactive legend renderer receiving item specs and [`ChartSeriesVisibility`].
+    pub fn legend_renderer(
+        mut self,
+        f: impl FnOnce(
+            &[ChartLegendItem],
+            ChartSeriesVisibility,
+            solor::Signal<ChartStyle>,
+            &mut Context<'_>,
+        ) -> AnyElement
+        + 'static,
+    ) -> Self {
+        self.cfg.legend_renderer = Some(Box::new(f) as ChartLegendRenderer);
+        self
+    }
+
+    /// Sets a custom element rendered inside the centered empty overlay when no finite samples exist.
+    pub fn empty_content(mut self, content: impl IntoElement) -> Self {
+        self.cfg.empty_content = Some(content.into_element());
+        self
+    }
+
     /// Sets the placeholder text displayed when no finite samples exist.
     pub fn empty_label(mut self, label: impl Into<SharedString>) -> Self {
         self.cfg.empty_label = label.into();
@@ -179,6 +235,33 @@ impl AreaChart {
         f: impl Fn(Option<&ChartHit>, &mut Context<'_>) -> Result<()> + 'static,
     ) -> Self {
         self.cfg.on_hover = Some(std::rc::Rc::new(f) as ChartHoverCallback);
+        self
+    }
+
+    /// Registers a callback invoked when a point/X coordinate is clicked or activated via `Enter`/`Space`.
+    pub fn on_select(
+        mut self,
+        f: impl Fn(&ChartHit, &mut Context<'_>) -> Result<()> + 'static,
+    ) -> Self {
+        self.cfg.on_select = Some(std::rc::Rc::new(f));
+        self
+    }
+
+    /// Registers a custom canvas paint hook invoked beneath plotted areas and above grid/axes.
+    pub fn underlay(
+        mut self,
+        f: impl Fn(&mut solor::PaintContext<'_>, &ChartPaintArea, &ChartStyle) -> Result<()> + 'static,
+    ) -> Self {
+        self.cfg.underlay = Some(std::rc::Rc::new(f) as ChartLayerPainter);
+        self
+    }
+
+    /// Registers a custom canvas paint hook invoked above plotted areas and beneath the crosshair overlay.
+    pub fn overlay(
+        mut self,
+        f: impl Fn(&mut solor::PaintContext<'_>, &ChartPaintArea, &ChartStyle) -> Result<()> + 'static,
+    ) -> Self {
+        self.cfg.overlay = Some(std::rc::Rc::new(f) as ChartLayerPainter);
         self
     }
 

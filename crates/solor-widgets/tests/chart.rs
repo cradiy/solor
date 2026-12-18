@@ -5,7 +5,8 @@ use std::{cell::RefCell, rc::Rc};
 
 use anyhow::Result;
 use solor::{
-    Draw, Fill, Ink, Rgba, ScrollHandle, SharedString, Styled, Ui, ViewId, component, div,
+    Draw, Fill, Ink, IntoElement, Rgba, ScrollHandle, SharedString, Styled, Ui, ViewId, color_stop,
+    component, div, gradient_bottom_to_top,
     keyboard::{Key, KeyEvent, KeyState, Modifiers, NamedKey},
     layout::{Origin, Size},
     pointer::{PointerButton, PointerId, PointerInput, PointerKind, PointerSample, ScrollDelta},
@@ -14,13 +15,14 @@ use solor::{
     text,
 };
 use solor_widgets::{
-    AreaChart, AreaStackMode, BandScale, BarChart, BarLayout, BarOrientation, BarSeries,
-    ChartAxisConfig, ChartHit, ChartLegendPosition, ChartPoint, ChartReferenceLine, ChartSeries,
-    ChartStream, ChartViewportState, CurveMode, DonutChart, LineChart, LinearScale, NumericDomain,
-    PieChart, PieHit, PieSlice, PointScale, ScatterChart, ScatterMarkerShape, ScatterPoint,
-    ScatterSeries, ScrollArea, Sparkline, SparklineHit, SparklineKind, WidgetThemeRuntime,
-    build_polyline_points, format_tick_value, lttb_downsample, nice_ticks, provide_widget_theme,
-    split_finite_runs, visible_slice_indices,
+    AreaChart, AreaStackMode, AxisScaleKind, BandScale, BarChart, BarLayout, BarOrientation,
+    BarSeries, ChartAxisConfig, ChartHit, ChartLegendPosition, ChartPaintArea, ChartPoint,
+    ChartReferenceLine, ChartSeries, ChartSeriesVisibility, ChartStream, ChartViewportState,
+    CurveMode, DonutChart, LineChart, LinearScale, NumericDomain, NumericScale, PieChart, PieHit,
+    PieSlice, PointScale, ScatterChart, ScatterMarkerShape, ScatterPoint, ScatterSeries,
+    ScrollArea, Sparkline, SparklineHit, SparklineKind, WidgetThemeRuntime, axis_ticks,
+    build_polyline_points, format_tick_value, log_ticks, lttb_downsample, nice_ticks,
+    provide_widget_theme, split_finite_runs, visible_slice_indices,
 };
 
 fn mouse_sample(id: u64, x: f32, y: f32) -> PointerSample {
@@ -34,13 +36,11 @@ fn mouse_sample(id: u64, x: f32, y: f32) -> PointerSample {
 
 fn key_down(key: Key, shift: bool) -> KeyEvent {
     KeyEvent {
-        state: KeyState::Down,
-        repeat: false,
-        key,
         modifiers: Modifiers {
             shift,
             ..Default::default()
         },
+        ..KeyEvent::new(key, KeyState::Down)
     }
 }
 
@@ -85,6 +85,29 @@ fn has_solid_color_fill(draws: &[Draw], target: Rgba) -> bool {
         Draw::Group { draws, .. } => has_solid_color_fill(draws, target),
         _ => false,
     })
+}
+
+fn has_gradient_fill(draws: &[Draw]) -> bool {
+    draws.iter().any(|d| match d {
+        Draw::Fill {
+            fill: Fill::Gradient(_),
+            ..
+        }
+        | Draw::Polygon {
+            fill: Fill::Gradient(_),
+            ..
+        } => true,
+        Draw::Group { draws, .. } => has_gradient_fill(draws),
+        _ => false,
+    })
+}
+
+fn has_semantic_text(ui: &Ui, view: ViewId, target: &str) -> Result<bool> {
+    let tree = ui.semantic_tree(view)?;
+    Ok(tree
+        .nodes
+        .values()
+        .any(|sem| sem.label.as_deref() == Some(target) || sem.value.as_deref() == Some(target)))
 }
 
 fn has_draws(draws: &[Draw]) -> bool {
@@ -1033,6 +1056,532 @@ fn sparkline_line_area_bar_stream_and_interactive_hover() -> Result<()> {
     ui.dispatch_pointer(view, PointerInput::Move(mouse_sample(1, 355.0, 255.0)))?;
     submit(&mut ui, view, 360.0, 260.0)?;
     assert!(matches!(hover_events.borrow().last(), Some(None)));
+
+    Ok(())
+}
+
+#[test]
+fn chart_custom_slots_and_shared_visibility() -> Result<()> {
+    let mut ui = Ui::new();
+    let theme =
+        WidgetThemeRuntime::new(&mut ui.context(), solor_widgets::appearance::UnstyledTheme);
+    let alpha_color = rgb(0xd97706);
+    let beta_color = rgb(0x059669);
+    let vis_holder: Rc<RefCell<Option<ChartSeriesVisibility>>> = Rc::new(RefCell::new(None));
+    let tooltip_reads = Rc::new(RefCell::new(0usize));
+    let empty_clicks = Rc::new(RefCell::new(0usize));
+
+    let vis_cb = Rc::clone(&vis_holder);
+    let tip_reads_cb = Rc::clone(&tooltip_reads);
+    let empty_cb = Rc::clone(&empty_clicks);
+    let view = ui.mount(component(move |cx| {
+        let visibility = ChartSeriesVisibility::new(cx);
+        *vis_cb.borrow_mut() = Some(visibility);
+        let tip_counter = Rc::clone(&tip_reads_cb);
+        let reload_counter = Rc::clone(&empty_cb);
+
+        provide_widget_theme(
+            theme,
+            div()
+                .flex_col()
+                .w_full()
+                .h_full()
+                .gap(px(12.0))
+                .p(px(12.0))
+                .child(
+                    LineChart::new([
+                        ChartSeries::new(
+                            "Alpha",
+                            vec![ChartPoint::new(0.0, 10.0), ChartPoint::new(10.0, 40.0)],
+                        )
+                        .color(alpha_color),
+                        ChartSeries::new(
+                            "Beta",
+                            vec![ChartPoint::new(0.0, 25.0), ChartPoint::new(10.0, 15.0)],
+                        )
+                        .color(beta_color),
+                    ])
+                    .visibility(visibility)
+                    .accessible_label("Synced Line")
+                    .height(px(180.0))
+                    .legend_renderer(move |items, vis, _style, _cx| {
+                        let first_name = items[0].name.clone();
+                        div()
+                            .role(Role::Button)
+                            .label("Toggle Alpha")
+                            .px(px(8.0))
+                            .py(px(4.0))
+                            .on_click(move |cx| vis.toggle(cx, 0))
+                            .child(text(first_name))
+                            .into_element()
+                    })
+                    .tooltip_renderer(move |hit_sig, _style, cx| {
+                        let summary = cx
+                            .derived(move |r| {
+                                let hit = r.read(hit_sig)?;
+                                if hit.is_some() {
+                                    *tip_counter.borrow_mut() += 1;
+                                }
+                                Ok(hit.as_ref().map_or_else(
+                                    || SharedString::from_static("idle"),
+                                    |h| SharedString::from(format!("CustomTip: {}", h.x_label)),
+                                ))
+                            })
+                            .expect("custom tooltip summary");
+                        div()
+                            .px(px(8.0))
+                            .py(px(4.0))
+                            .child(text(summary))
+                            .into_element()
+                    }),
+                )
+                .child(
+                    BarChart::new(
+                        vec!["Q1", "Q2"],
+                        [
+                            BarSeries::new("Alpha", vec![12.0, 20.0]).color(alpha_color),
+                            BarSeries::new("Beta", vec![18.0, 14.0]).color(beta_color),
+                        ],
+                    )
+                    .visibility(visibility)
+                    .legend(ChartLegendPosition::None)
+                    .accessible_label("Synced Bars")
+                    .height(px(160.0)),
+                )
+                .child(
+                    ScatterChart::new([])
+                        .accessible_label("Empty Scatter")
+                        .height(px(120.0))
+                        .empty_content(
+                            div()
+                                .role(Role::Button)
+                                .label("Reload Data")
+                                .px(px(10.0))
+                                .py(px(6.0))
+                                .on_click(move |_| {
+                                    *reload_counter.borrow_mut() += 1;
+                                    Ok(())
+                                })
+                                .child(text("Reload Data")),
+                        ),
+                ),
+        )
+    }))?;
+
+    let draws = submit(&mut ui, view, 640.0, 560.0)?;
+    assert!(has_series_color_stroke(&draws, alpha_color));
+    assert!(has_solid_color_fill(&draws, alpha_color));
+    assert!(has_solid_color_fill(&draws, beta_color));
+
+    // 1. Hover LineChart to activate custom tooltip renderer
+    let (lx, ly, lw, lh) = find_labeled_rect(&ui, view, "Synced Line")?;
+    ui.dispatch_pointer(
+        view,
+        PointerInput::Move(mouse_sample(1, lx + lw * 0.5, ly + lh * 0.5)),
+    )?;
+    submit(&mut ui, view, 640.0, 560.0)?;
+    assert!(
+        *tooltip_reads.borrow() > 0,
+        "expected custom tooltip renderer signal to read active ChartHit"
+    );
+
+    // 2. Click custom legend button -> hides Alpha across both synced LineChart & BarChart
+    let (tx, ty, tw, th) = find_labeled_rect(&ui, view, "Toggle Alpha")?;
+    let (tx, ty) = (tx + tw * 0.5, ty + th * 0.5);
+    ui.dispatch_pointer(
+        view,
+        PointerInput::Down(mouse_sample(1, tx, ty), PointerButton::Primary),
+    )?;
+    ui.dispatch_pointer(
+        view,
+        PointerInput::Up(mouse_sample(1, tx, ty), PointerButton::Primary),
+    )?;
+    let draws_after = submit(&mut ui, view, 640.0, 560.0)?;
+    let vis = vis_holder.borrow().unwrap();
+    assert!(vis.is_hidden(&ui.context(), 0)?);
+    assert!(!has_series_color_stroke(&draws_after, alpha_color));
+    assert!(!has_solid_color_fill(&draws_after, alpha_color));
+    assert!(has_solid_color_fill(&draws_after, beta_color));
+
+    // 3. Click interactive button inside custom empty_content on empty ScatterChart
+    let (rx, ry, rw, rh) = find_labeled_rect(&ui, view, "Reload Data")?;
+    let (rx, ry) = (rx + rw * 0.5, ry + rh * 0.5);
+    ui.dispatch_pointer(
+        view,
+        PointerInput::Down(mouse_sample(1, rx, ry), PointerButton::Primary),
+    )?;
+    ui.dispatch_pointer(
+        view,
+        PointerInput::Up(mouse_sample(1, rx, ry), PointerButton::Primary),
+    )?;
+    submit(&mut ui, view, 640.0, 560.0)?;
+    assert_eq!(*empty_clicks.borrow(), 1);
+
+    Ok(())
+}
+
+#[test]
+fn chart_gradients_dynamic_colors_and_data_labels() -> Result<()> {
+    let mut ui = Ui::new();
+    let theme =
+        WidgetThemeRuntime::new(&mut ui.context(), solor_widgets::appearance::UnstyledTheme);
+    let pos_color = rgb(0x16a34a);
+    let neg_color = rgb(0xdc2626);
+    let high_scatter = rgb(0x7c3aed);
+    let low_scatter = rgb(0x0ea5e9);
+    let custom_grad = gradient_bottom_to_top([
+        color_stop(Rgba::new(14, 165, 233, 40), 0.0),
+        color_stop(Rgba::new(14, 165, 233, 210), 1.0),
+    ])
+    .expect("area gradient");
+    let bar_grad = gradient_bottom_to_top([
+        color_stop(Rgba::new(249, 115, 22, 120), 0.0),
+        color_stop(Rgba::new(249, 115, 22, 255), 1.0),
+    ])
+    .expect("bar gradient");
+    let pie_grad = gradient_bottom_to_top([
+        color_stop(Rgba::new(99, 102, 241, 170), 0.0),
+        color_stop(Rgba::new(16, 185, 129, 255), 1.0),
+    ])
+    .expect("pie gradient");
+
+    let view = ui.mount(component(move |_| {
+        provide_widget_theme(
+            theme,
+            div()
+                .flex_col()
+                .w_full()
+                .h_full()
+                .gap(px(12.0))
+                .p(px(12.0))
+                .child(
+                    AreaChart::new([ChartSeries::new(
+                        "Load",
+                        vec![
+                            ChartPoint::new(0.0, 10.0),
+                            ChartPoint::new(1.0, 28.0),
+                            ChartPoint::new(2.0, 20.0),
+                        ],
+                    )
+                    .fill(custom_grad.clone())])
+                    .reference_line(ChartReferenceLine::y(22.0).label("Threshold"))
+                    .height(px(150.0)),
+                )
+                .child(
+                    BarChart::new(
+                        vec!["A", "B", "C"],
+                        [
+                            BarSeries::new("Delta", vec![15.0, -8.0, 32.0]).color_fn(
+                                move |_idx, v| Some(if v >= 0.0 { pos_color } else { neg_color }),
+                            ),
+                            BarSeries::new("Grad", vec![20.0, 18.0, 26.0]).fill(bar_grad.clone()),
+                        ],
+                    )
+                    .data_label_formatter(|v| SharedString::from(format!("V:{:.0}", v)))
+                    .reference_line(ChartReferenceLine::y(25.0).label("Quota"))
+                    .height(px(160.0)),
+                )
+                .child(
+                    ScatterChart::new([ScatterSeries::new(
+                        "Latency",
+                        vec![ScatterPoint::new(10.0, 20.0), ScatterPoint::new(80.0, 60.0)],
+                    )
+                    .color_fn(move |_idx, pt| {
+                        Some(if pt.y >= 50.0 {
+                            high_scatter
+                        } else {
+                            low_scatter
+                        })
+                    })])
+                    .reference_line(ChartReferenceLine::x(50.0).label("Split"))
+                    .height(px(150.0)),
+                )
+                .child(
+                    DonutChart::new([
+                        PieSlice::new("Core", 60.0).fill(pie_grad.clone()),
+                        PieSlice::new("Edge", 40.0),
+                    ])
+                    .show_data_labels(true)
+                    .height(px(150.0)),
+                ),
+        )
+    }))?;
+
+    let draws = submit(&mut ui, view, 680.0, 760.0)?;
+    assert!(has_gradient_fill(&draws));
+    assert!(has_solid_color_fill(&draws, pos_color));
+    assert!(has_solid_color_fill(&draws, neg_color));
+    assert!(has_series_color_stroke(&draws, high_scatter));
+    assert!(has_series_color_stroke(&draws, low_scatter));
+    assert!(has_semantic_text(&ui, view, "Threshold")?);
+    assert!(has_semantic_text(&ui, view, "Quota")?);
+    assert!(has_semantic_text(&ui, view, "Split")?);
+    assert!(has_semantic_text(&ui, view, "V:32")?);
+    assert!(has_semantic_text(&ui, view, "V:-8")?);
+    assert!(has_semantic_text(&ui, view, "60%")?);
+    assert!(has_semantic_text(&ui, view, "40%")?);
+
+    Ok(())
+}
+
+#[test]
+fn log_scale_mapping_and_ticks() {
+    let domain = NumericDomain {
+        min: 1.0,
+        max: 1000.0,
+    };
+    let ticks = log_ticks(domain.min, domain.max, 6);
+    assert_eq!(ticks, vec![1.0, 10.0, 100.0, 1000.0]);
+    assert_eq!(axis_ticks(domain, 6, AxisScaleKind::Log), ticks);
+
+    let scale = NumericScale::new(domain, 300.0, 0.0, AxisScaleKind::Log);
+    assert!((scale.value_to_px(1.0) - 300.0).abs() < 0.05);
+    assert!((scale.value_to_px(10.0) - 200.0).abs() < 0.05);
+    assert!((scale.value_to_px(100.0) - 100.0).abs() < 0.05);
+    assert!(scale.value_to_px(1000.0).abs() < 0.05);
+
+    assert!((scale.px_to_value(200.0) - 10.0).abs() < 1e-4);
+    assert!((scale.px_to_value(100.0) - 100.0).abs() < 1e-3);
+    assert!(scale.value_to_px(0.0).is_finite());
+    assert!(scale.value_to_px(-10.0).is_finite());
+}
+
+#[test]
+fn chart_layers_on_select_dual_y_and_log_axis() -> Result<()> {
+    let mut ui = Ui::new();
+    let theme =
+        WidgetThemeRuntime::new(&mut ui.context(), solor_widgets::appearance::UnstyledTheme);
+    let underlay_mark = rgb(0xfef08a);
+    let overlay_mark = rgb(0xf472b6);
+    let donut_mark = rgb(0x34d399);
+
+    let line_areas: Rc<RefCell<Vec<ChartPaintArea>>> = Rc::new(RefCell::new(Vec::new()));
+    let line_underlay_hits = Rc::new(RefCell::new(0_usize));
+    let line_overlay_hits = Rc::new(RefCell::new(0_usize));
+    let donut_layer_hits = Rc::new(RefCell::new(0_usize));
+    let line_selected: Rc<RefCell<Vec<ChartHit>>> = Rc::new(RefCell::new(Vec::new()));
+    let bar_selected: Rc<RefCell<Vec<ChartHit>>> = Rc::new(RefCell::new(Vec::new()));
+    let scatter_selected: Rc<RefCell<Vec<ChartHit>>> = Rc::new(RefCell::new(Vec::new()));
+
+    let view = ui.mount(component({
+        let line_areas = Rc::clone(&line_areas);
+        let line_underlay_hits = Rc::clone(&line_underlay_hits);
+        let line_overlay_hits = Rc::clone(&line_overlay_hits);
+        let donut_layer_hits = Rc::clone(&donut_layer_hits);
+        let line_selected = Rc::clone(&line_selected);
+        let bar_selected = Rc::clone(&bar_selected);
+        let scatter_selected = Rc::clone(&scatter_selected);
+        move |_| {
+            provide_widget_theme(
+                theme,
+                div()
+                    .flex_col()
+                    .w_full()
+                    .h_full()
+                    .gap(px(12.0))
+                    .p(px(12.0))
+                    .child(
+                        LineChart::new([
+                            ChartSeries::new(
+                                "Requests",
+                                vec![
+                                    ChartPoint::new(0.0, 10.0),
+                                    ChartPoint::new(1.0, 100.0),
+                                    ChartPoint::new(2.0, 1000.0),
+                                ],
+                            ),
+                            ChartSeries::new(
+                                "Latency",
+                                vec![
+                                    ChartPoint::new(0.0, 20.0),
+                                    ChartPoint::new(1.0, 50.0),
+                                    ChartPoint::new(2.0, 80.0),
+                                ],
+                            )
+                            .secondary_y_axis(),
+                        ])
+                        .y_axis(ChartAxisConfig::default().log_scale())
+                        .secondary_y_axis(
+                            ChartAxisConfig::default()
+                                .domain(0.0, 100.0)
+                                .tick_count(3)
+                                .formatter(|v| SharedString::from(format!("{v:.0}ms"))),
+                        )
+                        .underlay({
+                            let areas = Rc::clone(&line_areas);
+                            let hits = Rc::clone(&line_underlay_hits);
+                            move |cx, area, _style| {
+                                *hits.borrow_mut() += 1;
+                                areas.borrow_mut().push(*area);
+                                cx.fill_rect(
+                                    Origin {
+                                        x: px(4.0),
+                                        y: px(4.0),
+                                    },
+                                    Size {
+                                        width: px(16.0),
+                                        height: px(10.0),
+                                    },
+                                    underlay_mark,
+                                )
+                            }
+                        })
+                        .overlay({
+                            let hits = Rc::clone(&line_overlay_hits);
+                            move |cx, _area, _style| {
+                                *hits.borrow_mut() += 1;
+                                cx.fill_rect(
+                                    Origin {
+                                        x: px(24.0),
+                                        y: px(4.0),
+                                    },
+                                    Size {
+                                        width: px(12.0),
+                                        height: px(10.0),
+                                    },
+                                    overlay_mark,
+                                )
+                            }
+                        })
+                        .on_select({
+                            let out = Rc::clone(&line_selected);
+                            move |hit, _cx| {
+                                out.borrow_mut().push(hit.clone());
+                                Ok(())
+                            }
+                        })
+                        .accessible_label("DualY Log Line")
+                        .height(px(170.0)),
+                    )
+                    .child(
+                        BarChart::new(
+                            vec!["Q1", "Q2"],
+                            [
+                                BarSeries::new("Rev", vec![100.0, 200.0]),
+                                BarSeries::new("Margin", vec![25.0, 75.0]).secondary_y_axis(),
+                            ],
+                        )
+                        .secondary_y_axis(
+                            ChartAxisConfig::default()
+                                .domain(0.0, 100.0)
+                                .tick_count(3)
+                                .formatter(|v| SharedString::from(format!("{v:.0}%"))),
+                        )
+                        .on_select({
+                            let out = Rc::clone(&bar_selected);
+                            move |hit, _cx| {
+                                out.borrow_mut().push(hit.clone());
+                                Ok(())
+                            }
+                        })
+                        .accessible_label("DualY Bar")
+                        .height(px(160.0)),
+                    )
+                    .child(
+                        ScatterChart::new([ScatterSeries::new(
+                            "Pts",
+                            vec![ScatterPoint::new(10.0, 20.0), ScatterPoint::new(50.0, 80.0)],
+                        )])
+                        .on_select({
+                            let out = Rc::clone(&scatter_selected);
+                            move |hit, _cx| {
+                                out.borrow_mut().push(hit.clone());
+                                Ok(())
+                            }
+                        })
+                        .accessible_label("Select Scatter")
+                        .height(px(150.0)),
+                    )
+                    .child(
+                        DonutChart::new([PieSlice::new("A", 70.0), PieSlice::new("B", 30.0)])
+                            .underlay({
+                                let hits = Rc::clone(&donut_layer_hits);
+                                move |_cx, _area, _style| {
+                                    *hits.borrow_mut() += 1;
+                                    Ok(())
+                                }
+                            })
+                            .overlay({
+                                let hits = Rc::clone(&donut_layer_hits);
+                                move |cx, area, _style| {
+                                    *hits.borrow_mut() += 1;
+                                    cx.fill_circle(
+                                        Origin {
+                                            x: px(area.size.width.get() * 0.5),
+                                            y: px(area.size.height.get() * 0.5),
+                                        },
+                                        px(5.0),
+                                        donut_mark,
+                                    )
+                                }
+                            })
+                            .height(px(150.0)),
+                    ),
+            )
+        }
+    }))?;
+
+    let draws = submit(&mut ui, view, 680.0, 740.0)?;
+    assert!(*line_underlay_hits.borrow() >= 1);
+    assert!(*line_overlay_hits.borrow() >= 1);
+    assert!(*donut_layer_hits.borrow() >= 2);
+    assert!(has_solid_color_fill(&draws, underlay_mark));
+    assert!(has_solid_color_fill(&draws, overlay_mark));
+    assert!(has_solid_color_fill(&draws, donut_mark));
+    assert!(has_semantic_text(&ui, view, "50ms")?);
+    assert!(has_semantic_text(&ui, view, "100ms")?);
+    assert!(has_semantic_text(&ui, view, "50%")?);
+    assert!(has_semantic_text(&ui, view, "100%")?);
+
+    let area = *line_areas.borrow().last().expect("line paint area");
+    assert_eq!(area.y_scale_kind, AxisScaleKind::Log);
+    assert!(area.y_domain.is_some());
+    assert!(area.secondary_y_domain.is_some());
+
+    // LineChart pointer select + keyboard ArrowRight/Enter
+    let (lx, ly) = find_region_center(&ui, view, "DualY Log Line")?;
+    ui.dispatch_pointer(
+        view,
+        PointerInput::Down(mouse_sample(1, lx, ly), PointerButton::Primary),
+    )?;
+    ui.dispatch_pointer(
+        view,
+        PointerInput::Up(mouse_sample(1, lx, ly), PointerButton::Primary),
+    )?;
+    ui.dispatch_key(view, &key_down(Key::Named(NamedKey::ArrowRight), false))?;
+    ui.dispatch_key(view, &key_down(Key::Named(NamedKey::Enter), false))?;
+    submit(&mut ui, view, 680.0, 740.0)?;
+    assert!(line_selected.borrow().len() >= 2);
+    assert_eq!(line_selected.borrow()[0].entries.len(), 2);
+
+    // BarChart pointer select
+    let (bx, by) = find_region_center(&ui, view, "DualY Bar")?;
+    ui.dispatch_pointer(
+        view,
+        PointerInput::Down(mouse_sample(1, bx, by), PointerButton::Primary),
+    )?;
+    ui.dispatch_pointer(
+        view,
+        PointerInput::Up(mouse_sample(1, bx, by), PointerButton::Primary),
+    )?;
+    submit(&mut ui, view, 680.0, 740.0)?;
+    assert_eq!(bar_selected.borrow().len(), 1);
+    assert_eq!(bar_selected.borrow()[0].entries.len(), 2);
+
+    // ScatterChart focus + ArrowRight + Enter select
+    let (sx, sy) = find_region_center(&ui, view, "Select Scatter")?;
+    ui.dispatch_pointer(
+        view,
+        PointerInput::Down(mouse_sample(1, sx, sy), PointerButton::Primary),
+    )?;
+    ui.dispatch_pointer(
+        view,
+        PointerInput::Up(mouse_sample(1, sx, sy), PointerButton::Primary),
+    )?;
+    ui.dispatch_key(view, &key_down(Key::Named(NamedKey::ArrowRight), false))?;
+    ui.dispatch_key(view, &key_down(Key::Named(NamedKey::Enter), false))?;
+    submit(&mut ui, view, 680.0, 740.0)?;
+    assert!(!scatter_selected.borrow().is_empty());
 
     Ok(())
 }

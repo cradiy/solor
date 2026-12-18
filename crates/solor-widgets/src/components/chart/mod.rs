@@ -20,15 +20,22 @@ pub use area::{AreaChart, AreaStackMode};
 pub use bar::{BarChart, BarLayout, BarOrientation};
 pub use data::{
     BarCategories, BarSeries, BarValues, ChartDataSource, ChartPoint, ChartReadContext,
-    ChartReferenceLine, ChartSeries, ChartStream, CurveMode, ReferenceAxis,
+    ChartReferenceLine, ChartSeries, ChartStream, ChartYAxis, CurveMode, ReferenceAxis,
 };
 pub use downsample::{
     build_polyline_points, lttb_downsample, split_finite_runs, visible_slice_indices,
 };
-pub use frame::{ChartAxisConfig, ChartGridConfig, ChartHit, ChartHitEntry, ChartLegendPosition};
+pub use frame::{
+    ChartAxisConfig, ChartGridConfig, ChartHit, ChartHitEntry, ChartLayerPainter, ChartLegendItem,
+    ChartLegendPosition, ChartLegendRenderer, ChartPaintArea, ChartSeriesVisibility,
+    ChartTooltipRenderer,
+};
 pub use line::LineChart;
 pub use pie::{DonutChart, PieChart, PieHit, PieSlice};
-pub use scale::{BandScale, LinearScale, NumericDomain, PointScale, format_tick_value, nice_ticks};
+pub use scale::{
+    AxisScaleKind, BandScale, LinearScale, NumericDomain, NumericScale, PointScale, axis_ticks,
+    format_tick_value, log_ticks, nice_ticks,
+};
 pub use scatter::{
     ScatterChart, ScatterDataSource, ScatterMarkerShape, ScatterPoint, ScatterSeries,
 };

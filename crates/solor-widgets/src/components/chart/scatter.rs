@@ -1,6 +1,6 @@
 //! Interactive multi-series [`ScatterChart`] with configurable marker shapes,
 //! area-proportional bubble sizing, nearest-point pickup, crosshair inspection, and zoom/pan.
-use std::{cell::RefCell, rc::Rc, sync::Arc};
+use std::{cell::RefCell, collections::HashMap, rc::Rc, sync::Arc};
 
 use anyhow::Result;
 use solor::{
@@ -10,19 +10,23 @@ use solor::{
     layout::{Origin, Size},
     px,
     style::{Cursor, PointerEvents, Property},
-    text,
 };
 
 use super::{
-    data::{ChartPoint, ChartReadContext, ChartReferenceLine},
+    data::{ChartPoint, ChartReadContext, ChartReferenceLine, ChartYAxis},
     frame::{
         AxisTickLabel, ChartAxisConfig, ChartDecorator, ChartGridConfig, ChartHit, ChartHitEntry,
-        ChartHoverCallback, ChartLegendPosition, ChartStyleHook, LegendItemSpec,
-        TooltipRenderModel, assemble_chart_shell, bind_focus_outline, build_legend_bar,
-        build_tooltip_card, build_x_axis_strip, build_y_axis_strip, compute_tooltip_model,
-        draw_rule_line, paint_grid_and_axes, paint_reference_lines,
+        ChartHoverCallback, ChartLayerPainter, ChartLegendItem, ChartLegendPosition,
+        ChartLegendRenderer, ChartPaintArea, ChartSelectCallback, ChartSeriesVisibility,
+        ChartStyleHook, ChartTooltipRenderer, PlotLabelItem, TooltipRenderModel,
+        assemble_chart_shell, bind_focus_outline, build_empty_overlay, build_legend_element,
+        build_plot_labels_overlay, build_right_y_axis_strip, build_tooltip_overlay,
+        build_x_axis_strip, build_y_axis_strip, collect_xy_reference_labels, compute_tooltip_model,
+        draw_rule_line, paint_grid_and_axes, paint_reference_lines, paint_right_y_baseline,
     },
-    scale::{LinearScale, NumericDomain, format_tick_value, nice_ticks},
+    scale::{
+        AxisScaleKind, NumericDomain, NumericScale, axis_ticks, format_tick_value, pad_axis_domain,
+    },
     viewport::{ChartViewport, ChartViewportState},
 };
 use crate::appearance::{
@@ -139,8 +143,10 @@ impl From<Vec<ChartPoint>> for ScatterDataSource {
     }
 }
 
+pub(crate) type ScatterColorFn = Rc<dyn Fn(usize, &ScatterPoint) -> Option<Rgba>>;
+
 /// One named series rendered inside a [`ScatterChart`].
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct ScatterSeries {
     /// Display name shown in the legend and tooltip.
     pub name: SharedString,
@@ -148,6 +154,8 @@ pub struct ScatterSeries {
     pub data: ScatterDataSource,
     /// Optional explicit color override (defaults to the theme categorical cycle).
     pub color: Option<Rgba>,
+    /// Optional per-point dynamic color callback `(point_index, point) -> Option<Rgba>`.
+    pub color_fn: Option<ScatterColorFn>,
     /// Marker geometry shape (defaults to [`ScatterMarkerShape::Circle`]).
     pub shape: ScatterMarkerShape,
     /// Default marker radius when points do not supply `size` (defaults to `4.5px`).
@@ -156,6 +164,24 @@ pub struct ScatterSeries {
     pub fill_opacity: f32,
     /// Marker outline stroke width (defaults to `1.25px`).
     pub stroke_width: Pixels,
+    /// Target vertical axis (`Primary` left or `Secondary` right).
+    pub y_axis: ChartYAxis,
+}
+
+impl std::fmt::Debug for ScatterSeries {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ScatterSeries")
+            .field("name", &self.name)
+            .field("data", &self.data)
+            .field("color", &self.color)
+            .field("has_color_fn", &self.color_fn.is_some())
+            .field("shape", &self.shape)
+            .field("radius", &self.radius)
+            .field("fill_opacity", &self.fill_opacity)
+            .field("stroke_width", &self.stroke_width)
+            .field("y_axis", &self.y_axis)
+            .finish()
+    }
 }
 
 impl ScatterSeries {
@@ -165,16 +191,24 @@ impl ScatterSeries {
             name: name.into(),
             data: data.into(),
             color: None,
+            color_fn: None,
             shape: ScatterMarkerShape::Circle,
             radius: px(4.5),
             fill_opacity: 0.78,
             stroke_width: px(1.25),
+            y_axis: ChartYAxis::Primary,
         }
     }
 
     /// Sets an explicit marker fill and outline color.
     pub fn color(mut self, color: Rgba) -> Self {
         self.color = Some(color);
+        self
+    }
+
+    /// Supplies a per-point dynamic color callback `(point_index, point) -> Option<Rgba>`.
+    pub fn color_fn(mut self, f: impl Fn(usize, &ScatterPoint) -> Option<Rgba> + 'static) -> Self {
+        self.color_fn = Some(Rc::new(f));
         self
     }
 
@@ -201,6 +235,18 @@ impl ScatterSeries {
         self.stroke_width = px(width.get().max(0.0));
         self
     }
+
+    /// Assigns this scatter series to the `Primary` (left) or `Secondary` (right) Y axis.
+    pub fn y_axis(mut self, axis: ChartYAxis) -> Self {
+        self.y_axis = axis;
+        self
+    }
+
+    /// Convenience helper binding this scatter series to [`ChartYAxis::Secondary`].
+    pub fn secondary_y_axis(mut self) -> Self {
+        self.y_axis = ChartYAxis::Secondary;
+        self
+    }
 }
 
 struct ScatterChartConfig {
@@ -210,17 +256,25 @@ struct ScatterChartConfig {
     max_render_points: usize,
     x_axis: ChartAxisConfig,
     y_axis: ChartAxisConfig,
+    secondary_y_axis: Option<ChartAxisConfig>,
     grid: ChartGridConfig,
     legend: ChartLegendPosition,
     tooltip: bool,
     reference_lines: Vec<ChartReferenceLine>,
     viewport: Option<ChartViewportState>,
+    visibility: Option<ChartSeriesVisibility>,
     zoomable: bool,
     pannable: bool,
     height: Length,
     empty_label: SharedString,
+    empty_content: Option<AnyElement>,
     accessible_label: SharedString,
     on_hover: Option<ChartHoverCallback>,
+    on_select: Option<ChartSelectCallback>,
+    underlay: Option<ChartLayerPainter>,
+    overlay: Option<ChartLayerPainter>,
+    tooltip_renderer: Option<ChartTooltipRenderer>,
+    legend_renderer: Option<ChartLegendRenderer>,
     variant: Option<String>,
     theme: Option<WidgetThemeRuntime>,
     user_style: StyleRefinement,
@@ -245,6 +299,7 @@ impl ScatterChart {
                 max_render_points: 4096,
                 x_axis: ChartAxisConfig::default(),
                 y_axis: ChartAxisConfig::default(),
+                secondary_y_axis: None,
                 grid: ChartGridConfig::new()
                     .horizontal(true)
                     .vertical(true)
@@ -253,12 +308,19 @@ impl ScatterChart {
                 tooltip: true,
                 reference_lines: Vec::new(),
                 viewport: None,
+                visibility: None,
                 zoomable: false,
                 pannable: false,
                 height: Length::from(px(240.0)),
                 empty_label: SharedString::from_static("No chart data"),
+                empty_content: None,
                 accessible_label: SharedString::from_static("Scatter chart"),
                 on_hover: None,
+                on_select: None,
+                underlay: None,
+                overlay: None,
+                tooltip_renderer: None,
+                legend_renderer: None,
                 variant: None,
                 theme: None,
                 user_style: StyleRefinement::default(),
@@ -298,6 +360,12 @@ impl ScatterChart {
     /// Configures Y axis visibility, bounds, tick density, and formatting.
     pub fn y_axis(mut self, axis: ChartAxisConfig) -> Self {
         self.cfg.y_axis = axis;
+        self
+    }
+
+    /// Configures an optional secondary (right) Y axis for series assigned to [`ChartYAxis::Secondary`].
+    pub fn secondary_y_axis(mut self, axis: ChartAxisConfig) -> Self {
+        self.cfg.secondary_y_axis = Some(axis);
         self
     }
 
@@ -349,6 +417,43 @@ impl ScatterChart {
         self
     }
 
+    /// Connects an external [`ChartSeriesVisibility`] state to synchronize or control hidden series.
+    pub fn visibility(mut self, visibility: impl Into<ChartSeriesVisibility>) -> Self {
+        self.cfg.visibility = Some(visibility.into());
+        self
+    }
+
+    /// Supplies a custom floating tooltip renderer driven by the reactive hover [`ChartHit`] signal.
+    pub fn tooltip_renderer(
+        mut self,
+        f: impl FnOnce(Signal<Option<ChartHit>>, Signal<ChartStyle>, &mut Context<'_>) -> AnyElement
+        + 'static,
+    ) -> Self {
+        self.cfg.tooltip_renderer = Some(Box::new(f) as ChartTooltipRenderer);
+        self
+    }
+
+    /// Supplies a custom interactive legend renderer receiving item specs and [`ChartSeriesVisibility`].
+    pub fn legend_renderer(
+        mut self,
+        f: impl FnOnce(
+            &[ChartLegendItem],
+            ChartSeriesVisibility,
+            Signal<ChartStyle>,
+            &mut Context<'_>,
+        ) -> AnyElement
+        + 'static,
+    ) -> Self {
+        self.cfg.legend_renderer = Some(Box::new(f) as ChartLegendRenderer);
+        self
+    }
+
+    /// Sets a custom element rendered inside the centered empty overlay when no finite points exist.
+    pub fn empty_content(mut self, content: impl IntoElement) -> Self {
+        self.cfg.empty_content = Some(content.into_element());
+        self
+    }
+
     /// Sets the placeholder text displayed when no finite points exist.
     pub fn empty_label(mut self, label: impl Into<SharedString>) -> Self {
         self.cfg.empty_label = label.into();
@@ -367,6 +472,33 @@ impl ScatterChart {
         f: impl Fn(Option<&ChartHit>, &mut Context<'_>) -> Result<()> + 'static,
     ) -> Self {
         self.cfg.on_hover = Some(Rc::new(f));
+        self
+    }
+
+    /// Registers a callback invoked when a scatter datum is clicked or activated via `Enter`/`Space`.
+    pub fn on_select(
+        mut self,
+        f: impl Fn(&ChartHit, &mut Context<'_>) -> Result<()> + 'static,
+    ) -> Self {
+        self.cfg.on_select = Some(Rc::new(f));
+        self
+    }
+
+    /// Registers a custom canvas paint hook invoked beneath scatter markers and above grid/axes.
+    pub fn underlay(
+        mut self,
+        f: impl Fn(&mut PaintContext<'_>, &ChartPaintArea, &ChartStyle) -> Result<()> + 'static,
+    ) -> Self {
+        self.cfg.underlay = Some(Rc::new(f) as ChartLayerPainter);
+        self
+    }
+
+    /// Registers a custom canvas paint hook invoked above scatter markers and reference lines.
+    pub fn overlay(
+        mut self,
+        f: impl Fn(&mut PaintContext<'_>, &ChartPaintArea, &ChartStyle) -> Result<()> + 'static,
+    ) -> Self {
+        self.cfg.overlay = Some(Rc::new(f) as ChartLayerPainter);
         self
     }
 
@@ -478,8 +610,16 @@ struct ScatterMeta {
     full_x: NumericDomain,
     eff_x: NumericDomain,
     y_domain: NumericDomain,
+    secondary_y_domain: Option<NumericDomain>,
     size_range: Option<(f64, f64)>,
     has_data: bool,
+}
+
+#[derive(Clone, Copy)]
+struct ScatterAxesSpec<'a> {
+    x_axis: &'a ChartAxisConfig,
+    y_axis: &'a ChartAxisConfig,
+    secondary_y_axis: Option<&'a ChartAxisConfig>,
 }
 
 impl ScatterDataSource {
@@ -489,40 +629,18 @@ impl ScatterDataSource {
     }
 }
 
-fn pad_domain(mut domain: NumericDomain, axis: &ChartAxisConfig) -> NumericDomain {
-    if axis.include_zero {
-        domain.min = domain.min.min(0.0);
-        domain.max = domain.max.max(0.0);
-    }
-    let span = (domain.max - domain.min).abs();
-    let pad = if span > f64::EPSILON {
-        span * 0.06
-    } else {
-        1.0
-    };
-    if axis.min.is_none() && !(axis.include_zero && domain.min == 0.0) {
-        domain.min -= pad;
-    }
-    if axis.max.is_none() && !(axis.include_zero && domain.max == 0.0) {
-        domain.max += pad;
-    }
-    if let Some(lo) = axis.min {
-        domain.min = lo;
-    }
-    if let Some(hi) = axis.max {
-        domain.max = hi;
-    }
-    domain.normalize()
-}
-
 fn resolve_scatter_meta(
     series: &[ScatterSeries],
     cx: &impl ChartReadContext,
     hidden_mask: u64,
-    x_axis: &ChartAxisConfig,
-    y_axis: &ChartAxisConfig,
+    axes: ScatterAxesSpec<'_>,
     viewport_and_cache: (&ChartViewportState, &Rc<RefCell<Option<ScatterMeta>>>),
 ) -> Result<ScatterMeta> {
+    let ScatterAxesSpec {
+        x_axis,
+        y_axis,
+        secondary_y_axis,
+    } = axes;
     let (viewport, meta_cache) = viewport_and_cache;
     let vp_key = ScatterViewportKey::from(viewport.viewport(cx)?);
     let mut stamps = Vec::with_capacity(series.len());
@@ -565,22 +683,29 @@ fn resolve_scatter_meta(
             full_x: fallback,
             eff_x: fallback,
             y_domain: fallback,
+            secondary_y_domain: None,
             size_range: None,
             has_data: false,
         }
     } else {
-        let full_x = pad_domain(
+        let full_x = pad_axis_domain(
             NumericDomain {
                 min: x_min,
                 max: x_max,
             },
-            x_axis,
+            x_axis.include_zero,
+            x_axis.min,
+            x_axis.max,
+            x_axis.scale,
         );
         let eff_x = viewport.effective_x_domain(cx, full_x)?;
 
         let mut y_min = f64::INFINITY;
         let mut y_max = f64::NEG_INFINITY;
         let mut found_visible_y = false;
+        let mut sec_y_min = f64::INFINITY;
+        let mut sec_y_max = f64::NEG_INFINITY;
+        let mut found_sec_y = false;
         let mut sz_min = f64::INFINITY;
         let mut sz_max = f64::NEG_INFINITY;
         let mut found_size = false;
@@ -603,14 +728,23 @@ fn resolve_scatter_meta(
                     found_size = true;
                 }
                 if pt.x >= eff_x.min && pt.x <= eff_x.max {
-                    y_min = y_min.min(pt.y);
-                    y_max = y_max.max(pt.y);
-                    found_visible_y = true;
+                    match ser.y_axis {
+                        ChartYAxis::Primary => {
+                            y_min = y_min.min(pt.y);
+                            y_max = y_max.max(pt.y);
+                            found_visible_y = true;
+                        }
+                        ChartYAxis::Secondary => {
+                            sec_y_min = sec_y_min.min(pt.y);
+                            sec_y_max = sec_y_max.max(pt.y);
+                            found_sec_y = true;
+                        }
+                    }
                 }
             }
         }
 
-        if !found_visible_y {
+        if !found_visible_y || !found_sec_y {
             for (idx, ser) in series.iter().enumerate() {
                 if is_hidden(hidden_mask, idx) {
                     continue;
@@ -618,20 +752,79 @@ fn resolve_scatter_meta(
                 let pts = ser.data.read(cx)?;
                 for pt in pts {
                     if pt.is_finite() {
-                        y_min = y_min.min(pt.y);
-                        y_max = y_max.max(pt.y);
+                        match ser.y_axis {
+                            ChartYAxis::Primary if !found_visible_y => {
+                                y_min = y_min.min(pt.y);
+                                y_max = y_max.max(pt.y);
+                            }
+                            ChartYAxis::Secondary if !found_sec_y => {
+                                sec_y_min = sec_y_min.min(pt.y);
+                                sec_y_max = sec_y_max.max(pt.y);
+                            }
+                            _ => {}
+                        }
                     }
                 }
             }
         }
 
-        let y_domain = pad_domain(
-            NumericDomain {
-                min: y_min,
-                max: y_max,
-            },
-            y_axis,
-        );
+        let has_primary_y = y_min.is_finite() && y_max.is_finite();
+        let has_sec_y = sec_y_min.is_finite() && sec_y_max.is_finite();
+        let y_domain = if has_primary_y {
+            pad_axis_domain(
+                NumericDomain {
+                    min: y_min,
+                    max: y_max,
+                },
+                y_axis.include_zero,
+                y_axis.min,
+                y_axis.max,
+                y_axis.scale,
+            )
+        } else {
+            let raw = if y_axis.scale == AxisScaleKind::Log {
+                NumericDomain {
+                    min: 1.0,
+                    max: 100.0,
+                }
+            } else {
+                NumericDomain { min: 0.0, max: 1.0 }
+            };
+            pad_axis_domain(raw, false, y_axis.min, y_axis.max, y_axis.scale)
+        };
+        let secondary_y_domain = if secondary_y_axis.is_some()
+            || series.iter().any(|s| s.y_axis == ChartYAxis::Secondary)
+        {
+            let sec_kind = secondary_y_axis.map_or(AxisScaleKind::Linear, |a| a.scale);
+            let sec_inc_zero = secondary_y_axis.is_some_and(|a| a.include_zero);
+            let sec_min_o = secondary_y_axis.and_then(|a| a.min);
+            let sec_max_o = secondary_y_axis.and_then(|a| a.max);
+            let dom = if has_sec_y {
+                pad_axis_domain(
+                    NumericDomain {
+                        min: sec_y_min,
+                        max: sec_y_max,
+                    },
+                    sec_inc_zero,
+                    sec_min_o,
+                    sec_max_o,
+                    sec_kind,
+                )
+            } else {
+                let raw = if sec_kind == AxisScaleKind::Log {
+                    NumericDomain {
+                        min: 1.0,
+                        max: 100.0,
+                    }
+                } else {
+                    NumericDomain { min: 0.0, max: 1.0 }
+                };
+                pad_axis_domain(raw, false, sec_min_o, sec_max_o, sec_kind)
+            };
+            Some(dom)
+        } else {
+            None
+        };
         let size_range = found_size.then_some((sz_min, sz_max));
         ScatterMeta {
             stamps: Rc::from(stamps),
@@ -640,6 +833,7 @@ fn resolve_scatter_meta(
             full_x,
             eff_x,
             y_domain,
+            secondary_y_domain,
             size_range,
             has_data: true,
         }
@@ -873,6 +1067,11 @@ struct ScatterGeomKey {
     x_max_bits: u64,
     y_min_bits: u64,
     y_max_bits: u64,
+    sec_y_min_bits: Option<u64>,
+    sec_y_max_bits: Option<u64>,
+    x_scale_kind: AxisScaleKind,
+    y_scale_kind: AxisScaleKind,
+    sec_y_scale_kind: Option<AxisScaleKind>,
     width_bits: u32,
     height_bits: u32,
     hidden_mask: u64,
@@ -886,6 +1085,11 @@ struct ScatterHitGridKey {
     x_max_bits: u64,
     y_min_bits: u64,
     y_max_bits: u64,
+    sec_y_min_bits: Option<u64>,
+    sec_y_max_bits: Option<u64>,
+    x_scale_kind: AxisScaleKind,
+    y_scale_kind: AxisScaleKind,
+    sec_y_scale_kind: Option<AxisScaleKind>,
     width_bits: u32,
     height_bits: u32,
     hidden_mask: u64,
@@ -895,8 +1099,8 @@ struct ScatterGeometryCache {
     key: Option<ScatterGeomKey>,
     grid_key: Option<ScatterHitGridKey>,
     has_data: bool,
-    x_scale: LinearScale,
-    y_scale: LinearScale,
+    x_scale: NumericScale,
+    y_scale: NumericScale,
     x_tick_px: Vec<f32>,
     y_tick_px: Vec<f32>,
     batches: Vec<PreparedScatterSeriesBatch>,
@@ -912,8 +1116,18 @@ impl Default for ScatterGeometryCache {
             key: None,
             grid_key: None,
             has_data: false,
-            x_scale: LinearScale::new(NumericDomain { min: 0.0, max: 1.0 }, 0.0, 1.0),
-            y_scale: LinearScale::new(NumericDomain { min: 0.0, max: 1.0 }, 1.0, 0.0),
+            x_scale: NumericScale::new(
+                NumericDomain { min: 0.0, max: 1.0 },
+                0.0,
+                1.0,
+                AxisScaleKind::Linear,
+            ),
+            y_scale: NumericScale::new(
+                NumericDomain { min: 0.0, max: 1.0 },
+                1.0,
+                0.0,
+                AxisScaleKind::Linear,
+            ),
             x_tick_px: Vec::new(),
             y_tick_px: Vec::new(),
             batches: Vec::new(),
@@ -930,8 +1144,7 @@ struct ScatterBuildCfg<'a> {
     bubble_min: f32,
     bubble_max: f32,
     max_render_points: usize,
-    x_axis: &'a ChartAxisConfig,
-    y_axis: &'a ChartAxisConfig,
+    axes: ScatterAxesSpec<'a>,
     grid: ChartGridConfig,
 }
 
@@ -952,25 +1165,43 @@ fn rebuild_scatter_geometry(
     cache.x_tick_px.clear();
     cache.y_tick_px.clear();
 
-    let x_scale = LinearScale::new(meta.eff_x, 0.0, w);
-    let y_scale = LinearScale::new(meta.y_domain, h, 0.0);
+    let x_scale = NumericScale::new(meta.eff_x, 0.0, w, cfg.axes.x_axis.scale);
+    let y_scale = NumericScale::new(meta.y_domain, h, 0.0, cfg.axes.y_axis.scale);
+    let sec_y_scale = meta.secondary_y_domain.map(|d| {
+        NumericScale::new(
+            d,
+            h,
+            0.0,
+            cfg.axes
+                .secondary_y_axis
+                .map_or(AxisScaleKind::Linear, |a| a.scale),
+        )
+    });
     cache.x_scale = x_scale;
     cache.y_scale = y_scale;
     cache.has_data = meta.has_data;
 
     if meta.has_data && cfg.grid.horizontal {
-        cache.y_tick_px = nice_ticks(meta.y_domain.min, meta.y_domain.max, cfg.y_axis.tick_count)
-            .into_iter()
-            .map(|v| y_scale.value_to_px(v))
-            .filter(|&y| y >= -1.0 && y <= h + 1.0)
-            .collect();
+        cache.y_tick_px = axis_ticks(
+            meta.y_domain,
+            cfg.axes.y_axis.tick_count,
+            cfg.axes.y_axis.scale,
+        )
+        .into_iter()
+        .map(|v| y_scale.value_to_px(v))
+        .filter(|&y| y >= -1.0 && y <= h + 1.0)
+        .collect();
     }
     if meta.has_data && cfg.grid.vertical {
-        cache.x_tick_px = nice_ticks(meta.eff_x.min, meta.eff_x.max, cfg.x_axis.tick_count)
-            .into_iter()
-            .map(|v| x_scale.value_to_px(v))
-            .filter(|&x| x >= -1.0 && x <= w + 1.0)
-            .collect();
+        cache.x_tick_px = axis_ticks(
+            meta.eff_x,
+            cfg.axes.x_axis.tick_count,
+            cfg.axes.x_axis.scale,
+        )
+        .into_iter()
+        .map(|v| x_scale.value_to_px(v))
+        .filter(|&x| x >= -1.0 && x <= w + 1.0)
+        .collect();
     }
 
     if !meta.has_data || w < 1.0 || h < 1.0 {
@@ -993,28 +1224,70 @@ fn rebuild_scatter_geometry(
         if is_hidden(hidden_mask, s_idx) {
             continue;
         }
+        let target_y_scale = if series.y_axis == ChartYAxis::Secondary {
+            sec_y_scale.unwrap_or(y_scale)
+        } else {
+            y_scale
+        };
         let pts = series.data.read(cx)?;
-        let color = series.color.unwrap_or_else(|| style.series_color(s_idx));
-        let fill_color = color_with_alpha(color, series.fill_opacity);
-        let mut contours = Vec::with_capacity((pts.len() / stride).min(cfg.max_render_points) + 1);
-
-        for pt in pts.iter().step_by(stride) {
-            if !pt.is_finite() || pt.x < meta.eff_x.min || pt.x > meta.eff_x.max {
-                continue;
+        let base_color = series.color.unwrap_or_else(|| style.series_color(s_idx));
+        if let Some(color_fn) = &series.color_fn {
+            let mut color_groups: Vec<(Rgba, Vec<Rc<[Origin]>>)> = Vec::new();
+            let mut index_by_rgba: HashMap<u32, usize> = HashMap::new();
+            for (p_idx, pt) in pts.iter().enumerate().step_by(stride) {
+                if !pt.is_finite() || pt.x < meta.eff_x.min || pt.x > meta.eff_x.max {
+                    continue;
+                }
+                let r =
+                    marker_radius_px(pt, series, meta.size_range, cfg.bubble_min, cfg.bubble_max);
+                let cx_px = x_scale.value_to_px(pt.x);
+                let cy_px = target_y_scale.value_to_px(pt.y);
+                let c = color_fn(p_idx, pt).unwrap_or(base_color);
+                let key = u32::from_le_bytes([c.red, c.green, c.blue, c.alpha]);
+                let group_idx = if let Some(&existing) = index_by_rgba.get(&key) {
+                    existing
+                } else {
+                    let next = color_groups.len();
+                    index_by_rgba.insert(key, next);
+                    color_groups.push((c, Vec::new()));
+                    next
+                };
+                color_groups[group_idx]
+                    .1
+                    .push(marker_contour(cx_px, cy_px, r, series.shape));
             }
-            let r = marker_radius_px(pt, series, meta.size_range, cfg.bubble_min, cfg.bubble_max);
-            let cx_px = x_scale.value_to_px(pt.x);
-            let cy_px = y_scale.value_to_px(pt.y);
-            contours.push(marker_contour(cx_px, cy_px, r, series.shape));
-        }
+            for (stroke_color, contours) in color_groups {
+                cache.batches.push(PreparedScatterSeriesBatch {
+                    fill_color: color_with_alpha(stroke_color, series.fill_opacity),
+                    stroke_color,
+                    stroke_width: series.stroke_width,
+                    contours,
+                });
+            }
+        } else {
+            let fill_color = color_with_alpha(base_color, series.fill_opacity);
+            let mut contours =
+                Vec::with_capacity((pts.len() / stride).min(cfg.max_render_points) + 1);
 
-        if !contours.is_empty() {
-            cache.batches.push(PreparedScatterSeriesBatch {
-                fill_color,
-                stroke_color: color,
-                stroke_width: series.stroke_width,
-                contours,
-            });
+            for pt in pts.iter().step_by(stride) {
+                if !pt.is_finite() || pt.x < meta.eff_x.min || pt.x > meta.eff_x.max {
+                    continue;
+                }
+                let r =
+                    marker_radius_px(pt, series, meta.size_range, cfg.bubble_min, cfg.bubble_max);
+                let cx_px = x_scale.value_to_px(pt.x);
+                let cy_px = target_y_scale.value_to_px(pt.y);
+                contours.push(marker_contour(cx_px, cy_px, r, series.shape));
+            }
+
+            if !contours.is_empty() {
+                cache.batches.push(PreparedScatterSeriesBatch {
+                    fill_color,
+                    stroke_color: base_color,
+                    stroke_width: series.stroke_width,
+                    contours,
+                });
+            }
         }
     }
     Ok(())
@@ -1024,18 +1297,27 @@ fn ensure_scatter_hit_grid(
     cache: &mut ScatterGeometryCache,
     meta: &ScatterMeta,
     series_list: &[ScatterSeries],
+    axes: ScatterAxesSpec<'_>,
     bubble_range: (f32, f32),
     bounds: Size,
     cx: &impl ChartReadContext,
 ) -> Result<()> {
     let w = bounds.width.get();
     let h = bounds.height.get();
+    let sec_kind = axes.secondary_y_axis.map(|a| a.scale);
     let gkey = ScatterHitGridKey {
         stamps: meta.stamps.to_vec(),
         x_min_bits: meta.eff_x.min.to_bits(),
         x_max_bits: meta.eff_x.max.to_bits(),
         y_min_bits: meta.y_domain.min.to_bits(),
         y_max_bits: meta.y_domain.max.to_bits(),
+        sec_y_min_bits: meta.secondary_y_domain.map(|d| d.min.to_bits()),
+        sec_y_max_bits: meta.secondary_y_domain.map(|d| d.max.to_bits()),
+        x_scale_kind: axes.x_axis.scale,
+        y_scale_kind: axes.y_axis.scale,
+        sec_y_scale_kind: meta
+            .secondary_y_domain
+            .map(|_| sec_kind.unwrap_or(AxisScaleKind::Linear)),
         width_bits: w.to_bits(),
         height_bits: h.to_bits(),
         hidden_mask: meta.hidden_mask,
@@ -1054,8 +1336,11 @@ fn ensure_scatter_hit_grid(
     if !meta.has_data || w < 1.0 || h < 1.0 {
         return Ok(());
     }
-    let x_scale = LinearScale::new(meta.eff_x, 0.0, w);
-    let y_scale = LinearScale::new(meta.y_domain, h, 0.0);
+    let x_scale = NumericScale::new(meta.eff_x, 0.0, w, axes.x_axis.scale);
+    let y_scale = NumericScale::new(meta.y_domain, h, 0.0, axes.y_axis.scale);
+    let sec_y_scale = meta
+        .secondary_y_domain
+        .map(|d| NumericScale::new(d, h, 0.0, sec_kind.unwrap_or(AxisScaleKind::Linear)));
     let inv_cell_w = HIT_GRID_DIM as f32 / w;
     let inv_cell_h = HIT_GRID_DIM as f32 / h;
     let (bubble_min, bubble_max) = bubble_range;
@@ -1064,6 +1349,11 @@ fn ensure_scatter_hit_grid(
         if is_hidden(meta.hidden_mask, s_idx) {
             continue;
         }
+        let target_y_scale = if series.y_axis == ChartYAxis::Secondary {
+            sec_y_scale.unwrap_or(y_scale)
+        } else {
+            y_scale
+        };
         let pts = series.data.read(cx)?;
         for (p_idx, pt) in pts.iter().enumerate() {
             if !pt.is_finite() || pt.x < meta.eff_x.min || pt.x > meta.eff_x.max {
@@ -1071,7 +1361,7 @@ fn ensure_scatter_hit_grid(
             }
             let r = marker_radius_px(pt, series, meta.size_range, bubble_min, bubble_max);
             let px_x = x_scale.value_to_px(pt.x);
-            let px_y = y_scale.value_to_px(pt.y);
+            let px_y = target_y_scale.value_to_px(pt.y);
             let threshold = (r + 10.0).max(16.0);
             cache.max_threshold = cache.max_threshold.max(threshold);
 
@@ -1133,16 +1423,25 @@ fn find_nearest_scatter_point(
     geom_cache: &Rc<RefCell<ScatterGeometryCache>>,
     meta: &ScatterMeta,
     series_list: &[ScatterSeries],
+    axes: ScatterAxesSpec<'_>,
     bubble_range: (f32, f32),
-    cursor: Origin,
-    bounds: Size,
+    cursor_and_bounds: (Origin, Size),
     cx: &impl ChartReadContext,
 ) -> Result<Option<(usize, usize)>> {
+    let (cursor, bounds) = cursor_and_bounds;
     if !meta.has_data || bounds.width.get() < 1.0 || bounds.height.get() < 1.0 {
         return Ok(None);
     }
     let mut cache = geom_cache.borrow_mut();
-    ensure_scatter_hit_grid(&mut cache, meta, series_list, bubble_range, bounds, cx)?;
+    ensure_scatter_hit_grid(
+        &mut cache,
+        meta,
+        series_list,
+        axes,
+        bubble_range,
+        bounds,
+        cx,
+    )?;
     Ok(find_nearest_in_hit_grid(&cache, cursor))
 }
 
@@ -1195,11 +1494,15 @@ fn build_scatter_hit(
     meta: &ScatterMeta,
     series_list: &[ScatterSeries],
     style: &ChartStyle,
-    x_axis: &ChartAxisConfig,
-    y_axis: &ChartAxisConfig,
+    axes: ScatterAxesSpec<'_>,
     target: (usize, usize),
     bounds_and_cx: (Size, &impl ChartReadContext),
 ) -> Result<Option<ChartHit>> {
+    let ScatterAxesSpec {
+        x_axis,
+        y_axis,
+        secondary_y_axis,
+    } = axes;
     let (s_idx, p_idx) = target;
     let (bounds, cx) = bounds_and_cx;
     let Some(series) = series_list.get(s_idx) else {
@@ -1214,18 +1517,35 @@ fn build_scatter_hit(
     }
     let w = bounds.width.get().max(1.0);
     let h = bounds.height.get().max(1.0);
-    let x_scale = LinearScale::new(meta.eff_x, 0.0, w);
-    let y_scale = LinearScale::new(meta.y_domain, h, 0.0);
+    let x_scale = NumericScale::new(meta.eff_x, 0.0, w, x_axis.scale);
+    let (y_scale, target_y_ax) = if series.y_axis == ChartYAxis::Secondary {
+        let dom = meta.secondary_y_domain.unwrap_or(meta.y_domain);
+        let cfg = secondary_y_axis.unwrap_or(y_axis);
+        (NumericScale::new(dom, h, 0.0, cfg.scale), cfg)
+    } else {
+        (
+            NumericScale::new(meta.y_domain, h, 0.0, y_axis.scale),
+            y_axis,
+        )
+    };
     let x_px = x_scale.value_to_px(pt.x).clamp(0.0, w);
     let y_px = y_scale.value_to_px(pt.y).clamp(0.0, h);
 
-    let x_step = meta.eff_x.span() * 0.05;
-    let y_step = meta.y_domain.span() * 0.05;
+    let x_step = if x_axis.scale == AxisScaleKind::Log {
+        pt.x.abs() * 0.1
+    } else {
+        meta.eff_x.span() * 0.05
+    };
+    let y_step = if y_scale.kind == AxisScaleKind::Log {
+        pt.y.abs() * 0.1
+    } else {
+        y_scale.domain.span() * 0.05
+    };
     let x_label = pt
         .label
         .clone()
         .unwrap_or_else(|| format_axis_val(x_axis, pt.x, x_step));
-    let y_text = format_axis_val(y_axis, pt.y, y_step);
+    let y_text = format_axis_val(target_y_ax, pt.y, y_step);
     let formatted_value = match pt.size {
         Some(sz) if sz.is_finite() => {
             let sz_text = format_tick_value(sz, sz.abs().max(1.0) * 0.05);
@@ -1233,7 +1553,12 @@ fn build_scatter_hit(
         }
         _ => y_text,
     };
-    let color = series.color.unwrap_or_else(|| style.series_color(s_idx));
+    let color = series
+        .color_fn
+        .as_ref()
+        .and_then(|f| f(p_idx, pt))
+        .or(series.color)
+        .unwrap_or_else(|| style.series_color(s_idx));
 
     Ok(Some(ChartHit {
         x: pt.x,
@@ -1251,6 +1576,31 @@ fn build_scatter_hit(
             y_px,
         }],
     }))
+}
+
+fn build_numeric_ticks(domain: NumericDomain, axis: &ChartAxisConfig) -> Vec<AxisTickLabel> {
+    let ticks = axis_ticks(domain, axis.tick_count, axis.scale);
+    let scale = NumericScale::new(domain, 0.0, 1.0, axis.scale);
+    let linear_step = if ticks.len() >= 2 {
+        ticks[1] - ticks[0]
+    } else {
+        1.0
+    };
+    ticks
+        .into_iter()
+        .enumerate()
+        .filter_map(|(i, v)| {
+            let frac = scale.value_to_fraction(v) as f32;
+            let step = if axis.scale == AxisScaleKind::Log {
+                v.abs() * 0.1
+            } else {
+                linear_step
+            };
+            (-0.02..=1.02)
+                .contains(&frac)
+                .then(|| AxisTickLabel::new(i, format_axis_val(axis, v, step), frac))
+        })
+        .collect()
 }
 
 fn render_scatter_chart(cfg: ScatterChartConfig, cx: &mut Context<'_>) -> AnyElement {
@@ -1274,7 +1624,10 @@ fn render_scatter_chart(cfg: ScatterChartConfig, cx: &mut Context<'_>) -> AnyEle
         .expect("scatter chart style");
 
     let viewport = cfg.viewport.unwrap_or_else(|| ChartViewportState::new(cx));
-    let hidden_mask = cx.signal(0_u64);
+    let visibility = cfg
+        .visibility
+        .unwrap_or_else(|| ChartSeriesVisibility::new(cx));
+    let hidden_mask = visibility.signal();
     let inspected_pt: Signal<Option<(usize, usize)>> = cx.signal(None);
     let plot_size_sig = cx.signal(Size {
         width: px(320.0),
@@ -1301,7 +1654,15 @@ fn render_scatter_chart(cfg: ScatterChartConfig, cx: &mut Context<'_>) -> AnyEle
     let series_rc = Rc::new(cfg.series);
     let x_axis_rc = Rc::new(cfg.x_axis);
     let y_axis_rc = Rc::new(cfg.y_axis);
+    let has_secondary_series = series_rc.iter().any(|s| s.y_axis == ChartYAxis::Secondary);
+    let sec_y_axis_rc: Option<Rc<ChartAxisConfig>> = cfg
+        .secondary_y_axis
+        .or_else(|| has_secondary_series.then(ChartAxisConfig::default))
+        .map(Rc::new);
     let refs_rc = Rc::new(cfg.reference_lines);
+    let underlay_rc = cfg.underlay;
+    let overlay_rc = cfg.overlay;
+    let on_select = cfg.on_select;
     let grid = cfg.grid;
     let bubble_min = cfg.bubble_min_radius.get();
     let bubble_max = cfg.bubble_max_radius.get();
@@ -1323,10 +1684,10 @@ fn render_scatter_chart(cfg: ScatterChartConfig, cx: &mut Context<'_>) -> AnyEle
             })
             .collect()
     };
-    let legend_items: Vec<LegendItemSpec> = series_meta
+    let legend_items: Vec<ChartLegendItem> = series_meta
         .iter()
         .enumerate()
-        .map(|(i, (name, color))| LegendItemSpec {
+        .map(|(i, (name, color))| ChartLegendItem {
             index: i,
             name: name.clone(),
             color: *color,
@@ -1338,64 +1699,88 @@ fn render_scatter_chart(cfg: ScatterChartConfig, cx: &mut Context<'_>) -> AnyEle
         let series = Rc::clone(&series_rc);
         let x_ax = Rc::clone(&x_axis_rc);
         let y_ax = Rc::clone(&y_axis_rc);
+        let sec_y_ax = sec_y_axis_rc.clone();
         let meta_c = Rc::clone(&meta_cache);
         let viewport = viewport.clone();
         cx.derived(move |r| {
             let mask = *r.read(hidden_mask)?;
-            let meta = resolve_scatter_meta(&series, r, mask, &x_ax, &y_ax, (&viewport, &meta_c))?;
+            let meta = resolve_scatter_meta(
+                &series,
+                r,
+                mask,
+                ScatterAxesSpec {
+                    x_axis: &x_ax,
+                    y_axis: &y_ax,
+                    secondary_y_axis: sec_y_ax.as_deref(),
+                },
+                (&viewport, &meta_c),
+            )?;
             if !meta.has_data || !y_ax.visible {
                 return Ok(Vec::new());
             }
-            let ticks = nice_ticks(meta.y_domain.min, meta.y_domain.max, y_ax.tick_count);
-            let step = if ticks.len() >= 2 {
-                ticks[1] - ticks[0]
-            } else {
-                1.0
-            };
-            let span = meta.y_domain.span().max(f64::EPSILON);
-            Ok(ticks
-                .into_iter()
-                .enumerate()
-                .filter_map(|(i, v)| {
-                    let frac = ((v - meta.y_domain.min) / span) as f32;
-                    (-0.02..=1.02)
-                        .contains(&frac)
-                        .then(|| AxisTickLabel::new(i, format_axis_val(&y_ax, v, step), frac))
-                })
-                .collect())
+            Ok(build_numeric_ticks(meta.y_domain, &y_ax))
         })
         .expect("scatter y ticks")
     };
+
+    let sec_y_ticks_sig: Option<Signal<Vec<AxisTickLabel>>> = sec_y_axis_rc
+        .as_ref()
+        .filter(|ax| ax.visible)
+        .map(|sec_ax| {
+            let series = Rc::clone(&series_rc);
+            let x_ax = Rc::clone(&x_axis_rc);
+            let y_ax = Rc::clone(&y_axis_rc);
+            let sec_ax = Rc::clone(sec_ax);
+            let meta_c = Rc::clone(&meta_cache);
+            let viewport = viewport.clone();
+            cx.derived(move |r| {
+                let mask = *r.read(hidden_mask)?;
+                let meta = resolve_scatter_meta(
+                    &series,
+                    r,
+                    mask,
+                    ScatterAxesSpec {
+                        x_axis: &x_ax,
+                        y_axis: &y_ax,
+                        secondary_y_axis: Some(&sec_ax),
+                    },
+                    (&viewport, &meta_c),
+                )?;
+                let Some(dom) = meta.secondary_y_domain else {
+                    return Ok(Vec::new());
+                };
+                if !meta.has_data {
+                    return Ok(Vec::new());
+                }
+                Ok(build_numeric_ticks(dom, &sec_ax))
+            })
+            .expect("scatter secondary y ticks")
+        });
 
     let x_ticks_sig: Signal<Vec<AxisTickLabel>> = {
         let series = Rc::clone(&series_rc);
         let x_ax = Rc::clone(&x_axis_rc);
         let y_ax = Rc::clone(&y_axis_rc);
+        let sec_y_ax = sec_y_axis_rc.clone();
         let meta_c = Rc::clone(&meta_cache);
         let viewport = viewport.clone();
         cx.derived(move |r| {
             let mask = *r.read(hidden_mask)?;
-            let meta = resolve_scatter_meta(&series, r, mask, &x_ax, &y_ax, (&viewport, &meta_c))?;
+            let meta = resolve_scatter_meta(
+                &series,
+                r,
+                mask,
+                ScatterAxesSpec {
+                    x_axis: &x_ax,
+                    y_axis: &y_ax,
+                    secondary_y_axis: sec_y_ax.as_deref(),
+                },
+                (&viewport, &meta_c),
+            )?;
             if !meta.has_data || !x_ax.visible {
                 return Ok(Vec::new());
             }
-            let ticks = nice_ticks(meta.eff_x.min, meta.eff_x.max, x_ax.tick_count);
-            let step = if ticks.len() >= 2 {
-                ticks[1] - ticks[0]
-            } else {
-                1.0
-            };
-            let span = meta.eff_x.span().max(f64::EPSILON);
-            Ok(ticks
-                .into_iter()
-                .enumerate()
-                .filter_map(|(i, v)| {
-                    let frac = ((v - meta.eff_x.min) / span) as f32;
-                    (-0.02..=1.02)
-                        .contains(&frac)
-                        .then(|| AxisTickLabel::new(i, format_axis_val(&x_ax, v, step), frac))
-                })
-                .collect())
+            Ok(build_numeric_ticks(meta.eff_x, &x_ax))
         })
         .expect("scatter x ticks")
     };
@@ -1404,11 +1789,22 @@ fn render_scatter_chart(cfg: ScatterChartConfig, cx: &mut Context<'_>) -> AnyEle
         let series = Rc::clone(&series_rc);
         let x_ax = Rc::clone(&x_axis_rc);
         let y_ax = Rc::clone(&y_axis_rc);
+        let sec_y_ax = sec_y_axis_rc.clone();
         let meta_c = Rc::clone(&meta_cache);
         let viewport = viewport.clone();
         cx.derived(move |r| {
             let mask = *r.read(hidden_mask)?;
-            let meta = resolve_scatter_meta(&series, r, mask, &x_ax, &y_ax, (&viewport, &meta_c))?;
+            let meta = resolve_scatter_meta(
+                &series,
+                r,
+                mask,
+                ScatterAxesSpec {
+                    x_axis: &x_ax,
+                    y_axis: &y_ax,
+                    secondary_y_axis: sec_y_ax.as_deref(),
+                },
+                (&viewport, &meta_c),
+            )?;
             Ok(!meta.has_data)
         })
         .expect("scatter empty visibility")
@@ -1418,6 +1814,7 @@ fn render_scatter_chart(cfg: ScatterChartConfig, cx: &mut Context<'_>) -> AnyEle
         let series = Rc::clone(&series_rc);
         let x_ax = Rc::clone(&x_axis_rc);
         let y_ax = Rc::clone(&y_axis_rc);
+        let sec_y_ax = sec_y_axis_rc.clone();
         let meta_c = Rc::clone(&meta_cache);
         let viewport = viewport.clone();
         cx.derived(move |r| {
@@ -1430,11 +1827,16 @@ fn render_scatter_chart(cfg: ScatterChartConfig, cx: &mut Context<'_>) -> AnyEle
             }
             let size = *r.read(plot_size_sig)?;
             let style = r.read(style_sig)?;
-            let meta = resolve_scatter_meta(&series, r, mask, &x_ax, &y_ax, (&viewport, &meta_c))?;
+            let axes = ScatterAxesSpec {
+                x_axis: &x_ax,
+                y_axis: &y_ax,
+                secondary_y_axis: sec_y_ax.as_deref(),
+            };
+            let meta = resolve_scatter_meta(&series, r, mask, axes, (&viewport, &meta_c))?;
             if !meta.has_data {
                 return Ok(None);
             }
-            build_scatter_hit(&meta, &series, style, &x_ax, &y_ax, target, (size, r))
+            build_scatter_hit(&meta, &series, style, axes, target, (size, r))
         })
         .expect("scatter hit")
     };
@@ -1460,7 +1862,10 @@ fn render_scatter_chart(cfg: ScatterChartConfig, cx: &mut Context<'_>) -> AnyEle
         let series = Rc::clone(&series_rc);
         let x_ax = Rc::clone(&x_axis_rc);
         let y_ax = Rc::clone(&y_axis_rc);
+        let sec_y_ax = sec_y_axis_rc.clone();
         let refs = Rc::clone(&refs_rc);
+        let underlay = underlay_rc.clone();
+        let overlay = overlay_rc.clone();
         let meta_c = Rc::clone(&meta_cache);
         let geom_c = Rc::clone(&geom_cache);
         let viewport = viewport.clone();
@@ -1473,26 +1878,33 @@ fn render_scatter_chart(cfg: ScatterChartConfig, cx: &mut Context<'_>) -> AnyEle
             if w < 1.0 || h < 1.0 {
                 return Ok(());
             }
-            let style = {
+            let (style, paint_area) = {
                 let style = paint_cx.read(style_sig)?.clone();
                 let mask = *paint_cx.read(hidden_mask)?;
-                let meta = resolve_scatter_meta(
-                    &series,
-                    paint_cx,
-                    mask,
-                    &x_ax,
-                    &y_ax,
-                    (&viewport, &meta_c),
-                )?;
+                let axes = ScatterAxesSpec {
+                    x_axis: &x_ax,
+                    y_axis: &y_ax,
+                    secondary_y_axis: sec_y_ax.as_deref(),
+                };
+                let meta =
+                    resolve_scatter_meta(&series, paint_cx, mask, axes, (&viewport, &meta_c))?;
                 let series_colors: Vec<Rgba> = (0..series.len())
                     .map(|i| series[i].color.unwrap_or_else(|| style.series_color(i)))
                     .collect();
+                let sec_kind = sec_y_ax.as_ref().map(|a| a.scale);
                 let gkey = ScatterGeomKey {
                     stamps: meta.stamps.to_vec(),
                     x_min_bits: meta.eff_x.min.to_bits(),
                     x_max_bits: meta.eff_x.max.to_bits(),
                     y_min_bits: meta.y_domain.min.to_bits(),
                     y_max_bits: meta.y_domain.max.to_bits(),
+                    sec_y_min_bits: meta.secondary_y_domain.map(|d| d.min.to_bits()),
+                    sec_y_max_bits: meta.secondary_y_domain.map(|d| d.max.to_bits()),
+                    x_scale_kind: x_ax.scale,
+                    y_scale_kind: y_ax.scale,
+                    sec_y_scale_kind: meta
+                        .secondary_y_domain
+                        .map(|_| sec_kind.unwrap_or(AxisScaleKind::Linear)),
                     width_bits: w.to_bits(),
                     height_bits: h.to_bits(),
                     hidden_mask: mask,
@@ -1510,8 +1922,7 @@ fn render_scatter_chart(cfg: ScatterChartConfig, cx: &mut Context<'_>) -> AnyEle
                             bubble_min,
                             bubble_max,
                             max_render_points,
-                            x_axis: &x_ax,
-                            y_axis: &y_ax,
+                            axes,
                             grid,
                         },
                         paint_cx,
@@ -1521,11 +1932,21 @@ fn render_scatter_chart(cfg: ScatterChartConfig, cx: &mut Context<'_>) -> AnyEle
                     &mut gc,
                     &meta,
                     &series,
+                    axes,
                     (bubble_min, bubble_max),
                     bounds,
                     paint_cx,
                 )?;
-                style
+                let paint_area = ChartPaintArea {
+                    size: bounds,
+                    x_domain: meta.has_data.then_some(meta.eff_x),
+                    y_domain: meta.has_data.then_some(meta.y_domain),
+                    secondary_y_domain: meta.has_data.then_some(meta.secondary_y_domain).flatten(),
+                    x_scale_kind: x_ax.scale,
+                    y_scale_kind: y_ax.scale,
+                    secondary_y_scale_kind: sec_kind.unwrap_or(AxisScaleKind::Linear),
+                };
+                (style, paint_area)
             };
 
             let gc = geom_c.borrow();
@@ -1539,6 +1960,12 @@ fn render_scatter_chart(cfg: ScatterChartConfig, cx: &mut Context<'_>) -> AnyEle
                 x_ax.visible,
                 y_ax.visible,
             )?;
+            if sec_y_ax.as_ref().is_some_and(|a| a.visible) {
+                paint_right_y_baseline(paint_cx, &style)?;
+            }
+            if let Some(layer) = &underlay {
+                layer(paint_cx, &paint_area, &style)?;
+            }
 
             if gc.has_data {
                 paint_reference_lines(paint_cx, &style, &refs, Some(gc.x_scale), gc.y_scale)?;
@@ -1557,6 +1984,9 @@ fn render_scatter_chart(cfg: ScatterChartConfig, cx: &mut Context<'_>) -> AnyEle
                     }
                 }
             }
+            if let Some(layer) = &overlay {
+                layer(paint_cx, &paint_area, &style)?;
+            }
             Ok(())
         })
     };
@@ -1565,6 +1995,7 @@ fn render_scatter_chart(cfg: ScatterChartConfig, cx: &mut Context<'_>) -> AnyEle
         let series = Rc::clone(&series_rc);
         let x_ax = Rc::clone(&x_axis_rc);
         let y_ax = Rc::clone(&y_axis_rc);
+        let sec_y_ax = sec_y_axis_rc.clone();
         let meta_c = Rc::clone(&meta_cache);
         let viewport = viewport.clone();
         div()
@@ -1590,8 +2021,11 @@ fn render_scatter_chart(cfg: ScatterChartConfig, cx: &mut Context<'_>) -> AnyEle
                     &series,
                     paint_cx,
                     mask,
-                    &x_ax,
-                    &y_ax,
+                    ScatterAxesSpec {
+                        x_axis: &x_ax,
+                        y_axis: &y_ax,
+                        secondary_y_axis: sec_y_ax.as_deref(),
+                    },
                     (&viewport, &meta_c),
                 )?;
                 if !meta.has_data {
@@ -1605,10 +2039,21 @@ fn render_scatter_chart(cfg: ScatterChartConfig, cx: &mut Context<'_>) -> AnyEle
                     let Some(pt) = pts.get(p_idx).filter(|p| p.is_finite()) else {
                         return Ok(());
                     };
-                    let x_scale = LinearScale::new(meta.eff_x, 0.0, w);
-                    let y_scale = LinearScale::new(meta.y_domain, h, 0.0);
+                    let x_scale = NumericScale::new(meta.eff_x, 0.0, w, x_ax.scale);
+                    let y_scale = if ser.y_axis == ChartYAxis::Secondary {
+                        let dom = meta.secondary_y_domain.unwrap_or(meta.y_domain);
+                        let kind = sec_y_ax.as_ref().map_or(AxisScaleKind::Linear, |a| a.scale);
+                        NumericScale::new(dom, h, 0.0, kind)
+                    } else {
+                        NumericScale::new(meta.y_domain, h, 0.0, y_ax.scale)
+                    };
                     let r = marker_radius_px(pt, ser, meta.size_range, bubble_min, bubble_max);
-                    let color = ser.color.unwrap_or_else(|| style.series_color(s_idx));
+                    let color = ser
+                        .color_fn
+                        .as_ref()
+                        .and_then(|f| f(p_idx, pt))
+                        .or(ser.color)
+                        .unwrap_or_else(|| style.series_color(s_idx));
                     let center = Origin {
                         x: px(x_scale.value_to_px(pt.x).clamp(0.0, w)),
                         y: px(y_scale.value_to_px(pt.y).clamp(0.0, h)),
@@ -1649,18 +2094,12 @@ fn render_scatter_chart(cfg: ScatterChartConfig, cx: &mut Context<'_>) -> AnyEle
             })
     };
 
-    let empty_overlay = div()
-        .absolute()
-        .inset(px(0.0))
-        .pointer_events(PointerEvents::None)
-        .visible_when(empty_visible_sig)
-        .items_center()
-        .justify_center()
-        .child(
-            text(cfg.empty_label)
-                .text_size(px(13.0))
-                .text_color(Property::from_signal(style_sig, |s| s.tick_color)),
-        );
+    let empty_overlay = build_empty_overlay(
+        empty_visible_sig,
+        cfg.empty_label,
+        cfg.empty_content,
+        style_sig,
+    );
 
     type ScatterHoverEmitter =
         Rc<dyn Fn(&mut Context<'_>, Option<(usize, usize)>, Size) -> Result<()>>;
@@ -1671,6 +2110,7 @@ fn render_scatter_chart(cfg: ScatterChartConfig, cx: &mut Context<'_>) -> AnyEle
         let series = Rc::clone(&series_rc);
         let x_ax = Rc::clone(&x_axis_rc);
         let y_ax = Rc::clone(&y_axis_rc);
+        let sec_y_ax = sec_y_axis_rc.clone();
         let meta_c = Rc::clone(&meta_cache);
         let last_emitted = Rc::clone(&last_emitted_pt);
         let on_hover = on_hover.clone();
@@ -1694,23 +2134,14 @@ fn render_scatter_chart(cfg: ScatterChartConfig, cx: &mut Context<'_>) -> AnyEle
                     let hit = if let Some(target) = next_pt {
                         let mask = *cx.read(hidden_mask)?;
                         let style = cx.read(style_sig)?;
-                        let meta = resolve_scatter_meta(
-                            &series,
-                            cx,
-                            mask,
-                            &x_ax,
-                            &y_ax,
-                            (&viewport, &meta_c),
-                        )?;
-                        build_scatter_hit(
-                            &meta,
-                            &series,
-                            style,
-                            &x_ax,
-                            &y_ax,
-                            target,
-                            (bounds, cx),
-                        )?
+                        let axes = ScatterAxesSpec {
+                            x_axis: &x_ax,
+                            y_axis: &y_ax,
+                            secondary_y_axis: sec_y_ax.as_deref(),
+                        };
+                        let meta =
+                            resolve_scatter_meta(&series, cx, mask, axes, (&viewport, &meta_c))?;
+                        build_scatter_hit(&meta, &series, style, axes, target, (bounds, cx))?
                     } else {
                         None
                     };
@@ -1745,12 +2176,51 @@ fn render_scatter_chart(cfg: ScatterChartConfig, cx: &mut Context<'_>) -> AnyEle
         .child(hover_overlay)
         .child(empty_overlay);
 
+    if refs_rc.iter().any(|r| r.label.is_some()) {
+        let series = Rc::clone(&series_rc);
+        let x_ax = Rc::clone(&x_axis_rc);
+        let y_ax = Rc::clone(&y_axis_rc);
+        let sec_y_ax = sec_y_axis_rc.clone();
+        let refs = Rc::clone(&refs_rc);
+        let meta_c = Rc::clone(&meta_cache);
+        let viewport = viewport.clone();
+        let ref_labels_sig: Signal<Vec<PlotLabelItem>> = cx
+            .derived(move |r| {
+                let mask = *r.read(hidden_mask)?;
+                let meta = resolve_scatter_meta(
+                    &series,
+                    r,
+                    mask,
+                    ScatterAxesSpec {
+                        x_axis: &x_ax,
+                        y_axis: &y_ax,
+                        secondary_y_axis: sec_y_ax.as_deref(),
+                    },
+                    (&viewport, &meta_c),
+                )?;
+                let mut out = Vec::new();
+                if meta.has_data {
+                    collect_xy_reference_labels(
+                        &refs,
+                        Some((meta.eff_x, x_ax.scale)),
+                        (meta.y_domain, y_ax.scale),
+                        &mut out,
+                    );
+                }
+                Ok(out)
+            })
+            .expect("scatter reference labels");
+        plot_area = plot_area.child(build_plot_labels_overlay(ref_labels_sig, style_sig));
+    }
+
     if tooltip_enabled {
-        plot_area = plot_area.child(build_tooltip_card(
+        plot_area = plot_area.child(build_tooltip_overlay(
             cx,
             &series_meta,
+            hit_sig,
             tooltip_model_sig,
             style_sig,
+            cfg.tooltip_renderer,
         ));
     }
     plot_area = bind_focus_outline(plot_area, active_ring);
@@ -1760,6 +2230,7 @@ fn render_scatter_chart(cfg: ScatterChartConfig, cx: &mut Context<'_>) -> AnyEle
             let series = Rc::clone(&series_rc);
             let x_ax = Rc::clone(&x_axis_rc);
             let y_ax = Rc::clone(&y_axis_rc);
+            let sec_y_ax = sec_y_axis_rc.clone();
             let meta_c = Rc::clone(&meta_cache);
             let geom_c = Rc::clone(&geom_cache);
             let emit = Rc::clone(&emit_hover);
@@ -1774,21 +2245,19 @@ fn render_scatter_chart(cfg: ScatterChartConfig, cx: &mut Context<'_>) -> AnyEle
                 let bounds = hover.size;
                 let picked = {
                     let mask = *cx.read(hidden_mask)?;
-                    let meta = resolve_scatter_meta(
-                        &series,
-                        cx,
-                        mask,
-                        &x_ax,
-                        &y_ax,
-                        (&viewport, &meta_c),
-                    )?;
+                    let axes = ScatterAxesSpec {
+                        x_axis: &x_ax,
+                        y_axis: &y_ax,
+                        secondary_y_axis: sec_y_ax.as_deref(),
+                    };
+                    let meta = resolve_scatter_meta(&series, cx, mask, axes, (&viewport, &meta_c))?;
                     find_nearest_scatter_point(
                         &geom_c,
                         &meta,
                         &series,
+                        axes,
                         (bubble_min, bubble_max),
-                        hover.position,
-                        bounds,
+                        (hover.position, bounds),
                         cx,
                     )?
                 };
@@ -1800,8 +2269,10 @@ fn render_scatter_chart(cfg: ScatterChartConfig, cx: &mut Context<'_>) -> AnyEle
             let series = Rc::clone(&series_rc);
             let x_ax = Rc::clone(&x_axis_rc);
             let y_ax = Rc::clone(&y_axis_rc);
+            let sec_y_ax = sec_y_axis_rc.clone();
             let meta_c = Rc::clone(&meta_cache);
             let geom_c = Rc::clone(&geom_cache);
+            let on_select = on_select.clone();
             let viewport = viewport.clone();
             move |event, cx| {
                 if !event.is_primary_action() {
@@ -1816,23 +2287,21 @@ fn render_scatter_chart(cfg: ScatterChartConfig, cx: &mut Context<'_>) -> AnyEle
                 }
                 let (has_data, zoomed, picked) = {
                     let mask = *cx.read(hidden_mask)?;
-                    let meta = resolve_scatter_meta(
-                        &series,
-                        cx,
-                        mask,
-                        &x_ax,
-                        &y_ax,
-                        (&viewport, &meta_c),
-                    )?;
+                    let axes = ScatterAxesSpec {
+                        x_axis: &x_ax,
+                        y_axis: &y_ax,
+                        secondary_y_axis: sec_y_ax.as_deref(),
+                    };
+                    let meta = resolve_scatter_meta(&series, cx, mask, axes, (&viewport, &meta_c))?;
                     let zoomed = viewport.zoom_level(cx, meta.full_x)? > 1.001;
                     let picked = if meta.has_data && !(pannable && zoomed) {
                         find_nearest_scatter_point(
                             &geom_c,
                             &meta,
                             &series,
+                            axes,
                             (bubble_min, bubble_max),
-                            pos,
-                            bounds,
+                            (pos, bounds),
                             cx,
                         )?
                     } else {
@@ -1849,6 +2318,22 @@ fn render_scatter_chart(cfg: ScatterChartConfig, cx: &mut Context<'_>) -> AnyEle
                     viewport.begin_drag(event.pointer_id(), pos.x.get());
                     cx.capture_pointer();
                     emit(cx, picked, bounds)?;
+                    if let (Some(cb), Some(target)) = (&on_select, picked) {
+                        let mask = *cx.read(hidden_mask)?;
+                        let style = cx.read(style_sig)?;
+                        let axes = ScatterAxesSpec {
+                            x_axis: &x_ax,
+                            y_axis: &y_ax,
+                            secondary_y_axis: sec_y_ax.as_deref(),
+                        };
+                        let meta =
+                            resolve_scatter_meta(&series, cx, mask, axes, (&viewport, &meta_c))?;
+                        if let Some(hit) =
+                            build_scatter_hit(&meta, &series, style, axes, target, (bounds, cx))?
+                        {
+                            cb(&hit, cx)?;
+                        }
+                    }
                 }
                 Ok(())
             }
@@ -1857,6 +2342,7 @@ fn render_scatter_chart(cfg: ScatterChartConfig, cx: &mut Context<'_>) -> AnyEle
             let series = Rc::clone(&series_rc);
             let x_ax = Rc::clone(&x_axis_rc);
             let y_ax = Rc::clone(&y_axis_rc);
+            let sec_y_ax = sec_y_axis_rc.clone();
             let meta_c = Rc::clone(&meta_cache);
             let geom_c = Rc::clone(&geom_cache);
             let emit = Rc::clone(&emit_hover);
@@ -1873,23 +2359,21 @@ fn render_scatter_chart(cfg: ScatterChartConfig, cx: &mut Context<'_>) -> AnyEle
                 }
                 let (has_data, zoomed, full_x, picked) = {
                     let mask = *cx.read(hidden_mask)?;
-                    let meta = resolve_scatter_meta(
-                        &series,
-                        cx,
-                        mask,
-                        &x_ax,
-                        &y_ax,
-                        (&viewport, &meta_c),
-                    )?;
+                    let axes = ScatterAxesSpec {
+                        x_axis: &x_ax,
+                        y_axis: &y_ax,
+                        secondary_y_axis: sec_y_ax.as_deref(),
+                    };
+                    let meta = resolve_scatter_meta(&series, cx, mask, axes, (&viewport, &meta_c))?;
                     let zoomed = viewport.zoom_level(cx, meta.full_x)? > 1.001;
                     let picked = if meta.has_data && !(pannable && zoomed) {
                         find_nearest_scatter_point(
                             &geom_c,
                             &meta,
                             &series,
+                            axes,
                             (bubble_min, bubble_max),
-                            pos,
-                            bounds,
+                            (pos, bounds),
                             cx,
                         )?
                     } else {
@@ -1934,6 +2418,7 @@ fn render_scatter_chart(cfg: ScatterChartConfig, cx: &mut Context<'_>) -> AnyEle
             let series = Rc::clone(&series_rc);
             let x_ax = Rc::clone(&x_axis_rc);
             let y_ax = Rc::clone(&y_axis_rc);
+            let sec_y_ax = sec_y_axis_rc.clone();
             let meta_c = Rc::clone(&meta_cache);
             let viewport = viewport.clone();
             move |event, cx| {
@@ -1950,8 +2435,11 @@ fn render_scatter_chart(cfg: ScatterChartConfig, cx: &mut Context<'_>) -> AnyEle
                         &series,
                         cx,
                         mask,
-                        &x_ax,
-                        &y_ax,
+                        ScatterAxesSpec {
+                            x_axis: &x_ax,
+                            y_axis: &y_ax,
+                            secondary_y_axis: sec_y_ax.as_deref(),
+                        },
                         (&viewport, &meta_c),
                     )?;
                     if !meta.has_data {
@@ -1974,6 +2462,7 @@ fn render_scatter_chart(cfg: ScatterChartConfig, cx: &mut Context<'_>) -> AnyEle
             let series = Rc::clone(&series_rc);
             let x_ax = Rc::clone(&x_axis_rc);
             let y_ax = Rc::clone(&y_axis_rc);
+            let sec_y_ax = sec_y_axis_rc.clone();
             let emit = emit_hover;
             let bounds_ref = last_recorded_bounds;
             move |event, cx| {
@@ -1985,6 +2474,7 @@ fn render_scatter_chart(cfg: ScatterChartConfig, cx: &mut Context<'_>) -> AnyEle
                 enum KeyOp {
                     None,
                     Inspect(Option<(usize, usize)>),
+                    Activate((usize, usize)),
                     Zoom(f64),
                     Reset,
                 }
@@ -1995,8 +2485,11 @@ fn render_scatter_chart(cfg: ScatterChartConfig, cx: &mut Context<'_>) -> AnyEle
                         &series,
                         cx,
                         mask,
-                        &x_ax,
-                        &y_ax,
+                        ScatterAxesSpec {
+                            x_axis: &x_ax,
+                            y_axis: &y_ax,
+                            secondary_y_axis: sec_y_ax.as_deref(),
+                        },
                         (&viewport, &meta_cache),
                     )?;
                     if !meta.has_data {
@@ -2016,6 +2509,13 @@ fn render_scatter_chart(cfg: ScatterChartConfig, cx: &mut Context<'_>) -> AnyEle
                                 &series, &meta, mask, None, -1, cx,
                             )?),
                             Key::Named(NamedKey::Escape) => KeyOp::Inspect(None),
+                            Key::Named(NamedKey::Enter) | Key::Character(' ') => {
+                                if let (Some(_), Some(target)) = (&on_select, cur) {
+                                    KeyOp::Activate(target)
+                                } else {
+                                    KeyOp::None
+                                }
+                            }
                             Key::Character('+' | '=') if zoomable => KeyOp::Zoom(1.35),
                             Key::Character('-' | '_') if zoomable => KeyOp::Zoom(1.0 / 1.35),
                             Key::Character('0') if zoomable => KeyOp::Reset,
@@ -2029,6 +2529,35 @@ fn render_scatter_chart(cfg: ScatterChartConfig, cx: &mut Context<'_>) -> AnyEle
                         emit(cx, next, bounds)?;
                         cx.prevent_default();
                     }
+                    KeyOp::Activate(target) => {
+                        if let Some(cb) = &on_select {
+                            let mask = *cx.read(hidden_mask)?;
+                            let style = cx.read(style_sig)?;
+                            let axes = ScatterAxesSpec {
+                                x_axis: &x_ax,
+                                y_axis: &y_ax,
+                                secondary_y_axis: sec_y_ax.as_deref(),
+                            };
+                            let meta = resolve_scatter_meta(
+                                &series,
+                                cx,
+                                mask,
+                                axes,
+                                (&viewport, &meta_cache),
+                            )?;
+                            if let Some(hit) = build_scatter_hit(
+                                &meta,
+                                &series,
+                                style,
+                                axes,
+                                target,
+                                (bounds, cx),
+                            )? {
+                                cb(&hit, cx)?;
+                            }
+                        }
+                        cx.prevent_default();
+                    }
                     KeyOp::Zoom(factor) => {
                         let full_x = {
                             let mask = *cx.read(hidden_mask)?;
@@ -2036,8 +2565,11 @@ fn render_scatter_chart(cfg: ScatterChartConfig, cx: &mut Context<'_>) -> AnyEle
                                 &series,
                                 cx,
                                 mask,
-                                &x_ax,
-                                &y_ax,
+                                ScatterAxesSpec {
+                                    x_axis: &x_ax,
+                                    y_axis: &y_ax,
+                                    secondary_y_axis: sec_y_ax.as_deref(),
+                                },
                                 (&viewport, &meta_cache),
                             )?
                             .full_x
@@ -2057,14 +2589,26 @@ fn render_scatter_chart(cfg: ScatterChartConfig, cx: &mut Context<'_>) -> AnyEle
     let legend_bar = if cfg.legend == ChartLegendPosition::None || legend_items.is_empty() {
         None
     } else {
-        Some(build_legend_bar(legend_items, hidden_mask, style_sig))
+        Some(build_legend_element(
+            legend_items,
+            visibility,
+            style_sig,
+            cfg.legend_renderer,
+            cx,
+        ))
     };
     let y_strip = y_axis_rc
         .visible
         .then(|| build_y_axis_strip(y_ticks_sig, style_sig));
-    let x_strip = x_axis_rc
-        .visible
-        .then(|| build_x_axis_strip(x_ticks_sig, style_sig, y_axis_rc.visible));
+    let y_right_strip = sec_y_ticks_sig.map(|sig| build_right_y_axis_strip(sig, style_sig));
+    let x_strip = x_axis_rc.visible.then(|| {
+        build_x_axis_strip(
+            x_ticks_sig,
+            style_sig,
+            y_axis_rc.visible,
+            y_right_strip.is_some(),
+        )
+    });
 
     assemble_chart_shell(
         cfg.height,
@@ -2072,6 +2616,7 @@ fn render_scatter_chart(cfg: ScatterChartConfig, cx: &mut Context<'_>) -> AnyEle
         legend_bar,
         cfg.legend,
         y_strip,
+        y_right_strip,
         plot_area,
         x_strip,
         cfg.accessible_label,

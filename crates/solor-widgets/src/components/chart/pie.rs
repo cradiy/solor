@@ -4,8 +4,8 @@ use std::{cell::RefCell, f32::consts::TAU, rc::Rc};
 
 use anyhow::Result;
 use solor::{
-    AnyElement, Context, Div, FillRule, IntoElement, Length, PaintContext, Pixels, ReadContext,
-    Render, Rgba, SharedString, Signal, StyleRefinement, Styled, div,
+    AbsoluteLength, AnyElement, Context, Div, Fill, FillRule, IntoElement, Length, PaintContext,
+    Pixels, ReadContext, Render, Rgba, SharedString, Signal, StyleRefinement, Styled, div,
     keyboard::{Key, KeyState, NamedKey},
     layout::{Origin, Size},
     px,
@@ -15,11 +15,13 @@ use solor::{
 
 use super::{
     frame::{
-        AxisFormatter, ChartDecorator, ChartHit, ChartHitEntry, ChartLegendPosition,
-        ChartStyleHook, LegendItemSpec, TooltipRenderModel, assemble_chart_shell,
-        bind_focus_outline, build_legend_bar, build_tooltip_card, compute_tooltip_model,
+        AxisFormatter, ChartDecorator, ChartHit, ChartHitEntry, ChartLayerPainter, ChartLegendItem,
+        ChartLegendPosition, ChartLegendRenderer, ChartPaintArea, ChartSeriesVisibility,
+        ChartStyleHook, ChartTooltipRenderer, TooltipRenderModel, assemble_chart_shell,
+        bind_focus_outline, build_empty_overlay, build_legend_element, build_tooltip_overlay,
+        compute_tooltip_model,
     },
-    scale::format_tick_value,
+    scale::{AxisScaleKind, format_tick_value},
 };
 use crate::appearance::{
     ChartSpec, ChartStyle, UnstyledTheme, WidgetTheme, WidgetThemeRuntime, color_with_alpha,
@@ -28,6 +30,7 @@ use crate::appearance::{
 
 pub(crate) type PieHoverCallback = Rc<dyn Fn(Option<&PieHit>, &mut Context<'_>) -> Result<()>>;
 pub(crate) type PieSelectCallback = Rc<dyn Fn(&PieHit, &mut Context<'_>) -> Result<()>>;
+pub(crate) type PieDataLabelFormatter = Rc<dyn Fn(&PieSlice, f64) -> SharedString>;
 
 /// One weighted slice displayed inside [`PieChart`] or [`DonutChart`].
 #[derive(Clone, Debug, PartialEq)]
@@ -38,6 +41,8 @@ pub struct PieSlice {
     pub value: f64,
     /// Optional explicit slice fill color (defaults to the theme categorical cycle).
     pub color: Option<Rgba>,
+    /// Optional custom [`Fill`] (for example a gradient) overriding the solid slice color.
+    pub fill: Option<Fill>,
 }
 
 impl PieSlice {
@@ -47,12 +52,19 @@ impl PieSlice {
             label: label.into(),
             value,
             color: None,
+            fill: None,
         }
     }
 
     /// Sets an explicit fill color for this slice.
     pub fn color(mut self, color: Rgba) -> Self {
         self.color = Some(color);
+        self
+    }
+
+    /// Sets a custom [`Fill`] (such as a linear gradient) for this slice.
+    pub fn fill(mut self, fill: impl Into<Fill>) -> Self {
+        self.fill = Some(fill.into());
         self
     }
 }
@@ -92,6 +104,7 @@ struct ComputedSlice {
     index: usize,
     label: SharedString,
     color: Rgba,
+    fill: Option<Fill>,
     value: f64,
     percentage: f64,
     start_rad: f32,
@@ -311,6 +324,7 @@ fn compute_pie_layout(
             index: idx,
             label: slice.label.clone(),
             color,
+            fill: slice.fill.clone(),
             value: slice.value,
             percentage: (slice.value / total) * 100.0,
             start_rad: a0,
@@ -395,8 +409,8 @@ struct PieCacheKey {
 
 struct CachedPieSector {
     index: usize,
-    color: Rgba,
-    dimmed_color: Rgba,
+    fill: Fill,
+    dimmed_fill: Fill,
     normal_poly: Rc<[Origin]>,
     popped_poly: Rc<[Origin]>,
 }
@@ -488,10 +502,15 @@ fn ensure_pie_cache(
         } else {
             Rc::clone(&normal_poly)
         };
+        let fill = slice.fill.clone().unwrap_or(Fill::Solid(slice.color));
+        let dimmed_fill = slice
+            .fill
+            .clone()
+            .unwrap_or_else(|| Fill::Solid(color_with_alpha(slice.color, 0.72)));
         cache.sectors.push(CachedPieSector {
             index: slice.index,
-            color: slice.color,
-            dimmed_color: color_with_alpha(slice.color, 0.72),
+            fill,
+            dimmed_fill,
             normal_poly,
             popped_poly,
         });
@@ -510,6 +529,7 @@ fn paint_cached_pie(
     if cache.single_full {
         let slice = &layout.slices[0];
         let is_hovered = inspected == Some(slice.index);
+        let fill = slice.fill.clone().unwrap_or(Fill::Solid(slice.color));
         if layout.inner_r <= 0.5 {
             let center = if is_hovered {
                 polar(
@@ -520,7 +540,7 @@ fn paint_cached_pie(
             } else {
                 layout.center
             };
-            cx.fill_circle(center, px(layout.outer_r), slice.color)?;
+            cx.fill_circle(center, px(layout.outer_r), fill)?;
         } else if let Some(rings) = if is_hovered {
             cache.single_ring_popped.as_ref()
         } else {
@@ -528,7 +548,7 @@ fn paint_cached_pie(
         } {
             cx.fill_contours(
                 [Rc::clone(&rings[0]), Rc::clone(&rings[1])],
-                slice.color,
+                fill,
                 FillRule::EvenOdd,
             )?;
         }
@@ -537,10 +557,10 @@ fn paint_cached_pie(
 
     for sector in &cache.sectors {
         let is_hovered = inspected == Some(sector.index);
-        let color = if inspected.is_some() && !is_hovered {
-            sector.dimmed_color
+        let fill = if inspected.is_some() && !is_hovered {
+            sector.dimmed_fill.clone()
         } else {
-            sector.color
+            sector.fill.clone()
         };
         let poly = if is_hovered {
             &sector.popped_poly
@@ -548,7 +568,7 @@ fn paint_cached_pie(
             &sector.normal_poly
         };
         if poly.len() >= 3 {
-            cx.fill_polygon(Rc::clone(poly), color)?;
+            cx.fill_polygon(Rc::clone(poly), fill)?;
         }
     }
     Ok(())
@@ -559,13 +579,21 @@ struct PieChartConfig {
     geom: PieGeometryCfg,
     center_content: Option<AnyElement>,
     value_formatter: Option<AxisFormatter>,
+    show_data_labels: bool,
+    data_label_formatter: Option<PieDataLabelFormatter>,
     legend: ChartLegendPosition,
+    visibility: Option<ChartSeriesVisibility>,
     tooltip: bool,
     height: Length,
     empty_label: SharedString,
+    empty_content: Option<AnyElement>,
     accessible_label: SharedString,
     on_hover: Option<PieHoverCallback>,
     on_select: Option<PieSelectCallback>,
+    underlay: Option<ChartLayerPainter>,
+    overlay: Option<ChartLayerPainter>,
+    tooltip_renderer: Option<ChartTooltipRenderer>,
+    legend_renderer: Option<ChartLegendRenderer>,
     variant: Option<String>,
     theme: Option<WidgetThemeRuntime>,
     user_style: StyleRefinement,
@@ -594,13 +622,21 @@ impl PieChart {
                 },
                 center_content: None,
                 value_formatter: None,
+                show_data_labels: false,
+                data_label_formatter: None,
                 legend: ChartLegendPosition::Top,
+                visibility: None,
                 tooltip: true,
                 height: Length::from(px(240.0)),
                 empty_label: SharedString::from_static("No chart data"),
+                empty_content: None,
                 accessible_label: SharedString::from_static("Pie chart"),
                 on_hover: None,
                 on_select: None,
+                underlay: None,
+                overlay: None,
+                tooltip_renderer: None,
+                legend_renderer: None,
                 variant: None,
                 theme: None,
                 user_style: StyleRefinement::default(),
@@ -685,9 +721,62 @@ impl PieChart {
         self
     }
 
+    /// Connects an external [`ChartSeriesVisibility`] state to synchronize or control hidden slices.
+    pub fn visibility(mut self, visibility: impl Into<ChartSeriesVisibility>) -> Self {
+        self.cfg.visibility = Some(visibility.into());
+        self
+    }
+
+    /// Supplies a custom floating tooltip renderer driven by the reactive hover [`ChartHit`] signal.
+    pub fn tooltip_renderer(
+        mut self,
+        f: impl FnOnce(Signal<Option<ChartHit>>, Signal<ChartStyle>, &mut Context<'_>) -> AnyElement
+        + 'static,
+    ) -> Self {
+        self.cfg.tooltip_renderer = Some(Box::new(f) as ChartTooltipRenderer);
+        self
+    }
+
+    /// Supplies a custom interactive legend renderer receiving slice items and [`ChartSeriesVisibility`].
+    pub fn legend_renderer(
+        mut self,
+        f: impl FnOnce(
+            &[ChartLegendItem],
+            ChartSeriesVisibility,
+            Signal<ChartStyle>,
+            &mut Context<'_>,
+        ) -> AnyElement
+        + 'static,
+    ) -> Self {
+        self.cfg.legend_renderer = Some(Box::new(f) as ChartLegendRenderer);
+        self
+    }
+
+    /// Sets a custom element rendered inside the centered empty overlay when no positive finite slices exist.
+    pub fn empty_content(mut self, content: impl IntoElement) -> Self {
+        self.cfg.empty_content = Some(content.into_element());
+        self
+    }
+
     /// Sets the placeholder text displayed when no positive finite slices exist.
     pub fn empty_label(mut self, label: impl Into<SharedString>) -> Self {
         self.cfg.empty_label = label.into();
+        self
+    }
+
+    /// Shows percentage or formatted data labels along slices when their angular span fits cleanly.
+    pub fn show_data_labels(mut self, show: bool) -> Self {
+        self.cfg.show_data_labels = show;
+        self
+    }
+
+    /// Sets a custom formatter `(slice, percentage) -> label` and enables [`Self::show_data_labels`].
+    pub fn data_label_formatter(
+        mut self,
+        f: impl Fn(&PieSlice, f64) -> SharedString + 'static,
+    ) -> Self {
+        self.cfg.data_label_formatter = Some(Rc::new(f));
+        self.cfg.show_data_labels = true;
         self
     }
 
@@ -712,6 +801,24 @@ impl PieChart {
         f: impl Fn(&PieHit, &mut Context<'_>) -> Result<()> + 'static,
     ) -> Self {
         self.cfg.on_select = Some(Rc::new(f));
+        self
+    }
+
+    /// Registers a custom canvas paint hook invoked beneath plotted slices.
+    pub fn underlay(
+        mut self,
+        f: impl Fn(&mut PaintContext<'_>, &ChartPaintArea, &ChartStyle) -> Result<()> + 'static,
+    ) -> Self {
+        self.cfg.underlay = Some(Rc::new(f) as ChartLayerPainter);
+        self
+    }
+
+    /// Registers a custom canvas paint hook invoked above plotted slices.
+    pub fn overlay(
+        mut self,
+        f: impl Fn(&mut PaintContext<'_>, &ChartPaintArea, &ChartStyle) -> Result<()> + 'static,
+    ) -> Self {
+        self.cfg.overlay = Some(Rc::new(f) as ChartLayerPainter);
         self
     }
 
@@ -848,9 +955,61 @@ impl DonutChart {
         self
     }
 
+    /// Connects an external [`ChartSeriesVisibility`] state to synchronize or control hidden slices.
+    pub fn visibility(mut self, visibility: impl Into<ChartSeriesVisibility>) -> Self {
+        self.inner = self.inner.visibility(visibility);
+        self
+    }
+
+    /// Supplies a custom floating tooltip renderer driven by the reactive hover [`ChartHit`] signal.
+    pub fn tooltip_renderer(
+        mut self,
+        f: impl FnOnce(Signal<Option<ChartHit>>, Signal<ChartStyle>, &mut Context<'_>) -> AnyElement
+        + 'static,
+    ) -> Self {
+        self.inner = self.inner.tooltip_renderer(f);
+        self
+    }
+
+    /// Supplies a custom interactive legend renderer receiving slice items and [`ChartSeriesVisibility`].
+    pub fn legend_renderer(
+        mut self,
+        f: impl FnOnce(
+            &[ChartLegendItem],
+            ChartSeriesVisibility,
+            Signal<ChartStyle>,
+            &mut Context<'_>,
+        ) -> AnyElement
+        + 'static,
+    ) -> Self {
+        self.inner = self.inner.legend_renderer(f);
+        self
+    }
+
+    /// Sets a custom element rendered inside the centered empty overlay when no positive finite slices exist.
+    pub fn empty_content(mut self, content: impl IntoElement) -> Self {
+        self.inner = self.inner.empty_content(content);
+        self
+    }
+
     /// Sets the placeholder text displayed when no positive finite slices exist.
     pub fn empty_label(mut self, label: impl Into<SharedString>) -> Self {
         self.inner = self.inner.empty_label(label);
+        self
+    }
+
+    /// Shows percentage or formatted data labels along ring sectors when their angular span fits cleanly.
+    pub fn show_data_labels(mut self, show: bool) -> Self {
+        self.inner = self.inner.show_data_labels(show);
+        self
+    }
+
+    /// Sets a custom formatter `(slice, percentage) -> label` and enables [`Self::show_data_labels`].
+    pub fn data_label_formatter(
+        mut self,
+        f: impl Fn(&PieSlice, f64) -> SharedString + 'static,
+    ) -> Self {
+        self.inner = self.inner.data_label_formatter(f);
         self
     }
 
@@ -875,6 +1034,24 @@ impl DonutChart {
         f: impl Fn(&PieHit, &mut Context<'_>) -> Result<()> + 'static,
     ) -> Self {
         self.inner = self.inner.on_select(f);
+        self
+    }
+
+    /// Registers a custom canvas paint hook invoked beneath plotted ring slices.
+    pub fn underlay(
+        mut self,
+        f: impl Fn(&mut PaintContext<'_>, &ChartPaintArea, &ChartStyle) -> Result<()> + 'static,
+    ) -> Self {
+        self.inner = self.inner.underlay(f);
+        self
+    }
+
+    /// Registers a custom canvas paint hook invoked above plotted ring slices.
+    pub fn overlay(
+        mut self,
+        f: impl Fn(&mut PaintContext<'_>, &ChartPaintArea, &ChartStyle) -> Result<()> + 'static,
+    ) -> Self {
+        self.inner = self.inner.overlay(f);
         self
     }
 
@@ -975,11 +1152,18 @@ fn render_pie_chart(cfg: PieChartConfig, cx: &mut Context<'_>) -> AnyElement {
         })
         .expect("pie chart style");
 
-    let hidden_mask = cx.signal(0_u64);
+    let visibility = cfg
+        .visibility
+        .unwrap_or_else(|| ChartSeriesVisibility::new(cx));
+    let hidden_mask = visibility.signal();
     let inspected_idx: Signal<Option<usize>> = cx.signal(None);
+    let est_h = match cfg.height {
+        Length::Absolute(AbsoluteLength::Pixels(h)) => (h.get() - 64.0).max(80.0),
+        _ => 180.0,
+    };
     let plot_size_sig = cx.signal(Size {
         width: px(240.0),
-        height: px(180.0),
+        height: px(est_h),
     });
     let focus = solor::FocusHandle::new();
     let focus_visible = cx.signal(false);
@@ -1014,10 +1198,10 @@ fn render_pie_chart(cfg: PieChartConfig, cx: &mut Context<'_>) -> AnyElement {
             })
             .collect()
     };
-    let legend_items: Vec<LegendItemSpec> = series_meta
+    let legend_items: Vec<ChartLegendItem> = series_meta
         .iter()
         .enumerate()
-        .map(|(i, (name, color))| LegendItemSpec {
+        .map(|(i, (name, color))| ChartLegendItem {
             index: i,
             name: name.clone(),
             color: *color,
@@ -1067,18 +1251,15 @@ fn render_pie_chart(cfg: PieChartConfig, cx: &mut Context<'_>) -> AnyElement {
         .expect("pie hit")
     };
 
-    let tooltip_model_sig = cx
+    let chart_hit_sig: Signal<Option<ChartHit>> = cx
         .derived(move |r| {
-            if !tooltip_enabled {
-                return Ok(TooltipRenderModel::default());
-            }
             let Some(pie_hit) = r.read(hit_sig)? else {
-                return Ok(TooltipRenderModel::default());
+                return Ok(None);
             };
             let bounds = *r.read(plot_size_sig)?;
             let w = bounds.width.get().max(1.0);
             let h = bounds.height.get().max(1.0);
-            let chart_hit = ChartHit {
+            Ok(Some(ChartHit {
                 x: pie_hit.index as f64,
                 x_label: SharedString::from(format!("{:.1}%", pie_hit.percentage)),
                 x_fraction: (pie_hit.anchor_px.x.get() / w).clamp(0.0, 1.0),
@@ -1093,8 +1274,18 @@ fn render_pie_chart(cfg: PieChartConfig, cx: &mut Context<'_>) -> AnyElement {
                     formatted_value: pie_hit.formatted_value.clone(),
                     y_px: pie_hit.anchor_px.y.get(),
                 }],
-            };
-            Ok(compute_tooltip_model(Some(&chart_hit), bounds))
+            }))
+        })
+        .expect("pie chart hit");
+
+    let tooltip_model_sig = cx
+        .derived(move |r| {
+            if !tooltip_enabled {
+                return Ok(TooltipRenderModel::default());
+            }
+            let hit = r.read(chart_hit_sig)?;
+            let bounds = *r.read(plot_size_sig)?;
+            Ok(compute_tooltip_model(hit.as_ref(), bounds))
         })
         .expect("pie tooltip model");
 
@@ -1107,29 +1298,41 @@ fn render_pie_chart(cfg: PieChartConfig, cx: &mut Context<'_>) -> AnyElement {
         let slices = Rc::clone(&slices_rc);
         let cache_rc = Rc::clone(&geom_cache);
         let bounds_ref = Rc::clone(&last_recorded_bounds);
+        let underlay = cfg.underlay;
+        let overlay = cfg.overlay;
         div().w_full().h_full().paint(move |paint_cx| {
             *bounds_ref.borrow_mut() = paint_cx.size;
             let style = paint_cx.read(style_sig)?.clone();
             let mask = *paint_cx.read(hidden_mask)?;
             let inspected = *paint_cx.read(inspected_idx)?;
+            let paint_area = ChartPaintArea {
+                size: paint_cx.size,
+                x_domain: None,
+                y_domain: None,
+                secondary_y_domain: None,
+                x_scale_kind: AxisScaleKind::Linear,
+                y_scale_kind: AxisScaleKind::Linear,
+                secondary_y_scale_kind: AxisScaleKind::Linear,
+            };
+            if let Some(layer) = &underlay {
+                layer(paint_cx, &paint_area, &style)?;
+            }
             let mut cache = cache_rc.borrow_mut();
             ensure_pie_cache(&mut cache, &slices, &style, mask, geom, paint_cx.size);
-            paint_cached_pie(paint_cx, &cache, geom, inspected)
+            paint_cached_pie(paint_cx, &cache, geom, inspected)?;
+            if let Some(layer) = &overlay {
+                layer(paint_cx, &paint_area, &style)?;
+            }
+            Ok(())
         })
     };
 
-    let empty_overlay = div()
-        .absolute()
-        .inset(px(0.0))
-        .pointer_events(PointerEvents::None)
-        .visible_when(empty_visible_sig)
-        .items_center()
-        .justify_center()
-        .child(
-            text(cfg.empty_label)
-                .text_size(px(13.0))
-                .text_color(Property::from_signal(style_sig, |s| s.tick_color)),
-        );
+    let empty_overlay = build_empty_overlay(
+        empty_visible_sig,
+        cfg.empty_label,
+        cfg.empty_content,
+        style_sig,
+    );
 
     type PieHoverEmitter = Rc<dyn Fn(&mut Context<'_>, Option<usize>, Size) -> Result<()>>;
 
@@ -1199,12 +1402,79 @@ fn render_pie_chart(cfg: PieChartConfig, cx: &mut Context<'_>) -> AnyElement {
         );
     }
 
+    if cfg.show_data_labels {
+        let slices = Rc::clone(&slices_rc);
+        let cache_rc = Rc::clone(&geom_cache);
+        let label_fmt = cfg.data_label_formatter;
+        let pie_labels_sig: Signal<Vec<(usize, SharedString, u32, u32)>> = cx
+            .derived(move |r| {
+                let mask = *r.read(hidden_mask)?;
+                let size = *r.read(plot_size_sig)?;
+                let style = r.read(style_sig)?;
+                let mut cache = cache_rc.borrow_mut();
+                ensure_pie_cache(&mut cache, &slices, style, mask, geom, size);
+                let Some(layout) = &cache.layout else {
+                    return Ok(Vec::new());
+                };
+                let label_r = if layout.outer_r - layout.inner_r < 22.0 {
+                    layout.outer_r + 14.0
+                } else if layout.inner_r > 0.5 {
+                    (layout.inner_r + layout.outer_r) * 0.5
+                } else {
+                    layout.outer_r * 0.62
+                };
+                let mut out = Vec::with_capacity(layout.slices.len());
+                for slice in &layout.slices {
+                    if (slice.end_rad - slice.start_rad) < 0.22 {
+                        continue;
+                    }
+                    let txt = match &label_fmt {
+                        Some(f) => f(&slices[slice.index], slice.percentage),
+                        None => SharedString::from(format!("{:.0}%", slice.percentage)),
+                    };
+                    let dx = label_r * slice.mid_rad.cos();
+                    let dy = label_r * slice.mid_rad.sin();
+                    out.push((slice.index, txt, dx.to_bits(), dy.to_bits()));
+                }
+                Ok(out)
+            })
+            .expect("pie data labels");
+        plot_area = plot_area.child(
+            div()
+                .absolute()
+                .inset(px(0.0))
+                .pointer_events(PointerEvents::None)
+                .items_center()
+                .justify_center()
+                .child(div().w(px(0.0)).h(px(0.0)).relative().keyed_children(
+                    pie_labels_sig,
+                    move |(_id, label_txt, dx_bits, dy_bits)| {
+                        let dx = f32::from_bits(dx_bits);
+                        let dy = f32::from_bits(dy_bits);
+                        let est_half = (label_txt.len() as f32 * 3.1).clamp(8.0, 48.0);
+                        div()
+                            .absolute()
+                            .left(px(dx - est_half))
+                            .top(px(dy - 7.0))
+                            .child(
+                                text(label_txt)
+                                    .text_size(px(10.5))
+                                    .text_color(Property::from_signal(style_sig, |s| s.tick_color))
+                                    .whitespace_nowrap(),
+                            )
+                    },
+                )),
+        );
+    }
+
     if tooltip_enabled {
-        plot_area = plot_area.child(build_tooltip_card(
+        plot_area = plot_area.child(build_tooltip_overlay(
             cx,
             &series_meta,
+            chart_hit_sig,
             tooltip_model_sig,
             style_sig,
+            cfg.tooltip_renderer,
         ));
     }
     plot_area = bind_focus_outline(plot_area, active_ring);
@@ -1326,7 +1596,13 @@ fn render_pie_chart(cfg: PieChartConfig, cx: &mut Context<'_>) -> AnyElement {
     let legend_bar = if cfg.legend == ChartLegendPosition::None || legend_items.is_empty() {
         None
     } else {
-        Some(build_legend_bar(legend_items, hidden_mask, style_sig))
+        Some(build_legend_element(
+            legend_items,
+            visibility,
+            style_sig,
+            cfg.legend_renderer,
+            cx,
+        ))
     };
 
     assemble_chart_shell(
@@ -1334,6 +1610,7 @@ fn render_pie_chart(cfg: PieChartConfig, cx: &mut Context<'_>) -> AnyElement {
         style_sig,
         legend_bar,
         cfg.legend,
+        None,
         None,
         plot_area,
         None,

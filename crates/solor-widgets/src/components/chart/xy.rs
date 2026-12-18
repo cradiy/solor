@@ -10,20 +10,27 @@ use solor::{
     layout::{Origin, Size},
     px,
     style::{Cursor, PointerEvents, Property},
-    text,
 };
 
 use super::{
-    data::{ChartPoint, ChartReadContext, ChartReferenceLine, ChartSeries, CurveMode, SeriesIndex},
+    data::{
+        ChartPoint, ChartReadContext, ChartReferenceLine, ChartSeries, ChartYAxis, CurveMode,
+        SeriesIndex,
+    },
     downsample::{build_polyline_points, lttb_downsample_into, split_finite_runs},
     frame::{
         AxisTickLabel, ChartAxisConfig, ChartDecorator, ChartGridConfig, ChartHit, ChartHitEntry,
-        ChartHoverCallback, ChartLegendPosition, ChartStyleHook, LegendItemSpec,
-        TooltipRenderModel, assemble_chart_shell, bind_focus_outline, build_legend_bar,
-        build_tooltip_card, build_x_axis_strip, build_y_axis_strip, compute_tooltip_model,
-        paint_crosshair, paint_grid_and_axes, paint_reference_lines,
+        ChartHoverCallback, ChartLayerPainter, ChartLegendItem, ChartLegendPosition,
+        ChartLegendRenderer, ChartPaintArea, ChartSelectCallback, ChartSeriesVisibility,
+        ChartStyleHook, ChartTooltipRenderer, PlotLabelItem, TooltipRenderModel,
+        assemble_chart_shell, bind_focus_outline, build_empty_overlay, build_legend_element,
+        build_plot_labels_overlay, build_right_y_axis_strip, build_tooltip_overlay,
+        build_x_axis_strip, build_y_axis_strip, collect_xy_reference_labels, compute_tooltip_model,
+        paint_crosshair, paint_grid_and_axes, paint_reference_lines, paint_right_y_baseline,
     },
-    scale::{LinearScale, NumericDomain, format_tick_value, nice_ticks},
+    scale::{
+        AxisScaleKind, NumericDomain, NumericScale, axis_ticks, format_tick_value, pad_axis_domain,
+    },
     viewport::{ChartViewport, ChartViewportState},
 };
 use crate::appearance::{
@@ -59,17 +66,25 @@ pub(crate) struct XyChartConfig {
     pub max_render_points: usize,
     pub x_axis: ChartAxisConfig,
     pub y_axis: ChartAxisConfig,
+    pub secondary_y_axis: Option<ChartAxisConfig>,
     pub grid: ChartGridConfig,
     pub legend: ChartLegendPosition,
     pub tooltip: bool,
     pub reference_lines: Vec<ChartReferenceLine>,
     pub viewport: Option<ChartViewportState>,
+    pub visibility: Option<ChartSeriesVisibility>,
     pub zoomable: bool,
     pub pannable: bool,
     pub height: Length,
     pub empty_label: SharedString,
+    pub empty_content: Option<AnyElement>,
     pub accessible_label: SharedString,
     pub on_hover: Option<ChartHoverCallback>,
+    pub on_select: Option<ChartSelectCallback>,
+    pub underlay: Option<ChartLayerPainter>,
+    pub overlay: Option<ChartLayerPainter>,
+    pub tooltip_renderer: Option<ChartTooltipRenderer>,
+    pub legend_renderer: Option<ChartLegendRenderer>,
     pub variant: Option<String>,
     pub theme: Option<WidgetThemeRuntime>,
     pub user_style: StyleRefinement,
@@ -84,6 +99,11 @@ struct XyCacheKey {
     x_max_bits: u64,
     y_min_bits: u64,
     y_max_bits: u64,
+    sec_y_min_bits: Option<u64>,
+    sec_y_max_bits: Option<u64>,
+    x_scale_kind: AxisScaleKind,
+    y_scale_kind: AxisScaleKind,
+    sec_y_scale_kind: Option<AxisScaleKind>,
     width_bits: u32,
     height_bits: u32,
     hidden_mask: u64,
@@ -143,6 +163,7 @@ struct XyFrameMeta {
     full_x: NumericDomain,
     eff_x: NumericDomain,
     y_domain: NumericDomain,
+    secondary_y_domain: Option<NumericDomain>,
     has_data: bool,
 }
 
@@ -194,6 +215,7 @@ fn is_hidden(mask: u64, index: usize) -> bool {
 struct XyAxesSpec<'a> {
     x_axis: &'a ChartAxisConfig,
     y_axis: &'a ChartAxisConfig,
+    secondary_y_axis: Option<&'a ChartAxisConfig>,
     kind: XyPlotKind,
 }
 
@@ -208,6 +230,7 @@ fn resolve_xy_meta(
     let XyAxesSpec {
         x_axis,
         y_axis,
+        secondary_y_axis,
         kind,
     } = axes;
     let vp_snap = viewport.viewport(cx)?;
@@ -289,6 +312,7 @@ fn resolve_xy_meta(
             full_x: fallback,
             eff_x: fallback,
             y_domain: fallback,
+            secondary_y_domain: None,
             has_data: false,
         };
         cache.last_meta = Some(meta.clone());
@@ -305,14 +329,23 @@ fn resolve_xy_meta(
     {
         full_x.max = b;
     }
-    let full_x = full_x.normalize();
+    let mut full_x = full_x.normalize();
+    if x_axis.scale == AxisScaleKind::Log {
+        full_x.min = full_x.min.max(1e-9);
+        if full_x.max <= full_x.min {
+            full_x.max = full_x.min * 10.0;
+        }
+    }
     let eff_x = viewport.effective_x_domain(cx, full_x)?;
 
-    // Pass 2: binary visible slices + O(N/256) block Y extrema.
+    // Pass 2: binary visible slices + O(N/256) block Y extrema (split primary vs secondary Y).
     let mut ranges = Vec::with_capacity(series_list.len());
     let mut y_min = f64::INFINITY;
     let mut y_max = f64::NEG_INFINITY;
     let mut has_finite_y = false;
+    let mut sec_y_min = f64::INFINITY;
+    let mut sec_y_max = f64::NEG_INFINITY;
+    let mut has_sec_y = false;
 
     for (i, ser) in series_list.iter().enumerate() {
         let count_for_y = !any_visible || !is_hidden(hidden_mask, i);
@@ -328,20 +361,32 @@ fn resolve_xy_meta(
             })?;
         ranges.push(range);
         if let Some((lo, hi)) = extrema {
-            y_min = y_min.min(lo);
-            y_max = y_max.max(hi);
-            has_finite_y = true;
+            match ser.y_axis {
+                ChartYAxis::Primary => {
+                    y_min = y_min.min(lo);
+                    y_max = y_max.max(hi);
+                    has_finite_y = true;
+                }
+                ChartYAxis::Secondary => {
+                    sec_y_min = sec_y_min.min(lo);
+                    sec_y_max = sec_y_max.max(hi);
+                    has_sec_y = true;
+                }
+            }
         }
     }
 
-    // Stacked AreaChart: compute upper cumulative sum via O(log N) indexed sampling.
+    // Stacked AreaChart: compute upper cumulative sum over primary series via O(log N) indexed sampling.
     if let XyPlotKind::Area {
         stack_mode: AreaStackMode::Stacked,
         ..
     } = kind
         && has_finite_y
-        && let Some(primary_idx) =
-            (0..series_list.len()).find(|&i| !is_hidden(hidden_mask, i) && !ranges[i].is_empty())
+        && let Some(primary_idx) = (0..series_list.len()).find(|&i| {
+            !is_hidden(hidden_mask, i)
+                && series_list[i].y_axis == ChartYAxis::Primary
+                && !ranges[i].is_empty()
+        })
     {
         let primary_range = ranges[primary_idx].clone();
         let primary_has_nan = has_nan[primary_idx];
@@ -367,7 +412,10 @@ fn resolve_xy_meta(
         sum_buf.resize(lttb_buf.len(), 0.0);
 
         for (i, ser) in series_list.iter().enumerate() {
-            if is_hidden(hidden_mask, i) || ranges[i].is_empty() {
+            if is_hidden(hidden_mask, i)
+                || ser.y_axis != ChartYAxis::Primary
+                || ranges[i].is_empty()
+            {
                 continue;
             }
             let r = ranges[i].clone();
@@ -389,38 +437,81 @@ fn resolve_xy_meta(
         cache.meta_sum_scratch = sum_buf;
     }
 
-    let mut y_domain = if has_finite_y {
-        let mut dom = NumericDomain {
-            min: y_min,
-            max: y_max,
-        };
-        if y_axis.include_zero
+    let y_domain = if has_finite_y {
+        let include_zero = y_axis.include_zero
             || matches!(
                 kind,
                 XyPlotKind::Area {
                     stack_mode: AreaStackMode::Stacked,
                     ..
                 }
-            )
-        {
-            dom = dom.include_zero();
-        }
-        dom.padded(0.06)
+            );
+        pad_axis_domain(
+            NumericDomain {
+                min: y_min,
+                max: y_max,
+            },
+            include_zero,
+            y_axis.min,
+            y_axis.max,
+            y_axis.scale,
+        )
     } else {
-        NumericDomain { min: 0.0, max: 1.0 }
+        let raw = if y_axis.scale == AxisScaleKind::Log {
+            NumericDomain {
+                min: 1.0,
+                max: 100.0,
+            }
+        } else {
+            NumericDomain { min: 0.0, max: 1.0 }
+        };
+        let mut dom = NumericDomain::new(
+            y_axis.min.filter(|v| v.is_finite()).unwrap_or(raw.min),
+            y_axis.max.filter(|v| v.is_finite()).unwrap_or(raw.max),
+        )
+        .unwrap_or(raw)
+        .normalize();
+        if y_axis.scale == AxisScaleKind::Log {
+            dom = pad_axis_domain(dom, false, y_axis.min, y_axis.max, AxisScaleKind::Log);
+        }
+        dom
     };
 
-    if let Some(min_o) = y_axis.min
-        && min_o.is_finite()
+    let secondary_y_domain = if secondary_y_axis.is_some()
+        || series_list
+            .iter()
+            .any(|s| s.y_axis == ChartYAxis::Secondary)
     {
-        y_domain.min = min_o;
-    }
-    if let Some(max_o) = y_axis.max
-        && max_o.is_finite()
-    {
-        y_domain.max = max_o;
-    }
-    let y_domain = y_domain.normalize();
+        let sec_kind = secondary_y_axis.map_or(AxisScaleKind::Linear, |a| a.scale);
+        let sec_include_zero = secondary_y_axis.is_some_and(|a| a.include_zero);
+        let sec_min_override = secondary_y_axis.and_then(|a| a.min);
+        let sec_max_override = secondary_y_axis.and_then(|a| a.max);
+        let dom = if has_sec_y {
+            pad_axis_domain(
+                NumericDomain {
+                    min: sec_y_min,
+                    max: sec_y_max,
+                },
+                sec_include_zero,
+                sec_min_override,
+                sec_max_override,
+                sec_kind,
+            )
+        } else {
+            let raw = if sec_kind == AxisScaleKind::Log {
+                NumericDomain {
+                    min: 1.0,
+                    max: 100.0,
+                }
+            } else {
+                NumericDomain { min: 0.0, max: 1.0 }
+            };
+            pad_axis_domain(raw, false, sec_min_override, sec_max_override, sec_kind)
+        };
+        Some(dom)
+    } else {
+        None
+    };
 
     let meta = XyFrameMeta {
         stamps: Rc::from(stamps),
@@ -431,7 +522,8 @@ fn resolve_xy_meta(
         full_x,
         eff_x,
         y_domain,
-        has_data: has_finite_y,
+        secondary_y_domain,
+        has_data: has_finite_y || has_sec_y,
     };
     cache.last_meta = Some(meta.clone());
     Ok(meta)
@@ -460,6 +552,7 @@ struct XyEvalSpec<'a> {
     max_render_points: usize,
     x_axis: &'a ChartAxisConfig,
     y_axis: &'a ChartAxisConfig,
+    secondary_y_axis: Option<&'a ChartAxisConfig>,
 }
 
 type XyHoverEmitter = Rc<dyn Fn(&mut Context<'_>, Option<f64>, Size) -> Result<()>>;
@@ -480,7 +573,9 @@ fn rebuild_geometry_cache(
         kind,
         curve,
         max_render_points,
-        ..
+        x_axis,
+        y_axis,
+        secondary_y_axis,
     } = spec;
     cache.areas.clear();
     cache.strokes.clear();
@@ -491,130 +586,163 @@ fn rebuild_geometry_cache(
         return Ok(());
     }
 
-    let x_scale = LinearScale::new(meta.eff_x, 0.0, w);
-    let y_scale = LinearScale::new(meta.y_domain, h, 0.0);
+    let x_scale = NumericScale::new(meta.eff_x, 0.0, w, x_axis.scale);
+    let primary_y_scale = NumericScale::new(meta.y_domain, h, 0.0, y_axis.scale);
+    let sec_y_scale = meta.secondary_y_domain.map(|d| {
+        NumericScale::new(
+            d,
+            h,
+            0.0,
+            secondary_y_axis.map_or(AxisScaleKind::Linear, |a| a.scale),
+        )
+    });
     let budget = max_render_points.max(16);
     let (cx, shared) = ctx_and_shared;
     let mut shared_ref = shared.borrow_mut();
 
+    let is_stacked = matches!(
+        kind,
+        XyPlotKind::Area {
+            stack_mode: AreaStackMode::Stacked,
+            ..
+        }
+    );
     if let XyPlotKind::Area {
         stack_mode: AreaStackMode::Stacked,
         default_fill_opacity,
     } = kind
     {
         let visible_indices: Vec<usize> = (0..series_list.len())
-            .filter(|&i| !is_hidden(hidden_mask, i) && !meta.ranges[i].is_empty())
+            .filter(|&i| {
+                !is_hidden(hidden_mask, i)
+                    && series_list[i].y_axis == ChartYAxis::Primary
+                    && !meta.ranges[i].is_empty()
+            })
             .collect();
-        let Some(&primary_idx) = visible_indices.first() else {
-            return Ok(());
-        };
-        let primary_range = meta.ranges[primary_idx].clone();
-        let primary_nan = meta.has_nan[primary_idx];
-        shared_ref.with_series_slice(
-            primary_idx,
-            &series_list[primary_idx],
-            cx,
-            |active, _, _, _, _| {
-                lttb_downsample_into(
-                    &active[primary_range],
-                    budget,
-                    Some(primary_nan),
-                    &mut cache.lttb_scratch,
-                );
-            },
-        )?;
-        let finite_xs: Vec<f64> = cache
-            .lttb_scratch
-            .iter()
-            .filter(|p| p.is_finite())
-            .map(|p| p.x)
-            .collect();
-        if finite_xs.len() < 2 {
-            return Ok(());
-        }
-
-        let mut cumulative = vec![0.0_f64; finite_xs.len()];
-        let mut prev_curve: Option<Rc<[Origin]>> = None;
-
-        for idx in visible_indices {
-            let color = series_list[idx]
-                .color
-                .unwrap_or_else(|| style.series_color(idx));
-            let stroke_width = series_list[idx].stroke_width.unwrap_or(px(2.0));
-            let fill_alpha = series_list[idx]
-                .fill_opacity
-                .unwrap_or(default_fill_opacity);
-            let range = meta.ranges[idx].clone();
-
-            cache.origins_scratch.clear();
+        if let Some(&primary_idx) = visible_indices.first() {
+            let primary_range = meta.ranges[primary_idx].clone();
+            let primary_nan = meta.has_nan[primary_idx];
             shared_ref.with_series_slice(
-                idx,
-                &series_list[idx],
+                primary_idx,
+                &series_list[primary_idx],
                 cx,
-                |active, s_idx, _, _, _| {
-                    let slice = &active[range];
-                    for (k, &x_val) in finite_xs.iter().enumerate() {
-                        let add = s_idx.sample_y(slice, x_val).unwrap_or(0.0).max(0.0);
-                        cumulative[k] += add;
-                        cache.origins_scratch.push(Origin {
-                            x: px(x_scale.value_to_px(x_val)),
-                            y: px(y_scale.value_to_px(cumulative[k])),
-                        });
-                    }
+                |active, _, _, _, _| {
+                    lttb_downsample_into(
+                        &active[primary_range],
+                        budget,
+                        Some(primary_nan),
+                        &mut cache.lttb_scratch,
+                    );
                 },
             )?;
-            let upper_curve = build_polyline_points(&cache.origins_scratch, curve);
-            let lower_points: Rc<[Origin]> = match &prev_curve {
-                Some(prev) => Rc::clone(prev),
-                None => {
-                    let base_y = px(y_scale.value_to_px(0.0).clamp(0.0, h));
-                    Rc::from([
-                        Origin {
-                            x: upper_curve[0].x,
-                            y: base_y,
+            let finite_xs: Vec<f64> = cache
+                .lttb_scratch
+                .iter()
+                .filter(|p| p.is_finite())
+                .map(|p| p.x)
+                .collect();
+            if finite_xs.len() >= 2 {
+                let mut cumulative = vec![0.0_f64; finite_xs.len()];
+                let mut prev_curve: Option<Rc<[Origin]>> = None;
+
+                for idx in visible_indices {
+                    let color = series_list[idx]
+                        .color
+                        .unwrap_or_else(|| style.series_color(idx));
+                    let stroke_width = series_list[idx].stroke_width.unwrap_or(px(2.0));
+                    let fill_alpha = series_list[idx]
+                        .fill_opacity
+                        .unwrap_or(default_fill_opacity);
+                    let range = meta.ranges[idx].clone();
+
+                    cache.origins_scratch.clear();
+                    shared_ref.with_series_slice(
+                        idx,
+                        &series_list[idx],
+                        cx,
+                        |active, s_idx, _, _, _| {
+                            let slice = &active[range];
+                            for (k, &x_val) in finite_xs.iter().enumerate() {
+                                let add = s_idx.sample_y(slice, x_val).unwrap_or(0.0).max(0.0);
+                                cumulative[k] += add;
+                                cache.origins_scratch.push(Origin {
+                                    x: px(x_scale.value_to_px(x_val)),
+                                    y: px(primary_y_scale.value_to_px(cumulative[k])),
+                                });
+                            }
                         },
-                        Origin {
-                            x: upper_curve[upper_curve.len() - 1].x,
-                            y: base_y,
-                        },
-                    ])
+                    )?;
+                    let upper_curve = build_polyline_points(&cache.origins_scratch, curve);
+                    let lower_points: Rc<[Origin]> = match &prev_curve {
+                        Some(prev) => Rc::clone(prev),
+                        None => {
+                            let base_val = if primary_y_scale.kind == AxisScaleKind::Linear {
+                                0.0
+                            } else {
+                                primary_y_scale.domain.min
+                            };
+                            let base_y = px(primary_y_scale.value_to_px(base_val).clamp(0.0, h));
+                            Rc::from([
+                                Origin {
+                                    x: upper_curve[0].x,
+                                    y: base_y,
+                                },
+                                Origin {
+                                    x: upper_curve[upper_curve.len() - 1].x,
+                                    y: base_y,
+                                },
+                            ])
+                        }
+                    };
+
+                    let mut poly = Vec::with_capacity(upper_curve.len() + lower_points.len());
+                    poly.extend_from_slice(&upper_curve);
+                    poly.extend(lower_points.iter().rev().copied());
+                    cache.areas.push(BuiltAreaPolygon {
+                        points: Rc::from(poly),
+                        fill: series_list[idx]
+                            .fill
+                            .clone()
+                            .unwrap_or_else(|| make_gradient_fill(color, fill_alpha)),
+                    });
+
+                    let mut stroke = Stroke::new(stroke_width).with_cap(LineCap::Round);
+                    if let Some(dash) = series_list[idx].dash {
+                        stroke = stroke.with_cap(LineCap::Butt).with_dash(dash);
+                    }
+                    cache.strokes.push(BuiltStrokeRun {
+                        points: Rc::clone(&upper_curve),
+                        stroke,
+                        color,
+                    });
+                    prev_curve = Some(upper_curve);
                 }
-            };
-
-            let mut poly = Vec::with_capacity(upper_curve.len() + lower_points.len());
-            poly.extend_from_slice(&upper_curve);
-            poly.extend(lower_points.iter().rev().copied());
-            cache.areas.push(BuiltAreaPolygon {
-                points: Rc::from(poly),
-                fill: make_gradient_fill(color, fill_alpha),
-            });
-
-            let mut stroke = Stroke::new(stroke_width).with_cap(LineCap::Round);
-            if let Some(dash) = series_list[idx].dash {
-                stroke = stroke.with_cap(LineCap::Butt).with_dash(dash);
             }
-            cache.strokes.push(BuiltStrokeRun {
-                points: Rc::clone(&upper_curve),
-                stroke,
-                color,
-            });
-            prev_curve = Some(upper_curve);
         }
-        return Ok(());
     }
-
-    let baseline_val = if meta.y_domain.min <= 0.0 && meta.y_domain.max >= 0.0 {
-        0.0
-    } else {
-        meta.y_domain.min
-    };
-    let baseline_y = px(y_scale.value_to_px(baseline_val).clamp(0.0, h));
 
     for (idx, series) in series_list.iter().enumerate() {
         let range = meta.ranges[idx].clone();
-        if is_hidden(hidden_mask, idx) || range.is_empty() {
+        if is_hidden(hidden_mask, idx)
+            || range.is_empty()
+            || (is_stacked && series.y_axis == ChartYAxis::Primary)
+        {
             continue;
         }
+        let y_scale = if series.y_axis == ChartYAxis::Secondary {
+            sec_y_scale.unwrap_or(primary_y_scale)
+        } else {
+            primary_y_scale
+        };
+        let baseline_val = if y_scale.kind == AxisScaleKind::Linear
+            && y_scale.domain.min <= 0.0
+            && y_scale.domain.max >= 0.0
+        {
+            0.0
+        } else {
+            y_scale.domain.min
+        };
+        let baseline_y = px(y_scale.value_to_px(baseline_val).clamp(0.0, h));
         let color = series.color.unwrap_or_else(|| style.series_color(idx));
         let stroke_width = series.stroke_width.unwrap_or(px(2.25));
         let has_nan = meta.has_nan[idx];
@@ -671,7 +799,10 @@ fn rebuild_geometry_cache(
                     });
                     cache.areas.push(BuiltAreaPolygon {
                         points: Rc::from(area_poly),
-                        fill: make_gradient_fill(color, fill_alpha),
+                        fill: series
+                            .fill
+                            .clone()
+                            .unwrap_or_else(|| make_gradient_fill(color, fill_alpha)),
                     });
                 }
                 let mut stroke = Stroke::new(stroke_width).with_cap(LineCap::Round);
@@ -724,7 +855,10 @@ fn rebuild_geometry_cache(
                     });
                     cache.areas.push(BuiltAreaPolygon {
                         points: Rc::from(area_poly),
-                        fill: make_gradient_fill(color, fill_alpha),
+                        fill: series
+                            .fill
+                            .clone()
+                            .unwrap_or_else(|| make_gradient_fill(color, fill_alpha)),
                     });
                 }
                 let mut stroke = Stroke::new(stroke_width).with_cap(LineCap::Round);
@@ -789,6 +923,7 @@ fn build_hit_at_x(
         kind,
         x_axis,
         y_axis,
+        secondary_y_axis,
         ..
     } = spec;
     let XyHitTarget {
@@ -801,13 +936,24 @@ fn build_hit_at_x(
     if w < 1.0 || h < 1.0 || !snap_x.is_finite() {
         return Ok(None);
     }
-    let x_scale = LinearScale::new(meta.eff_x, 0.0, w);
-    let y_scale = LinearScale::new(meta.y_domain, h, 0.0);
+    let x_scale = NumericScale::new(meta.eff_x, 0.0, w, x_axis.scale);
+    let primary_y_scale = NumericScale::new(meta.y_domain, h, 0.0, y_axis.scale);
+    let sec_y_scale = meta.secondary_y_domain.map(|d| {
+        NumericScale::new(
+            d,
+            h,
+            0.0,
+            secondary_y_axis.map_or(AxisScaleKind::Linear, |a| a.scale),
+        )
+    });
     let x_px = x_scale.value_to_px(snap_x);
     let x_fraction = (x_px / w).clamp(0.0, 1.0);
 
-    let y_step = meta.y_domain.span() / (y_axis.tick_count.max(2) as f64);
-    let x_step = meta.eff_x.span() / (x_axis.tick_count.max(2) as f64);
+    let x_step = if x_axis.scale == AxisScaleKind::Log {
+        snap_x.abs() * 0.1
+    } else {
+        meta.eff_x.span() / (x_axis.tick_count.max(2) as f64)
+    };
 
     let mut entries = Vec::with_capacity(series_list.len());
     let mut cumulative_y = 0.0_f64;
@@ -833,11 +979,24 @@ fn build_hit_at_x(
         let Some(val) = sampled else {
             continue;
         };
-        let plotted_y = if is_stacked {
+        let plotted_y = if is_stacked && ser.y_axis == ChartYAxis::Primary {
             cumulative_y += val.max(0.0);
             cumulative_y
         } else {
             val
+        };
+        let (y_scale, target_y_ax) = if ser.y_axis == ChartYAxis::Secondary {
+            (
+                sec_y_scale.unwrap_or(primary_y_scale),
+                secondary_y_axis.unwrap_or(y_axis),
+            )
+        } else {
+            (primary_y_scale, y_axis)
+        };
+        let y_step = if y_scale.kind == AxisScaleKind::Log {
+            val.abs() * 0.1
+        } else {
+            y_scale.domain.span() / (target_y_ax.tick_count.max(2) as f64)
         };
         let y_px = y_scale.value_to_px(plotted_y).clamp(0.0, h);
         let color = ser.color.unwrap_or_else(|| style.series_color(idx));
@@ -846,7 +1005,7 @@ fn build_hit_at_x(
             name: ser.name.clone(),
             color,
             value: val,
-            formatted_value: format_axis_val(y_axis, val, y_step),
+            formatted_value: format_axis_val(target_y_ax, val, y_step),
             y_px,
         });
     }
@@ -968,6 +1127,31 @@ fn first_or_last_finite_x(
     )
 }
 
+fn build_numeric_ticks(domain: NumericDomain, axis: &ChartAxisConfig) -> Vec<AxisTickLabel> {
+    let ticks = axis_ticks(domain, axis.tick_count, axis.scale);
+    let scale = NumericScale::new(domain, 0.0, 1.0, axis.scale);
+    let linear_step = if ticks.len() >= 2 {
+        ticks[1] - ticks[0]
+    } else {
+        1.0
+    };
+    ticks
+        .into_iter()
+        .enumerate()
+        .filter_map(|(i, v)| {
+            let frac = scale.value_to_fraction(v) as f32;
+            let step = if axis.scale == AxisScaleKind::Log {
+                v.abs() * 0.1
+            } else {
+                linear_step
+            };
+            (-0.02..=1.02)
+                .contains(&frac)
+                .then(|| AxisTickLabel::new(i, format_axis_val(axis, v, step), frac))
+        })
+        .collect()
+}
+
 pub(crate) fn render_xy_chart(cfg: XyChartConfig, cx: &mut Context<'_>) -> AnyElement {
     let runtime = resolve_widget_theme(cx, cfg.theme);
     let variant = cfg.variant;
@@ -989,7 +1173,10 @@ pub(crate) fn render_xy_chart(cfg: XyChartConfig, cx: &mut Context<'_>) -> AnyEl
         .expect("chart style");
 
     let viewport = cfg.viewport.unwrap_or_else(|| ChartViewportState::new(cx));
-    let hidden_mask = cx.signal(0_u64);
+    let visibility = cfg
+        .visibility
+        .unwrap_or_else(|| ChartSeriesVisibility::new(cx));
+    let hidden_mask = visibility.signal();
     let inspected_x: Signal<Option<f64>> = cx.signal(None);
     let plot_size_sig = cx.signal(Size {
         width: px(320.0),
@@ -1002,7 +1189,15 @@ pub(crate) fn render_xy_chart(cfg: XyChartConfig, cx: &mut Context<'_>) -> AnyEl
     let shared_cache = Rc::new(RefCell::new(XySharedCache::new(series_rc.len())));
     let x_axis_rc = Rc::new(cfg.x_axis);
     let y_axis_rc = Rc::new(cfg.y_axis);
+    let has_secondary_series = series_rc.iter().any(|s| s.y_axis == ChartYAxis::Secondary);
+    let sec_y_axis_rc: Option<Rc<ChartAxisConfig>> = cfg
+        .secondary_y_axis
+        .or_else(|| has_secondary_series.then(ChartAxisConfig::default))
+        .map(Rc::new);
     let refs_rc = Rc::new(cfg.reference_lines);
+    let underlay_rc = cfg.underlay;
+    let overlay_rc = cfg.overlay;
+    let on_select = cfg.on_select;
     let kind = cfg.kind;
     let curve = cfg.curve;
     let max_render_points = cfg.max_render_points;
@@ -1024,10 +1219,10 @@ pub(crate) fn render_xy_chart(cfg: XyChartConfig, cx: &mut Context<'_>) -> AnyEl
             })
             .collect()
     };
-    let legend_items: Vec<LegendItemSpec> = series_meta
+    let legend_items: Vec<ChartLegendItem> = series_meta
         .iter()
         .enumerate()
-        .map(|(i, (name, color))| LegendItemSpec {
+        .map(|(i, (name, color))| ChartLegendItem {
             index: i,
             name: name.clone(),
             color: *color,
@@ -1039,6 +1234,7 @@ pub(crate) fn render_xy_chart(cfg: XyChartConfig, cx: &mut Context<'_>) -> AnyEl
         let series = Rc::clone(&series_rc);
         let x_ax = Rc::clone(&x_axis_rc);
         let y_ax = Rc::clone(&y_axis_rc);
+        let sec_y_ax = sec_y_axis_rc.clone();
         let shared = Rc::clone(&shared_cache);
         let viewport = viewport.clone();
         cx.derived(move |r| {
@@ -1050,6 +1246,7 @@ pub(crate) fn render_xy_chart(cfg: XyChartConfig, cx: &mut Context<'_>) -> AnyEl
                 XyAxesSpec {
                     x_axis: &x_ax,
                     y_axis: &y_ax,
+                    secondary_y_axis: sec_y_ax.as_deref(),
                     kind,
                 },
                 &viewport,
@@ -1058,31 +1255,52 @@ pub(crate) fn render_xy_chart(cfg: XyChartConfig, cx: &mut Context<'_>) -> AnyEl
             if !meta.has_data || !y_ax.visible {
                 return Ok(Vec::new());
             }
-            let ticks = nice_ticks(meta.y_domain.min, meta.y_domain.max, y_ax.tick_count);
-            let step = if ticks.len() >= 2 {
-                ticks[1] - ticks[0]
-            } else {
-                1.0
-            };
-            let span = meta.y_domain.span().max(f64::EPSILON);
-            Ok(ticks
-                .into_iter()
-                .enumerate()
-                .filter_map(|(i, v)| {
-                    let frac = ((v - meta.y_domain.min) / span) as f32;
-                    (-0.02..=1.02)
-                        .contains(&frac)
-                        .then(|| AxisTickLabel::new(i, format_axis_val(&y_ax, v, step), frac))
-                })
-                .collect())
+            Ok(build_numeric_ticks(meta.y_domain, &y_ax))
         })
         .expect("chart y ticks")
     };
+
+    let sec_y_ticks_sig: Option<Signal<Vec<AxisTickLabel>>> = sec_y_axis_rc
+        .as_ref()
+        .filter(|ax| ax.visible)
+        .map(|sec_ax| {
+            let series = Rc::clone(&series_rc);
+            let x_ax = Rc::clone(&x_axis_rc);
+            let y_ax = Rc::clone(&y_axis_rc);
+            let sec_ax = Rc::clone(sec_ax);
+            let shared = Rc::clone(&shared_cache);
+            let viewport = viewport.clone();
+            cx.derived(move |r| {
+                let mask = *r.read(hidden_mask)?;
+                let meta = resolve_xy_meta(
+                    &series,
+                    r,
+                    mask,
+                    XyAxesSpec {
+                        x_axis: &x_ax,
+                        y_axis: &y_ax,
+                        secondary_y_axis: Some(&sec_ax),
+                        kind,
+                    },
+                    &viewport,
+                    &shared,
+                )?;
+                let Some(dom) = meta.secondary_y_domain else {
+                    return Ok(Vec::new());
+                };
+                if !meta.has_data {
+                    return Ok(Vec::new());
+                }
+                Ok(build_numeric_ticks(dom, &sec_ax))
+            })
+            .expect("chart secondary y ticks")
+        });
 
     let x_ticks_sig: Signal<Vec<AxisTickLabel>> = {
         let series = Rc::clone(&series_rc);
         let x_ax = Rc::clone(&x_axis_rc);
         let y_ax = Rc::clone(&y_axis_rc);
+        let sec_y_ax = sec_y_axis_rc.clone();
         let shared = Rc::clone(&shared_cache);
         let viewport = viewport.clone();
         cx.derived(move |r| {
@@ -1094,6 +1312,7 @@ pub(crate) fn render_xy_chart(cfg: XyChartConfig, cx: &mut Context<'_>) -> AnyEl
                 XyAxesSpec {
                     x_axis: &x_ax,
                     y_axis: &y_ax,
+                    secondary_y_axis: sec_y_ax.as_deref(),
                     kind,
                 },
                 &viewport,
@@ -1102,23 +1321,7 @@ pub(crate) fn render_xy_chart(cfg: XyChartConfig, cx: &mut Context<'_>) -> AnyEl
             if !meta.has_data || !x_ax.visible {
                 return Ok(Vec::new());
             }
-            let ticks = nice_ticks(meta.eff_x.min, meta.eff_x.max, x_ax.tick_count);
-            let step = if ticks.len() >= 2 {
-                ticks[1] - ticks[0]
-            } else {
-                1.0
-            };
-            let span = meta.eff_x.span().max(f64::EPSILON);
-            Ok(ticks
-                .into_iter()
-                .enumerate()
-                .filter_map(|(i, v)| {
-                    let frac = ((v - meta.eff_x.min) / span) as f32;
-                    (-0.02..=1.02)
-                        .contains(&frac)
-                        .then(|| AxisTickLabel::new(i, format_axis_val(&x_ax, v, step), frac))
-                })
-                .collect())
+            Ok(build_numeric_ticks(meta.eff_x, &x_ax))
         })
         .expect("chart x ticks")
     };
@@ -1127,6 +1330,7 @@ pub(crate) fn render_xy_chart(cfg: XyChartConfig, cx: &mut Context<'_>) -> AnyEl
         let series = Rc::clone(&series_rc);
         let x_ax = Rc::clone(&x_axis_rc);
         let y_ax = Rc::clone(&y_axis_rc);
+        let sec_y_ax = sec_y_axis_rc.clone();
         let shared = Rc::clone(&shared_cache);
         let viewport = viewport.clone();
         cx.derived(move |r| {
@@ -1138,6 +1342,7 @@ pub(crate) fn render_xy_chart(cfg: XyChartConfig, cx: &mut Context<'_>) -> AnyEl
                 XyAxesSpec {
                     x_axis: &x_ax,
                     y_axis: &y_ax,
+                    secondary_y_axis: sec_y_ax.as_deref(),
                     kind,
                 },
                 &viewport,
@@ -1152,6 +1357,7 @@ pub(crate) fn render_xy_chart(cfg: XyChartConfig, cx: &mut Context<'_>) -> AnyEl
         let series = Rc::clone(&series_rc);
         let x_ax = Rc::clone(&x_axis_rc);
         let y_ax = Rc::clone(&y_axis_rc);
+        let sec_y_ax = sec_y_axis_rc.clone();
         let shared = Rc::clone(&shared_cache);
         let viewport = viewport.clone();
         cx.derived(move |r| {
@@ -1168,6 +1374,7 @@ pub(crate) fn render_xy_chart(cfg: XyChartConfig, cx: &mut Context<'_>) -> AnyEl
                 XyAxesSpec {
                     x_axis: &x_ax,
                     y_axis: &y_ax,
+                    secondary_y_axis: sec_y_ax.as_deref(),
                     kind,
                 },
                 &viewport,
@@ -1186,6 +1393,7 @@ pub(crate) fn render_xy_chart(cfg: XyChartConfig, cx: &mut Context<'_>) -> AnyEl
                     max_render_points,
                     x_axis: &x_ax,
                     y_axis: &y_ax,
+                    secondary_y_axis: sec_y_ax.as_deref(),
                 },
                 XyHitTarget {
                     snap_x,
@@ -1230,7 +1438,10 @@ pub(crate) fn render_xy_chart(cfg: XyChartConfig, cx: &mut Context<'_>) -> AnyEl
         let series = Rc::clone(&series_rc);
         let x_ax = Rc::clone(&x_axis_rc);
         let y_ax = Rc::clone(&y_axis_rc);
+        let sec_y_ax = sec_y_axis_rc.clone();
         let refs = Rc::clone(&refs_rc);
+        let underlay = underlay_rc.clone();
+        let overlay = overlay_rc.clone();
         let cache_rc = Rc::clone(&geometry_cache);
         let shared = Rc::clone(&shared_cache);
         let recorded_bounds = Rc::clone(&last_recorded_bounds);
@@ -1244,7 +1455,7 @@ pub(crate) fn render_xy_chart(cfg: XyChartConfig, cx: &mut Context<'_>) -> AnyEl
             }
             *recorded_bounds.borrow_mut() = size;
 
-            let (style, has_data, x_scale, y_scale, x_tick_px, y_tick_px) = {
+            let (style, has_data, paint_area, x_scale, y_scale, x_tick_px, y_tick_px) = {
                 let style = paint_cx.read(style_sig)?.clone();
                 let mask = *paint_cx.read(hidden_mask)?;
                 let meta = resolve_xy_meta(
@@ -1254,16 +1465,17 @@ pub(crate) fn render_xy_chart(cfg: XyChartConfig, cx: &mut Context<'_>) -> AnyEl
                     XyAxesSpec {
                         x_axis: &x_ax,
                         y_axis: &y_ax,
+                        secondary_y_axis: sec_y_ax.as_deref(),
                         kind,
                     },
                     &viewport,
                     &shared,
                 )?;
-                let x_scale = LinearScale::new(meta.eff_x, 0.0, w);
-                let y_scale = LinearScale::new(meta.y_domain, h, 0.0);
+                let x_scale = NumericScale::new(meta.eff_x, 0.0, w, x_ax.scale);
+                let y_scale = NumericScale::new(meta.y_domain, h, 0.0, y_ax.scale);
 
                 let y_tick_px: Vec<f32> = if meta.has_data && grid.horizontal {
-                    nice_ticks(meta.y_domain.min, meta.y_domain.max, y_ax.tick_count)
+                    axis_ticks(meta.y_domain, y_ax.tick_count, y_ax.scale)
                         .into_iter()
                         .map(|v| y_scale.value_to_px(v))
                         .filter(|&y| y >= -1.0 && y <= h + 1.0)
@@ -1272,7 +1484,7 @@ pub(crate) fn render_xy_chart(cfg: XyChartConfig, cx: &mut Context<'_>) -> AnyEl
                     Vec::new()
                 };
                 let x_tick_px: Vec<f32> = if meta.has_data && grid.vertical {
-                    nice_ticks(meta.eff_x.min, meta.eff_x.max, x_ax.tick_count)
+                    axis_ticks(meta.eff_x, x_ax.tick_count, x_ax.scale)
                         .into_iter()
                         .map(|v| x_scale.value_to_px(v))
                         .filter(|&x| x >= -1.0 && x <= w + 1.0)
@@ -1291,6 +1503,11 @@ pub(crate) fn render_xy_chart(cfg: XyChartConfig, cx: &mut Context<'_>) -> AnyEl
                         x_max_bits: meta.eff_x.max.to_bits(),
                         y_min_bits: meta.y_domain.min.to_bits(),
                         y_max_bits: meta.y_domain.max.to_bits(),
+                        sec_y_min_bits: meta.secondary_y_domain.map(|d| d.min.to_bits()),
+                        sec_y_max_bits: meta.secondary_y_domain.map(|d| d.max.to_bits()),
+                        x_scale_kind: x_ax.scale,
+                        y_scale_kind: y_ax.scale,
+                        sec_y_scale_kind: sec_y_ax.as_ref().map(|a| a.scale),
                         width_bits: w.to_bits(),
                         height_bits: h.to_bits(),
                         hidden_mask: mask,
@@ -1311,12 +1528,32 @@ pub(crate) fn render_xy_chart(cfg: XyChartConfig, cx: &mut Context<'_>) -> AnyEl
                                 max_render_points,
                                 x_axis: &x_ax,
                                 y_axis: &y_ax,
+                                secondary_y_axis: sec_y_ax.as_deref(),
                             },
                             (paint_cx, &shared),
                         )?;
                     }
                 }
-                (style, meta.has_data, x_scale, y_scale, x_tick_px, y_tick_px)
+                let paint_area = ChartPaintArea {
+                    size,
+                    x_domain: meta.has_data.then_some(meta.eff_x),
+                    y_domain: meta.has_data.then_some(meta.y_domain),
+                    secondary_y_domain: meta.has_data.then_some(meta.secondary_y_domain).flatten(),
+                    x_scale_kind: x_ax.scale,
+                    y_scale_kind: y_ax.scale,
+                    secondary_y_scale_kind: sec_y_ax
+                        .as_ref()
+                        .map_or(AxisScaleKind::Linear, |a| a.scale),
+                };
+                (
+                    style,
+                    meta.has_data,
+                    paint_area,
+                    x_scale,
+                    y_scale,
+                    x_tick_px,
+                    y_tick_px,
+                )
             };
 
             if !matches!(style.plot_bg, Fill::Solid(c) if c.alpha == 0) {
@@ -1331,27 +1568,35 @@ pub(crate) fn render_xy_chart(cfg: XyChartConfig, cx: &mut Context<'_>) -> AnyEl
                 x_ax.visible,
                 y_ax.visible,
             )?;
-
-            if !has_data {
-                return Ok(());
+            if sec_y_ax.as_ref().is_some_and(|a| a.visible) {
+                paint_right_y_baseline(paint_cx, &style)?;
+            }
+            if let Some(layer) = &underlay {
+                layer(paint_cx, &paint_area, &style)?;
             }
 
-            paint_reference_lines(paint_cx, &style, &refs, Some(x_scale), y_scale)?;
+            if has_data {
+                paint_reference_lines(paint_cx, &style, &refs, Some(x_scale), y_scale)?;
 
-            let cache = cache_rc.borrow();
-            paint_cx.with_clip(Origin::default(), size, |clipped| {
-                for area in &cache.areas {
-                    clipped.fill_polygon(Rc::clone(&area.points), area.fill.clone())?;
-                }
-                for run in &cache.strokes {
-                    clipped.stroke_polyline(Rc::clone(&run.points), run.stroke, run.color)?;
-                }
-                for &(origin, color) in &cache.dots {
-                    clipped.fill_circle(origin, px(4.0), style.dot_stroke_color)?;
-                    clipped.fill_circle(origin, px(2.75), color)?;
-                }
-                Ok(())
-            })
+                let cache = cache_rc.borrow();
+                paint_cx.with_clip(Origin::default(), size, |clipped| {
+                    for area in &cache.areas {
+                        clipped.fill_polygon(Rc::clone(&area.points), area.fill.clone())?;
+                    }
+                    for run in &cache.strokes {
+                        clipped.stroke_polyline(Rc::clone(&run.points), run.stroke, run.color)?;
+                    }
+                    for &(origin, color) in &cache.dots {
+                        clipped.fill_circle(origin, px(4.0), style.dot_stroke_color)?;
+                        clipped.fill_circle(origin, px(2.75), color)?;
+                    }
+                    Ok(())
+                })?;
+            }
+            if let Some(layer) = &overlay {
+                layer(paint_cx, &paint_area, &style)?;
+            }
+            Ok(())
         })
     };
 
@@ -1368,18 +1613,12 @@ pub(crate) fn render_xy_chart(cfg: XyChartConfig, cx: &mut Context<'_>) -> AnyEl
             Ok(())
         });
 
-    let empty_overlay = div()
-        .absolute()
-        .inset(px(0.0))
-        .pointer_events(PointerEvents::None)
-        .visible_when(empty_visible_sig)
-        .items_center()
-        .justify_center()
-        .child(
-            text(cfg.empty_label)
-                .text_size(px(13.0))
-                .text_color(Property::from_signal(style_sig, |s| s.tick_color)),
-        );
+    let empty_overlay = build_empty_overlay(
+        empty_visible_sig,
+        cfg.empty_label,
+        cfg.empty_content,
+        style_sig,
+    );
 
     let on_hover = cfg.on_hover;
     let last_emitted_x: Rc<RefCell<Option<f64>>> = Rc::new(RefCell::new(None));
@@ -1387,6 +1626,7 @@ pub(crate) fn render_xy_chart(cfg: XyChartConfig, cx: &mut Context<'_>) -> AnyEl
         let series = Rc::clone(&series_rc);
         let x_ax = Rc::clone(&x_axis_rc);
         let y_ax = Rc::clone(&y_axis_rc);
+        let sec_y_ax = sec_y_axis_rc.clone();
         let shared = Rc::clone(&shared_cache);
         let last_emitted = Rc::clone(&last_emitted_x);
         let on_hover = on_hover.clone();
@@ -1415,6 +1655,7 @@ pub(crate) fn render_xy_chart(cfg: XyChartConfig, cx: &mut Context<'_>) -> AnyEl
                                 XyAxesSpec {
                                     x_axis: &x_ax,
                                     y_axis: &y_ax,
+                                    secondary_y_axis: sec_y_ax.as_deref(),
                                     kind,
                                 },
                                 &viewport,
@@ -1430,6 +1671,7 @@ pub(crate) fn render_xy_chart(cfg: XyChartConfig, cx: &mut Context<'_>) -> AnyEl
                                     max_render_points,
                                     x_axis: &x_ax,
                                     y_axis: &y_ax,
+                                    secondary_y_axis: sec_y_ax.as_deref(),
                                 },
                                 XyHitTarget {
                                     snap_x: x,
@@ -1473,12 +1715,53 @@ pub(crate) fn render_xy_chart(cfg: XyChartConfig, cx: &mut Context<'_>) -> AnyEl
         .child(hover_overlay)
         .child(empty_overlay);
 
+    if refs_rc.iter().any(|r| r.label.is_some()) {
+        let series = Rc::clone(&series_rc);
+        let x_ax = Rc::clone(&x_axis_rc);
+        let y_ax = Rc::clone(&y_axis_rc);
+        let sec_y_ax = sec_y_axis_rc.clone();
+        let refs = Rc::clone(&refs_rc);
+        let shared = Rc::clone(&shared_cache);
+        let viewport = viewport.clone();
+        let ref_labels_sig: Signal<Vec<PlotLabelItem>> = cx
+            .derived(move |r| {
+                let mask = *r.read(hidden_mask)?;
+                let meta = resolve_xy_meta(
+                    &series,
+                    r,
+                    mask,
+                    XyAxesSpec {
+                        x_axis: &x_ax,
+                        y_axis: &y_ax,
+                        secondary_y_axis: sec_y_ax.as_deref(),
+                        kind,
+                    },
+                    &viewport,
+                    &shared,
+                )?;
+                let mut out = Vec::new();
+                if meta.has_data {
+                    collect_xy_reference_labels(
+                        &refs,
+                        Some((meta.eff_x, x_ax.scale)),
+                        (meta.y_domain, y_ax.scale),
+                        &mut out,
+                    );
+                }
+                Ok(out)
+            })
+            .expect("xy reference labels");
+        plot_area = plot_area.child(build_plot_labels_overlay(ref_labels_sig, style_sig));
+    }
+
     if tooltip_enabled {
-        plot_area = plot_area.child(build_tooltip_card(
+        plot_area = plot_area.child(build_tooltip_overlay(
             cx,
             &series_meta,
+            hit_sig,
             tooltip_model_sig,
             style_sig,
+            cfg.tooltip_renderer,
         ));
     }
     plot_area = bind_focus_outline(plot_area, active_ring);
@@ -1488,6 +1771,7 @@ pub(crate) fn render_xy_chart(cfg: XyChartConfig, cx: &mut Context<'_>) -> AnyEl
             let series = Rc::clone(&series_rc);
             let x_ax = Rc::clone(&x_axis_rc);
             let y_ax = Rc::clone(&y_axis_rc);
+            let sec_y_ax = sec_y_axis_rc.clone();
             let shared = Rc::clone(&shared_cache);
             let emit = Rc::clone(&emit_hover);
             let viewport = viewport.clone();
@@ -1512,6 +1796,7 @@ pub(crate) fn render_xy_chart(cfg: XyChartConfig, cx: &mut Context<'_>) -> AnyEl
                         XyAxesSpec {
                             x_axis: &x_ax,
                             y_axis: &y_ax,
+                            secondary_y_axis: sec_y_ax.as_deref(),
                             kind,
                         },
                         &viewport,
@@ -1520,7 +1805,7 @@ pub(crate) fn render_xy_chart(cfg: XyChartConfig, cx: &mut Context<'_>) -> AnyEl
                     if !meta.has_data {
                         None
                     } else {
-                        let x_scale = LinearScale::new(meta.eff_x, 0.0, w);
+                        let x_scale = NumericScale::new(meta.eff_x, 0.0, w, x_ax.scale);
                         let target_x = x_scale.px_to_value(hover.position.x.get());
                         find_nearest_x(&series, &meta, mask, target_x, cx, &shared)?
                     }
@@ -1533,8 +1818,10 @@ pub(crate) fn render_xy_chart(cfg: XyChartConfig, cx: &mut Context<'_>) -> AnyEl
             let series = Rc::clone(&series_rc);
             let x_ax = Rc::clone(&x_axis_rc);
             let y_ax = Rc::clone(&y_axis_rc);
+            let sec_y_ax = sec_y_axis_rc.clone();
             let shared = Rc::clone(&shared_cache);
             let viewport = viewport.clone();
+            let on_select = on_select.clone();
             move |event, cx| {
                 if !event.is_primary_action() {
                     return Ok(());
@@ -1556,6 +1843,7 @@ pub(crate) fn render_xy_chart(cfg: XyChartConfig, cx: &mut Context<'_>) -> AnyEl
                         XyAxesSpec {
                             x_axis: &x_ax,
                             y_axis: &y_ax,
+                            secondary_y_axis: sec_y_ax.as_deref(),
                             kind,
                         },
                         &viewport,
@@ -1563,7 +1851,7 @@ pub(crate) fn render_xy_chart(cfg: XyChartConfig, cx: &mut Context<'_>) -> AnyEl
                     )?;
                     let zoomed = viewport.zoom_level(cx, meta.full_x)? > 1.001;
                     let snap = if w >= 1.0 && meta.has_data && (!pannable || !zoomed) {
-                        let x_scale = LinearScale::new(meta.eff_x, 0.0, w);
+                        let x_scale = NumericScale::new(meta.eff_x, 0.0, w, x_ax.scale);
                         let target_x = x_scale.px_to_value(pos.x.get());
                         find_nearest_x(&series, &meta, mask, target_x, cx, &shared)?
                     } else {
@@ -1580,6 +1868,44 @@ pub(crate) fn render_xy_chart(cfg: XyChartConfig, cx: &mut Context<'_>) -> AnyEl
                     viewport.begin_drag(event.pointer_id(), pos.x.get());
                     cx.capture_pointer();
                     emit(cx, snap, bounds)?;
+                    if let (Some(cb), Some(snap_x)) = (&on_select, snap) {
+                        let mask = *cx.read(hidden_mask)?;
+                        let style = cx.read(style_sig)?;
+                        let meta = resolve_xy_meta(
+                            &series,
+                            cx,
+                            mask,
+                            XyAxesSpec {
+                                x_axis: &x_ax,
+                                y_axis: &y_ax,
+                                secondary_y_axis: sec_y_ax.as_deref(),
+                                kind,
+                            },
+                            &viewport,
+                            &shared,
+                        )?;
+                        if let Some(hit) = build_hit_at_x(
+                            &meta,
+                            &series,
+                            style,
+                            XyEvalSpec {
+                                kind,
+                                curve,
+                                max_render_points,
+                                x_axis: &x_ax,
+                                y_axis: &y_ax,
+                                secondary_y_axis: sec_y_ax.as_deref(),
+                            },
+                            XyHitTarget {
+                                snap_x,
+                                hidden_mask: mask,
+                                plot_size: bounds,
+                            },
+                            (cx, &shared),
+                        )? {
+                            cb(&hit, cx)?;
+                        }
+                    }
                 }
                 Ok(())
             }
@@ -1588,6 +1914,7 @@ pub(crate) fn render_xy_chart(cfg: XyChartConfig, cx: &mut Context<'_>) -> AnyEl
             let series = Rc::clone(&series_rc);
             let x_ax = Rc::clone(&x_axis_rc);
             let y_ax = Rc::clone(&y_axis_rc);
+            let sec_y_ax = sec_y_axis_rc.clone();
             let shared = Rc::clone(&shared_cache);
             let emit = Rc::clone(&emit_hover);
             let viewport = viewport.clone();
@@ -1610,6 +1937,7 @@ pub(crate) fn render_xy_chart(cfg: XyChartConfig, cx: &mut Context<'_>) -> AnyEl
                         XyAxesSpec {
                             x_axis: &x_ax,
                             y_axis: &y_ax,
+                            secondary_y_axis: sec_y_ax.as_deref(),
                             kind,
                         },
                         &viewport,
@@ -1617,7 +1945,7 @@ pub(crate) fn render_xy_chart(cfg: XyChartConfig, cx: &mut Context<'_>) -> AnyEl
                     )?;
                     let zoomed = viewport.zoom_level(cx, meta.full_x)? > 1.001;
                     let snap = if meta.has_data && !(pannable && zoomed) {
-                        let x_scale = LinearScale::new(meta.eff_x, 0.0, w);
+                        let x_scale = NumericScale::new(meta.eff_x, 0.0, w, x_ax.scale);
                         let target_x = x_scale.px_to_value(pos.x.get());
                         find_nearest_x(&series, &meta, mask, target_x, cx, &shared)?
                     } else {
@@ -1662,6 +1990,7 @@ pub(crate) fn render_xy_chart(cfg: XyChartConfig, cx: &mut Context<'_>) -> AnyEl
             let series = Rc::clone(&series_rc);
             let x_ax = Rc::clone(&x_axis_rc);
             let y_ax = Rc::clone(&y_axis_rc);
+            let sec_y_ax = sec_y_axis_rc.clone();
             let shared = Rc::clone(&shared_cache);
             let viewport = viewport.clone();
             move |event, cx| {
@@ -1681,6 +2010,7 @@ pub(crate) fn render_xy_chart(cfg: XyChartConfig, cx: &mut Context<'_>) -> AnyEl
                         XyAxesSpec {
                             x_axis: &x_ax,
                             y_axis: &y_ax,
+                            secondary_y_axis: sec_y_ax.as_deref(),
                             kind,
                         },
                         &viewport,
@@ -1706,6 +2036,7 @@ pub(crate) fn render_xy_chart(cfg: XyChartConfig, cx: &mut Context<'_>) -> AnyEl
             let series = Rc::clone(&series_rc);
             let x_ax = Rc::clone(&x_axis_rc);
             let y_ax = Rc::clone(&y_axis_rc);
+            let sec_y_ax = sec_y_axis_rc.clone();
             let shared = Rc::clone(&shared_cache);
             let emit = emit_hover;
             let bounds_ref = last_recorded_bounds;
@@ -1718,6 +2049,7 @@ pub(crate) fn render_xy_chart(cfg: XyChartConfig, cx: &mut Context<'_>) -> AnyEl
                 enum KeyOp {
                     None,
                     Inspect(Option<f64>),
+                    Activate(f64),
                     Zoom(f64),
                     Reset,
                 }
@@ -1731,6 +2063,7 @@ pub(crate) fn render_xy_chart(cfg: XyChartConfig, cx: &mut Context<'_>) -> AnyEl
                         XyAxesSpec {
                             x_axis: &x_ax,
                             y_axis: &y_ax,
+                            secondary_y_axis: sec_y_ax.as_deref(),
                             kind,
                         },
                         &viewport,
@@ -1771,6 +2104,13 @@ pub(crate) fn render_xy_chart(cfg: XyChartConfig, cx: &mut Context<'_>) -> AnyEl
                                 (cx, &shared),
                             )?),
                             Key::Named(NamedKey::Escape) => KeyOp::Inspect(None),
+                            Key::Named(NamedKey::Enter) | Key::Character(' ') => {
+                                if let (Some(_), Some(sx)) = (&on_select, cur) {
+                                    KeyOp::Activate(sx)
+                                } else {
+                                    KeyOp::None
+                                }
+                            }
                             Key::Character('+' | '=') if zoomable => KeyOp::Zoom(1.35),
                             Key::Character('-' | '_') if zoomable => KeyOp::Zoom(1.0 / 1.35),
                             Key::Character('0') if zoomable => KeyOp::Reset,
@@ -1784,6 +2124,47 @@ pub(crate) fn render_xy_chart(cfg: XyChartConfig, cx: &mut Context<'_>) -> AnyEl
                         emit(cx, next, bounds)?;
                         cx.prevent_default();
                     }
+                    KeyOp::Activate(snap_x) => {
+                        if let Some(cb) = &on_select {
+                            let mask = *cx.read(hidden_mask)?;
+                            let style = cx.read(style_sig)?;
+                            let meta = resolve_xy_meta(
+                                &series,
+                                cx,
+                                mask,
+                                XyAxesSpec {
+                                    x_axis: &x_ax,
+                                    y_axis: &y_ax,
+                                    secondary_y_axis: sec_y_ax.as_deref(),
+                                    kind,
+                                },
+                                &viewport,
+                                &shared,
+                            )?;
+                            if let Some(hit) = build_hit_at_x(
+                                &meta,
+                                &series,
+                                style,
+                                XyEvalSpec {
+                                    kind,
+                                    curve,
+                                    max_render_points,
+                                    x_axis: &x_ax,
+                                    y_axis: &y_ax,
+                                    secondary_y_axis: sec_y_ax.as_deref(),
+                                },
+                                XyHitTarget {
+                                    snap_x,
+                                    hidden_mask: mask,
+                                    plot_size: bounds,
+                                },
+                                (cx, &shared),
+                            )? {
+                                cb(&hit, cx)?;
+                            }
+                        }
+                        cx.prevent_default();
+                    }
                     KeyOp::Zoom(factor) => {
                         let full_x = {
                             let mask = *cx.read(hidden_mask)?;
@@ -1794,6 +2175,7 @@ pub(crate) fn render_xy_chart(cfg: XyChartConfig, cx: &mut Context<'_>) -> AnyEl
                                 XyAxesSpec {
                                     x_axis: &x_ax,
                                     y_axis: &y_ax,
+                                    secondary_y_axis: sec_y_ax.as_deref(),
                                     kind,
                                 },
                                 &viewport,
@@ -1816,14 +2198,26 @@ pub(crate) fn render_xy_chart(cfg: XyChartConfig, cx: &mut Context<'_>) -> AnyEl
     let legend_bar = if cfg.legend == ChartLegendPosition::None || legend_items.is_empty() {
         None
     } else {
-        Some(build_legend_bar(legend_items, hidden_mask, style_sig))
+        Some(build_legend_element(
+            legend_items,
+            visibility,
+            style_sig,
+            cfg.legend_renderer,
+            cx,
+        ))
     };
     let y_strip = y_axis_rc
         .visible
         .then(|| build_y_axis_strip(y_ticks_sig, style_sig));
-    let x_strip = x_axis_rc
-        .visible
-        .then(|| build_x_axis_strip(x_ticks_sig, style_sig, y_axis_rc.visible));
+    let y_right_strip = sec_y_ticks_sig.map(|sig| build_right_y_axis_strip(sig, style_sig));
+    let x_strip = x_axis_rc.visible.then(|| {
+        build_x_axis_strip(
+            x_ticks_sig,
+            style_sig,
+            y_axis_rc.visible,
+            y_right_strip.is_some(),
+        )
+    });
 
     assemble_chart_shell(
         cfg.height,
@@ -1831,6 +2225,7 @@ pub(crate) fn render_xy_chart(cfg: XyChartConfig, cx: &mut Context<'_>) -> AnyEl
         legend_bar,
         cfg.legend,
         y_strip,
+        y_right_strip,
         plot_area,
         x_strip,
         cfg.accessible_label,
