@@ -226,3 +226,53 @@ fn culling_preserves_draw_order_and_shader_displaced_geometry() -> anyhow::Resul
     assert!(clear.readback()?.pixels().iter().all(|p| *p == [0; 4]));
     Ok(())
 }
+
+#[test]
+#[ignore = "requires a GPU adapter"]
+fn retained_edits_follow_visible_slots_across_frames_and_resizes() -> anyhow::Result<()> {
+    use solor_3d::InstanceList;
+
+    let (device, queue) = device()?;
+    let view = Viewport::new(&device, &queue);
+    let size = DeviceSize {
+        width: 80,
+        height: 16,
+    };
+    let camera = Camera::look_at([0., 0., 3.], Vec3::ZERO).orthographic(1., 0.1, 10.);
+    let frame = view.frame(camera).with_frustum_culling();
+    let quad = Geometry::plane([0.9, 0.9])?.upload(&view)?;
+    let panel = |x| {
+        quad.instance()
+            .transform(Mat4::from_translation(Vec3::X * x))
+            .unlit()
+    };
+    let mut list = InstanceList::new(vec![
+        panel(-2.),
+        panel(10.),
+        panel(0.),
+        panel(1.),
+        panel(2.),
+    ]);
+    let compare = |list: &InstanceList<'_>| -> anyhow::Result<()> {
+        let image = frame.render(size, list)?;
+        let reference = view.frame(camera).render(size, &list[..])?;
+        assert_eq!(image.readback()?.pixels(), reference.readback()?.pixels());
+        Ok(())
+    };
+
+    let first = frame.render(size, &list)?;
+    list[4] = list[4].tint(rgb(0xff0044));
+    list[2] = list[2].tint(rgb(0x112233));
+    list[3] = list[3].tint(rgb(0x0044ff));
+    compare(&list)?;
+    assert_eq!(first.readback()?.pixels()[8 * 80 + 40], [255; 4]);
+    list[1] = panel(-1.).tint(rgb(0x118844));
+    list[2] = panel(-10.);
+    compare(&list)?;
+    list.edit()
+        .extend([panel(0.), panel(1.).tint(rgb(0x884411))]);
+    compare(&list)?;
+    list.edit().truncate(1);
+    compare(&list)?;
+    Ok(())
+}

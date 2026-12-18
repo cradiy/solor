@@ -1,7 +1,10 @@
-use super::{CullingBounds, Frame, Instance, InstanceData, Targets, Uniforms, Viewport, channels};
+use super::{
+    CullingBounds, Frame, Instance, Instances, Targets, Uniforms, channels, instances::Cache,
+};
 use crate::{Frustum, Vec3};
 use anyhow::{Context, Result, ensure};
 use solor::{DisplayImage, PaintContext, Rgba, raster::DeviceSize, style::ObjectFit};
+use std::cell::RefCell;
 
 impl Instance<'_> {
     fn visible(&self, frustum: &Frustum) -> bool {
@@ -49,7 +52,11 @@ impl Frame<'_> {
     }
 
     /// Draws into the current content area at one render pixel per logical pixel.
-    pub fn paint(&self, cx: &mut PaintContext<'_>, instances: &[Instance<'_>]) -> Result<()> {
+    pub fn paint<'a>(
+        &self,
+        cx: &mut PaintContext<'_>,
+        instances: impl Into<Instances<'a>>,
+    ) -> Result<()> {
         let size = DeviceSize {
             width: cx.size.width.get().ceil() as u32,
             height: cx.size.height.get().ceil() as u32,
@@ -63,7 +70,15 @@ impl Frame<'_> {
 
     /// Returns an immutable GPU image at the specified pixel size. Depth writes
     /// are enabled. Submit translucent geometry back-to-front after opaque meshes.
-    pub fn render(&self, size: DeviceSize, instances: &[Instance<'_>]) -> Result<DisplayImage> {
+    pub fn render<'a>(
+        &self,
+        size: DeviceSize,
+        instances: impl Into<Instances<'a>>,
+    ) -> Result<DisplayImage> {
+        let Instances {
+            items: instances,
+            cache,
+        } = instances.into();
         let matrix = self
             .camera
             .view_projection(size.width as f32 / size.height as f32)?;
@@ -86,7 +101,7 @@ impl Frame<'_> {
             let mut candidates = instances.iter().enumerate();
             let Some((first, _)) = candidates.find(|(_, instance)| !instance.visible(&frustum))
             else {
-                return self.submit(size, uniforms, instances.iter());
+                return self.submit(size, uniforms, instances.iter(), cache, &[]);
             };
             let mut visible = self.view.visible.borrow_mut();
             visible.clear();
@@ -96,9 +111,15 @@ impl Frame<'_> {
                     visible.push(i);
                 }
             }
-            return self.submit(size, uniforms, visible.iter().map(|&i| &instances[i]));
+            return self.submit(
+                size,
+                uniforms,
+                visible.iter().map(|&i| &instances[i]),
+                cache,
+                &visible,
+            );
         }
-        self.submit(size, uniforms, instances.iter())
+        self.submit(size, uniforms, instances.iter(), cache, &[])
     }
 
     fn submit<'a>(
@@ -106,6 +127,8 @@ impl Frame<'_> {
         size: DeviceSize,
         uniforms: Uniforms,
         instances: impl ExactSizeIterator<Item = &'a Instance<'a>> + Clone,
+        cache: Option<&RefCell<Cache>>,
+        visible: &[usize],
     ) -> Result<DisplayImage> {
         let view = self.view;
         if view.default_material.get().is_none() && instances.clone().any(|i| i.material.is_none())
@@ -117,7 +140,13 @@ impl Frame<'_> {
             viewport,
             instances: buffer,
         } = &mut *view.targets.borrow_mut();
-        let buffer = view.stage_instances(instances.clone(), buffer, viewport.sample_count())?;
+        let mut retained = cache.map(|c| c.borrow_mut());
+        let buffer = match &mut retained {
+            Some(cache) => {
+                cache.stage(view, viewport.sample_count(), visible, instances.clone())?
+            }
+            None => view.stage_instances(instances.clone(), buffer, viewport.sample_count())?,
+        };
         view.queue
             .write_buffer(&view.uniform, 0, bytemuck::bytes_of(&uniforms));
         let [r, g, b, a] = channels(self.clear).map(|x| f64::from(x) / 255.);
@@ -162,56 +191,5 @@ impl Frame<'_> {
                 }
             },
         )
-    }
-}
-
-impl Viewport {
-    fn stage_instances<'a, 'b>(
-        &self,
-        instances: impl ExactSizeIterator<Item = &'b Instance<'b>>,
-        slot: &'a mut Option<wgpu::Buffer>,
-        samples: u32,
-    ) -> Result<Option<&'a wgpu::Buffer>> {
-        let count = u32::try_from(instances.len())?;
-        let stride = size_of::<InstanceData>();
-        let Some(bytes) = wgpu::BufferSize::new(u64::from(count) * stride as u64) else {
-            return Ok(None);
-        };
-        let limit = self.device.limits().max_buffer_size;
-        ensure!(bytes.get() <= limit, "instance buffer exceeds device limit");
-        slot.take_if(|b| b.size() < bytes.get());
-        let buffer = slot.get_or_insert_with(|| {
-            self.device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("3D instances"),
-                size: bytes.get().next_power_of_two().min(limit),
-                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            })
-        });
-        let mut upload = self
-            .queue
-            .write_buffer_with(buffer, 0, bytes)
-            .context("could not stage 3D instances")?;
-        for (i, instance) in instances.enumerate() {
-            ensure!(
-                instance.mesh.device == self.device,
-                "mesh belongs to a different device"
-            );
-            if let Some(m) = instance.material {
-                ensure!(
-                    m.device == self.device && m.samples == samples,
-                    "incompatible material device or sample count"
-                );
-            }
-            let data = InstanceData {
-                model: instance.transform.to_cols_array_2d(),
-                tint: channels(instance.tint),
-                unlit: u32::from(instance.unlit),
-            };
-            upload
-                .slice(i * stride..(i + 1) * stride)
-                .copy_from_slice(bytemuck::bytes_of(&data));
-        }
-        Ok(Some(buffer))
     }
 }

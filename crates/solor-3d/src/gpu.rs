@@ -7,6 +7,8 @@ use std::cell::{OnceCell, RefCell};
 use wgpu::util::DeviceExt;
 
 mod frame;
+mod instances;
+pub use instances::{InstanceList, Instances};
 
 impl Vertex {
     /// Sets a straight sRGB vertex color.
