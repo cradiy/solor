@@ -3,7 +3,7 @@ use crate::{Aabb, Frustum, Mat4};
 use anyhow::{Context, Result, ensure};
 use std::{
     cell::RefCell,
-    ops::{Deref, Index, IndexMut, Range},
+    ops::{Bound, Deref, Index, IndexMut, Range, RangeBounds},
 };
 
 /// An ordered list retaining its GPU buffer, meshes and materials across frames.
@@ -27,12 +27,49 @@ impl InstanceList {
     pub fn params_mut(&mut self, index: usize) -> &mut [f32; 4] {
         let item = &mut self.items[index];
         let upload = &mut self.cache.get_mut().upload;
-        if upload.uploaded_samples.is_some()
-            && item.material.as_ref().is_some_and(|m| m.0.pipeline.params)
-        {
-            mark(&mut upload.params, index);
+        if upload.uploaded_samples.is_some() && item.uses_params() {
+            mark(&mut upload.params, index..index + 1);
         }
         &mut item.params
+    }
+
+    /// Updates a range of shader parameters together. The callback receives
+    /// the original list index, including for instances outside the camera.
+    /// An invalid range returns an error before any parameter is changed.
+    pub fn update_params(
+        &mut self,
+        range: impl RangeBounds<usize>,
+        mut update: impl FnMut(usize, &mut [f32; 4]),
+    ) -> Result<()> {
+        let next = |i: &usize| i.checked_add(1).context("instance range overflow");
+        let start = match range.start_bound() {
+            Bound::Included(&i) => i,
+            Bound::Excluded(i) => next(i)?,
+            Bound::Unbounded => 0,
+        };
+        let end = match range.end_bound() {
+            Bound::Included(i) => next(i)?,
+            Bound::Excluded(&i) => i,
+            Bound::Unbounded => self.items.len(),
+        };
+        let items = self
+            .items
+            .get_mut(start..end)
+            .context("invalid instance range")?;
+        let upload = &mut self.cache.get_mut().upload;
+        if upload.uploaded_samples.is_some() {
+            let mut used = (start..end)
+                .zip(items.iter())
+                .filter_map(|(i, item)| item.uses_params().then_some(i));
+            if let Some(first) = used.next() {
+                let last = used.next_back().unwrap_or(first);
+                mark(&mut upload.params, first..last + 1);
+            }
+        }
+        for (i, item) in items.iter_mut().enumerate() {
+            update(start + i, &mut item.params);
+        }
+        Ok(())
     }
 
     /// Edits the entire list, including insertion, removal and reordering.
@@ -70,7 +107,7 @@ impl IndexMut<usize> for InstanceList {
             *block = Block::Edited;
         }
         if cache.projection.is_some() || cache.upload.uploaded_samples.is_some() {
-            mark(&mut cache.upload.changes, i);
+            mark(&mut cache.upload.changes, i..i + 1);
         }
         item
     }
@@ -110,6 +147,10 @@ impl<'a> From<&'a Vec<Instance>> for Instances<'a> {
 }
 
 impl Instance {
+    fn uses_params(&self) -> bool {
+        self.material.as_ref().is_some_and(|m| m.0.pipeline.params)
+    }
+
     fn world_bounds(&self) -> Option<Aabb> {
         let bounds = match self.material.as_ref().map(|m| m.0.culling) {
             None | Some(CullingBounds::Mesh) => self.mesh.bounds(),
@@ -296,25 +337,28 @@ pub(super) struct Upload {
     params: Vec<Range<usize>>,
 }
 
-fn mark(changes: &mut Vec<Range<usize>>, i: usize) {
+fn mark(changes: &mut Vec<Range<usize>>, range: Range<usize>) {
     // Bound staging allocations even when the whole list changes in random order.
     const MAX_WRITES: usize = 16;
-    let pos = changes.partition_point(|range| range.end < i);
-    if let Some(range) = changes.get_mut(pos)
-        && range.start <= i + 1
+    let pos = changes.partition_point(|r| r.end < range.start);
+    if let Some(current) = changes.get_mut(pos)
+        && current.start <= range.end
     {
-        range.start = range.start.min(i);
-        range.end = range.end.max(i + 1);
-        if let Some(next) = changes.get(pos + 1)
-            && next.start == i + 1
+        current.start = current.start.min(range.start);
+        current.end = current.end.max(range.end);
+        if changes
+            .get(pos + 1)
+            .is_some_and(|next| next.start <= range.end)
         {
-            changes[pos].end = changes.remove(pos + 1).end;
+            let end = changes.partition_point(|r| r.start <= range.end);
+            changes[pos].end = range.end.max(changes[end - 1].end);
+            changes.drain(pos + 1..end);
         }
     } else if changes.len() < MAX_WRITES {
-        changes.insert(pos, i..i + 1);
+        changes.insert(pos, range);
     } else {
-        let start = changes[0].start.min(i);
-        let end = changes[MAX_WRITES - 1].end.max(i + 1);
+        let start = changes[0].start.min(range.start);
+        let end = changes[MAX_WRITES - 1].end.max(range.end);
         changes.truncate(1);
         changes[0] = start..end;
     }

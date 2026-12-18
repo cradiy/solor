@@ -557,8 +557,8 @@ fn instance_params_follow_visible_slots_across_material_and_visibility_changes()
     list[0] = panel(10.).material(&paint).params(red);
     *list.params_mut(1) = green;
     assert_eq!(sample(&list)?, [[0, 255, 0, 255], clear, [0, 0, 255, 255]]);
-    *list.params_mut(0) = green;
-    *list.params_mut(2) = red;
+    list.update_params(.., |i, params| *params = [green, blue, blue][i])?;
+    list.update_params(1..=2, |i, params| *params = [blue, green, red][i])?;
     assert_eq!(sample(&list)?, [[0, 255, 0, 255], clear, [255, 0, 0, 255]]);
 
     list[0].transform = Mat4::IDENTITY;
@@ -568,5 +568,15 @@ fn instance_params_follow_visible_slots_across_material_and_visibility_changes()
     assert_eq!(pixels[8 * 32 + 8], [0, 0, 255, 255]);
     assert_eq!(pixels[8 * 32 + 16], [0, 255, 0, 255]);
     assert_eq!(pixels, frame.render(size, &list[..])?.readback()?.pixels());
+
+    // A batch can span pending edits on both sides.
+    *list.params_mut(0) = red;
+    *list.params_mut(2) = green;
+    list.update_params(1..2, |_, p| *p = red)?;
+    assert!(list.update_params(1..4, |_, p| *p = blue).is_err());
+    assert_eq!(
+        sample(&list)?,
+        [[255, 0, 0, 255], [255, 0, 0, 255], [0, 255, 0, 255]]
+    );
     Ok(())
 }
