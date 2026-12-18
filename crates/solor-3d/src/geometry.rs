@@ -1,4 +1,4 @@
-use crate::{Vec2, Vec3, picking::PickIndex};
+use crate::{Aabb, Vec2, Vec3, picking::PickIndex};
 use anyhow::{Result, ensure};
 use std::sync::OnceLock;
 
@@ -47,29 +47,37 @@ impl Vertex {
 pub struct Geometry {
     vertices: Vec<Vertex>,
     indices: Vec<u32>,
+    bounds: Aabb,
     picking: OnceLock<PickIndex>,
 }
 
-pub(crate) fn validate(vertices: &[Vertex], indices: Option<&[u32]>) -> Result<()> {
+pub(crate) fn mesh_bounds(vertices: &[Vertex], indices: Option<&[u32]>) -> Result<Aabb> {
     let count = indices.map_or(vertices.len(), <[u32]>::len);
     ensure!(
         count > 0 && count.is_multiple_of(3),
         "expected complete triangles"
     );
+    let mut bounds = Aabb::EMPTY;
     if let Some(indices) = indices {
-        ensure!(
-            indices.iter().all(|&i| (i as usize) < vertices.len()),
-            "mesh index outside vertex buffer"
-        );
+        for &i in indices {
+            let Some(vertex) = vertices.get(i as usize) else {
+                anyhow::bail!("mesh index outside vertex buffer");
+            };
+            bounds.include(vertex.position);
+        }
+    } else {
+        for vertex in vertices {
+            bounds.include(vertex.position);
+        }
     }
-    Ok(())
+    Ok(bounds)
 }
 
 impl Geometry {
     /// Builds a triangle list in groups of three vertices.
     pub fn triangles(vertices: Vec<Vertex>) -> Result<Self> {
-        validate(&vertices, None)?;
         Ok(Self {
+            bounds: mesh_bounds(&vertices, None)?,
             vertices,
             indices: Vec::new(),
             picking: OnceLock::new(),
@@ -78,8 +86,8 @@ impl Geometry {
 
     /// Builds a triangle list from groups of three zero-based vertex indices.
     pub fn indexed(vertices: Vec<Vertex>, indices: Vec<u32>) -> Result<Self> {
-        validate(&vertices, Some(&indices))?;
         Ok(Self {
+            bounds: mesh_bounds(&vertices, Some(&indices))?,
             vertices,
             indices,
             picking: OnceLock::new(),
@@ -117,6 +125,11 @@ impl Geometry {
             }
         }
         Ok(shape)
+    }
+
+    /// Model-space bounds of the vertices referenced by the triangles.
+    pub fn bounds(&self) -> Aabb {
+        self.bounds
     }
 
     /// Model-space vertices in upload order.
@@ -159,6 +172,7 @@ impl Geometry {
 
     fn quads(count: usize) -> Self {
         Self {
+            bounds: Aabb::EMPTY,
             vertices: Vec::with_capacity(count * 4),
             indices: Vec::with_capacity(count * 6),
             picking: OnceLock::new(),
@@ -169,6 +183,7 @@ impl Geometry {
         let i = self.vertices.len() as u32;
         for [u, v] in [[0., 0.], [0., 1.], [1., 1.], [1., 0.]] {
             let p = center + right * (u - 0.5) + up * (0.5 - v);
+            self.bounds.include(p);
             self.vertices.push(Vertex::new(p).normal(normal).uv([u, v]));
         }
         self.indices.extend([i, i + 1, i + 2, i, i + 2, i + 3]);

@@ -1,9 +1,34 @@
-use super::{Frame, Instance, InstanceData, Targets, Uniforms, Viewport, channels};
-use crate::Vec3;
+use super::{CullingBounds, Frame, Instance, InstanceData, Targets, Uniforms, Viewport, channels};
+use crate::{Frustum, Vec3};
 use anyhow::{Context, Result, ensure};
 use solor::{DisplayImage, PaintContext, Rgba, raster::DeviceSize, style::ObjectFit};
 
+impl Instance<'_> {
+    fn visible(&self, frustum: &Frustum) -> bool {
+        let bounds = match self.material.map(|m| m.culling) {
+            None | Some(CullingBounds::Mesh) => self.mesh.bounds,
+            Some(CullingBounds::Custom(bounds)) => bounds,
+            Some(CullingBounds::AlwaysVisible) => return true,
+        };
+        self.transform.row(3) != glam::Vec4::W
+            || frustum.intersects_aabb(bounds.transformed(self.transform))
+    }
+
+    fn same_batch(&self, other: &Self) -> bool {
+        std::ptr::eq(self.mesh, other.mesh)
+            && self.material.map(std::ptr::from_ref) == other.material.map(std::ptr::from_ref)
+    }
+}
+
 impl Frame<'_> {
+    /// Skips instances outside the camera before upload. Custom shaders remain
+    /// visible unless given [bounds](super::Material::with_bounds). WGSL
+    /// `instance_index` refers to the compacted draw order.
+    pub fn with_frustum_culling(mut self) -> Self {
+        self.culling = true;
+        self
+    }
+
     /// Background color behind the geometry. Defaults to transparent.
     pub fn clear(mut self, color: Rgba) -> Self {
         self.clear = color;
@@ -39,7 +64,6 @@ impl Frame<'_> {
     /// Returns an immutable GPU image at the specified pixel size. Depth writes
     /// are enabled. Submit translucent geometry back-to-front after opaque meshes.
     pub fn render(&self, size: DeviceSize, instances: &[Instance<'_>]) -> Result<DisplayImage> {
-        let view = self.view;
         let matrix = self
             .camera
             .view_projection(size.width as f32 / size.height as f32)?;
@@ -57,7 +81,35 @@ impl Frame<'_> {
             eye_time: self.camera.eye.extend(self.time).to_array(),
             light_ambient: light.extend(self.ambient).to_array(),
         };
-        if view.default_material.get().is_none() && instances.iter().any(|i| i.material.is_none()) {
+        if self.culling {
+            let frustum = Frustum::from_matrix(matrix);
+            let mut candidates = instances.iter().enumerate();
+            let Some((first, _)) = candidates.find(|(_, instance)| !instance.visible(&frustum))
+            else {
+                return self.submit(size, uniforms, instances.iter());
+            };
+            let mut visible = self.view.visible.borrow_mut();
+            visible.clear();
+            visible.extend(0..first);
+            for (i, instance) in candidates {
+                if instance.visible(&frustum) {
+                    visible.push(i);
+                }
+            }
+            return self.submit(size, uniforms, visible.iter().map(|&i| &instances[i]));
+        }
+        self.submit(size, uniforms, instances.iter())
+    }
+
+    fn submit<'a>(
+        &self,
+        size: DeviceSize,
+        uniforms: Uniforms,
+        instances: impl ExactSizeIterator<Item = &'a Instance<'a>> + Clone,
+    ) -> Result<DisplayImage> {
+        let view = self.view;
+        if view.default_material.get().is_none() && instances.clone().any(|i| i.material.is_none())
+        {
             let material = view.untextured(include_str!("../lit.wgsl"), Some("fs"))?;
             view.default_material.get_or_init(|| material);
         }
@@ -65,7 +117,7 @@ impl Frame<'_> {
             viewport,
             instances: buffer,
         } = &mut *view.targets.borrow_mut();
-        let buffer = view.stage_instances(instances, buffer, viewport.sample_count())?;
+        let buffer = view.stage_instances(instances.clone(), buffer, viewport.sample_count())?;
         view.queue
             .write_buffer(&view.uniform, 0, bytemuck::bytes_of(&uniforms));
         let [r, g, b, a] = channels(self.clear).map(|x| f64::from(x) / 255.);
@@ -81,12 +133,16 @@ impl Frame<'_> {
                 let Some(buffer) = buffer else { return };
                 pass.set_bind_group(0, &view.group, &[]);
                 pass.set_vertex_buffer(1, buffer.slice(..));
-                let mut start = 0;
-                for batch in instances.chunk_by(|a, b| {
-                    std::ptr::eq(a.mesh, b.mesh)
-                        && a.material.map(std::ptr::from_ref) == b.material.map(std::ptr::from_ref)
-                }) {
-                    let instance = &batch[0];
+                let mut pending = instances.enumerate().peekable();
+                while let Some((start, instance)) = pending.next() {
+                    let mut end = start + 1;
+                    while pending
+                        .next_if(|(_, next)| instance.same_batch(next))
+                        .is_some()
+                    {
+                        end += 1;
+                    }
+                    let range = start as u32..end as u32;
                     let mesh = instance.mesh;
                     let material = instance
                         .material
@@ -97,14 +153,12 @@ impl Frame<'_> {
                         pass.set_bind_group(1, texture.group(), &[]);
                     }
                     pass.set_vertex_buffer(0, mesh.vertices.slice(..));
-                    let end = start + batch.len() as u32;
                     if let Some(index) = &mesh.indices {
                         pass.set_index_buffer(index.slice(..), wgpu::IndexFormat::Uint32);
-                        pass.draw_indexed(0..mesh.count, 0, start..end);
+                        pass.draw_indexed(0..mesh.count, 0, range);
                     } else {
-                        pass.draw(0..mesh.count, start..end);
+                        pass.draw(0..mesh.count, range);
                     }
-                    start = end;
                 }
             },
         )
@@ -112,9 +166,9 @@ impl Frame<'_> {
 }
 
 impl Viewport {
-    fn stage_instances<'a>(
+    fn stage_instances<'a, 'b>(
         &self,
-        instances: &[Instance<'_>],
+        instances: impl ExactSizeIterator<Item = &'b Instance<'b>>,
         slot: &'a mut Option<wgpu::Buffer>,
         samples: u32,
     ) -> Result<Option<&'a wgpu::Buffer>> {
@@ -138,7 +192,7 @@ impl Viewport {
             .queue
             .write_buffer_with(buffer, 0, bytes)
             .context("could not stage 3D instances")?;
-        for (i, instance) in instances.iter().enumerate() {
+        for (i, instance) in instances.enumerate() {
             ensure!(
                 instance.mesh.device == self.device,
                 "mesh belongs to a different device"

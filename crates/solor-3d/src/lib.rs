@@ -4,11 +4,13 @@
 mod camera;
 mod geometry;
 mod picking;
+mod visibility;
 
 pub use camera::{Camera, Projection};
 pub use geometry::{Geometry, Vertex};
 pub use glam::{Mat4, Quat, Vec2, Vec3, vec2, vec3};
 pub use picking::{Hit, Ray};
+pub use visibility::{Aabb, BoundingSphere, Frustum};
 
 #[cfg(all(feature = "gpu", not(target_arch = "wasm32")))]
 mod gpu;

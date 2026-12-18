@@ -1,4 +1,4 @@
-use crate::{Camera, Geometry, Mat4, Vec3, Vertex};
+use crate::{Aabb, Camera, Geometry, Mat4, Vec3, Vertex};
 use anyhow::{Result, ensure};
 use bytemuck::{Pod, Zeroable};
 use solor::{DisplayImage, Rgba, rgb, rgba};
@@ -19,7 +19,7 @@ impl Vertex {
 impl Geometry {
     /// Uploads this geometry once. The GPU mesh has its own lifetime.
     pub fn upload(&self, viewport: &Viewport) -> Result<Mesh> {
-        viewport.upload(self.vertices(), self.indices())
+        viewport.upload(self.vertices(), self.indices(), self.bounds())
     }
 }
 
@@ -29,6 +29,7 @@ fn channels(c: Rgba) -> [u8; 4] {
 
 /// Immutable triangle geometry shared across frames and viewports on the same device.
 pub struct Mesh {
+    bounds: Aabb,
     device: wgpu::Device,
     vertices: wgpu::Buffer,
     indices: Option<wgpu::Buffer>,
@@ -36,6 +37,11 @@ pub struct Mesh {
 }
 
 impl Mesh {
+    /// Model-space bounds retained after the CPU geometry is dropped.
+    pub fn bounds(&self) -> Aabb {
+        self.bounds
+    }
+
     /// Borrows this geometry with identity transform and the default lit material.
     pub fn instance(&self) -> Instance<'_> {
         Instance {
@@ -50,10 +56,27 @@ impl Mesh {
 
 /// A reusable mesh shader with an optional base color texture.
 pub struct Material {
+    culling: CullingBounds,
     pipeline: wgpu::RenderPipeline,
     texture: Option<SampledImage>,
     device: wgpu::Device,
     samples: u32,
+}
+
+#[derive(Clone, Copy)]
+enum CullingBounds {
+    Mesh,
+    Custom(Aabb),
+    AlwaysVisible,
+}
+
+impl Material {
+    /// Supplies model-space bounds for frustum culling. Include the full
+    /// displacement range of any vertex animation performed by the shader.
+    pub fn with_bounds(mut self, bounds: Aabb) -> Self {
+        self.culling = CullingBounds::Custom(bounds);
+        self
+    }
 }
 
 /// One occurrence of a mesh in a frame. Consecutive instances of the same
@@ -141,6 +164,7 @@ pub struct Viewport {
     textured_pipeline: OnceCell<(ImageSampler, wgpu::RenderPipeline)>,
     uniform: wgpu::Buffer,
     group: wgpu::BindGroup,
+    visible: RefCell<Vec<usize>>,
     default_material: OnceCell<Material>,
 }
 
@@ -187,6 +211,7 @@ impl Viewport {
                 instances: None,
             }),
             default_material: OnceCell::new(),
+            visible: RefCell::default(),
         }
     }
 
@@ -200,17 +225,17 @@ impl Viewport {
 
     /// Uploads a triangle list. Every three vertices form one triangle.
     pub fn mesh(&self, vertices: &[Vertex]) -> Result<Mesh> {
-        crate::geometry::validate(vertices, None)?;
-        self.upload(vertices, None)
+        let bounds = crate::geometry::mesh_bounds(vertices, None)?;
+        self.upload(vertices, None, bounds)
     }
 
     /// Uploads a triangle list with reusable vertices and zero-based indices.
     pub fn indexed_mesh(&self, vertices: &[Vertex], indices: &[u32]) -> Result<Mesh> {
-        crate::geometry::validate(vertices, Some(indices))?;
-        self.upload(vertices, Some(indices))
+        let bounds = crate::geometry::mesh_bounds(vertices, Some(indices))?;
+        self.upload(vertices, Some(indices), bounds)
     }
 
-    fn upload(&self, vertices: &[Vertex], indices: Option<&[u32]>) -> Result<Mesh> {
+    fn upload(&self, vertices: &[Vertex], indices: Option<&[u32]>, bounds: Aabb) -> Result<Mesh> {
         let count = u32::try_from(indices.map_or(vertices.len(), <[u32]>::len))?;
         let limit = self.device.limits().max_buffer_size;
         ensure!(
@@ -232,6 +257,7 @@ impl Viewport {
                 })
         };
         Ok(Mesh {
+            bounds,
             device: self.device.clone(),
             vertices: buffer(bytemuck::cast_slice(vertices), wgpu::BufferUsages::VERTEX),
             indices: indices.map(|i| buffer(bytemuck::cast_slice(i), wgpu::BufferUsages::INDEX)),
@@ -257,6 +283,7 @@ impl Viewport {
         };
         let texture = sampler.prepare(image)?;
         Ok(Material {
+            culling: CullingBounds::Mesh,
             pipeline: pipeline.clone(),
             texture: Some(texture),
             device: self.device.clone(),
@@ -275,6 +302,7 @@ impl Viewport {
 
     fn untextured(&self, source: &str, fragment: Option<&str>) -> Result<Material> {
         Ok(Material {
+            culling: CullingBounds::AlwaysVisible,
             pipeline: self.compile(source, fragment, &[Some(&self.bindings)])?,
             texture: None,
             device: self.device.clone(),
@@ -368,6 +396,7 @@ impl Viewport {
             time: 0.,
             light: Vec3::new(-0.4, 0.7, 0.6),
             ambient: 0.25,
+            culling: false,
         }
     }
 }
@@ -381,4 +410,5 @@ pub struct Frame<'a> {
     time: f32,
     light: Vec3,
     ambient: f32,
+    culling: bool,
 }

@@ -173,3 +173,56 @@ fn mesh_hit_updates_an_embedded_ui_without_recoloring_its_previous_frame() -> an
     assert_eq!(pixels[36 * 144 + 108], [0; 4]);
     Ok(())
 }
+
+#[test]
+#[ignore = "requires a GPU adapter"]
+fn culling_preserves_draw_order_and_shader_displaced_geometry() -> anyhow::Result<()> {
+    let (device, queue) = device()?;
+    let view = Viewport::new(&device, &queue);
+    let size = DeviceSize {
+        width: 64,
+        height: 32,
+    };
+    let camera = Camera::look_at([0., 0., 3.], Vec3::ZERO).orthographic(2., 0.1, 10.);
+    let quad = Geometry::plane([1., 1.])?.upload(&view)?;
+    let shader = view.material(
+        r#"
+        @vertex fn vs(@location(0) p: vec3f) -> @builtin(position) vec4f {
+            return vec4f(p.xy * 0.5 + vec2f(0.5, 0.), 0.1, 1.);
+        }
+        @fragment fn fs() -> @location(0) vec4f {
+            return vec4f(0., 1., 0., 1.);
+        }
+    "#,
+    )?;
+    let panel = |x| {
+        quad.instance()
+            .unlit()
+            .transform(Mat4::from_translation(Vec3::X * x))
+    };
+    let offscreen = panel(10.);
+    let blocks = [
+        panel(-1.).tint(rgb(0xff0000)),
+        offscreen,
+        panel(-1.).tint(rgb(0x0000ff)),
+        offscreen.material(&shader),
+        panel(-2.).tint(rgb(0xffff00)),
+        offscreen,
+    ];
+    let reference = view.frame(camera).render(size, &blocks)?;
+    let frame = view.frame(camera).with_frustum_culling();
+    let filtered = frame.render(size, &blocks)?;
+    let pixels = filtered.readback()?;
+    assert_eq!(pixels.pixels(), reference.readback()?.pixels());
+    assert_eq!(pixels.pixels()[16 * 64 + 16], [0, 0, 255, 255]);
+    assert_eq!(pixels.pixels()[16 * 64 + 48], [0, 255, 0, 255]);
+    let displaced = quad
+        .bounds()
+        .transformed(Mat4::from_translation(-9. * Vec3::X));
+    let bounded = shader.with_bounds(displaced);
+    let shifted = frame.render(size, &[offscreen.material(&bounded)])?;
+    assert_eq!(shifted.readback()?.pixels()[16 * 64 + 48], [0, 255, 0, 255]);
+    let clear = frame.render(size, &[offscreen])?;
+    assert!(clear.readback()?.pixels().iter().all(|p| *p == [0; 4]));
+    Ok(())
+}

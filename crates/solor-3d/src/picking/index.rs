@@ -1,16 +1,10 @@
 use super::Query;
-use crate::{Geometry, Vec3};
+use crate::{Aabb, Geometry, Vec3};
 use glam::DVec3;
 use std::ops::Range;
 
-#[derive(Clone, Copy)]
-struct Bounds {
-    min: Vec3,
-    max: Vec3,
-}
-
 pub(crate) struct PickIndex {
-    nodes: Box<[Bounds]>,
+    nodes: Box<[Aabb]>,
     order: Option<Box<[u32]>>,
 }
 
@@ -24,7 +18,7 @@ impl PickIndex {
         let root = Self::build_range(&mut nodes, geometry, 0..count, None);
         // Keep coherent draw ranges intact. Spatially bin scattered triangles only
         // when a typical node covers a substantial portion of the whole mesh.
-        let area = |b: &Bounds| {
+        let area = |b: &Aabb| {
             let d = b.max - b.min;
             d.x * d.y + d.y * d.z + d.z * d.x
         };
@@ -46,23 +40,19 @@ impl PickIndex {
     }
 
     fn build_range(
-        nodes: &mut Vec<Bounds>,
+        nodes: &mut Vec<Aabb>,
         geometry: &Geometry,
         range: Range<usize>,
         order: Option<&[u32]>,
-    ) -> Bounds {
+    ) -> Aabb {
         let node = nodes.len();
-        let mut bounds = Bounds {
-            min: Vec3::INFINITY,
-            max: Vec3::NEG_INFINITY,
-        };
+        let mut bounds = Aabb::EMPTY;
         nodes.push(bounds);
         if range.len() <= Self::LEAF_SIZE {
             for i in range {
                 let triangle = order.map_or(i, |ids| ids[i] as usize);
                 for vertex in geometry.triangle(triangle) {
-                    bounds.min = bounds.min.min(vertex.position);
-                    bounds.max = bounds.max.max(vertex.position);
+                    bounds.include(vertex.position);
                 }
             }
         } else {
@@ -117,7 +107,7 @@ impl PickIndex {
 
 impl<F> Query<F> {
     #[inline(always)]
-    fn hits(&self, bounds: Bounds, inverse: &DVec3) -> bool {
+    fn hits(&self, bounds: Aabb, inverse: &DVec3) -> bool {
         let mut near = self.near;
         let mut far = self.far;
         for axis in 0..3 {
@@ -153,7 +143,7 @@ impl<F> Query<F> {
 }
 
 // Interleave four bits per axis so nearby cell ranges also share parent bounds.
-fn spatial_order(geometry: &Geometry, count: usize, root: Bounds) -> Box<[u32]> {
+fn spatial_order(geometry: &Geometry, count: usize, root: Aabb) -> Box<[u32]> {
     const fn spread(v: usize) -> usize {
         (v & 1) | ((v & 2) << 2) | ((v & 4) << 4) | ((v & 8) << 6)
     }

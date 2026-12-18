@@ -29,3 +29,77 @@ fn orbit_and_lenses_share_the_same_clip_space() -> anyhow::Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn both_lenses_keep_tangent_bounds_and_reject_outside_each_plane() -> anyhow::Result<()> {
+    use solor_3d::{Aabb, BoundingSphere};
+
+    let camera = Camera::look_at(Vec3::ZERO, -Vec3::Z);
+    for lens in [
+        camera.perspective(std::f32::consts::FRAC_PI_2, 1., 8.),
+        camera.orthographic(4., 1., 8.),
+    ] {
+        let frustum = lens.frustum(2.)?;
+        for edge in [
+            vec3(4., 0., -2.),
+            vec3(-4., 0., -2.),
+            vec3(0., 2., -2.),
+            vec3(0., -2., -2.),
+            -Vec3::Z,
+            -8. * Vec3::Z,
+        ] {
+            let outside = edge + (edge + 2. * Vec3::Z).normalize() * 0.25;
+            let touching = Aabb {
+                min: edge.min(outside),
+                max: edge.max(outside),
+            };
+            assert!(frustum.intersects_aabb(touching));
+            assert!(frustum.intersects_sphere(touching.bounding_sphere()));
+            assert!(!frustum.intersects_aabb(Aabb {
+                min: outside - 0.05,
+                max: outside + 0.05
+            }));
+            assert!(!frustum.intersects_sphere(BoundingSphere {
+                center: outside,
+                radius: 0.05
+            }));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn indexed_bounds_follow_referenced_vertices_through_mirrored_shear() -> anyhow::Result<()> {
+    use solor_3d::{Geometry, Mat4, Vertex};
+
+    let mesh = Geometry::indexed(
+        [
+            vec3(-1., 2., 0.),
+            vec3(3., 2., 0.),
+            vec3(-1., 4., 0.),
+            vec3(3., 4., 0.),
+            Vec3::splat(100.),
+        ]
+        .map(Vertex::new)
+        .to_vec(),
+        vec![0, 1, 2, 2, 1, 3],
+    )?;
+    let mut model = Mat4::from_rotation_z(0.7) * Mat4::from_scale(vec3(-3., 2., 1.));
+    model.y_axis += model.x_axis * 0.25;
+    model.w_axis = vec3(4., 1., -8.).extend(1.);
+    let bounds = mesh.bounds().transformed(model);
+    let points = mesh.vertices()[..4]
+        .iter()
+        .map(|v| model.transform_point3(v.position));
+    assert!(
+        bounds
+            .min
+            .abs_diff_eq(points.clone().reduce(Vec3::min).unwrap(), 1e-5)
+    );
+    assert!(
+        bounds
+            .max
+            .abs_diff_eq(points.reduce(Vec3::max).unwrap(), 1e-5)
+    );
+    Ok(())
+}
