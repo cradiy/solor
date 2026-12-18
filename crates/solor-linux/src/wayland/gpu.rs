@@ -214,6 +214,7 @@ pub(super) struct Presenter {
     pub(super) hooks: Rc<GpuRenderHooks>,
     watch: GpuDeviceWatch,
     pacing: FramePacing,
+    mailbox: bool,
     clear: wgpu::Color,
 }
 
@@ -237,6 +238,23 @@ fn native_surface(
 }
 
 impl Presenter {
+    fn present_mode(mailbox: bool, pacing: FramePacing) -> wgpu::PresentMode {
+        if mailbox && pacing.interval().is_some() {
+            wgpu::PresentMode::Mailbox
+        } else {
+            wgpu::PresentMode::Fifo
+        }
+    }
+
+    pub(super) fn set_pacing(&mut self, pacing: FramePacing) {
+        self.pacing = pacing;
+        let mode = Self::present_mode(self.mailbox, pacing);
+        if self.config.present_mode != mode {
+            self.config.present_mode = mode;
+            self.configured = false;
+        }
+    }
+
     pub(super) fn watch_lost(&self) -> bool {
         self.watch.is_lost()
     }
@@ -368,11 +386,8 @@ impl Presenter {
         let mut config = surface
             .get_default_config(adapter, 1, 1)
             .context("GPU cannot present to this Wayland surface")?;
-        if !matches!(pacing, FramePacing::Vsync | FramePacing::Limit(0))
-            && caps.present_modes.contains(&wgpu::PresentMode::Mailbox)
-        {
-            config.present_mode = wgpu::PresentMode::Mailbox;
-        }
+        let mailbox = caps.present_modes.contains(&wgpu::PresentMode::Mailbox);
+        config.present_mode = Self::present_mode(mailbox, pacing);
         config.format = caps
             .formats
             .into_iter()
@@ -407,6 +422,7 @@ impl Presenter {
             fills,
             hooks,
             watch,
+            mailbox,
             pacing,
             clear,
         })

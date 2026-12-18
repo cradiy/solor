@@ -137,6 +137,7 @@ fn mount_page<R: Render>(
 
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 struct WindowLife {
+    pub(crate) schedule: solor::platform::FrameSchedule,
     window: web_sys::Window,
     // Window operations can run while an input or frame callback borrows the view.
     #[cfg(feature = "gpu")]
@@ -202,6 +203,10 @@ fn color_scheme(dark: bool) -> ColorScheme {
 
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 impl PlatformWindow for WindowLife {
+    fn frame_schedule(&self) -> Option<&solor::platform::FrameSchedule> {
+        Some(&self.schedule)
+    }
+
     fn request_redraw(&self) {
         if !self.redraw_requested.replace(true) {
             let _ = self.wake.try_send(());
@@ -344,6 +349,7 @@ impl WebView {
             window: window.clone(),
             #[cfg(feature = "gpu")]
             gpu_hooks: Default::default(),
+            schedule: Default::default(),
             redraw_requested: Cell::default(),
             open: Cell::new(true),
             pending_title: Cell::new(title.map(str::to_owned)),
@@ -359,6 +365,7 @@ impl WebView {
                 .flatten(),
             wake,
         });
+        life.schedule.set(options.frame_pacing);
         let target = Rc::downgrade(&life);
         let handle = WindowHandle::new(target);
         #[cfg(feature = "gpu")]
@@ -749,6 +756,9 @@ impl State {
 
     fn on_frame(&mut self) -> BrowserResult<()> {
         self.frame = None;
+        if !self.life.schedule.accept_tick(Instant::now()) {
+            return self.request_frame();
+        }
         let response = self
             .mounted
             .event(WindowEvent::FrameReady(self.start.elapsed()))

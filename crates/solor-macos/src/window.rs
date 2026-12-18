@@ -1344,6 +1344,7 @@ impl WindowRecord {
             !options.native_decorations,
             Rc::new(move || wake_clone.schedule_tick()),
         );
+        life.schedule.set(options.frame_pacing);
         life.initialize_appearance(mtm);
         let handle = life.handle();
         let mut view = WindowView::Cpu(build(handle)?, options.cpu_pixel_budget);
@@ -1408,6 +1409,7 @@ impl WindowRecord {
             !options.native_decorations,
             Rc::new(move || wake_clone.schedule_tick()),
         );
+        life.schedule.set(options.frame_pacing);
         life.initialize_appearance(mtm);
         let handle = life.handle();
         let metal_layer = objc2_quartz_core::CAMetalLayer::layer();
@@ -1677,6 +1679,9 @@ impl WindowRecord {
                 if let Some(rec) = weak_for_link.upgrade() {
                     let elapsed = {
                         let mut window = rec.borrow_mut();
+                        if !window.life.schedule.accept_tick(Instant::now()) {
+                            return;
+                        }
                         window.dirty |= window.redraw_on_tick;
                         window.start.elapsed()
                     };

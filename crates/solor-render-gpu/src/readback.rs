@@ -1,9 +1,11 @@
 use super::{Recording, Renderer};
 use anyhow::{Result, ensure};
+use futures_channel::oneshot;
 use solor::{
-    ViewFrame,
+    ImageAsset, ViewFrame,
     raster::{DeviceSize, RasterScale},
 };
+use std::cell::RefCell;
 
 pub(crate) struct Readback {
     buffer: wgpu::Buffer,
@@ -87,6 +89,19 @@ impl Readback {
 }
 
 impl Renderer {
+    fn capture_texture(&self, extent: wgpu::Extent3d, extra: wgpu::TextureUsages) -> wgpu::Texture {
+        self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("Solor frame capture"),
+            size: extent,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: self.format,
+            usage: wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::RENDER_ATTACHMENT | extra,
+            view_formats: &[],
+        })
+    }
+
     /// Submits an offscreen frame and delivers tightly packed, top-down premultiplied
     /// sRGB RGBA8 pixels to the callback. Size is in device pixels.
     /// Native hosts drive completion by polling the device; browsers drive it automatically.
@@ -106,16 +121,7 @@ impl Renderer {
             depth_or_array_layers: 1,
         };
         let readback = Readback::new(&self.device, extent)?;
-        let texture = self.device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("Solor frame capture"),
-            size: extent,
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: self.format,
-            usage: wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::RENDER_ATTACHMENT,
-            view_formats: &[],
-        });
+        let texture = self.capture_texture(extent, wgpu::TextureUsages::empty());
         let mut encoder = self.device.create_command_encoder(&Default::default());
         self.record(
             Recording::Immediate(&mut encoder),
@@ -127,5 +133,144 @@ impl Renderer {
         )?;
         readback.copy(&mut encoder, &texture, complete);
         Ok(self.queue.submit([encoder.finish()]))
+    }
+}
+
+type Request = oneshot::Sender<Result<ImageAsset>>;
+
+#[derive(Default)]
+pub(super) struct WindowCaptures(RefCell<Vec<Request>>);
+
+impl WindowCaptures {
+    pub(super) fn request(&self) -> oneshot::Receiver<Result<ImageAsset>> {
+        let (send, recv) = oneshot::channel();
+        let mut requests = self.0.borrow_mut();
+        requests.retain(|r| !r.is_canceled());
+        requests.push(send);
+        recv
+    }
+
+    pub(super) fn reset(&self) {
+        drop(self.0.take());
+    }
+
+    pub(super) fn begin<'a>(
+        &self,
+        renderer: &Renderer,
+        surface: &'a wgpu::TextureView,
+        size: DeviceSize,
+    ) -> Option<WindowCapture<'a>> {
+        let mut requests = self.0.take();
+        requests.retain(|r| !r.is_canceled());
+        if requests.is_empty() {
+            return None;
+        }
+        let extent = wgpu::Extent3d {
+            width: size.width,
+            height: size.height,
+            depth_or_array_layers: 1,
+        };
+        let readback = match Readback::new(&renderer.device, extent) {
+            Ok(readback) => readback,
+            Err(error) => {
+                deliver(requests, Err(error));
+                return None;
+            }
+        };
+        let texture = surface.texture();
+        let direct =
+            texture.usage().contains(wgpu::TextureUsages::COPY_SRC) && texture.size() == extent;
+        let intermediate = (!direct).then(|| {
+            renderer
+                .capture_texture(extent, wgpu::TextureUsages::TEXTURE_BINDING)
+                .create_view(&Default::default())
+        });
+        Some(WindowCapture {
+            surface,
+            intermediate,
+            readback,
+            requests,
+            size,
+        })
+    }
+}
+
+fn deliver(requests: Vec<Request>, image: Result<ImageAsset>) {
+    for request in requests {
+        let _ = request.send(
+            image
+                .as_ref()
+                .cloned()
+                .map_err(|err| anyhow::anyhow!("{err:#}")),
+        );
+    }
+}
+
+pub(super) struct WindowCapture<'a> {
+    surface: &'a wgpu::TextureView,
+    intermediate: Option<wgpu::TextureView>,
+    readback: Readback,
+    requests: Vec<Request>,
+    size: DeviceSize,
+}
+
+impl WindowCapture<'_> {
+    pub(super) fn target(&self) -> &wgpu::TextureView {
+        self.intermediate.as_ref().unwrap_or(self.surface)
+    }
+
+    pub(super) fn finish(self, renderer: &Renderer, mut encoder: wgpu::CommandEncoder) {
+        let Self {
+            surface,
+            intermediate,
+            readback,
+            requests,
+            size,
+        } = self;
+        let target = if let Some(view) = &intermediate {
+            renderer
+                .capture_blit
+                .get_or_init(|| wgpu::util::TextureBlitter::new(&renderer.device, renderer.format))
+                .copy(&renderer.device, &mut encoder, view, surface);
+            view
+        } else {
+            surface
+        };
+        let complete = move |pixels: Result<Vec<u8>>| {
+            deliver(
+                requests,
+                pixels.and_then(|rgba| {
+                    ImageAsset::from_premultiplied_rgba8(size.width, size.height, rgba)
+                }),
+            );
+        };
+        #[cfg(target_arch = "wasm32")]
+        {
+            readback.copy(&mut encoder, target.texture(), complete);
+            renderer.queue.submit([encoder.finish()]);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            // Another submission can run the map callback before our poll returns.
+            // Release the worker's device reference before waking the window owner.
+            let (send, recv) = std::sync::mpsc::sync_channel(1);
+            readback.copy(&mut encoder, target.texture(), move |pixels| {
+                let _ = send.send(pixels);
+            });
+            let submission = renderer.queue.submit([encoder.finish()]);
+            let device = renderer.device.clone();
+            solor_io::IoExecutor::default().dispatch(move || {
+                let result = device.poll(wgpu::PollType::Wait {
+                    submission_index: Some(submission),
+                    timeout: None,
+                });
+                drop(device);
+                complete(
+                    result
+                        .map_err(anyhow::Error::from)
+                        .and_then(|_| recv.recv()?),
+                );
+            });
+        }
     }
 }

@@ -57,6 +57,7 @@ pub struct Renderer {
     path: Option<wgpu::RenderPipeline>,
     image_path: Option<wgpu::RenderPipeline>,
     composite: [Option<wgpu::RenderPipeline>; layers::Composite::DestinationOut as usize + 1],
+    capture_blit: std::cell::OnceCell<wgpu::util::TextureBlitter>,
     backdrop_snapshot: Option<layers::Layer>,
     backdrop: Option<backdrop::Filter>,
     layers: Vec<layers::Layer>,
@@ -160,7 +161,10 @@ struct FrameData {
     passes: Vec<layers::Pass>,
 }
 
+type ScenePass<'a> = dyn FnMut(&mut wgpu::CommandEncoder, &wgpu::TextureView) -> Result<()> + 'a;
+
 enum Recording<'a> {
+    Window(&'a mut wgpu::CommandEncoder, &'a mut ScenePass<'a>),
     Immediate(&'a mut wgpu::CommandEncoder),
     External(&'a mut wgpu::CommandEncoder),
 }
@@ -317,6 +321,7 @@ impl Renderer {
             image_path: None,
             composite: Default::default(),
             backdrop: None,
+            capture_blit: Default::default(),
             backdrop_snapshot: None,
             layers: Vec::new(),
             masks: Default::default(),
@@ -1276,7 +1281,7 @@ impl Renderer {
 
     fn encode_frame(
         &mut self,
-        recording: Recording<'_>,
+        mut recording: Recording<'_>,
         frame: &ViewFrame,
         target: &wgpu::TextureView,
         size: DeviceSize,
@@ -1291,11 +1296,11 @@ impl Renderer {
         };
         self.record_draws(frame.draws(), size, scale, 0, &mut frame_data);
         // Presentation views may be render-only. Backdrop reads need an intermediate target.
-        if frame_data
+        let backdrop = frame_data
             .passes
             .iter()
-            .any(|p| p.depth == 0 && (p.blur.is_some() || p.snapshot_bounds.is_some()))
-        {
+            .any(|p| p.depth == 0 && (p.blur.is_some() || p.snapshot_bounds.is_some()));
+        if backdrop {
             for p in &mut frame_data.passes {
                 p.depth += 1;
             }
@@ -1314,7 +1319,7 @@ impl Renderer {
                 &mut frame_data.stops,
             ));
             let mut present = layers::Pass::new(0, wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT));
-            if load == wgpu::LoadOp::Load {
+            if load == wgpu::LoadOp::Load && !matches!(recording, Recording::Window(..)) {
                 std::mem::swap(&mut frame_data.passes[0].load, &mut present.load);
             }
             batch(
@@ -1480,8 +1485,19 @@ impl Renderer {
             });
         }
         let buffers = self.buffers.as_ref().unwrap();
+        if let Recording::Window(encoder, before) = &mut recording {
+            // Render the scene straight into the readable root when UI effects need it.
+            before(
+                encoder,
+                if backdrop {
+                    &self.layers[0].view
+                } else {
+                    target
+                },
+            )?;
+        }
         let encoder = match recording {
-            Recording::Immediate(encoder) => {
+            Recording::Immediate(encoder) | Recording::Window(encoder, _) => {
                 self.queue.write_buffer(&buffers.quads, 0, quad_bytes);
                 self.queue.write_buffer(&buffers.stops, 0, stop_bytes);
                 encoder

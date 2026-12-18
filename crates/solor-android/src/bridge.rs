@@ -446,6 +446,7 @@ extern "system" fn attach(
                 *current = Some(Session {
                     ui: None,
                     life: Rc::new(WindowLife {
+                        schedule: Default::default(),
                         #[cfg(feature = "gpu")]
                         gpu_hooks: Default::default(),
                         open: Cell::new(true),
@@ -771,7 +772,6 @@ extern "system" fn draw(mut env: JNIEnv<'_>, _: JClass<'_>, timestamp: jlong) ->
             let Some(session) = session else {
                 return Ok(-1);
             };
-            session.ime_geometry_ready = false;
             let Some(ui) = &mut session.ui else {
                 return Ok(-1);
             };
@@ -781,6 +781,10 @@ extern "system" fn draw(mut env: JNIEnv<'_>, _: JClass<'_>, timestamp: jlong) ->
             if !session.life.open.get() {
                 return Ok(-1);
             }
+            if !session.life.schedule.accept_tick(solor::Instant::now()) {
+                return Ok(0);
+            }
+            session.ime_geometry_ready = false;
             ui.event(WindowEvent::FrameReady(elapsed(
                 &mut session.animation_origin,
                 timestamp,

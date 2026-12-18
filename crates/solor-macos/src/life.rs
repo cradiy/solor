@@ -25,6 +25,7 @@ type DragEventHandler = Rc<RefCell<dyn FnMut(SystemDragEvent) -> SystemDragRespo
 
 /// Shared UI-thread lifecycle and modal tracking for a macOS window.
 pub struct WindowLife {
+    pub(crate) schedule: solor::platform::FrameSchedule,
     #[cfg(feature = "gpu")]
     pub(crate) gpu_hooks: std::cell::OnceCell<std::rc::Weak<solor_render_gpu::GpuRenderHooks>>,
     pub(crate) redraw_requested: Cell<bool>,
@@ -88,6 +89,7 @@ impl WindowLife {
         Rc::new(Self {
             #[cfg(feature = "gpu")]
             gpu_hooks: Default::default(),
+            schedule: Default::default(),
             redraw_requested: Cell::default(),
             drawing: Cell::default(),
             open: Cell::new(true),
@@ -342,6 +344,10 @@ impl WindowLife {
 }
 
 impl PlatformWindow for WindowLife {
+    fn frame_schedule(&self) -> Option<&solor::platform::FrameSchedule> {
+        Some(&self.schedule)
+    }
+
     fn request_redraw(&self) {
         if !self.redraw_requested.replace(true) && !self.drawing.get() {
             (self.on_wake)();

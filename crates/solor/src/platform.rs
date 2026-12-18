@@ -340,6 +340,11 @@ pub trait PlatformWindow: std::any::Any {
     /// Schedules one frame on the host's normal presentation clock.
     fn request_redraw(&self) {}
 
+    /// Runtime animation scheduling for hosts with adjustable pacing.
+    fn frame_schedule(&self) -> Option<&FrameSchedule> {
+        None
+    }
+
     /// Shared renderer state for backend-specific window extensions.
     fn renderer_context(&self) -> Option<Rc<dyn std::any::Any>> {
         None
@@ -497,6 +502,23 @@ impl WindowHandle {
     /// frame coalesce. Request again during drawing to animate the next frame.
     pub fn request_redraw(&self) {
         if let Some(window) = self.0.upgrade().filter(|window| window.is_open()) {
+            window.request_redraw();
+        }
+    }
+
+    /// Current scheduling preference, if the window supports runtime changes.
+    pub fn frame_pacing(&self) -> Option<FramePacing> {
+        let window = self.0.upgrade().filter(|w| w.is_open())?;
+        window.frame_schedule().map(FrameSchedule::get)
+    }
+
+    /// Changes pacing on the next frame. Display-driven hosts can limit animation
+    /// ticks but remain bound by their native refresh rate.
+    pub fn set_frame_pacing(&self, pacing: FramePacing) {
+        if let Some(window) = self.0.upgrade().filter(|w| w.is_open())
+            && let Some(schedule) = window.frame_schedule()
+            && schedule.set(pacing)
+        {
             window.request_redraw();
         }
     }
@@ -976,6 +998,58 @@ pub enum FramePacing {
     Limit(u32),
     /// Start the next requested frame as soon as buffers are available.
     Uncapped,
+}
+
+impl FramePacing {
+    /// Minimum interval between requested frames, or None for display sync.
+    pub fn interval(self) -> Option<std::time::Duration> {
+        use std::time::Duration;
+        match self {
+            Self::Vsync | Self::Limit(0) => None,
+            Self::Limit(fps) => Some(Duration::from_nanos(
+                1_000_000_000_u64.div_ceil(u64::from(fps)),
+            )),
+            Self::Uncapped => Some(Duration::ZERO),
+        }
+    }
+}
+
+/// Per-window pacing state shared by the host and the UI thread.
+#[doc(hidden)]
+#[derive(Default)]
+pub struct FrameSchedule {
+    pacing: std::cell::Cell<FramePacing>,
+    next: std::cell::Cell<Option<Instant>>,
+}
+
+impl FrameSchedule {
+    /// Current request, including changes made while rendering.
+    pub fn get(&self) -> FramePacing {
+        self.pacing.get()
+    }
+
+    /// Resets the tick deadline only when the preference changes.
+    pub fn set(&self, pacing: FramePacing) -> bool {
+        if self.pacing.replace(pacing) == pacing {
+            return false;
+        }
+        self.next.set(None);
+        true
+    }
+
+    /// Filters native display ticks while keeping fractional frame intervals.
+    pub fn accept_tick(&self, now: Instant) -> bool {
+        let Some(period) = self.get().interval().filter(|period| !period.is_zero()) else {
+            return true;
+        };
+        let next = self.next.get().unwrap_or(now);
+        if now < next {
+            return false;
+        }
+        let base = if now - next >= period { now } else { next };
+        self.next.set(Some(base + period));
+        true
+    }
 }
 
 /// Cumulative counters sampled on the UI thread for one open window.

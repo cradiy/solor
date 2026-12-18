@@ -280,6 +280,7 @@ impl Session {
 }
 
 struct WindowLife {
+    pub(crate) schedule: solor::platform::FrameSchedule,
     #[cfg(feature = "gpu")]
     gpu_hooks: std::cell::OnceCell<std::rc::Weak<solor_render_gpu::GpuRenderHooks>>,
     open: Cell<bool>,
@@ -326,6 +327,10 @@ impl WindowLife {
 }
 
 impl PlatformWindow for WindowLife {
+    fn frame_schedule(&self) -> Option<&solor::platform::FrameSchedule> {
+        Some(&self.schedule)
+    }
+
     fn request_redraw(&self) {
         self.wake.request();
     }
@@ -430,6 +435,7 @@ pub fn run_window<R: Render>(
         );
         Ok::<_, anyhow::Error>((session.life.clone(), session.pending_surface.take()))
     })?;
+    life.schedule.set(options.frame_pacing);
     if options.inset_handling == InsetHandling::Application {
         life.wake.use_application_insets()?;
         if let Some(insets) = life.state.insets() {

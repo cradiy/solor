@@ -1,4 +1,4 @@
-use super::{Recording, Renderer};
+use super::{Recording, Renderer, readback::WindowCaptures};
 use anyhow::{Context, Result};
 use solor::{
     ViewFrame,
@@ -76,6 +76,11 @@ pub trait GpuWindowExt {
         listener: impl FnMut(Option<WindowGpuContext>) + 'static,
     ) -> Result<WindowSubscription>;
 
+    /// Captures the next GPU frame including both application stages, in device pixels.
+    /// Requests issued before the same frame share its readback. Dropping the future
+    /// before drawing cancels the request.
+    fn capture_gpu_frame(&self) -> impl Future<Output = Result<solor::ImageAsset>> + 'static;
+
     /// Installs one callback per stage until the subscription is dropped.
     /// The before-UI pass initializes the target. Call [`WindowHandle::request_redraw`]
     /// from a callback to render another frame.
@@ -102,6 +107,20 @@ impl GpuWindowExt for WindowHandle {
             listener(Some(context));
         }
         Ok(hooks.listeners.observe(Box::new(listener)))
+    }
+
+    fn capture_gpu_frame(&self) -> impl Future<Output = Result<solor::ImageAsset>> + 'static {
+        let pending = self.renderer_context::<GpuRenderHooks>().map(|hooks| {
+            let request = hooks.captures.request();
+            (hooks.redraw)();
+            request
+        });
+        async move {
+            pending
+                .context("capture requires an open GPU window")?
+                .await
+                .context("GPU frame capture interrupted")?
+        }
     }
 
     fn on_gpu_render(
@@ -163,6 +182,7 @@ type Callback = Rc<RefCell<dyn FnMut(GpuFrame<'_>) -> Result<()>>>;
 pub struct GpuRenderHooks {
     context: RefCell<Option<(WindowGpuContext, GpuDeviceWatch)>>,
     listeners: WindowListeners<Option<WindowGpuContext>>,
+    captures: WindowCaptures,
     redraw: Box<dyn Fn()>,
     before: RefCell<Option<Callback>>,
     after: RefCell<Option<Callback>>,
@@ -174,6 +194,7 @@ impl GpuRenderHooks {
         Rc::new(Self {
             context: Default::default(),
             listeners: Default::default(),
+            captures: Default::default(),
             redraw: Box::new(redraw),
             before: RefCell::default(),
             after: RefCell::default(),
@@ -201,6 +222,7 @@ impl GpuRenderHooks {
             .borrow_mut()
             .take_if(|(_, watch)| watch.is_lost());
         if lost.is_some() {
+            self.captures.reset();
             self.listeners.notify(None);
         }
         lost.is_some()
@@ -240,7 +262,7 @@ impl GpuRenderHooks {
     }
 
     /// Records both application stages and the UI in one submission.
-    /// UI backdrop effects sample preceding UI draws only.
+    /// Root backdrop effects sample the before-UI scene and preceding UI draws.
     pub fn draw(
         &self,
         renderer: &mut Renderer,
@@ -250,30 +272,33 @@ impl GpuRenderHooks {
         scale: RasterScale,
         clear: wgpu::Color,
     ) -> Result<()> {
+        let capture = self.captures.begin(renderer, target, size);
+        let target = capture.as_ref().map_or(target, |c| c.target());
         let before = self.before.borrow().clone();
         let after = self.after.borrow().clone();
         let mut encoder = renderer.device.create_command_encoder(&Default::default());
         let format = renderer.format;
-        let mut load = wgpu::LoadOp::Clear(clear);
-        if let Some(before) = before {
-            before.borrow_mut()(GpuFrame {
-                encoder: &mut encoder,
-                target,
-                format,
-                size,
-                scale,
-                load,
-            })?;
-            load = wgpu::LoadOp::Load;
-        }
-        renderer.record(
-            Recording::Immediate(&mut encoder),
-            frame,
-            target,
-            size,
-            scale,
-            load,
-        )?;
+        let clear = wgpu::LoadOp::Clear(clear);
+        let mut scene;
+        let (recording, load) = if let Some(before) = before {
+            scene = move |encoder: &mut wgpu::CommandEncoder, target: &wgpu::TextureView| {
+                before.borrow_mut()(GpuFrame {
+                    encoder,
+                    target,
+                    format,
+                    size,
+                    scale,
+                    load: clear,
+                })
+            };
+            (
+                Recording::Window(&mut encoder, &mut scene),
+                wgpu::LoadOp::Load,
+            )
+        } else {
+            (Recording::Immediate(&mut encoder), clear)
+        };
+        renderer.record(recording, frame, target, size, scale, load)?;
         if let Some(after) = after
             && let Err(error) = after.borrow_mut()(GpuFrame {
                 encoder: &mut encoder,
@@ -287,7 +312,11 @@ impl GpuRenderHooks {
             renderer.clear_captures();
             return Err(error);
         }
-        renderer.queue.submit([encoder.finish()]);
+        if let Some(capture) = capture {
+            capture.finish(renderer, encoder);
+        } else {
+            renderer.queue.submit([encoder.finish()]);
+        }
         Ok(())
     }
 }

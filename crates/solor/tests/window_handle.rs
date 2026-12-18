@@ -11,6 +11,24 @@ use std::{
     task::Waker,
 };
 
+#[test]
+fn display_ticks_preserve_fractional_rates_and_drop_missed_intervals() {
+    use solor::platform::{FramePacing, FrameSchedule};
+    use std::time::Duration;
+    let schedule = FrameSchedule::default();
+    schedule.set(FramePacing::Limit(24));
+    let start = solor::Instant::now();
+    let frames = (0..120)
+        .filter(|i| schedule.accept_tick(start + Duration::from_secs_f64(f64::from(*i) / 60.)))
+        .count();
+    assert_eq!(frames, 48);
+    let resumed = start + Duration::from_secs(5);
+    assert!(schedule.accept_tick(resumed));
+    assert!(!schedule.accept_tick(resumed + Duration::from_millis(16)));
+    schedule.set(FramePacing::Vsync);
+    assert!(schedule.accept_tick(resumed + Duration::from_millis(32)));
+}
+
 type RouteListener = Box<dyn FnMut()>;
 
 #[derive(Default)]

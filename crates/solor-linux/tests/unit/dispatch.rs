@@ -259,6 +259,46 @@ fn redraw_requests_coalesce_and_can_continue_from_inside_a_frame() -> anyhow::Re
 }
 
 #[test]
+fn pacing_changes_release_pending_callbacks_and_deadlines() -> anyhow::Result<()> {
+    struct Scene(Redraw);
+    impl WindowHandler<Rgba8> for Scene {
+        fn event(&mut self, _: WindowEvent) -> anyhow::Result<EventResponse> {
+            Ok(Default::default())
+        }
+        fn frame(&mut self, size: Size, scale: RasterScale) -> anyhow::Result<RasterFrame<'_>> {
+            let mut frame = self.0.frame(size, scale)?;
+            frame.request_callback = true;
+            frame.damage = Damage::default();
+            Ok(frame)
+        }
+    }
+    let mut host = fixture::Host::new()?;
+    let (id, handle) = host.open_toplevel(
+        WindowOptions::new("Animation").size(px(8.), px(8.)),
+        Scene(Redraw::default()),
+    )?;
+    let events = &mut host.events;
+    let window = events.desktop.windows.get_mut(&id).unwrap();
+    let factory = &events.windows;
+    window.set_visible(true, &events.connection, &factory.qh);
+    assert!(window.mapping.configure());
+    let draw = |w: &mut Window| w.present_if_due(&factory.compositor, &factory.qh);
+    draw(window)?;
+    let old = window.waiting.clone().unwrap();
+    handle.set_frame_pacing(FramePacing::Limit(1));
+    let deadline = draw(window)?.unwrap();
+    assert!(deadline > Instant::now());
+    assert_eq!(draw(window)?, Some(deadline));
+    handle.set_frame_pacing(FramePacing::Uncapped);
+    assert!(draw(window)?.is_some_and(|t| t <= Instant::now()));
+    handle.set_frame_pacing(FramePacing::Vsync);
+    assert!(draw(window)?.is_none());
+    assert_ne!(window.waiting.as_ref().unwrap(), &old);
+    assert_eq!(handle.frame_stats().unwrap().rendered, 4);
+    Ok(())
+}
+
+#[test]
 fn uncapped_animation_waits_for_buffers_and_stops_after_unchanged_output() -> anyhow::Result<()> {
     struct Animation {
         raster: Redraw,
