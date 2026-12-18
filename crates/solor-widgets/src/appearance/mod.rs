@@ -7,6 +7,7 @@
 //! `solor-material3`) implementing [`WidgetTheme`].
 mod backdrop;
 mod calendar;
+mod chart;
 mod controls;
 mod data;
 mod overlays;
@@ -31,6 +32,7 @@ pub use calendar::{
     CalendarSpec, CalendarStyle, DatePickerSpec, DatePickerState, DatePickerStyle, DateReelSpec,
     DateReelStyle, YearCalendarSpec, YearCalendarStyle,
 };
+pub use chart::{ChartSpec, ChartStyle};
 pub use controls::{
     ActionButtonPhase, ActionButtonSpec, ActionButtonState, ActionButtonStyle, AlertSpec,
     AlertStyle, AppBarSpec, AppBarState, AppBarStyle, BadgeSpec, BadgeStyle, ButtonGroupChrome,
@@ -770,6 +772,11 @@ pub trait WidgetTheme: 'static {
     /// Resolves typed styles for a [`crate::DateReel`] cylindrical wheel picker.
     fn date_reel_style(&self, spec: DateReelSpec<'_>) -> DateReelStyle {
         DateReelStyle::from_palette(self.palette(), self.mode(), spec)
+    }
+
+    /// Resolves typed styles for [`crate::LineChart`], [`crate::AreaChart`], and [`crate::BarChart`].
+    fn chart_style(&self, spec: ChartSpec<'_>) -> ChartStyle {
+        ChartStyle::from_palette(self.palette(), self.mode(), spec)
     }
 }
 

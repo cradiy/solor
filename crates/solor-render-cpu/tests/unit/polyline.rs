@@ -207,3 +207,81 @@ fn retraced_translucent_stroke_blends_once_and_clipped_replay_preserves_coverage
     }
     Ok(())
 }
+
+#[test]
+fn dashed_polyline_leaves_gaps_and_respects_offset() -> anyhow::Result<()> {
+    use solor::{LineCap, Stroke, StrokeDash, Ui, component, div, rgb};
+
+    let render_dash = |offset: f32| -> anyhow::Result<Surface> {
+        let mut ui = Ui::new();
+        let stroke = Stroke::new(px(2.))
+            .with_cap(LineCap::Butt)
+            .with_dash(StrokeDash::new(px(4.), px(4.)).with_offset(px(offset)));
+        let view = ui.mount(component(move |_| {
+            div().paint(move |cx| {
+                cx.stroke_polyline([point(2., 5.), point(18., 5.)], stroke, rgb(0xff0000))
+            })
+        }))?;
+        let size = Size {
+            width: px(20.),
+            height: px(10.),
+        };
+        ui.layout(view, size)?;
+        let scale = RasterScale::ONE;
+        let physical = scale.buffer_size(size)?;
+        Ok(Surface::draw_view(
+            &ui.record_frame(view)?,
+            physical,
+            scale,
+        )?)
+    };
+
+    let zero_offset = render_dash(0.)?;
+    let pixel_zero = |x: usize, y: usize| &zero_offset.rgba[(20 * y + x) * 4..(20 * y + x + 1) * 4];
+    // Dashes span [2..6] and [10..14]; gaps span [6..10] and [14..18].
+    assert_eq!(pixel_zero(3, 5), [255, 0, 0, 255]);
+    assert_eq!(pixel_zero(7, 5), [255, 255, 255, 255]);
+    assert_eq!(pixel_zero(11, 5), [255, 0, 0, 255]);
+    assert_eq!(pixel_zero(15, 5), [255, 255, 255, 255]);
+
+    let shifted = render_dash(4.)?;
+    let pixel_shifted = |x: usize, y: usize| &shifted.rgba[(20 * y + x) * 4..(20 * y + x + 1) * 4];
+    assert_eq!(pixel_shifted(3, 5), [255, 255, 255, 255]);
+    assert_eq!(pixel_shifted(7, 5), [255, 0, 0, 255]);
+    Ok(())
+}
+
+#[test]
+fn invalid_dash_pattern_is_rejected() -> anyhow::Result<()> {
+    use solor::{Stroke, StrokeDash, Ui, component, div, rgb};
+    use std::{cell::Cell, rc::Rc};
+
+    assert!(StrokeDash::from_pattern(&[]).is_err());
+    assert!(StrokeDash::from_pattern(&[px(0.), px(0.)]).is_err());
+    assert!(StrokeDash::from_pattern(&[px(-1.), px(2.)]).is_err());
+    assert!(StrokeDash::from_pattern(&[px(1.), px(1.), px(1.), px(1.), px(1.)]).is_err());
+
+    let mut ui = Ui::new();
+    let bad = Stroke::new(px(2.)).dashed(px(0.), px(0.));
+    let errored = Rc::new(Cell::new(false));
+    let errored_in_paint = errored.clone();
+    let view = ui.mount(component(move |_| {
+        let errored = errored_in_paint.clone();
+        div().paint(move |cx| {
+            let res = cx.stroke_polyline([point(0., 2.), point(8., 2.)], bad, rgb(0));
+            errored.set(res.is_err());
+            res
+        })
+    }))?;
+    let size = Size {
+        width: px(10.),
+        height: px(4.),
+    };
+    ui.layout(view, size)?;
+    let frame = ui.record_frame(view)?;
+    assert!(errored.get());
+    let physical = RasterScale::ONE.buffer_size(size)?;
+    let image = Surface::draw_view(&frame, physical, RasterScale::ONE)?;
+    assert!(image.rgba.iter().all(|&b| b == 255));
+    Ok(())
+}

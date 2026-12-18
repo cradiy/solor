@@ -38,6 +38,85 @@ pub enum StrokeSide {
     Outside,
 }
 
+/// Repeating dash pattern applied along the length of a [`Stroke`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct StrokeDash {
+    segments: [Pixels; 4],
+    len: u8,
+    offset: Pixels,
+}
+
+impl StrokeDash {
+    /// Creates an alternating `dash` and `gap` pattern starting at offset zero.
+    pub const fn new(dash: Pixels, gap: Pixels) -> Self {
+        Self {
+            segments: [dash, gap, px(0.), px(0.)],
+            len: 2,
+            offset: px(0.),
+        }
+    }
+
+    /// Creates a dash pattern from 1 to 4 non-negative segments with positive total length.
+    pub fn from_pattern(pattern: &[Pixels]) -> Result<Self> {
+        anyhow::ensure!(
+            (1..=4).contains(&pattern.len()),
+            "dash pattern must contain 1 to 4 segments"
+        );
+        let mut segments = [px(0.); 4];
+        for (slot, &value) in segments.iter_mut().zip(pattern.iter()) {
+            slot_check(value)?;
+            *slot = value;
+        }
+        let dash = Self {
+            segments,
+            len: pattern.len() as u8,
+            offset: px(0.),
+        };
+        dash.validate()?;
+        Ok(dash)
+    }
+
+    /// Shifts the starting phase along the path in logical pixels.
+    pub const fn with_offset(mut self, offset: Pixels) -> Self {
+        self.offset = offset;
+        self
+    }
+
+    /// Active dash/gap segment lengths in logical pixels.
+    pub fn segments(&self) -> &[Pixels] {
+        &self.segments[..self.len as usize]
+    }
+
+    /// Starting phase offset along the path in logical pixels.
+    pub const fn offset(&self) -> Pixels {
+        self.offset
+    }
+
+    pub(super) fn validate(self) -> Result<()> {
+        anyhow::ensure!(self.offset.get().is_finite(), "invalid dash offset");
+        anyhow::ensure!(
+            (1..=4).contains(&self.len),
+            "dash pattern must contain 1 to 4 segments"
+        );
+        let mut sum = 0.0_f64;
+        for &seg in self.segments() {
+            slot_check(seg)?;
+            sum += f64::from(seg);
+        }
+        anyhow::ensure!(sum > 0.0, "dash pattern must have positive total length");
+        Ok(())
+    }
+}
+
+fn slot_check(value: Pixels) -> Result<()> {
+    let raw = value.get();
+    anyhow::ensure!(
+        raw.is_finite() && raw >= 0.0,
+        "dash segments must be finite and non-negative"
+    );
+    Ok(())
+}
+
 /// Geometry of a path stroke.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Stroke {
@@ -47,23 +126,58 @@ pub struct Stroke {
     pub cap: LineCap,
     /// Corner shape for both open and closed contours.
     pub join: LineJoin,
+    /// Optional repeating dash pattern along the path.
+    pub dash: Option<StrokeDash>,
 }
 
 impl From<Pixels> for Stroke {
     fn from(width: Pixels) -> Self {
-        Self {
-            width,
-            cap: LineCap::Round,
-            join: LineJoin::Round,
-        }
+        Self::new(width)
     }
 }
 
 impl Stroke {
+    /// Creates a solid stroke of `width` with round caps and joins.
+    pub const fn new(width: Pixels) -> Self {
+        Self {
+            width,
+            cap: LineCap::Round,
+            join: LineJoin::Round,
+            dash: None,
+        }
+    }
+
+    /// Sets the cap style for open contour endpoints and dash ends.
+    pub const fn with_cap(mut self, cap: LineCap) -> Self {
+        self.cap = cap;
+        self
+    }
+
+    /// Sets the corner join style between consecutive segments.
+    pub const fn with_join(mut self, join: LineJoin) -> Self {
+        self.join = join;
+        self
+    }
+
+    /// Applies an explicit [`StrokeDash`] pattern along the path.
+    pub const fn with_dash(mut self, dash: StrokeDash) -> Self {
+        self.dash = Some(dash);
+        self
+    }
+
+    /// Applies an alternating `dash` / `gap` pattern along the path.
+    pub const fn dashed(mut self, dash: Pixels, gap: Pixels) -> Self {
+        self.dash = Some(StrokeDash::new(dash, gap));
+        self
+    }
+
     pub(super) fn validate(self) -> Result<()> {
         anyhow::ensure!(self.width.is_extent(), "invalid stroke width");
         if let LineJoin::Miter { limit } = self.join {
             anyhow::ensure!(limit.is_finite() && limit >= 1., "invalid miter limit");
+        }
+        if let Some(dash) = self.dash {
+            dash.validate()?;
         }
         Ok(())
     }
@@ -139,6 +253,16 @@ impl Stroke {
             LineJoin::Miter { limit } => style
                 .with_join(kurbo::Join::Miter)
                 .with_miter_limit(limit.into()),
+        };
+        let style = if let Some(dash) = self.dash {
+            let mut buf = [0.0_f64; 4];
+            let segs = dash.segments();
+            for (dst, &src) in buf.iter_mut().zip(segs.iter()) {
+                *dst = f64::from(src);
+            }
+            style.with_dashes(f64::from(dash.offset()), &buf[..segs.len()])
+        } else {
+            style
         };
         // Keep subpixel accuracy at ordinary sizes and bound arc subdivision for very wide strokes.
         let tolerance = (f64::from(self.width) / 4096.).max(1. / 64.);

@@ -2280,6 +2280,7 @@ fn compare_paths(
                         width: px(8.),
                         cap,
                         join,
+                        dash: None,
                     },
                     rgba(0xff000080),
                 )?;
@@ -2314,6 +2315,7 @@ fn compare_paths(
                     width: px(4.),
                     cap: solor::LineCap::Butt,
                     join: solor::LineJoin::Bevel,
+                    dash: None,
                 },
                 rgba(0xff000080),
             )

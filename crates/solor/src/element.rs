@@ -9,7 +9,7 @@ pub use bloom::{Bloom, bloom};
 mod outline;
 mod shadow;
 mod stroke;
-pub use stroke::{LineCap, LineJoin, Stroke, StrokeSide};
+pub use stroke::{LineCap, LineJoin, Stroke, StrokeDash, StrokeSide};
 mod style_binding;
 pub(crate) mod svg;
 
@@ -1613,7 +1613,10 @@ impl<'paint> PaintContext<'paint> {
         let width = stroke.width;
         let contours = collect_contours(contours, if closed { 3 } else { 2 })?;
         if !contours.is_empty() && width.get() > 0.0 && !ink.is_clear_solid() {
-            if stroke.join != LineJoin::Round || (!closed && stroke.cap != LineCap::Round) {
+            if stroke.dash.is_some()
+                || stroke.join != LineJoin::Round
+                || (!closed && stroke.cap != LineCap::Round)
+            {
                 return self.fill_contours(
                     stroke.outlines(&contours, closed),
                     ink,
