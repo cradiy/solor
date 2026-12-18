@@ -58,7 +58,7 @@ impl Frame<'_> {
             light_ambient: light.extend(self.ambient).to_array(),
         };
         if view.default_material.get().is_none() && instances.iter().any(|i| i.material.is_none()) {
-            let material = view.material(include_str!("../lit.wgsl"))?;
+            let material = view.untextured(include_str!("../lit.wgsl"), Some("fs"))?;
             view.default_material.get_or_init(|| material);
         }
         let Targets {
@@ -93,6 +93,9 @@ impl Frame<'_> {
                         .or_else(|| view.default_material.get())
                         .expect("prepared 3D material");
                     pass.set_pipeline(&material.pipeline);
+                    if let Some(texture) = &material.texture {
+                        pass.set_bind_group(1, texture.group(), &[]);
+                    }
                     pass.set_vertex_buffer(0, mesh.vertices.slice(..));
                     let end = start + batch.len() as u32;
                     if let Some(index) = &mesh.indices {

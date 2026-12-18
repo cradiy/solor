@@ -7,6 +7,8 @@ mod brush;
 pub mod dma_buf;
 mod effect;
 mod images;
+#[cfg(not(target_arch = "wasm32"))]
+pub use images::{ImageSampler, SampledImage};
 mod layers;
 mod masks;
 mod pair;
@@ -263,7 +265,7 @@ impl Renderer {
             ..Default::default()
         });
         let brush = pipeline(device, &layout, format, BRUSH, effect::Target::Fill);
-        let images = Images::new(device);
+        let images = Images::new(device, queue);
         let texture_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             bind_group_layouts: &[Some(&bindings), Some(images.layout())],
             ..Default::default()
@@ -1344,7 +1346,7 @@ impl Renderer {
         if let Some(filter) = &mut self.backdrop {
             filter.prepare(&self.device, &passes, size);
         }
-        let image_groups = self.images.prepare(&self.device, &self.queue, frame_images);
+        let image_groups = self.images.prepare(frame_images);
         if image_groups.iter().any(Option::is_none) {
             for pass in &mut passes {
                 if pass.pair_input.is_some() && pass.batches.iter().any(|batch| {

@@ -79,9 +79,31 @@ pub(super) fn append_instances(
     }
 }
 
-pub(super) struct Images {
+/// A shared bind group layout and clamped sampler for Solor images.
+pub struct ImageSampler {
+    device: wgpu::Device,
+    queue: wgpu::Queue,
     bindings: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
+}
+
+/// A binding that keeps its source snapshot valid across subsequent frames.
+#[cfg(not(target_arch = "wasm32"))]
+pub struct SampledImage {
+    group: wgpu::BindGroup,
+    _owner: Option<std::sync::Arc<dyn ImageSurface>>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl SampledImage {
+    /// Bind this group while the sampled image is alive.
+    pub fn group(&self) -> &wgpu::BindGroup {
+        &self.group
+    }
+}
+
+pub(super) struct Images {
+    sampler: ImageSampler,
     resident: HashMap<TextureSource, Texture>,
     #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
     browser_upload: browser_upload::BrowserUpload,
@@ -92,39 +114,9 @@ struct Texture {
     group: wgpu::BindGroup,
 }
 
-fn bind_texture(
-    device: &wgpu::Device,
-    bindings: &wgpu::BindGroupLayout,
-    sampler: &wgpu::Sampler,
-    pixels: &wgpu::Texture,
-) -> wgpu::BindGroup {
-    device.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: Some("Solor image"),
-        layout: bindings,
-        entries: &[
-            wgpu::BindGroupEntry {
-                binding: 0,
-                resource: wgpu::BindingResource::TextureView(
-                    &pixels.create_view(&Default::default()),
-                ),
-            },
-            wgpu::BindGroupEntry {
-                binding: 1,
-                resource: wgpu::BindingResource::Sampler(sampler),
-            },
-        ],
-    })
-}
-
 impl Texture {
-    fn new(
-        device: &wgpu::Device,
-        bindings: &wgpu::BindGroupLayout,
-        sampler: &wgpu::Sampler,
-        extent: wgpu::Extent3d,
-        usage: wgpu::TextureUsages,
-    ) -> Self {
-        let pixels = device.create_texture(&wgpu::TextureDescriptor {
+    fn new(sampler: &ImageSampler, extent: wgpu::Extent3d, usage: wgpu::TextureUsages) -> Self {
+        let pixels = sampler.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("Solor image"),
             size: extent,
             mip_level_count: 1,
@@ -134,8 +126,22 @@ impl Texture {
             usage,
             view_formats: &[],
         });
-        let group = bind_texture(device, bindings, sampler, &pixels);
+        let group = sampler.bind(&pixels);
         Texture { pixels, group }
+    }
+
+    fn upload(&self, queue: &wgpu::Queue, source: &TextureSource) -> Result<()> {
+        queue.write_texture(
+            self.pixels.as_image_copy(),
+            &source.pixels()?,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(self.pixels.width() * 4),
+                rows_per_image: None,
+            },
+            self.pixels.size(),
+        );
+        Ok(())
     }
 }
 
@@ -157,6 +163,23 @@ impl TextureSource {
         Ok(match self {
             Self::Bitmap(asset) => Cow::Borrowed(bytemuck::cast_slice(asset.readback()?.pixels())),
             Self::Svg(region) => Cow::Owned(region.rgba()?),
+        })
+    }
+
+    fn extent(&self, device: &wgpu::Device) -> Result<wgpu::Extent3d> {
+        let size = self.dimensions();
+        ensure!(
+            size.width != 0
+                && size.height != 0
+                && size.width.max(size.height) <= device.limits().max_texture_dimension_2d,
+            "invalid GPU image extent {} × {}",
+            size.width,
+            size.height
+        );
+        Ok(wgpu::Extent3d {
+            width: size.width,
+            height: size.height,
+            depth_or_array_layers: 1,
         })
     }
 
@@ -194,8 +217,9 @@ impl FrameImages {
     }
 }
 
-impl Images {
-    pub(super) fn new(device: &wgpu::Device) -> Self {
+impl ImageSampler {
+    /// Creates a sampler shared across images on one device.
+    pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, sampling: solor::ImageSampling) -> Self {
         let entry = |binding, ty| wgpu::BindGroupLayoutEntry {
             binding,
             visibility: wgpu::ShaderStages::FRAGMENT,
@@ -219,34 +243,107 @@ impl Images {
                 ),
             ],
         });
+        let filter = match sampling {
+            solor::ImageSampling::Nearest => wgpu::FilterMode::Nearest,
+            solor::ImageSampling::Linear => wgpu::FilterMode::Linear,
+        };
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            mag_filter: wgpu::FilterMode::Linear,
-            min_filter: wgpu::FilterMode::Linear,
+            mag_filter: filter,
+            min_filter: filter,
             ..Default::default()
         });
         Self {
+            device: device.clone(),
+            queue: queue.clone(),
             bindings,
             sampler,
+        }
+    }
+
+    /// Fragment bindings 0 and 1 are a filterable 2D texture and its sampler.
+    pub fn layout(&self) -> &wgpu::BindGroupLayout {
+        &self.bindings
+    }
+
+    /// Uploads a bitmap once or binds a GPU surface on the same device directly.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn prepare(&self, image: impl Into<DisplayImage>) -> Result<SampledImage> {
+        match image.into() {
+            DisplayImage::Surface(surface) => {
+                let texture = surface_texture(&self.device, surface.as_ref()).ok_or_else(|| {
+                    anyhow::anyhow!("expected a GPU image on the sampler's device")
+                })?;
+                Ok(SampledImage {
+                    group: self.bind(texture),
+                    _owner: Some(surface),
+                })
+            }
+            image @ DisplayImage::Bitmap(_) => {
+                let source = TextureSource::Bitmap(image);
+                let texture =
+                    Texture::new(self, source.extent(&self.device)?, source.texture_usage());
+                texture.upload(&self.queue, &source)?;
+                Ok(SampledImage {
+                    group: texture.group,
+                    _owner: None,
+                })
+            }
+        }
+    }
+
+    fn bind(&self, pixels: &wgpu::Texture) -> wgpu::BindGroup {
+        self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Solor image"),
+            layout: &self.bindings,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(
+                        &pixels.create_view(&Default::default()),
+                    ),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(&self.sampler),
+                },
+            ],
+        })
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn surface_texture<'a>(
+    device: &wgpu::Device,
+    surface: &'a dyn ImageSurface,
+) -> Option<&'a wgpu::Texture> {
+    let image = surface
+        .backing()?
+        .downcast_ref::<crate::GpuTextureSurface>()?;
+    (image.device == *device && image.dimensions() == surface.dimensions())
+        .then_some(&image.texture)
+}
+
+impl Images {
+    pub(super) fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Self {
+        Self {
+            sampler: ImageSampler::new(device, queue, Default::default()),
             resident: HashMap::new(),
             #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
             browser_upload: Default::default(),
         }
     }
 
-    pub(super) fn bind(&self, device: &wgpu::Device, pixels: &wgpu::Texture) -> wgpu::BindGroup {
-        bind_texture(device, &self.bindings, &self.sampler, pixels)
+    pub(super) fn bind(&self, pixels: &wgpu::Texture) -> wgpu::BindGroup {
+        self.sampler.bind(pixels)
     }
 
     pub(super) fn layout(&self) -> &wgpu::BindGroupLayout {
-        &self.bindings
+        self.sampler.layout()
     }
 
-    pub(super) fn prepare(
-        &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        frame: FrameImages,
-    ) -> Vec<Option<wgpu::BindGroup>> {
+    pub(super) fn prepare(&mut self, frame: FrameImages) -> Vec<Option<wgpu::BindGroup>> {
+        let device = &self.sampler.device;
+        let queue = &self.sampler.queue;
         // Only recycle textures whose old pixels are unused by every draw in this submission.
         let mut reusable = HashMap::<(u32, u32, wgpu::TextureUsages), Vec<Texture>>::new();
         for (asset, texture) in self
@@ -263,57 +360,28 @@ impl Images {
         for asset in frame.assets {
             #[cfg(not(target_arch = "wasm32"))]
             if let TextureSource::Bitmap(DisplayImage::Surface(surface)) = &asset
-                && let Some(image) = surface
-                    .backing()
-                    .and_then(|b| b.downcast_ref::<crate::GpuTextureSurface>())
-                && image.device == *device
-                && image.dimensions() == surface.dimensions()
+                && let Some(texture) = surface_texture(device, surface.as_ref())
             {
-                groups.push(Some(self.bind(device, &image.texture)));
+                groups.push(Some(self.bind(texture)));
                 continue;
             }
             let prepared = (|| -> Result<_> {
-                let size = asset.dimensions();
                 let entry = match self.resident.entry(asset) {
                     Entry::Occupied(entry) => entry.into_mut(),
                     Entry::Vacant(entry) => {
-                        ensure!(
-                            size.width != 0
-                                && size.height != 0
-                                && size.width.max(size.height)
-                                    <= device.limits().max_texture_dimension_2d,
-                            "invalid GPU image extent {} × {}",
-                            size.width,
-                            size.height
-                        );
-                        let extent = wgpu::Extent3d {
-                            width: size.width,
-                            height: size.height,
-                            depth_or_array_layers: 1,
-                        };
+                        let extent = entry.key().extent(device)?;
                         let usage = entry.key().texture_usage();
                         let texture = reusable
-                            .get_mut(&(size.width, size.height, usage))
+                            .get_mut(&(extent.width, extent.height, usage))
                             .and_then(Vec::pop)
-                            .unwrap_or_else(|| {
-                                Texture::new(device, &self.bindings, &self.sampler, extent, usage)
-                            });
+                            .unwrap_or_else(|| Texture::new(&self.sampler, extent, usage));
                         #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
                         if let Some(frame) = entry.key().browser_frame()
                             && self.browser_upload.upload(queue, &texture.pixels, frame)
                         {
                             return Ok(entry.insert(texture).group.clone());
                         }
-                        queue.write_texture(
-                            texture.pixels.as_image_copy(),
-                            &entry.key().pixels()?,
-                            wgpu::TexelCopyBufferLayout {
-                                offset: 0,
-                                bytes_per_row: Some(size.width * 4),
-                                rows_per_image: None,
-                            },
-                            extent,
-                        );
+                        texture.upload(queue, entry.key())?;
                         entry.insert(texture)
                     }
                 };

@@ -1,8 +1,8 @@
 use crate::{Camera, Geometry, Mat4, Vec3, Vertex};
 use anyhow::{Result, ensure};
 use bytemuck::{Pod, Zeroable};
-use solor::{Rgba, rgb, rgba};
-use solor_render_gpu::GpuViewport;
+use solor::{DisplayImage, Rgba, rgb, rgba};
+use solor_render_gpu::{GpuViewport, ImageSampler, SampledImage};
 use std::cell::{OnceCell, RefCell};
 use wgpu::util::DeviceExt;
 
@@ -47,9 +47,10 @@ impl Mesh {
     }
 }
 
-/// A compiled pair of WGSL vertex and fragment stages.
+/// A reusable mesh shader with an optional base color texture.
 pub struct Material {
     pipeline: wgpu::RenderPipeline,
+    texture: Option<SampledImage>,
     device: wgpu::Device,
     samples: u32,
 }
@@ -77,7 +78,7 @@ impl<'a> Instance<'a> {
         self
     }
 
-    /// Uses a custom shader from [Viewport::material].
+    /// Uses a [textured](Viewport::textured) or [custom](Viewport::material) material.
     pub fn material(mut self, material: &'a Material) -> Self {
         self.material = Some(material);
         self
@@ -127,7 +128,8 @@ pub struct Viewport {
     device: wgpu::Device,
     queue: wgpu::Queue,
     targets: RefCell<Targets>,
-    layout: wgpu::PipelineLayout,
+    bindings: wgpu::BindGroupLayout,
+    textured_pipeline: OnceCell<(ImageSampler, wgpu::RenderPipeline)>,
     uniform: wgpu::Buffer,
     group: wgpu::BindGroup,
     default_material: OnceCell<Material>,
@@ -150,10 +152,6 @@ impl Viewport {
                 count: None,
             }],
         });
-        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            bind_group_layouts: &[Some(&bindings)],
-            ..Default::default()
-        });
         let uniform = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("3D camera"),
             size,
@@ -171,7 +169,8 @@ impl Viewport {
         Self {
             device: device.clone(),
             queue: queue.clone(),
-            layout,
+            bindings,
+            textured_pipeline: OnceCell::new(),
             uniform,
             group,
             targets: RefCell::new(Targets {
@@ -186,6 +185,7 @@ impl Viewport {
     pub fn with_msaa(mut self) -> Self {
         self.targets.get_mut().viewport = GpuViewport::new(&self.device, &self.queue).with_msaa();
         self.default_material.take();
+        self.textured_pipeline.take();
         self
     }
 
@@ -230,13 +230,62 @@ impl Viewport {
         })
     }
 
+    /// Uses a bitmap or same-device GPU image as the lit base color. UV (0, 0)
+    /// is the top left. Sampling is linear and clamps at the edges. Reuse the
+    /// material across frames to share the upload or retain the GPU snapshot.
+    pub fn textured(&self, image: impl Into<DisplayImage>) -> Result<Material> {
+        let (sampler, pipeline) = match self.textured_pipeline.get() {
+            Some(pair) => pair,
+            None => {
+                let sampler = ImageSampler::new(&self.device, &self.queue, Default::default());
+                let pipeline = self.compile(
+                    include_str!("lit.wgsl"),
+                    Some("fs_textured"),
+                    &[Some(&self.bindings), Some(sampler.layout())],
+                )?;
+                self.textured_pipeline.get_or_init(|| (sampler, pipeline))
+            }
+        };
+        let texture = sampler.prepare(image)?;
+        Ok(Material {
+            pipeline: pipeline.clone(),
+            texture: Some(texture),
+            device: self.device.clone(),
+            samples: self.targets.borrow().viewport.sample_count(),
+        })
+    }
+
     /// Compiles WGSL with one vertex and one fragment entry point. Locations 0–3
     /// are position, normal, UV and color. Locations 4–7 hold the model columns
     /// and 8 the tint. Group 0 binding 0 contains view-projection, its inverse,
     /// eye.xyz and time, then light.xyz and ambient. Output premultiplied RGBA.
     pub fn material(&self, source: &str) -> Result<Material> {
+        self.untextured(source, None)
+    }
+
+    fn untextured(&self, source: &str, fragment: Option<&str>) -> Result<Material> {
+        Ok(Material {
+            pipeline: self.compile(source, fragment, &[Some(&self.bindings)])?,
+            texture: None,
+            device: self.device.clone(),
+            samples: self.targets.borrow().viewport.sample_count(),
+        })
+    }
+
+    fn compile(
+        &self,
+        source: &str,
+        fragment: Option<&str>,
+        bind_group_layouts: &[Option<&wgpu::BindGroupLayout>],
+    ) -> Result<wgpu::RenderPipeline> {
         let samples = self.targets.borrow().viewport.sample_count();
         let scope = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let layout = self
+            .device
+            .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                bind_group_layouts,
+                ..Default::default()
+            });
         let module = self
             .device
             .create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -261,7 +310,7 @@ impl Viewport {
             .device
             .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some("3D material"),
-                layout: Some(&self.layout),
+                layout: Some(&layout),
                 vertex: wgpu::VertexState {
                     module: &module,
                     entry_point: None,
@@ -282,7 +331,7 @@ impl Viewport {
                 },
                 fragment: Some(wgpu::FragmentState {
                     module: &module,
-                    entry_point: None,
+                    entry_point: fragment,
                     compilation_options: Default::default(),
                     targets: &[Some(wgpu::ColorTargetState {
                         format: GpuViewport::COLOR_FORMAT,
@@ -296,11 +345,7 @@ impl Viewport {
         if let Some(error) = pollster::block_on(scope.pop()) {
             return Err(error.into());
         }
-        Ok(Material {
-            pipeline,
-            device: self.device.clone(),
-            samples,
-        })
+        Ok(pipeline)
     }
 
     /// Begins a transparent frame with a directional light and ambient fill.

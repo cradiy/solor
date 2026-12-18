@@ -245,7 +245,7 @@ impl Pages {
                     usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
                     view_formats: &[],
                 });
-                let group = images.bind(device, &texture);
+                let group = images.bind(&texture);
                 self.pages.push_back(Page {
                     texture,
                     group,
