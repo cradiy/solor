@@ -100,6 +100,7 @@ impl Ray {
         })
     }
 
+    #[inline(always)]
     fn pick<'a, K>(
         self,
         instances: impl IntoIterator<Item = (K, &'a Geometry, Mat4)>,

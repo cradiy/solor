@@ -84,7 +84,9 @@ impl PickIndex {
         range: Range<usize>,
     ) {
         let inverse = query.direction.recip();
-        self.visit_node(0, query, geometry, range, &inverse);
+        if query.hits(self.nodes[0], &inverse) {
+            self.visit_node(0, query, geometry, range, &inverse);
+        }
     }
 
     fn visit_node(
@@ -95,17 +97,20 @@ impl PickIndex {
         range: Range<usize>,
         inverse: &DVec3,
     ) {
-        if !query.hits(self.nodes[node], inverse) {
-            return;
-        }
         if range.len() <= Self::LEAF_SIZE {
             query.scan(geometry, range, self.order.as_deref());
         } else {
             // Preorder layout, with two nodes per leaf minus one in each subtree.
             let left = range.len().div_ceil(Self::LEAF_SIZE) / 2;
             let mid = range.start + left * Self::LEAF_SIZE;
-            self.visit_node(node + 1, query, geometry, range.start..mid, inverse);
-            self.visit_node(node + 2 * left, query, geometry, mid..range.end, inverse);
+            for (child, span) in [
+                (node + 1, range.start..mid),
+                (node + 2 * left, mid..range.end),
+            ] {
+                if query.hits(self.nodes[child], inverse) {
+                    self.visit_node(child, query, geometry, span, inverse);
+                }
+            }
         }
     }
 }
@@ -131,8 +136,13 @@ impl<F> Query<F> {
             } else {
                 let a = lo * inv;
                 let b = hi * inv;
-                near = near.max(a.min(b));
-                far = far.min(a.max(b));
+                let (enter, exit) = if inv < 0. { (b, a) } else { (a, b) };
+                if enter > near {
+                    near = enter;
+                }
+                if exit < far {
+                    far = exit;
+                }
                 if near > far {
                     return false;
                 }
