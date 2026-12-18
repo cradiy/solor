@@ -80,3 +80,85 @@ fn textured_mesh_preserves_uv_alpha_and_snapshot_when_rendering_again() -> anyho
     assert_eq!(pixels[13 * 16 + 13], [0; 4]);
     Ok(())
 }
+
+#[test]
+#[ignore = "requires a GPU adapter"]
+fn mesh_hit_updates_an_embedded_ui_without_recoloring_its_previous_frame() -> anyhow::Result<()> {
+    use solor::{
+        Styled, Ui, component, div,
+        layout::{Origin, Size},
+        platform::{UiWindow, WindowEvent, WindowHandler},
+        pointer::{PointerButton, PointerId, PointerInput, PointerKind, PointerSample},
+        px,
+        raster::RasterScale,
+    };
+    use solor_render_gpu::Renderer;
+
+    let (device, queue) = device()?;
+    let renderer = Renderer::new(&device, &queue, wgpu::TextureFormat::Bgra8Unorm)?;
+    let root = component(|cx| {
+        let color = cx.signal(rgb(0xff4400));
+        div().w_full().h_full().child(
+            div()
+                .w(px(16.))
+                .h(px(16.))
+                .bg(color)
+                .on_click(move |cx| cx.set(color, rgb(0x00cc88))),
+        )
+    });
+    let mut panel = UiWindow::with_renderer(Ui::new(), root, renderer)?;
+    let logical = Size {
+        width: px(32.),
+        height: px(32.),
+    };
+    let scale = RasterScale(1.5);
+    let view = Viewport::new(&device, &queue).with_msaa();
+    let geometry = Geometry::plane([2., 2.])?;
+    let quad = geometry.upload(&view)?;
+    let camera = Camera::look_at([0., 0., 3.], Vec3::ZERO).orthographic(2., 0.1, 10.);
+    let frame = view.frame(camera).light(-Vec3::Z, 0.);
+    let size = DeviceSize {
+        width: 144,
+        height: 48,
+    };
+    let left = Mat4::from_translation(-Vec3::X * 2.);
+    let first = view.textured(panel.frame(logical, scale)?)?;
+    let screen = quad.instance().material(&first).transform(left).unlit();
+    frame.render(size, &[screen])?;
+    panel.frame_submitted()?;
+
+    let ray = camera.screen_ray([12., 12.], [144., 48.])?;
+    let hit = ray.cast(&geometry, left).unwrap();
+    let pointer = PointerSample {
+        id: PointerId(1),
+        kind: PointerKind::Mouse,
+        position: Origin {
+            x: logical.width * hit.uv.x,
+            y: logical.height * hit.uv.y,
+        },
+        modifiers: Default::default(),
+    };
+    for input in [PointerInput::Down, PointerInput::Up] {
+        panel.event(WindowEvent::Pointer(input(pointer, PointerButton::Primary)))?;
+    }
+
+    let next = view.textured(panel.frame(logical, scale)?)?;
+    let updated = quad.instance().material(&next);
+    let result = frame.render(
+        size,
+        &[
+            screen,
+            updated,
+            updated
+                .unlit()
+                .transform(Mat4::from_translation(Vec3::X * 2.)),
+        ],
+    )?;
+    panel.frame_submitted()?;
+    let pixels = result.readback()?.pixels();
+    assert_eq!(pixels[12 * 144 + 12], [255, 68, 0, 255]);
+    assert_eq!(pixels[12 * 144 + 60], [0, 0, 0, 255]);
+    assert_eq!(pixels[12 * 144 + 108], [0, 204, 136, 255]);
+    assert_eq!(pixels[36 * 144 + 108], [0; 4]);
+    Ok(())
+}

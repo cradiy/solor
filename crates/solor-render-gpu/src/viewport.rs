@@ -1,6 +1,11 @@
-use crate::GpuTextureSurface;
+use crate::{GpuTextureSurface, Renderer};
 use anyhow::{Result, ensure};
-use solor::{DisplayImage, raster::DeviceSize};
+use solor::{
+    DisplayImage, ViewFrame,
+    layout::Size,
+    platform::{Presentation, ViewRenderer},
+    raster::{DeviceSize, RasterScale},
+};
 use std::sync::{Arc, OnceLock, Weak};
 use wgpu::{TextureFormat, TextureUsages, TextureView};
 
@@ -11,14 +16,13 @@ pub struct GpuViewport {
     queue: wgpu::Queue,
     samples: u32,
     attachments: Option<Attachments>,
-    thumbnails: Arc<OnceLock<wgpu::ComputePipeline>>,
+    outputs: Outputs,
 }
 
 struct Attachments {
     size: DeviceSize,
     depth: TextureView,
     multisampled: Option<TextureView>,
-    outputs: Vec<(TextureView, Weak<GpuTextureSurface>)>,
 }
 
 impl GpuViewport {
@@ -34,7 +38,7 @@ impl GpuViewport {
             queue: queue.clone(),
             samples: 1,
             attachments: None,
-            thumbnails: Arc::default(),
+            outputs: Outputs::default(),
         }
     }
 
@@ -60,58 +64,28 @@ impl GpuViewport {
     ) -> Result<DisplayImage> {
         let device = &self.device;
         let samples = self.samples;
-        ensure!(
-            size.width.min(size.height) > 0
-                && size.width.max(size.height) <= device.limits().max_texture_dimension_2d,
-            "invalid GPU viewport size {} × {}",
-            size.width,
-            size.height
-        );
-        let attachment = |format, sample_count, usage| {
-            device
-                .create_texture(&wgpu::TextureDescriptor {
-                    label: Some("Solor viewport"),
-                    size: wgpu::Extent3d {
-                        width: size.width,
-                        height: size.height,
-                        depth_or_array_layers: 1,
-                    },
-                    mip_level_count: 1,
-                    sample_count,
-                    dimension: wgpu::TextureDimension::D2,
-                    format,
-                    usage: TextureUsages::RENDER_ATTACHMENT | usage,
-                    view_formats: &[],
-                })
-                .create_view(&Default::default())
-        };
+        let output = self.outputs.acquire(device, size, Self::COLOR_FORMAT)?;
         self.attachments.take_if(|a| a.size != size);
         let targets = self.attachments.get_or_insert_with(|| Attachments {
             size,
-            depth: attachment(Self::DEPTH_FORMAT, samples, TextureUsages::empty()),
-            multisampled: (samples > 1)
-                .then(|| attachment(Self::COLOR_FORMAT, samples, TextureUsages::empty())),
-            outputs: Vec::with_capacity(2),
+            depth: attachment(
+                device,
+                size,
+                Self::DEPTH_FORMAT,
+                samples,
+                TextureUsages::empty(),
+            ),
+            multisampled: (samples > 1).then(|| {
+                attachment(
+                    device,
+                    size,
+                    Self::COLOR_FORMAT,
+                    samples,
+                    TextureUsages::empty(),
+                )
+            }),
         });
 
-        // Keep the last two outputs for alternating frames. A retained snapshot
-        // owns its texture even if we evict its slot.
-        let outputs = &mut targets.outputs;
-        let index = outputs
-            .iter()
-            .position(|(_, owner)| owner.strong_count() == 0);
-        let output = if let Some(index) = index {
-            outputs.swap_remove(index).0
-        } else {
-            if outputs.len() == 2 {
-                outputs.remove(0);
-            }
-            attachment(
-                Self::COLOR_FORMAT,
-                1,
-                TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_SRC,
-            )
-        };
         let mut encoder = device.create_command_encoder(&Default::default());
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -142,13 +116,118 @@ impl GpuViewport {
             draw(&mut pass);
         }
         self.queue.submit([encoder.finish()]);
+        Ok(self.outputs.publish(device, &self.queue, output))
+    }
+}
+
+impl Presentation for GpuTextureSurface {
+    type Frame<'a> = DisplayImage;
+}
+
+/// Mount with [UiWindow::with_renderer](solor::platform::UiWindow::with_renderer)
+/// to render a transparent UI into a GPU image. Acknowledge the frame with
+/// [frame_submitted](solor::platform::WindowHandler::frame_submitted) when it
+/// becomes visible so pointer events use the matching layout.
+impl ViewRenderer for Renderer {
+    type Target = GpuTextureSurface;
+
+    fn render(
+        &mut self,
+        frame: ViewFrame,
+        size: Size,
+        scale: RasterScale,
+        _reset: bool,
+    ) -> Result<DisplayImage> {
+        let size = scale.buffer_size(size)?;
+        let output = self.outputs.acquire(&self.device, size, self.format)?;
+        self.draw(&frame, &output, size, scale, wgpu::Color::TRANSPARENT)?;
+        Ok(self.outputs.publish(&self.device, &self.queue, output))
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Outputs {
+    slots: Vec<(TextureView, Weak<GpuTextureSurface>)>,
+    thumbnails: Arc<OnceLock<wgpu::ComputePipeline>>,
+}
+
+impl Outputs {
+    fn acquire(
+        &mut self,
+        device: &wgpu::Device,
+        size: DeviceSize,
+        format: TextureFormat,
+    ) -> Result<TextureView> {
+        ensure!(
+            size.width.min(size.height) > 0
+                && size.width.max(size.height) <= device.limits().max_texture_dimension_2d,
+            "invalid GPU viewport size {} × {}",
+            size.width,
+            size.height
+        );
+        if let Some((view, _)) = self.slots.first()
+            && (view.texture().width(), view.texture().height()) != (size.width, size.height)
+        {
+            self.slots.clear();
+        }
+        if let Some(index) = self
+            .slots
+            .iter()
+            .position(|(_, owner)| owner.strong_count() == 0)
+        {
+            return Ok(self.slots.swap_remove(index).0);
+        }
+        Ok(attachment(
+            device,
+            size,
+            format,
+            1,
+            TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_SRC,
+        ))
+    }
+
+    fn publish(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        output: TextureView,
+    ) -> DisplayImage {
         let surface = Arc::new(GpuTextureSurface::with_pipeline(
             device,
-            &self.queue,
+            queue,
             output.texture().clone(),
             self.thumbnails.clone(),
         ));
-        outputs.push((output, Arc::downgrade(&surface)));
-        Ok(DisplayImage::Surface(surface))
+        // Keep two alternating targets. Evicted snapshots still own their textures.
+        if self.slots.len() == 2 {
+            self.slots.remove(0);
+        }
+        self.slots.push((output, Arc::downgrade(&surface)));
+        DisplayImage::Surface(surface)
     }
+}
+
+fn attachment(
+    device: &wgpu::Device,
+    size: DeviceSize,
+    format: TextureFormat,
+    sample_count: u32,
+    usage: TextureUsages,
+) -> TextureView {
+    device
+        .create_texture(&wgpu::TextureDescriptor {
+            label: Some("Solor viewport"),
+            size: wgpu::Extent3d {
+                width: size.width,
+                height: size.height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: TextureUsages::RENDER_ATTACHMENT | usage,
+            view_formats: &[],
+        })
+        .create_view(&Default::default())
 }

@@ -63,6 +63,8 @@ pub struct Renderer {
     pairs: Vec<pair::Pipeline>,
     pair_frame: u64,
     buffers: Option<Buffers>,
+    #[cfg(not(target_arch = "wasm32"))]
+    outputs: viewport::Outputs,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -320,6 +322,8 @@ impl Renderer {
             pairs: Vec::new(),
             pair_frame: 0,
             buffers: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            outputs: Default::default(),
         })
     }
 

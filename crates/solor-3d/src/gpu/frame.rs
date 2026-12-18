@@ -150,8 +150,9 @@ impl Viewport {
                 );
             }
             let data = InstanceData {
-                model: instance.transform,
-                tint: channels(instance.tint).map(|c| f32::from(c) / 255.),
+                model: instance.transform.to_cols_array_2d(),
+                tint: channels(instance.tint),
+                unlit: u32::from(instance.unlit),
             };
             upload
                 .slice(i * stride..(i + 1) * stride)

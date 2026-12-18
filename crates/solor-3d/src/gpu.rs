@@ -43,6 +43,7 @@ impl Mesh {
             material: None,
             transform: Mat4::IDENTITY,
             tint: rgb(0xffffff),
+            unlit: false,
         }
     }
 }
@@ -63,6 +64,7 @@ pub struct Instance<'a> {
     material: Option<&'a Material>,
     transform: Mat4,
     tint: Rgba,
+    unlit: bool,
 }
 
 impl<'a> Instance<'a> {
@@ -75,6 +77,12 @@ impl<'a> Instance<'a> {
     /// Multiplies the vertex color by a straight sRGB tint.
     pub fn tint(mut self, tint: Rgba) -> Self {
         self.tint = tint;
+        self
+    }
+
+    /// Preserves the tinted base color under any light, for screens and indicators.
+    pub fn unlit(mut self) -> Self {
+        self.unlit = true;
         self
     }
 
@@ -97,8 +105,9 @@ struct Uniforms {
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct InstanceData {
-    model: Mat4,
-    tint: [f32; 4],
+    model: [[f32; 4]; 4],
+    tint: [u8; 4],
+    unlit: u32,
 }
 
 struct Targets {
@@ -256,9 +265,10 @@ impl Viewport {
     }
 
     /// Compiles WGSL with one vertex and one fragment entry point. Locations 0–3
-    /// are position, normal, UV and color. Locations 4–7 hold the model columns
-    /// and 8 the tint. Group 0 binding 0 contains view-projection, its inverse,
-    /// eye.xyz and time, then light.xyz and ambient. Output premultiplied RGBA.
+    /// are position, normal, UV and color. Locations 4–7 hold the model columns,
+    /// 8 the tint and 9 the unlit flag (0u or 1u). Group 0 binding 0 contains
+    /// view-projection, its inverse, eye.xyz and time, then light.xyz and ambient.
+    /// Output premultiplied RGBA.
     pub fn material(&self, source: &str) -> Result<Material> {
         self.untextured(source, None)
     }
@@ -303,7 +313,8 @@ impl Viewport {
             array_stride: size_of::<InstanceData>() as u64,
             step_mode: wgpu::VertexStepMode::Instance,
             attributes: &wgpu::vertex_attr_array![
-                4 => Float32x4, 5 => Float32x4, 6 => Float32x4, 7 => Float32x4, 8 => Float32x4
+                4 => Float32x4, 5 => Float32x4, 6 => Float32x4, 7 => Float32x4,
+                8 => Unorm8x4, 9 => Uint32
             ],
         };
         let pipeline = self
