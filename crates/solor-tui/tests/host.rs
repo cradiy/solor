@@ -68,3 +68,38 @@ fn host_clock_delivers_one_tick_per_submitted_frame() -> Result<()> {
     assert!(view.next_redraw().is_none());
     Ok(())
 }
+
+#[test]
+fn clipboard_and_primary_survive_the_same_output_flush() -> Result<()> {
+    use std::{
+        future::Future,
+        pin::pin,
+        task::{Context, Poll},
+    };
+
+    let ui = Ui::new();
+    let primary = ui.primary_selection();
+    let mut view = Tui::default()
+        .graphics(GraphicsProtocol::None)
+        .mount(ui, component(|_| div()))?;
+    let clipboard = view.context().clipboard();
+    view.draw(&mut Vec::new(), 10, 2)?;
+    clipboard.write_text("copy")?;
+    primary.write_text("mark")?;
+    let mut out = Vec::new();
+    view.draw(&mut out, 10, 2)?;
+    let out = String::from_utf8(out)?;
+    assert!(out.contains("\x1b]52;c;Y29weQ==\x1b\\"));
+    assert!(out.contains("\x1b]52;p;bWFyaw==\x1b\\"));
+    let mut cx = Context::from_waker(Waker::noop());
+    for (handle, expected) in [
+        (clipboard, "copy"),
+        (view.context().primary_selection(), "mark"),
+    ] {
+        let Poll::Ready(value) = pin!(handle.read_text()).poll(&mut cx) else {
+            anyhow::bail!("local selection read was pending");
+        };
+        assert_eq!(value?.as_deref(), Some(expected));
+    }
+    Ok(())
+}

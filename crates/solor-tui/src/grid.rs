@@ -212,6 +212,7 @@ fn blend(top: Rgba, bottom: Option<Rgba>) -> Rgba {
 
 #[derive(Default)]
 pub(super) struct Grid {
+    metrics: crate::CellMetrics,
     native_scroll: bool,
     width: usize,
     first_row: usize,
@@ -224,8 +225,9 @@ pub(super) struct Grid {
 }
 
 impl Grid {
-    pub fn new(native_scroll: bool) -> Self {
+    pub fn new(native_scroll: bool, metrics: crate::CellMetrics) -> Self {
         Self {
+            metrics,
             native_scroll,
             ..Self::default()
         }
@@ -528,21 +530,23 @@ impl Grid {
                         let range = span
                             .as_ref()
                             .map_or(0..line.glyphs.len(), |s| s.glyphs.clone());
-                        for (bytes, offset, width) in crate::text::row_cells(paragraph, line, range)
+                        for (bytes, offset, width) in
+                            crate::text::row_cells(self.metrics, paragraph, line, range)
                         {
                             let x = ((o.x.get() + offset) / COL).round() as isize;
                             if x >= clip.right as isize && paragraph.platform_raster.is_some() {
                                 break;
                             }
                             let w = edge(width, COL);
-                            if w == 0 || x < clip.x as isize || x as usize + w > clip.right {
+                            if w == 0
+                                || x + w as isize <= clip.x as isize
+                                || x >= clip.right as isize
+                            {
                                 continue;
                             }
                             let src = &paragraph.text[bytes.clone()];
                             let text = if src.is_empty() {
                                 "…"
-                            } else if src == "\t" {
-                                "    ".get(..w).unwrap_or(" ")
                             } else if src.chars().any(char::is_control)
                                 || src.chars().all(char::is_whitespace)
                             {
@@ -558,7 +562,15 @@ impl Grid {
                                 line.top,
                                 *size,
                             )? {
-                                self.put(self.index(x as usize, y), w, text, fg, attrs);
+                                if src == "\t" {
+                                    let left = x.max(clip.x as isize) as usize;
+                                    let right = ((x + w as isize) as usize).min(clip.right);
+                                    for column in left..right {
+                                        self.put(self.index(column, y), 1, " ", fg, attrs);
+                                    }
+                                } else if x >= clip.x as isize && x as usize + w <= clip.right {
+                                    self.put(self.index(x as usize, y), w, text, fg, attrs);
+                                }
                             }
                         }
                     }

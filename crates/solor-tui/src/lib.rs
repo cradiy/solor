@@ -2,6 +2,7 @@
 
 mod canvas;
 mod caret;
+mod cells;
 mod clipboard;
 mod grid;
 mod input;
@@ -11,6 +12,7 @@ mod text;
 
 use anyhow::{Result, ensure};
 pub use caret::Cursor;
+pub use cells::{CellMetrics, CellSpan, CellViewport};
 use crossterm::{cursor, execute, style, terminal};
 pub use crossterm::{event, terminal::WindowSize};
 use futures_core::Stream;
@@ -79,6 +81,7 @@ impl QuitKey {
 /// borders, and [`GraphicsProtocol::detect`] for embedded images.
 #[derive(Default)]
 pub struct Tui {
+    metrics: CellMetrics,
     canvas: bool,
     native_scroll: Option<bool>,
     keyboard: KeyboardMode,
@@ -87,6 +90,12 @@ pub struct Tui {
 }
 
 impl Tui {
+    /// Uses these metrics for native cell layout and output, including deferred rows.
+    pub fn cell_metrics(mut self, metrics: CellMetrics) -> Self {
+        self.metrics = metrics;
+        self
+    }
+
     /// Selects how the terminal distinguishes Escape from Alt combinations.
     pub fn keyboard_mode(mut self, mode: KeyboardMode) -> Self {
         self.keyboard = mode;
@@ -140,17 +149,17 @@ impl Tui {
         let output = if graphics == GraphicsProtocol::Kitty && self.canvas {
             Output::Canvas(Box::new(canvas::Canvas::new()))
         } else {
-            ui.set_default_platform_text(Rc::new(text::CellText));
+            ui.set_default_platform_text(Rc::new(text::CellText(self.metrics)));
             Output::Cells(
-                Box::new(grid::Grid::new(self.native_scroll.unwrap_or(false))),
+                Box::new(grid::Grid::new(
+                    self.native_scroll.unwrap_or(false),
+                    self.metrics,
+                )),
                 graphics == GraphicsProtocol::Kitty,
             )
         };
         ui.set_host_draws_caret(true);
-        let clipboard = Rc::new(clipboard::TerminalClipboard::default());
-        if !ui.clipboard().is_available() {
-            ui.set_clipboard(clipboard.clone());
-        }
+        let clipboard = clipboard::TerminalClipboards::attach(&mut ui);
         let mut window = UiWindow::with_renderer(ui, root, Recorder)?;
         window.event(WindowEvent::KeyboardFocus(true))?;
         Ok(TuiView {
@@ -231,7 +240,7 @@ enum Output {
 /// A mounted Solor tree and its last successfully submitted terminal frame.
 pub struct TuiView {
     window: UiWindow<Recorder>,
-    clipboard: Rc<clipboard::TerminalClipboard>,
+    clipboard: clipboard::TerminalClipboards,
     output: Output,
     cell: [f32; 2],
     caret: caret::Caret,

@@ -1,0 +1,216 @@
+use std::{borrow::Cow, ops::Range};
+use unicode_segmentation::UnicodeSegmentation;
+use unicode_width::UnicodeWidthStr;
+
+/// One grapheme in a logical line, with zero-based UTF-8 and display ranges.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CellSpan {
+    /// Byte range within the line.
+    pub bytes: Range<usize>,
+    /// Columns occupied by this grapheme, including any tab expansion.
+    pub columns: Range<usize>,
+}
+
+/// Fixed-grid measurement for a single logical line without its line ending.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CellMetrics {
+    tab_width: u16,
+}
+
+impl Default for CellMetrics {
+    fn default() -> Self {
+        Self::new(4)
+    }
+}
+
+// Include the next byte so a combining mark cannot straddle the cut.
+fn simple_prefix(line: &str, end: usize) -> bool {
+    let bytes = &line.as_bytes()[..end.saturating_add(1).min(line.len())];
+    bytes.is_ascii() && !bytes.contains(&b'\t')
+}
+
+impl CellMetrics {
+    /// Places tab stops every `tab_width` columns, with a minimum interval of one.
+    pub fn new(tab_width: u16) -> Self {
+        Self {
+            tab_width: tab_width.max(1),
+        }
+    }
+
+    pub(crate) fn advance(self, cluster: &str, column: usize) -> usize {
+        if cluster == "\t" {
+            let tab = usize::from(self.tab_width);
+            tab - column % tab
+        } else if cluster.len() == 1 {
+            1
+        } else {
+            cluster.width().clamp(1, 2)
+        }
+    }
+
+    /// Measures the complete line in terminal columns.
+    pub fn width(self, line: &str) -> usize {
+        if simple_prefix(line, line.len()) {
+            return line.len();
+        }
+        self.spans(line).last().map_or(0, |s| s.columns.end)
+    }
+
+    /// Visits graphemes lazily, starting at column zero.
+    pub fn spans(self, line: &str) -> impl Iterator<Item = CellSpan> + '_ {
+        let (mut byte, mut column) = (0, 0);
+        std::iter::from_fn(move || {
+            let rest = &line[byte..];
+            // An ASCII pair has a boundary here. A non-ASCII mark can extend
+            // the preceding character, so inspect the entire grapheme then.
+            let bytes = rest.as_bytes();
+            let cluster = if bytes.first()?.is_ascii() && bytes.get(1).is_none_or(u8::is_ascii) {
+                &rest[..1]
+            } else {
+                rest.graphemes(true).next()?
+            };
+            let end = byte + cluster.len();
+            let next = column + self.advance(cluster, column);
+            let span = CellSpan {
+                bytes: byte..end,
+                columns: column..next,
+            };
+            (byte, column) = (end, next);
+            Some(span)
+        })
+    }
+
+    /// Maps a grapheme boundary to a column. Interior bytes and invalid offsets return `None`.
+    pub fn column_at(self, line: &str, byte: usize) -> Option<usize> {
+        if byte == 0 {
+            return Some(0);
+        }
+        if !line.is_char_boundary(byte) {
+            return None;
+        }
+        if simple_prefix(line, byte) {
+            return Some(byte);
+        }
+        let span = self.spans(line).find(|s| s.bytes.end >= byte)?;
+        (byte == span.bytes.end).then_some(span.columns.end)
+    }
+
+    /// Maps every cell of a tab or wide grapheme to its first byte. Columns past the line map to its end.
+    pub fn byte_at(self, line: &str, column: usize) -> usize {
+        if simple_prefix(line, column) {
+            return column.min(line.len());
+        }
+        self.spans(line)
+            .find(|s| s.columns.end > column)
+            .map_or(line.len(), |s| s.bytes.start)
+    }
+
+    /// Extracts the visible columns. Tabs and clipped halves of wide glyphs
+    /// become spaces, preserving alignment when the slice is drawn at column zero.
+    pub fn clip(self, line: &str, columns: Range<usize>) -> Cow<'_, str> {
+        if columns.is_empty() {
+            return Cow::Borrowed("");
+        }
+        if simple_prefix(line, columns.end) {
+            return Cow::Borrowed(
+                &line[columns.start.min(line.len())..columns.end.min(line.len())],
+            );
+        }
+        let mut start = 0;
+        let mut end = 0;
+        let mut out = String::new();
+        for span in self.spans(line) {
+            if span.columns.end <= columns.start {
+                continue;
+            }
+            if end == 0 {
+                start = span.bytes.start;
+            }
+            end = span.bytes.end;
+            let left = span.columns.start.max(columns.start);
+            let right = span.columns.end.min(columns.end);
+            if left != span.columns.start
+                || right != span.columns.end
+                || &line[span.bytes.clone()] == "\t"
+            {
+                out.push_str(&line[start..span.bytes.start]);
+                out.extend(std::iter::repeat_n(' ', right - left));
+                start = end;
+            }
+            if right == columns.end {
+                break;
+            }
+        }
+        if out.is_empty() {
+            Cow::Borrowed(&line[start..end])
+        } else {
+            out.push_str(&line[start..end]);
+            Cow::Owned(out)
+        }
+    }
+}
+
+/// A scrollable rectangle of display cells. Rows are supplied by the application,
+/// which can number logical lines or already wrapped visual rows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CellViewport {
+    /// First visible display column.
+    pub left: usize,
+    /// First visible document row.
+    pub top: usize,
+    /// Width in terminal cells.
+    pub columns: u16,
+    /// Height in terminal cells.
+    pub rows: u16,
+}
+
+impl CellViewport {
+    /// Starts at the document origin.
+    pub fn new(columns: u16, rows: u16) -> Self {
+        Self {
+            columns,
+            rows,
+            ..Self::default()
+        }
+    }
+
+    /// Range to pass to [`CellMetrics::clip`].
+    pub fn visible_columns(self) -> Range<usize> {
+        self.left..self.left.saturating_add(self.columns.into())
+    }
+
+    /// Limits the visible range to the document, including after a deletion.
+    pub fn visible_rows(self, row_count: usize) -> Range<usize> {
+        self.top.min(row_count)..self.top.saturating_add(self.rows.into()).min(row_count)
+    }
+
+    /// Scrolls only as far as necessary to reveal a cell on each nonempty axis.
+    pub fn reveal(&mut self, column: usize, row: usize) {
+        fn adjust(start: &mut usize, size: u16, target: usize) {
+            if size > 0 {
+                *start = (*start).clamp(target.saturating_sub(usize::from(size - 1)), target);
+            }
+        }
+        adjust(&mut self.left, self.columns, column);
+        adjust(&mut self.top, self.rows, row);
+    }
+
+    /// Converts a document cell to a viewport-local cursor position.
+    pub fn to_screen(self, column: usize, row: usize) -> Option<(u16, u16)> {
+        let x = column.checked_sub(self.left)?;
+        let y = row.checked_sub(self.top)?;
+        (x < usize::from(self.columns) && y < usize::from(self.rows))
+            .then_some((x as u16, y as u16))
+    }
+
+    /// Converts a viewport-local mouse position to a document cell.
+    pub fn to_document(self, x: u16, y: u16) -> Option<(usize, usize)> {
+        if x >= self.columns || y >= self.rows {
+            return None;
+        }
+        Some((
+            self.left.checked_add(x.into())?,
+            self.top.checked_add(y.into())?,
+        ))
+    }
+}

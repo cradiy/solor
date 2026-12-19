@@ -5,10 +5,11 @@ use std::{
     cell::{Cell, RefCell},
     future::ready,
     io::{self, Write},
+    rc::Rc,
 };
 
 #[derive(Default)]
-pub(super) struct TerminalClipboard {
+struct TerminalClipboard {
     text: RefCell<Option<String>>,
     pending: Cell<bool>,
 }
@@ -29,19 +30,38 @@ impl PlatformClipboard for TerminalClipboard {
     }
 }
 
-impl TerminalClipboard {
+pub(super) struct TerminalClipboards {
+    clipboard: Rc<TerminalClipboard>,
+    primary: Rc<TerminalClipboard>,
+}
+
+impl TerminalClipboards {
+    pub fn attach(ui: &mut solor::Ui) -> Self {
+        let clipboard = Rc::new(TerminalClipboard::default());
+        let primary = Rc::new(TerminalClipboard::default());
+        if !ui.clipboard().is_available() {
+            ui.set_clipboard(clipboard.clone());
+        }
+        if !ui.primary_selection().is_available() {
+            ui.set_primary_selection(primary.clone());
+        }
+        Self { clipboard, primary }
+    }
+
     pub fn pending(&self) -> bool {
-        self.pending.get()
+        self.clipboard.pending.get() || self.primary.pending.get()
     }
 
     pub fn flush(&self, out: &mut impl Write) -> io::Result<()> {
-        if self.pending.get()
-            && let Some(text) = self.text.borrow().as_ref()
-        {
-            let data = Base64Display::new(text.as_bytes(), &STANDARD);
-            write!(out, "\x1b]52;c;{data}\x1b\\")?;
-            out.flush()?;
-            self.pending.set(false);
+        for (target, selection) in [('c', &self.clipboard), ('p', &self.primary)] {
+            if selection.pending.get()
+                && let Some(text) = selection.text.borrow().as_ref()
+            {
+                let data = Base64Display::new(text.as_bytes(), &STANDARD);
+                write!(out, "\x1b]52;{target};{data}\x1b\\")?;
+                out.flush()?;
+                selection.pending.set(false);
+            }
         }
         Ok(())
     }

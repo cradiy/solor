@@ -1,4 +1,4 @@
-use crate::{COL, ROW};
+use crate::{COL, CellMetrics, ROW};
 use solor::{
     layout::{self, Origin},
     px,
@@ -12,9 +12,9 @@ use solor::{
 use std::{io, ops::Range, sync::Arc};
 use unicode_linebreak::linebreaks;
 use unicode_segmentation::UnicodeSegmentation;
-use unicode_width::UnicodeWidthStr;
 
-pub(super) struct CellText;
+#[derive(Clone, Copy)]
+pub(super) struct CellText(pub CellMetrics);
 
 impl TextMaskSource for CellText {
     fn rasterize(
@@ -95,7 +95,7 @@ impl PlatformText for CellText {
                 break;
             }
             if defer {
-                let width = row_width(paragraph);
+                let width = self.0.width(paragraph) as f32 * COL;
                 let run = if paragraph.is_empty() {
                     Arc::default()
                 } else {
@@ -118,7 +118,7 @@ impl PlatformText for CellText {
                         }
                     }
                 }
-                let mut advance = cluster_width(cluster, width);
+                let mut advance = self.0.advance(cluster, (width / COL) as usize) as f32 * COL;
                 if wrap && width + advance > limit && !glyphs.is_empty() {
                     if cluster == " " && !paragraph[..start].ends_with(' ') {
                         // A hanging separator still needs its source range for caret movement.
@@ -144,7 +144,7 @@ impl PlatformText for CellText {
                         glyphs.drain(..end);
                         width = reposition(&mut glyphs, 0.);
                         split = 0;
-                        advance = cluster_width(cluster, width);
+                        advance = self.0.advance(cluster, (width / COL) as usize) as f32 * COL;
                     }
                 }
                 glyphs.push(glyph(start..start + cluster.len(), width, advance));
@@ -186,7 +186,7 @@ impl PlatformText for CellText {
         }
         Ok(PlatformTextLayout {
             lines,
-            raster: PlatformTextRaster::new(Self),
+            raster: PlatformTextRaster::new(*self),
         })
     }
 }
@@ -233,30 +233,8 @@ fn unchanged_rows<'a>(previous: &'a Paragraph, text: &str) -> (&'a [Line], &'a [
 // A display-only row keeps its byte range and advance until it enters the viewport.
 const ROW_RUN: u16 = 1;
 
-fn row_width(text: &str) -> f32 {
-    if text.is_ascii() && !text.as_bytes().contains(&b'\t') {
-        return text.len() as f32 * COL;
-    }
-    row_clusters(text).fold(0., |x, cluster| x + cluster_width(cluster, x))
-}
-
-fn row_clusters(mut row: &str) -> impl Iterator<Item = &str> {
-    std::iter::from_fn(move || {
-        // Rows exclude LF. An ASCII pair always has a boundary between the
-        // bytes, but a following non-ASCII mark can extend the first cell.
-        let bytes = row.as_bytes();
-        let len = if bytes.first()?.is_ascii() && bytes.get(1).is_none_or(u8::is_ascii) {
-            1
-        } else {
-            row.graphemes(true).next()?.len()
-        };
-        let (cluster, rest) = row.split_at(len);
-        row = rest;
-        Some(cluster)
-    })
-}
-
 pub(super) fn row_cells<'a>(
+    metrics: CellMetrics,
     paragraph: &'a Paragraph,
     line: &'a Line,
     range: Range<usize>,
@@ -268,8 +246,7 @@ pub(super) fn row_cells<'a>(
         }
         glyphs => (glyphs, "", 0.),
     };
-    let mut start = line.source_start;
-    let mut advance = 0.;
+    let start = line.source_start;
     glyphs
         .iter()
         .map(move |g| {
@@ -279,25 +256,13 @@ pub(super) fn row_cells<'a>(
                 g.width,
             )
         })
-        .chain(row_clusters(text).map(move |cluster| {
-            let width = cluster_width(cluster, advance);
-            let end = start + cluster.len();
-            let cell = (start..end, x + advance, width);
-            advance += width;
-            start = end;
-            cell
+        .chain(metrics.spans(text).map(move |span| {
+            (
+                start + span.bytes.start..start + span.bytes.end,
+                x + span.columns.start as f32 * COL,
+                span.columns.len() as f32 * COL,
+            )
         }))
-}
-
-fn cluster_width(cluster: &str, x: f32) -> f32 {
-    let cells = if cluster == "\t" {
-        4 - (x / COL) as usize % 4
-    } else if cluster.len() == 1 {
-        1
-    } else {
-        cluster.width().clamp(1, 2)
-    };
-    cells as f32 * COL
 }
 
 fn glyph(range: Range<usize>, x: f32, width: f32) -> Glyph {

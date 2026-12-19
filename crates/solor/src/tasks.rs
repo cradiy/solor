@@ -356,6 +356,7 @@ type UiCompletion = Box<dyn FnOnce(&mut Ui) -> Result<()>>;
 #[derive(Default)]
 pub(super) struct Tasks {
     pub(super) clipboard: crate::clipboard::Clipboard,
+    pub(super) primary_selection: OnceCell<crate::clipboard::Clipboard>,
     pub(super) completions: OnceCell<Rc<RefCell<Vec<UiCompletion>>>>,
     driver: OnceCell<Box<Driver>>,
     pub(crate) app: TaskScope,

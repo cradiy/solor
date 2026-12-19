@@ -258,6 +258,14 @@ impl Context<'_> {
         self.tasks.clipboard.clone()
     }
 
+    /// Returns the primary selection independently of the copy/paste clipboard.
+    pub fn primary_selection(&self) -> clipboard::Clipboard {
+        self.tasks
+            .primary_selection
+            .get_or_init(Default::default)
+            .clone()
+    }
+
     /// Whether the host draws the caret and preedit text over the focused editor.
     pub fn host_draws_caret(&self) -> bool {
         self.engine.host_draws_caret
