@@ -6,7 +6,7 @@ use smol_str::SmolStr;
 use solor::{
     Draw, Fill, ImageAsset, ImageCache, Ink, Rgba, Transform2D, ViewFrame,
     layout::{Origin, Size},
-    raster::{Clip, RasterScale},
+    raster::{Clip, RasterScale, same_draw},
     style::{FontStyle, UnderlineStyle},
     text::{CellTextStyle, InkRun},
 };
@@ -32,6 +32,21 @@ impl Rect {
             right: self.right.min(other.right),
             bottom: self.bottom.min(other.bottom),
         }
+    }
+
+    fn clipped(self, draw: &Draw) -> Self {
+        let mut clip = self;
+        if let Some(c) = draw.content_clip() {
+            if let Some(x) = &c.x {
+                clip.x = clip.x.max(edge(x.start.get(), COL));
+                clip.right = clip.right.min(edge(x.end.get(), COL));
+            }
+            if let Some(y) = &c.y {
+                clip.y = clip.y.max(edge(y.start.get(), ROW));
+                clip.bottom = clip.bottom.min(edge(y.end.get(), ROW));
+            }
+        }
+        clip
     }
 
     fn bounds(origin: Origin, size: Size) -> Self {
@@ -165,9 +180,71 @@ fn blend(top: Rgba, bottom: Option<Rgba>) -> Rgba {
     )
 }
 
+// Rebuild complete rows so a change to either half of a wide glyph also
+// restores the cells underneath it. Both old and new coverage matter on removal.
+fn changed_rows(old: &[Draw], new: &[Draw], viewport: Rect) -> Rect {
+    let prefix = old
+        .iter()
+        .zip(new)
+        .take_while(|(a, b)| same_draw(a, b))
+        .count();
+    let (old, new) = (&old[prefix..], &new[prefix..]);
+    let suffix = old
+        .iter()
+        .rev()
+        .zip(new.iter().rev())
+        .take_while(|(a, b)| same_draw(a, b))
+        .count();
+    let mut rows = Rect {
+        y: viewport.bottom,
+        bottom: 0,
+        ..viewport
+    };
+    for draw in old[..old.len() - suffix]
+        .iter()
+        .chain(&new[..new.len() - suffix])
+    {
+        let clip = viewport.clipped(draw);
+        if clip.empty() {
+            continue;
+        }
+        let coverage = match draw {
+            Draw::Fill { origin, size, .. } | Draw::Border { origin, size, .. } => {
+                clip.intersect(Rect::bounds(*origin, *size))
+            }
+            Draw::Text {
+                origin,
+                paragraph,
+                span,
+                ..
+            } => {
+                for (n, line) in paragraph.lines.iter().enumerate() {
+                    if span.as_ref().is_some_and(|s| s.line != n) {
+                        continue;
+                    }
+                    let y = edge(origin.y.get() + line.top, ROW);
+                    if (clip.y..clip.bottom).contains(&y) {
+                        rows.y = rows.y.min(y);
+                        rows.bottom = rows.bottom.max(y + 1);
+                    }
+                }
+                continue;
+            }
+            _ => clip,
+        };
+        if !coverage.empty() {
+            rows.y = rows.y.min(coverage.y);
+            rows.bottom = rows.bottom.max(coverage.bottom);
+        }
+    }
+    rows
+}
+
 #[derive(Default)]
 pub(super) struct Grid {
     width: usize,
+    first_row: usize,
+    draws: Vec<Draw>,
     cells: Vec<Cell>,
     previous: Vec<Cell>,
     pictures: Vec<Picture>,
@@ -179,7 +256,7 @@ impl Grid {
     pub fn present(
         &mut self,
         out: &mut impl Write,
-        frame: &ViewFrame,
+        frame: ViewFrame,
         cols: u16,
         rows: u16,
         kitty: bool,
@@ -190,21 +267,41 @@ impl Grid {
         let len = width * height;
         let reset = reset || width != self.width || len != self.previous.len();
         self.width = width;
-        self.cells.clear();
-        self.cells.try_reserve(len)?;
-        self.cells.resize(len, Cell::default());
         let viewport = Rect {
             x: 0,
             y: 0,
             right: width,
             bottom: height,
         };
+        let (draws, _) = frame.into_parts();
+        let dirty = if reset {
+            viewport
+        } else {
+            changed_rows(&self.draws, &draws, viewport)
+        };
+        if dirty.empty() && !kitty {
+            self.draws = draws;
+            return Ok(false);
+        }
+        // For a near-full scroll, swap buffers instead of copying most rows back.
+        let dirty = if dirty.bottom.saturating_sub(dirty.y) * 4 >= height * 3 {
+            viewport
+        } else {
+            dirty
+        };
+        self.first_row = dirty.y;
+        let start = dirty.y * width;
+        let count = dirty.bottom.saturating_sub(dirty.y) * width;
+        self.cells.clear();
+        self.cells.try_reserve(count)?;
+        self.cells.resize(count, Cell::default());
         self.pictures.clear();
-        self.draw(frame.draws(), viewport, Transform2D::IDENTITY, kitty)?;
+        self.draw(&draws, viewport, dirty, Transform2D::IDENTITY, kitty)?;
         // Repaint blank cells on resize too. Erasing the display can evict Kitty images.
         let mut end = None;
         let mut style = None;
-        for (i, cell) in self.cells.iter().enumerate() {
+        for (offset, cell) in self.cells.iter().enumerate() {
+            let i = start + offset;
             if cell.tail || (!reset && self.previous[i] == *cell) {
                 continue;
             }
@@ -237,13 +334,22 @@ impl Grid {
             out.write_all(b"\x1b[0m")?;
         }
         let changed = self.graphics.sync(out, &mut self.pictures, reset)?;
-        std::mem::swap(&mut self.cells, &mut self.previous);
+        if count == len {
+            std::mem::swap(&mut self.cells, &mut self.previous);
+        } else {
+            self.previous[start..start + count].swap_with_slice(&mut self.cells);
+        }
+        self.draws = draws;
         Ok(reset || changed || end.is_some())
     }
 
     pub fn clear_images(&mut self, out: &mut impl Write) -> io::Result<()> {
         self.graphics.sync(out, &mut Vec::new(), false)?;
         Ok(())
+    }
+
+    fn index(&self, x: usize, y: usize) -> usize {
+        (y - self.first_row) * self.width + x
     }
 
     // Overwriting either half of a wide grapheme erases the entire character.
@@ -284,20 +390,25 @@ impl Grid {
         &mut self,
         draws: &[Draw],
         bounds: Rect,
+        dirty: Rect,
         transform: Transform2D,
         kitty: bool,
     ) -> anyhow::Result<()> {
         for draw in draws {
-            let mut clip = bounds;
-            if let Some(c) = draw.content_clip() {
-                if let Some(x) = &c.x {
-                    clip.x = clip.x.max(edge(x.start.get(), COL));
-                    clip.right = clip.right.min(edge(x.end.get(), COL));
-                }
-                if let Some(y) = &c.y {
-                    clip.y = clip.y.max(edge(y.start.get(), ROW));
-                    clip.bottom = clip.bottom.min(edge(y.end.get(), ROW));
-                }
+            let mut clip = bounds.clipped(draw);
+            // Kitty placements are reconciled against the entire viewport.
+            if !kitty
+                || matches!(
+                    draw,
+                    Draw::Text { .. }
+                        | Draw::Border { .. }
+                        | Draw::Fill {
+                            fill: Fill::Solid(_) | Fill::Gradient(_),
+                            ..
+                        }
+                )
+            {
+                clip = clip.intersect(dirty);
             }
             if clip.empty() {
                 continue;
@@ -308,12 +419,18 @@ impl Grid {
                     alpha,
                     transform: t,
                     ..
-                } if *alpha > 0 => {
-                    self.draw(draws, clip, transform.concat(t.unwrap_or_default()), kitty)?
-                }
+                } if *alpha > 0 => self.draw(
+                    draws,
+                    clip,
+                    dirty,
+                    transform.concat(t.unwrap_or_default()),
+                    kitty,
+                )?,
                 Draw::Bloom { content, .. }
                 | Draw::ProgressiveBlur { content, .. }
-                | Draw::Pixelate { content, .. } => self.draw(content, clip, transform, kitty)?,
+                | Draw::Pixelate { content, .. } => {
+                    self.draw(content, clip, dirty, transform, kitty)?
+                }
                 Draw::Fill {
                     origin, size, fill, ..
                 } => {
@@ -415,7 +532,7 @@ impl Grid {
                                 line.top,
                                 *size,
                             )? {
-                                self.put(y * self.width + x as usize, w, text, fg, attrs);
+                                self.put(self.index(x as usize, y), w, text, fg, attrs);
                             }
                         }
                     }
@@ -462,7 +579,7 @@ impl Grid {
                                 (true, _, _, _) | (_, true, _, _) => "─",
                                 _ => "│",
                             };
-                            self.put(y * self.width + x, 1, ch, *c, Attributes::default());
+                            self.put(self.index(x, y), 1, ch, *c, Attributes::default());
                         }
                     }
                 }
@@ -479,7 +596,7 @@ impl Grid {
                 if c.alpha == 0 {
                     continue;
                 }
-                let i = y * self.width + x;
+                let i = self.index(x, y);
                 if c.alpha == 255 && (!self.cells[i].text.is_empty() || self.cells[i].tail) {
                     self.erase(i);
                 }

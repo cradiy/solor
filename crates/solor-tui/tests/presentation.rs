@@ -388,3 +388,46 @@ fn editor_cursor_survives_redraw_resize_and_return_to_text_input() -> Result<()>
     assert_eq!(out, b"\x1b[<1u\x1b[0 q");
     Ok(())
 }
+
+#[test]
+fn moving_an_overlay_restores_the_underlying_wide_glyph() -> Result<()> {
+    use solor::rgb;
+    let mut view = Tui::default().graphics(GraphicsProtocol::Kitty).mount(
+        Ui::new(),
+        component(|cx| {
+            let top = cx.signal(px(16.));
+            div()
+                .w_full()
+                .h_full()
+                .focusable()
+                .auto_focus()
+                .on_key_down(move |_, cx| cx.set(top, px(48.)))
+                .child(text("中文").absolute().top(px(16.)))
+                .child(text("AB").absolute().top(px(48.)))
+                .child(
+                    div()
+                        .absolute()
+                        .top(top)
+                        .left(px(8.))
+                        .w(px(8.))
+                        .h(px(16.))
+                        .bg(rgb(0xabcdef)),
+                )
+        }),
+    )?;
+    let mut out = Vec::new();
+    view.draw(&mut out, 20, 8)?;
+    view.event(key(KeyCode::Down))?;
+    out.clear();
+    view.draw(&mut out, 20, 8)?;
+    let output = String::from_utf8(out)?;
+    assert!(
+        output.contains("\x1b[2;1H") && output.contains('中'),
+        "{output:?}"
+    );
+    assert!(
+        output.contains("\x1b[4;2H") && output.contains("48;2;171;205;239m "),
+        "{output:?}"
+    );
+    Ok(())
+}

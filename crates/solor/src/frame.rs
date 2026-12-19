@@ -476,6 +476,68 @@ fn translate_draws(draws: &mut [Draw], offset: Origin) -> Result<()> {
     Ok(())
 }
 
+/// Compares retained commands for damage tracking. Shaped paragraphs must
+/// share the same allocation so comparison does not walk every glyph.
+pub fn same_draw(a: &Draw, b: &Draw) -> bool {
+    match (a, b) {
+        (
+            Draw::Group {
+                clip,
+                transform,
+                alpha,
+                gradient_map,
+                blend_mode,
+                draws,
+            },
+            Draw::Group {
+                clip: other_clip,
+                transform: other_transform,
+                alpha: other,
+                blend_mode: other_mode,
+                gradient_map: other_map,
+                draws: children,
+            },
+        ) => {
+            clip == other_clip
+                && transform == other_transform
+                && alpha == other
+                && blend_mode == other_mode
+                && gradient_map == other_map
+                && draws.len() == children.len()
+                && draws.iter().zip(children).all(|(a, b)| same_draw(a, b))
+        }
+        (
+            Draw::Text {
+                origin,
+                size,
+                color,
+                paragraph,
+                span,
+                cell_style,
+                clip,
+            },
+            Draw::Text {
+                origin: at,
+                size: extent,
+                color: ink,
+                paragraph: shaped,
+                span: other_span,
+                cell_style: other_style,
+                clip: other_clip,
+            },
+        ) => {
+            origin == at
+                && size == extent
+                && color == ink
+                && clip == other_clip
+                && span == other_span
+                && cell_style == other_style
+                && Rc::ptr_eq(paragraph, shaped)
+        }
+        _ => a == b,
+    }
+}
+
 /// Shifts already-recorded view-space primitives, clips, and nested group transforms for offscreen rendering.
 pub fn shift_draws(draws: &mut [Draw], offset: Origin) -> Result<()> {
     for draw in draws {

@@ -8,7 +8,7 @@ pub mod glyphs;
 #[cfg(feature = "svg-raster")]
 pub mod svg;
 pub use crate::fill::OpaqueLinearGradient;
-pub use crate::frame::shift_draws;
+pub use crate::frame::{same_draw, shift_draws};
 
 /// Returns the immutable fragment program for a renderer drawing this effect.
 #[cfg(feature = "shader")]

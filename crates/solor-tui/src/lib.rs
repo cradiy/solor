@@ -314,9 +314,7 @@ impl TuiView {
             (x.round() as u16, y.floor() as u16)
         });
         let changed = match &mut self.output {
-            Output::Cells(grid, kitty) => {
-                grid.present(out, &frame, columns, rows, *kitty, reset)?
-            }
+            Output::Cells(grid, kitty) => grid.present(out, frame, columns, rows, *kitty, reset)?,
             Output::Canvas(canvas) => canvas.present(out, frame, size, scale, window, reset)?,
         };
         self.caret.viewport = Some((columns, rows));
