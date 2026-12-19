@@ -102,6 +102,36 @@ fn worker_completion_redraws_an_idle_terminal_without_input() -> Result<()> {
 }
 
 #[test]
+fn pacing_changes_reschedule_pending_ticks_and_coalesce_input_redraws() -> Result<()> {
+    use solor::platform::FramePacing;
+
+    let mut handle = None;
+    let mut view = Tui::default()
+        .frame_pacing(FramePacing::Limit(1))
+        .mount_with(Ui::new(), |window| {
+            handle = Some(window);
+            component(|_| div().on_frame(|_, _| Ok(())))
+        })?;
+    let window = handle.unwrap();
+    view.draw_cells(10, 2)?;
+    let tick = view.next_animation_frame().unwrap();
+    window.request_redraw();
+    window.request_redraw();
+    assert_eq!(view.next_redraw(), Some(tick));
+    window.set_frame_pacing(FramePacing::Uncapped);
+    let immediate = view.next_animation_frame().unwrap();
+    assert_eq!(tick - immediate, Duration::from_secs(1));
+    assert!(view.next_redraw().unwrap() <= Instant::now());
+
+    window.set_frame_pacing(FramePacing::Vsync);
+    let pending = view.next_animation_frame();
+    view.draw(&mut Vec::new(), 10, 2)?;
+    assert_eq!(view.next_animation_frame(), pending);
+    assert!(view.next_redraw().is_none());
+    Ok(())
+}
+
+#[test]
 fn host_clock_delivers_one_tick_per_submitted_frame() -> Result<()> {
     let mut ui = Ui::new();
     let running = ui.context().signal(true);
@@ -120,6 +150,7 @@ fn host_clock_delivers_one_tick_per_submitted_frame() -> Result<()> {
     assert!(view.next_redraw().is_some_and(|at| at <= Instant::now()));
     view.context().set(running, false)?;
     assert!(!view.draw(&mut out, 20, 4)?);
+    assert!(view.next_animation_frame().is_none());
     assert!(view.next_redraw().is_none());
     Ok(())
 }

@@ -31,8 +31,8 @@ use solor::{
     Instant, Pixels, Render, Ui, ViewFrame,
     layout::Size,
     platform::{
-        EventResponse, PlatformWindow, Presentation, UiWindow, ViewRenderer, WindowControl,
-        WindowEvent, WindowHandle, WindowHandler,
+        EventResponse, FramePacing, FrameSchedule, PlatformWindow, Presentation, UiWindow,
+        ViewRenderer, WindowControl, WindowEvent, WindowHandle, WindowHandler,
     },
     px,
     raster::RasterScale,
@@ -106,6 +106,7 @@ impl QuitKey {
 #[derive(Default)]
 pub struct Tui {
     metrics: CellMetrics,
+    pacing: FramePacing,
     canvas: bool,
     native_scroll: Option<bool>,
     inline_rows: Option<u16>,
@@ -116,6 +117,13 @@ pub struct Tui {
 }
 
 impl Tui {
+    /// Sets the initial frame pacing. Terminals have no display callbacks, so
+    /// `Vsync` uses a 60 Hz animation timer and allows immediate input redraws.
+    pub fn frame_pacing(mut self, pacing: FramePacing) -> Self {
+        self.pacing = pacing;
+        self
+    }
+
     /// Runs in the main terminal buffer for up to `rows` lines, starting on a
     /// fresh line. [`Self::run`] clears the view on exit. Requires cursor position
     /// reports. Caller-managed loops can use [`TuiView::draw_in`] directly.
@@ -226,12 +234,14 @@ impl Tui {
         ui.set_host_draws_caret(true);
         let clipboard = clipboard::TerminalClipboards::attach(&mut ui);
         let life = Rc::new(TerminalWindow::default());
+        life.schedule.set(self.pacing);
         let target = Rc::downgrade(&life);
         let handle = WindowHandle::new(target);
         let mut window = UiWindow::with_renderer(ui, root(handle), Recorder)?;
         window.event(WindowEvent::KeyboardFocus(true))?;
         Ok(TuiView {
             life,
+            clock: FrameClock::default(),
             window,
             clipboard,
             output,
@@ -345,6 +355,7 @@ enum Output {
 /// A mounted Solor tree and its last successfully submitted terminal frame.
 pub struct TuiView {
     life: Rc<TerminalWindow>,
+    clock: FrameClock,
     window: UiWindow<Recorder>,
     clipboard: clipboard::TerminalClipboards,
     output: Output,
@@ -359,13 +370,36 @@ pub struct TuiView {
 }
 
 #[derive(Default)]
+struct FrameClock {
+    last_frame: Option<Instant>,
+    animation_since: Option<Instant>,
+}
+
+impl FrameClock {
+    fn submitted(&mut self, start: Instant, animate: bool) {
+        self.last_frame = Some(start);
+        if animate {
+            // Input redraws between ticks must not postpone a pending animation.
+            self.animation_since.get_or_insert(start);
+        } else {
+            self.animation_since = None;
+        }
+    }
+}
+
+#[derive(Default)]
 struct TerminalWindow {
+    schedule: FrameSchedule,
     closed: cell::Cell<bool>,
     redraw: cell::Cell<bool>,
     close_guard: cell::RefCell<Option<Rc<dyn Fn() -> bool>>>,
 }
 
 impl PlatformWindow for TerminalWindow {
+    fn frame_schedule(&self) -> Option<&FrameSchedule> {
+        Some(&self.schedule)
+    }
+
     fn is_open(&self) -> bool {
         !self.closed.get()
     }
@@ -432,15 +466,32 @@ impl TuiView {
     }
 
     /// Earliest time the host should draw, including initial output and pending copies.
-    /// Recheck after events, task polling and drawing. Animation ticks use the host's clock.
+    /// Recheck after events, task polling and drawing. Animation ticks have a
+    /// separate deadline in [`Self::next_animation_frame`].
     pub fn next_redraw(&self) -> Option<Instant> {
         if !self.is_open() {
-            None
-        } else if self.reset || self.life.redraw.get() || self.clipboard.pending() {
-            Some(Instant::now())
-        } else {
-            self.window.next_redraw()
+            return None;
         }
+        let requested = if self.reset || self.life.redraw.get() || self.clipboard.pending() {
+            Instant::now()
+        } else {
+            self.window.next_redraw()?
+        };
+        Some(self.frame_limit().map_or(requested, |at| at.max(requested)))
+    }
+
+    /// When to send [`WindowEvent::FrameReady`] if the host follows the terminal
+    /// animation clock. A caller-owned loop can supply its own ticks instead.
+    pub fn next_animation_frame(&self) -> Option<Instant> {
+        let since = self.clock.animation_since?;
+        self.is_open().then(|| {
+            self.frame_limit()
+                .unwrap_or_else(|| since + Duration::from_secs_f64(1. / 60.))
+        })
+    }
+
+    fn frame_limit(&self) -> Option<Instant> {
+        Some(self.clock.last_frame? + self.life.schedule.get().interval()?)
     }
 
     /// Schedules a frame using the retained terminal contents for comparison.
@@ -467,6 +518,9 @@ impl TuiView {
     pub fn window_event(&mut self, event: WindowEvent) -> Result<EventResponse> {
         if !self.is_open() {
             return Ok(EventResponse::default());
+        }
+        if matches!(event, WindowEvent::FrameReady(_)) {
+            self.clock.animation_since = None;
         }
         let mut response = match event {
             WindowEvent::Key(_) => {
@@ -564,6 +618,7 @@ impl TuiView {
             width: px(f32::from(columns) * cell[0]),
             height: px(f32::from(rows) * cell[1]),
         };
+        let start = Instant::now();
         let reset = std::mem::replace(&mut self.reset, true) || self.changes.is_some();
         self.life.redraw.set(false);
         let frame = self.window.frame(size, scale)?;
@@ -588,9 +643,10 @@ impl TuiView {
         self.caret.automatic = cursor;
         self.caret.present(out, area, changed, reset)?;
         self.window.frame_submitted()?;
+        self.clock.submitted(start, animate);
+        self.reset = false;
         self.area = Some(area);
         self.cell = cell;
-        self.reset = false;
         Ok(animate)
     }
 
@@ -649,28 +705,28 @@ impl TuiView {
         let waker = Waker::from(Arc::new(MainThread(thread::current())));
         let mut cx = Context::from_waker(&waker);
 
-        let mut animation = None;
         while self.is_open() {
             self.poll_tasks(&waker)?;
             self.clipboard.flush(out)?;
-            if let Some(inline) = &mut inline {
-                inline.write_pending(out, &size, self)?;
+            if inline.as_deref_mut().is_some_and(Inline::has_pending) {
+                self.request_redraw();
             }
+            let visible = size.columns > 0 && size.rows > 0;
+            let redraw = self.next_redraw();
             let now = Instant::now();
-            if animation.is_some_and(|at| now >= at) {
-                self.window_event(WindowEvent::FrameReady(start.elapsed()))?;
-                animation = None;
+            let tick = self.next_animation_frame().is_some_and(|at| at <= now);
+            if visible && tick {
+                self.window_event(WindowEvent::FrameReady(now.duration_since(start)))?;
             }
-            if self.next_redraw().is_some_and(|at| at <= Instant::now()) {
+            if visible && self.is_open() && (tick || redraw.is_some_and(|at| at <= now)) {
+                if let Some(inline) = &mut inline {
+                    inline.write_pending(out, &size, self)?;
+                }
                 let area = inline
                     .as_ref()
                     .and_then(|v| v.area)
                     .unwrap_or(TerminalArea::new(0, 0, size.columns, size.rows));
-                if size.columns != 0 && size.rows != 0 && self.draw_in(out, &size, area)? {
-                    animation.get_or_insert(now + Duration::from_secs_f64(1. / 60.));
-                } else {
-                    animation = None;
-                }
+                self.draw_in(out, &size, area)?;
             }
             if !self.is_open() {
                 break;
@@ -708,10 +764,16 @@ impl TuiView {
                     }
                 }
                 Poll::Pending => {
-                    let deadline = animation.into_iter().chain(self.next_redraw()).min();
+                    let deadline = self
+                        .next_animation_frame()
+                        .into_iter()
+                        .chain(self.next_redraw())
+                        .min();
                     match deadline {
-                        Some(at) if size.columns > 0 && size.rows > 0 => {
-                            thread::park_timeout(at.saturating_duration_since(Instant::now()))
+                        Some(at) if visible => {
+                            if let Some(wait) = at.checked_duration_since(Instant::now()) {
+                                thread::park_timeout(wait);
+                            }
                         }
                         _ => thread::park(),
                     }

@@ -1,6 +1,6 @@
 use crate::{Cell, Output, TuiView, cols, rows};
 use anyhow::{Result, bail, ensure};
-use solor::{layout::Size, platform::WindowHandler, raster::RasterScale};
+use solor::{Instant, layout::Size, platform::WindowHandler, raster::RasterScale};
 use std::ops::Range;
 
 /// A borrowed native grid. Positions are zero-based and count physical columns.
@@ -52,6 +52,7 @@ impl TuiView {
             width: cols(columns),
             height: rows(lines),
         };
+        let start = Instant::now();
         let reset = std::mem::replace(&mut self.reset, true) || self.changes.is_none();
         self.life.redraw.set(false);
         let frame = self.window.frame(size, RasterScale::ONE)?;
@@ -62,6 +63,7 @@ impl TuiView {
         self.window.frame_submitted()?;
         self.area = None;
         self.reset = false;
+        self.clock.submitted(start, animate);
         let (clipboard, primary_selection) = self.clipboard.take_pending();
         Ok(CellFrame {
             width: columns,

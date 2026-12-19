@@ -39,6 +39,7 @@ pub(super) struct Inline {
     height: u16,
     metrics: CellMetrics,
     inbox: Option<Inbox>,
+    pending: Option<String>,
     pub area: Option<TerminalArea>,
 }
 
@@ -48,6 +49,7 @@ impl Inline {
             height,
             metrics,
             inbox,
+            pending: None,
             area: None,
         }
     }
@@ -95,6 +97,16 @@ impl Inline {
         Ok(())
     }
 
+    pub fn has_pending(&mut self) -> bool {
+        if self.pending.is_none() {
+            self.pending = self
+                .inbox
+                .as_ref()
+                .and_then(|inbox| inbox.rx.try_recv().ok());
+        }
+        self.pending.is_some()
+    }
+
     pub fn write_pending(
         &mut self,
         out: &mut impl Write,
@@ -108,7 +120,12 @@ impl Inline {
             return Ok(());
         }
         // A producer that refills the queue wakes the next event-loop turn.
-        let mut messages = inbox.rx.try_iter().take(inbox.capacity).peekable();
+        let mut messages = self
+            .pending
+            .take()
+            .into_iter()
+            .chain(inbox.rx.try_iter().take(inbox.capacity))
+            .peekable();
         if messages.peek().is_none() {
             return Ok(());
         }
