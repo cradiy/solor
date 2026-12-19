@@ -3265,7 +3265,7 @@ fn compare_host_text(
                     baseline: 12.,
                     height: 16.,
                     width: 16.,
-                    glyphs: Vec::new(),
+                    glyphs: Default::default(),
                 }],
                 raster: PlatformTextRaster::new(Self(self.0.clone())),
             })

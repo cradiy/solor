@@ -42,7 +42,7 @@ impl PlatformText for HostText {
                 baseline: 12.0,
                 height: 16.0,
                 width: 45.0,
-                glyphs: Vec::new(),
+                glyphs: Default::default(),
             }],
             raster: PlatformTextRaster::new(HostMask),
         })

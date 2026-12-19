@@ -41,6 +41,7 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::num::NonZeroUsize;
 use std::rc::{Rc, Weak};
+use std::sync::Arc;
 
 use crate::style::{FontFeature, FontStyle, TextAlign, TextAttributes, TextOverflow, WhiteSpace};
 use crate::{Pixels, SharedString, px};
@@ -268,7 +269,7 @@ impl RunGradient {
             return regions;
         }
         for line in &paragraph.lines {
-            for glyph in &line.glyphs {
+            for glyph in line.glyphs.iter() {
                 let byte = line.source_start + glyph.start;
                 let index = regions.partition_point(|r| r.range.end <= byte);
                 if let Some(region) = regions.get_mut(index).filter(|r| r.range.contains(&byte)) {
@@ -337,7 +338,7 @@ pub struct Line {
     /// Shaped width of the line.
     pub width: f32,
     /// Glyphs in drawing order.
-    pub glyphs: Vec<Glyph>,
+    pub glyphs: Arc<[Glyph]>,
 }
 
 impl Glyph {
@@ -371,7 +372,7 @@ impl Line {
             .iter()
             .map(|g| g.font_extents(faces))
             .fold((0f32, 0f32), |(a, d), (up, down)| (a.max(up), d.max(down)));
-        for glyph in &mut self.glyphs {
+        for glyph in Arc::make_mut(&mut self.glyphs) {
             let (ascent, descent) = glyph.font_extents(faces);
             let top = ascent - above;
             let bottom = below - descent;
@@ -569,7 +570,7 @@ impl Paragraph {
     }
 
     // The source backing is shared with the node and adds no cache-owned allocation.
-    /// Estimates storage retained by this paragraph and its line and glyph vectors.
+    /// Estimates storage retained by this paragraph and its lines and shared glyphs.
     pub fn retained_bytes(&self) -> usize {
         std::mem::size_of::<Self>()
             + self.faces.capacity() * std::mem::size_of::<FontFace>()
@@ -577,7 +578,7 @@ impl Paragraph {
             + self
                 .lines
                 .iter()
-                .map(|l| l.glyphs.capacity() * std::mem::size_of::<Glyph>())
+                .map(|l| std::mem::size_of_val(&*l.glyphs))
                 .sum::<usize>()
     }
 }
@@ -1184,7 +1185,7 @@ impl Engine {
                 baseline: run.line_y,
                 height: run.line_height,
                 width: line_width,
-                glyphs,
+                glyphs: glyphs.into(),
             };
             if prepared.has_vertical_alignment {
                 line.align_glyphs(&faces);
@@ -1780,7 +1781,7 @@ impl Text {
                         .ok_or(LayoutError::Node("invalid platform text source offset"))
                 };
                 line.source_start = original_offset(0)?;
-                for glyph in &mut line.glyphs {
+                for glyph in Arc::make_mut(&mut line.glyphs) {
                     glyph.start = original_offset(glyph.start)? - line.source_start;
                     glyph.end = original_offset(glyph.end)? - line.source_start;
                 }

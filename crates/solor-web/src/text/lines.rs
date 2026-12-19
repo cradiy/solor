@@ -208,7 +208,7 @@ impl<'a> LineLayout<'a> {
                         baseline: top + base_baseline,
                         height: base_line_height,
                         width: advance,
-                        glyphs,
+                        glyphs: glyphs.into(),
                     });
                     paint.push(PositionedLine {
                         text: display.text.into_owned(),
@@ -354,7 +354,7 @@ impl<'a> LineLayout<'a> {
                         baseline: top + line_baseline,
                         height: line_height,
                         width: advance,
-                        glyphs,
+                        glyphs: glyphs.into(),
                     });
                     paint.push(PositionedLine {
                         text: String::new(),

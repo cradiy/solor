@@ -135,7 +135,7 @@ fn edited_rows(from: &Draw, to: &Draw, mut rows: Rect) -> Option<Rect> {
         a.top != b.top
             || (styled && a.source_start != b.source_start)
             || line_text(&old.text, a) != line_text(&new.text, b)
-            || a.glyphs != b.glyphs
+            || (!std::sync::Arc::ptr_eq(&a.glyphs, &b.glyphs) && a.glyphs != b.glyphs)
     });
     if let Some((a, b)) = changed.next() {
         rows.y = text_row(y, a).min(text_row(y, b)) as usize;
