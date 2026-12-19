@@ -295,7 +295,7 @@ impl Tui {
             cell: [COL, ROW],
             caret: caret::Caret::default(),
             keyboard: self.keyboard,
-            keyboard_active: false,
+            keyboard_active: None,
             quit_key: self.quit_key,
             reset: true,
         })
@@ -502,7 +502,7 @@ pub struct TuiView {
     cell: [f32; 2],
     caret: caret::Caret,
     keyboard: KeyboardMode,
-    keyboard_active: bool,
+    keyboard_active: Option<event::KeyboardEnhancementFlags>,
     quit_key: QuitKey,
     reset: bool,
 }
@@ -687,6 +687,41 @@ impl TuiView {
         Ok(())
     }
 
+    /// Changes input handling without remounting the view. Terminal settings
+    /// take effect immediately on an active terminal, or at the next terminal draw.
+    pub fn set_keyboard_mode(
+        &mut self,
+        out: &mut impl Write,
+        mode: KeyboardMode,
+    ) -> io::Result<()> {
+        let flags = mode.enhancements();
+        if self.area.is_some() && self.keyboard_active != flags {
+            self.sync_keyboard(out, flags)?;
+            out.flush()?;
+        }
+        self.keyboard = mode;
+        Ok(())
+    }
+
+    fn sync_keyboard(
+        &mut self,
+        out: &mut impl Write,
+        flags: Option<event::KeyboardEnhancementFlags>,
+    ) -> io::Result<()> {
+        if self.keyboard_active == flags {
+            return Ok(());
+        }
+        if self.keyboard_active.is_some() {
+            crossterm::queue!(out, event::PopKeyboardEnhancementFlags)?;
+            self.keyboard_active = None;
+        }
+        if let Some(flags) = flags {
+            crossterm::queue!(out, event::PushKeyboardEnhancementFlags(flags))?;
+            self.keyboard_active = Some(flags);
+        }
+        Ok(())
+    }
+
     /// Updates only the terminal cursor. Before the first draw the position is deferred.
     /// The override persists across frames until replaced with [`Cursor::default()`].
     pub fn set_cursor(&mut self, out: &mut impl Write, cursor: Cursor) -> io::Result<()> {
@@ -747,12 +782,7 @@ impl TuiView {
         let TerminalArea { columns, rows, .. } = area;
         ensure!(columns > 0 && rows > 0, "empty terminal viewport");
         let fullscreen = columns == window.columns && rows == window.rows;
-        if !self.keyboard_active
-            && let Some(flags) = self.keyboard.enhancements()
-        {
-            crossterm::queue!(out, event::PushKeyboardEnhancementFlags(flags))?;
-            self.keyboard_active = true;
-        }
+        self.sync_keyboard(out, self.keyboard.enhancements())?;
         let mut scale = RasterScale::ONE;
         let mut cell = [COL, ROW];
         if matches!(self.output, Output::Canvas(_))
@@ -808,10 +838,7 @@ impl TuiView {
     }
 
     fn restore_modes(&mut self, out: &mut impl Write) -> io::Result<()> {
-        if self.keyboard_active {
-            crossterm::queue!(out, event::PopKeyboardEnhancementFlags)?;
-            self.keyboard_active = false;
-        }
+        self.sync_keyboard(out, None)?;
         self.caret.restore(out)
     }
 

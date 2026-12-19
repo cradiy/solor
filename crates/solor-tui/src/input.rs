@@ -31,19 +31,39 @@ pub enum KeyboardMode {
 }
 
 impl KeyboardMode {
-    /// Queries the controlling terminal before starting an input reader.
-    /// This can block while waiting for replies. An unsuccessful probe selects
-    /// [`Self::Standard`], leaving Alt shortcuts intact.
+    /// Infers keyboard support from the interactive terminal environment without
+    /// reading input. Unknown terminals and multiplexers keep the standard mode.
     pub fn detect() -> Self {
-        use std::io::{self, IsTerminal};
-        if io::stdin().is_terminal()
-            && io::stdout().is_terminal()
-            && crossterm::terminal::supports_keyboard_enhancement().unwrap_or(false)
+        use std::{
+            env,
+            io::{self, IsTerminal},
+        };
+        if !cfg!(unix)
+            || !io::stdin().is_terminal()
+            || !io::stdout().is_terminal()
+            || env::var_os("TMUX").is_some()
+            || env::var_os("STY").is_some()
         {
-            Self::ReportEvents
-        } else {
-            Self::Standard
+            return Self::Standard;
         }
+        let term = env::var("TERM");
+        let program = env::var("TERM_PROGRAM");
+        match (term.as_deref(), program.as_deref()) {
+            (Ok("xterm-kitty" | "xterm-ghostty"), _)
+            | (Ok("xterm-256color"), Ok("Lune" | "ghostty" | "kitty")) => Self::ReportEvents,
+            _ => Self::Standard,
+        }
+    }
+
+    /// For hosts that read raw terminal bytes. Keep the current mode until
+    /// a keyboard flags reply arrives.
+    pub const QUERY: &'static [u8] = b"\x1b[?u";
+
+    /// Recognizes a complete keyboard flags reply. Zero means the protocol is
+    /// supported with all enhancements currently disabled.
+    pub fn from_reply(bytes: &[u8]) -> Option<Self> {
+        let flags = bytes.strip_prefix(b"\x1b[?")?.strip_suffix(b"u")?;
+        (!flags.is_empty() && flags.iter().all(u8::is_ascii_digit)).then_some(Self::ReportEvents)
     }
 
     pub(super) fn enhancements(self) -> Option<Flags> {

@@ -995,3 +995,20 @@ fn canvas_uses_content_cells_for_pointer_edits_and_clips_wide_text() -> Result<(
     );
     Ok(())
 }
+
+#[test]
+fn keyboard_reply_can_upgrade_a_live_view_and_restore_the_host_mode() -> Result<()> {
+    use solor_tui::KeyboardMode;
+    let mut view = Tui::default().mount(Ui::new(), component(|_| div()))?;
+    let mut out = Vec::new();
+    view.draw(&mut out, 10, 2)?;
+    out.clear();
+    let mode = KeyboardMode::from_reply(b"\x1b[?0u").unwrap();
+    view.set_keyboard_mode(&mut out, mode)?;
+    view.set_keyboard_mode(&mut out, mode)?;
+    view.set_keyboard_mode(&mut out, KeyboardMode::Enhanced)?;
+    view.set_keyboard_mode(&mut out, KeyboardMode::EscapePrefix)?;
+    view.finish(&mut out)?;
+    assert_eq!(out, b"\x1b[>15u\x1b[<1u\x1b[>1u\x1b[<1u");
+    Ok(())
+}
