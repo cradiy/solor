@@ -2,7 +2,7 @@
 
 ## Separate unstyled widgets from peer theme crates
 
-Use `solor-widgets` for ready-made UI controls, typed `WidgetTheme` contracts, and `WidgetThemeRuntime`. `solor-widgets` ships no built-in theme tables: without a `provide_widget_theme` ancestor, widgets render with a minimal zero-allocation `UnstyledTheme` fallback. Plug in a peer theme crate — `solor-neutral` (`NeutralTheme`), `solor-material3` (`Material3Theme`), or `solor-liquid-glass` (`LiquidGlassTheme`) — or implement `WidgetTheme` directly for a custom design system.
+Use `solor-widgets` for ready-made UI controls, typed `WidgetTheme` contracts, and `WidgetThemeRuntime`. Widgets fall back to `UnstyledTheme` when there is no `provide_widget_theme` ancestor. Plug in a peer theme crate — `solor-neutral` (`NeutralTheme`), `solor-material3` (`Material3Theme`), or `solor-liquid-glass` (`LiquidGlassTheme`) — or implement `WidgetTheme` directly for a custom design system.
 
 All themes share one widget API. Switching themes or modes via `WidgetThemeRuntime` updates mounted widgets in place without rebuilding the component tree.
 
@@ -52,7 +52,7 @@ Use `theme.set(cx, next_theme)?` or `theme.set_rc(cx, Rc::new(next_theme))?` to 
 
 ## Progressive per-instance customization
 
-Every widget supports four progressive customization layers without forking the widget:
+Choose the smallest customization supported by the concrete widget. Check its builder for available hooks and callback signatures.
 
 1. **Zero-theme / `UnstyledTheme`**: mount any widget without `provide_widget_theme` and style it directly.
 2. **Outer box styling (`solor::Styled`)**: call `.w(...)`, `.px(...)`, `.rounded(...)`, `.bg(...)`, `.border(...)`, `.shadow(...)`, etc. directly on widgets to override outer geometry and layout.
@@ -63,7 +63,7 @@ Use `.variant(...)` and `.size(ControlSize::Sm | Md | Lg)` for semantic presets 
 
 ## Two-way signal bindings and widget families
 
-Interactive controls accept a `Signal<T>` and update it directly on user input. Attach `.on_change(...)` only when additional side effects are needed; pass a read-only `Property<T>` / fixed value when state must remain externally gated.
+For controls with two-way bindings such as `Switch` and `Checkbox`, pass a `Signal<bool>` to let the control update it on user input. Attach `.on_change(...)` only when additional side effects are needed; pass a read-only `Property<T>` / fixed value when state must remain externally gated.
 
 | Family | Key `solor-widgets` controls and options |
 | --- | --- |
@@ -75,6 +75,33 @@ Interactive controls accept a `Signal<T>` and update it directly on user input. 
 | Surfaces and feedback | `Card`, `ListItem`, `Counter` (animated drum numeric display with `.prefix(...)`, `.suffix(...)`, `.grouping(...)`, `.grouping_separator(...)`, `.decimal_separator(...)`), `Progress` (`ProgressShape::Line`, `Ring`, `Wavy`, `WavyRing`, `.animated(...)`), `Badge`, `Tag`, `Alert`, `Skeleton`, `EmptyState`, `Divider`, `ScrollArea` |
 | Navigation and bars | `AppBar`, `NavigationBar`, `NavigationRail`, `FloatingToolbar`, `Breadcrumb`, `Pagination`, `TabStrip`, `TitleBar` |
 | Overlays | `Dialog`, `AlertDialog`, `BottomSheet`, `Drawer`, `DropdownMenu`, `ContextMenu`, `Popover`, `CommandPalette`, `ToastHost`, `Tooltip` |
+
+## Adapt the layout to the available space
+
+Use `.flex_1().min_w(px(0.0))` for a flexible column next to fixed actions. Constrain the height of a scrolling child. Keep form state, selected IDs and navigation state above layout branches so those values survive a switch between a sidebar and a narrow view. For a terminal host, reserve whole rows and use `IconSource::svg("save.svg").cell_glyph("↓")` to supply the grid symbol without loading the SVG on the grid. [Shared widget example](https://github.com/cradiy/solor/blob/main/crates/solor-gallery/examples/field_notes.rs) · [Icon API](https://github.com/cradiy/solor/blob/main/crates/solor-widgets/src/icon.rs)
+
+## Charts and streaming data
+
+Use `LineChart` or `AreaChart` for ordered samples, `BarChart` for categories, `ScatterChart` for independent coordinates, `PieChart` or `DonutChart` for proportions and `Sparkline` for compact trends. Use static points for a fixed series, a supported signal for replacements or `ChartStream` for bounded appends. Keep the stream in the component that owns the feed.
+
+```rust
+use solor::{Context, px};
+use solor_widgets::{ChartPoint, ChartSeries, ChartStream, LineChart};
+
+fn latency(cx: &mut Context<'_>) -> (ChartStream, LineChart) {
+    let stream = ChartStream::with_points(cx, 2048, [
+        ChartPoint::new(0.0, 8.0),
+        ChartPoint::new(1.0, 12.0),
+    ]);
+    let plot = LineChart::new([ChartSeries::new("Latency (ms)", stream)])
+        .height(px(180.0));
+    (stream, plot)
+}
+```
+
+Call `stream.extend(cx, batch)?` once per incoming batch or `stream.push(cx, point)?` for a single sample. Keep X ordered for time-series navigation. Share a `ChartViewportState` to coordinate zoom and pan. Use a textual summary or a cell plot for a [native terminal grid](tui.md).
+
+[Chart examples, axes, hover and zoom](https://github.com/cradiy/solor/blob/main/crates/solor-widgets/tests/chart.rs) · [Stream and data contracts](https://github.com/cradiy/solor/blob/main/crates/solor-widgets/src/components/chart/data.rs)
 
 ## Material 3 Expressive (`solor-material3`)
 

@@ -8,6 +8,8 @@ Choose data ownership and viewport layout separately. A small fixed menu can use
 | Reorder a sequence of stable keys with data owned elsewhere | Pass a `Vec<K>` or `Signal<Vec<K>>` of unique keys and bind each row to its associated data. |
 | Own rows that are independently editable, inserted, removed or moved | Use `SignalVec<T>`. The builder receives each row's stable `Signal<T>`. The collection allocates a signal for each loaded row. |
 
+For a small snapshot replaced as a unit, `Signal<Vec<T>>` can be sufficient. Passing that vector as a keyed list treats its values as keys. Editing a key can remount the row. For a large read-only dataset, virtualizing by count avoids allocating one signal per record. For a mutable dataset prefer stable handles when edits are independent. A virtual viewport bounds mounted rows, while the loaded collection still owns its data.
+
 See the [list inputs and builders](https://github.com/cradiy/solor/blob/main/crates/solor/src/uniform_list.rs).
 
 ## Preserve an editor while the row moves
@@ -57,11 +59,17 @@ If a row is removed, release application references or subscriptions that no lon
 | One row gets a new title or price | Use `cx.set(item, value)?` if the handle is known, or `rows.set(index, value, cx)?` if the update identifies a current position. |
 | A field of a non-cloneable row changes | `cx.update_in_place(item, edit)?` edits the stored struct. In a custom row's paint callback, read that item to track it. |
 | A row moves while a menu for it is open | Keep the handle in the menu. Call `rows.index_of(item, cx)?` just before moving/removing. `None` means it already left the collection. |
-| A page of new rows arrives | Append in one batch: synchronously compute the current length and `rows.splice(end..end, page, cx)?`; in a foreground task call `async_cx.extend(rows, page)?`. |
+| A page of new rows arrives | For a synchronous append compute `let end = rows.items(cx)?.len()` and call `rows.splice(end..end, page, cx)?`. In a foreground task call `async_cx.extend(rows, page)?`. |
 | A refresh returns all records with stable business IDs | Match records by ID. Edit surviving signals, move changed positions and splice new/removed ranges when retaining row identity matters. Replacing every row via `splice(0..len, ...)` creates new identities. |
 | The UI only tracks membership or order | Use `rows.subscribe_order(cx, |handles| ...)?`. The callback receives the final slice once per batch. A row-value subscription receives the item's edits independently. |
 
 For frequent updates identified by domain ID, an application can keep an ID-to-signal map, populated from handles returned by `push` or `insert` and maintained on removal. Reserve `index_of` for operations that need a current position. For a large paged dataset, `cx.signal_vec_with_capacity(initial, expected_total)?` reserves handle slots without creating signals for unloaded rows. [SignalVec implementation and guarantees](https://github.com/cradiy/solor/blob/main/crates/solor/src/state/signal_vec.rs)
+
+### Observe the right change
+
+For a badge showing the row count, initialize it from `rows.items(cx)?.len()` and update it on structural changes. For an external index or persistence callback use `rows.subscribe_order` for handle order and `cx.subscribe(item, ...)` for values. An edit through `rows.set` preserves the handle and does not change order. The observer receives a borrowed value without a mutable UI context. To update another UI signal, prefer a binding or update both at the write site. Keep each returned `BindingId` if the subscription needs to stop before unmount.
+
+[Collection operations and subscription contract](https://github.com/cradiy/solor/blob/main/crates/solor/src/state/signal_vec.rs)
 
 ## Append a page after a background read
 

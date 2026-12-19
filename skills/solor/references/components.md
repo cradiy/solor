@@ -38,7 +38,7 @@ fn bind_disclosure_keys(ui: &mut Ui) {
 }
 ```
 
-Register the binding when setting up the `Ui`. The focused descendant supplies the key context; the ancestor handles the action. Choose key bindings for the control's intended behavior. For reusable slots of heterogeneous children, store `Children` and implement `ParentElement::children_mut`. Reach for `Element` and its `LayoutNode` contract when the primitive needs its own measurement or child placement. [Keyboard dispatch](https://github.com/cradiy/solor/blob/main/crates/solor/tests/key_bindings.rs) · [Focus and navigation](https://github.com/cradiy/solor/blob/main/crates/solor/tests/keyboard_navigation.rs)
+Register the binding when setting up the `Ui`. For raw elements declare keyboard actions explicitly. For a conventional control, `solor_widgets::Button::on_press` already unifies the button activation paths. The focused descendant supplies the key context; the ancestor handles the action. Choose key bindings for the control's intended behavior. For reusable slots of heterogeneous children, store `Children` and implement `ParentElement::children_mut`. Reach for `Element` and its `LayoutNode` contract when the primitive needs its own measurement or child placement. [Keyboard dispatch](https://github.com/cradiy/solor/blob/main/crates/solor/tests/key_bindings.rs) · [Focus and navigation](https://github.com/cradiy/solor/blob/main/crates/solor/tests/keyboard_navigation.rs)
 
 ## Editable text
 
@@ -76,5 +76,16 @@ Give a custom-painted element a size through layout. Paint receives its allocate
 A paint callback can return an error. Frame recording discards that element's draw commands and continues recording its children and siblings. A change to a signal read by the paint callback can invalidate it and retry the paint.
 
 ## Choose the verification boundary
+
+For a GUI development build add `solor-inspector` and pass `InspectorHost::new(content)` as the root where `content` implements `IntoElement`. Keep the wrapper at the root to inspect the whole view. Toggle with F12 or Ctrl+Shift+I. Ctrl+Shift+C picks an element. Inspect bounds, computed styles and signal dependencies before modifying layout or forcing redraws. Use `.on_controller(...)` to integrate application controls or `.on_detach(...)` when the desktop app owns a separate inspector window.
+
+[Inspector API](https://github.com/cradiy/solor/blob/main/crates/solor-inspector/src/lib.rs) · [Inspector integration tests](https://github.com/cradiy/solor/blob/main/crates/solor-inspector/tests/inspector.rs)
+
+| Symptom | First check |
+| --- | --- |
+| A label only changes after reopening the view | Look for a construction-time `cx.read` or formatted string. Bind the signal or a [derived value](state.md#compute-a-value-without-synchronizing-copies). |
+| A row loses its draft after scrolling or sorting | Check the parent owns the editor state and the [row identity](lists.md) survives. |
+| A control looks correct but misses pointer input in a headless test | After `ui.record_frame(view)?` split the frame with `into_parts()` and call `ui.accept_pointer_frame(pointer)?` before dispatching pointer samples. |
+| A graphic is missing only in a terminal | Verify the [selected output mode](tui.md). Use a glyph, native cells or a supported pixel renderer. |
 
 For a state-driven control, mount it with `Ui::mount`, dispatch the same click or key that an app uses, and call `ui.flush()?` before inspecting subscribed values or reconciled children. For geometry or painted output, supply a viewport with `ui.layout(view, size)?` and then record the frame. Use a native window to verify system focus, IME behavior or compositor presentation. [Composition tests](https://github.com/cradiy/solor/blob/main/crates/solor/tests/composition.rs) · [Pointer tests](https://github.com/cradiy/solor/blob/main/crates/solor/tests/pointer_input.rs) · [Rendered frame tests](https://github.com/cradiy/solor/blob/main/crates/solor-render-cpu/tests/view_frame.rs)

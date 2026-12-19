@@ -64,7 +64,36 @@ fn progress_bar(transfer: Signal<Transfer>) -> impl IntoElement {
 }
 ```
 
-If the same view also shows a rarely changing filename, give the label its own `Signal<SharedString>` and use `text(filename)`. Creating a formatted string once inside the mount factory freezes that string. For a derived label that changes with a domain operation, compute it where the operation updates the model and set its text signal in the same event. For an opaque large value, borrow it with `cx.read` and keep the borrow short enough to end before the next write. [Property bindings](https://github.com/cradiy/solor/blob/main/crates/solor/tests/property_signals.rs) · [Paint reads](https://github.com/cradiy/solor/blob/main/crates/solor/src/element.rs) · [Mutation operations](https://github.com/cradiy/solor/blob/main/crates/solor/src/lib.rs)
+Keep a rarely changing filename in a separate `Signal<SharedString>` and bind it with `text(filename)`. Borrow large values briefly so reads end before writes.
+
+[Property bindings](https://github.com/cradiy/solor/blob/main/crates/solor/tests/property_signals.rs) · [Paint reads](https://github.com/cradiy/solor/blob/main/crates/solor/src/element.rs) · [Mutation operations](https://github.com/cradiy/solor/blob/main/crates/solor/src/lib.rs)
+
+## Compute a value without synchronizing copies
+
+For a single property, project directly with `Property::from_signal`. For a value reused by multiple consumers, create a derived signal in their common owner. A derived computation receives a read-only context, tracks the sources it actually reads, recomputes at flush and compares the result before notifying downstream consumers.
+
+```rust
+use solor::{Context, SharedString, Signal, style::Property};
+
+fn save_status(
+    cx: &mut Context<'_>,
+    changed: Signal<usize>,
+    saving: Signal<bool>,
+) -> anyhow::Result<(Signal<SharedString>, Property<bool>)> {
+    let label = cx.derived(move |read| {
+        if *read.read(saving)? {
+            return Ok(SharedString::from("Saving"));
+        }
+        Ok(SharedString::from(format!("{} unsaved", read.read(changed)?)))
+    })?;
+    let disabled = Property::from_signal(changed, |n| *n == 0);
+    Ok((label, disabled))
+}
+```
+
+Bind `text(label)` and `Button::new("Save").disabled(disabled)`. Here the button is disabled when there are no changes. If the rule only depends on a Boolean signal, pass it directly, as in `.disabled(saving)`. In a `ReadContext` use `read_prop` for an existing property. When code needs the result immediately inside the same write callback, use the new input values directly.
+
+[Computed values and conditional dependencies](https://github.com/cradiy/solor/blob/main/crates/solor/tests/interaction_foundation.rs) · [Property bindings](https://github.com/cradiy/solor/blob/main/crates/solor/src/style/binding.rs)
 
 ## Observer or UI binding?
 
@@ -96,4 +125,4 @@ The native window host drives flushing. Manual flushing here exposes the batch b
 
 ## Foreground and blocking work
 
-`Context::spawn` gives the future an `AsyncContext` on the UI thread and returns a `TaskHandle`. Dropping the handle binds the task to the spawning element or component and cancels it on unmount; call `.detach()` when work started from an event handler (such as a closing modal button or menu item) must outlive that element, or `.cancel()` to abort it early. Use `AsyncContext` to publish results after an await. `AsyncContext::read(signal, |value| ...)` restricts the borrow to the callback. A blocking file read or decoder can run through `async_cx.spawn_blocking(move || ...).await` on supported native targets. Give the worker owned input and return data to the foreground. A worker that already started can still finish after cancellation. For requests that may overlap, compare a request ID or query generation before applying a late result. [Foreground tasks](https://github.com/cradiy/solor/blob/main/crates/solor/src/tasks.rs) · [Blocking worker](https://github.com/cradiy/solor/blob/main/crates/solor/src/tasks/blocking.rs) · [Paged list example](lists.md)
+`Context::spawn` gives the future an `AsyncContext` on the UI thread and returns a `TaskHandle`. The task stays bound to the spawning owner even when the handle is dropped. Unmounting the owner cancels it. Call `.detach()` when work started from an event handler (such as a closing modal button or menu item) must outlive that element, or `.cancel()` to abort it early. Detaching extends the task lifetime only. Any destination signals must also survive the unmount. Use `AsyncContext` to publish results after an await. `AsyncContext::read(signal, |value| ...)` restricts the borrow to the callback. A blocking file read or decoder can run through `async_cx.spawn_blocking(move || ...).await` on supported native targets. Give the worker owned input and return data to the foreground. A worker that already started can still finish after cancellation. For requests that may overlap, compare a request ID or query generation before applying a late result. [Foreground tasks](https://github.com/cradiy/solor/blob/main/crates/solor/src/tasks.rs) · [Blocking worker](https://github.com/cradiy/solor/blob/main/crates/solor/src/tasks/blocking.rs) · [Paged list example](lists.md)

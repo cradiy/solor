@@ -4,7 +4,9 @@
 
 In an existing app, keep the dependency source already in use and match it when adding another Solor crate. In a workspace, reuse its shared dependency declarations. For a local checkout, use path dependencies to the crates in that checkout.
 
-For a new external app using upstream Git, resolve the default branch before writing the manifest:
+Use `cargo metadata --no-deps --format-version 1` for direct requirements, targets and local feature names. Use `Cargo.lock` or resolved `cargo metadata --locked --format-version 1` for the exact Git commit and crate manifest paths. Add `--offline` when dependencies are cached.
+
+For a new external app using upstream Git, resolve the default branch before writing the manifest.
 
 ```sh
 git ls-remote --symref https://github.com/cradiy/solor.git HEAD
@@ -19,7 +21,7 @@ solor = { git = "https://github.com/cradiy/solor.git", rev = "<SOLOR_REV>" }
 solor-platform = { git = "https://github.com/cradiy/solor.git", rev = "<SOLOR_REV>" }
 ```
 
-For an upgrade, change the Solor crates together, refresh the application lockfile, and check the selected features and targets.
+If upstream is unavailable, use a verified existing lock or a user-supplied checkout and disclose the source. Leave placeholders in illustrative text only. For an upgrade, change the Solor crates together, refresh the application lockfile, and check the selected features and targets. Mixing Git revisions or a path and a Git copy of `solor` can produce incompatible `Signal`, `Ui` and trait types. Use `cargo tree -d` and inspect the package sources before changing code.
 
 Put the window example from [the skill entry point](../SKILL.md) in `src/main.rs` and use the [run command for the target](platforms.md#run-and-package-a-cargo-target). Cargo package names use hyphens; Rust imports use underscores, as in `use solor_platform::WindowOptions`. A direct `solor` dependency enables PNG and JPEG by default. [Package settings](https://github.com/cradiy/solor/blob/main/Cargo.toml) · [Core features](https://github.com/cradiy/solor/blob/main/crates/solor/Cargo.toml)
 
@@ -28,18 +30,26 @@ Put the window example from [the skill entry point](../SKILL.md) in `src/main.rs
 | Crate | When to depend on it |
 | --- | --- |
 | [solor](https://github.com/cradiy/solor/blob/main/crates/solor/src/lib.rs) | Application UI, state, text, layout, interaction, drawing declarations, images and virtual lists. |
-| [solor-widgets](https://github.com/cradiy/solor/blob/main/crates/solor-widgets/src/lib.rs) | Unstyled-by-default UI widgets, typed `WidgetTheme` trait, `WidgetThemeRuntime` (`provide_widget_theme`), per-instance `Styled` / `.style_with` / `.decorate` customization, overlays, navigation, inputs, calendars and safe-area inset propagation. |
-| [solor-neutral](https://github.com/cradiy/solor/blob/main/crates/solor-neutral/src/lib.rs) | Clean neutral light/dark `WidgetTheme` (`NeutralTheme::light()`, `NeutralTheme::dark()`) for desktop and cross-platform apps. |
-| [solor-material3](https://github.com/cradiy/solor/blob/main/crates/solor-material3/src/lib.rs) | Material 3 Expressive `WidgetTheme` (`Material3Theme`), HCT dynamic color roles (`M3ColorRoles`, `resolve_color_roles`), shape/elevation/motion/type tokens, typed variant extensions and Material-exclusive widgets (`LoadingIndicator`, `FabMenu`). |
-| [solor-liquid-glass](https://github.com/cradiy/solor/blob/main/crates/solor-liquid-glass/src/lib.rs) | Cross-platform Liquid Glass `WidgetTheme` (`LiquidGlassTheme`, `light_palette`, `dark_palette`) built on `solor-effects::LiquidGlass` and `solor-widgets::SurfaceBackdrop` with GPU multi-pass WGSL and CPU parity across desktop, Android and Web. |
-| [solor-platform](https://github.com/cradiy/solor/blob/main/crates/solor-platform/src/lib.rs) | Shared application entry point, window or canvas host selection, and platform services. |
+| [solor-platform](https://github.com/cradiy/solor/blob/main/crates/solor-platform/src/lib.rs) | Window and canvas startup, shared platform services and the optional `tui` facade. See [platforms](platforms.md). |
+| [solor-tui](https://github.com/cradiy/solor/blob/main/crates/solor-tui/src/lib.rs) | Direct terminal host, native cell output, Kitty graphics, inline regions and caller-owned event loops. A terminal-only binary can omit `solor-platform`. See [terminal choices](tui.md). |
+| [solor-widgets](https://github.com/cradiy/solor/blob/main/crates/solor-widgets/src/lib.rs) | Controls, charts, overlays and the `WidgetTheme` contract. Choose a [theme or local styles](widgets.md). |
+| [solor-neutral](https://github.com/cradiy/solor/blob/main/crates/solor-neutral/src/lib.rs) | Neutral light/dark themes via `NeutralTheme`. |
+| [solor-material3](https://github.com/cradiy/solor/blob/main/crates/solor-material3/src/lib.rs) | Material 3 color, shape and motion tokens, `Material3Theme` and its extension traits. |
+| [solor-liquid-glass](https://github.com/cradiy/solor/blob/main/crates/solor-liquid-glass/src/lib.rs) | `LiquidGlassTheme` and optical surface styles for widgets. For a standalone backdrop use `solor-effects`. |
+| [solor-inspector](https://github.com/cradiy/solor/blob/main/crates/solor-inspector/src/lib.rs) | Wrap a GUI subtree with `InspectorHost` for [interactive debugging](components.md#choose-the-verification-boundary). |
+| [solor-game](https://github.com/cradiy/solor/blob/main/crates/solor-game/src/lib.rs) | Embedded fixed or variable step simulations, input bindings, sprites, collision and tilemaps. Optional `gamepad` support. |
+| [solor-3d](https://github.com/cradiy/solor/blob/main/crates/solor-3d/src/lib.rs) | Camera, geometry, animation and optional native GPU mesh rendering. See [games and 3D](games.md). |
 | [solor-io](https://github.com/cradiy/solor/blob/main/crates/solor-io/src/lib.rs) | File and directory handles, asynchronous I/O and provider-backed storage. Add it directly when an application names these types or I/O options. |
 | [cargo-solor](https://github.com/cradiy/solor/blob/main/crates/cargo-solor/src/lib.rs) | Development launcher and packaging tool. Its `solor` and `cargo-solor` executables operate on Cargo targets. |
 | [solor-linux](https://github.com/cradiy/solor/blob/main/crates/solor-linux/src/lib.rs) | Direct Wayland host or protocol integration. For ordinary panels and popups, first look at the Linux APIs re-exported by `solor-platform`. |
 | [solor-macos](https://github.com/cradiy/solor/blob/main/crates/solor-macos/src/lib.rs) | Direct macOS host integration. A normal macOS window goes through the same `solor-platform` entry point as Linux. |
+| [solor-web](https://github.com/cradiy/solor/blob/main/crates/solor-web/src/lib.rs) | Direct browser host integration. Use `solor-platform` for the shared Web entry point. |
+| [solor-android](https://github.com/cradiy/solor/blob/main/crates/solor-android/src/lib.rs) | Direct Android host and platform-specific capabilities. Use the platform facade for ordinary Activity startup. |
+| [solor-base](https://github.com/cradiy/solor/blob/main/crates/solor-base/src/lib.rs) | Shared platform primitives for lower-level libraries. UI code can import `solor::Instant`. |
+| [solor-macros](https://github.com/cradiy/solor/blob/main/crates/solor-macros/src/lib.rs) | Macro implementations. Use the `solor_platform::main` and `solor::lazy_page` re-exports in app code. |
 | [solor-render-cpu](https://github.com/cradiy/solor/blob/main/crates/solor-render-cpu/src/lib.rs) | Render frames into pixels in a custom host, tests, or an offscreen exporter. The native platform already selects a renderer for ordinary windows. |
 | [solor-render-gpu](https://github.com/cradiy/solor/blob/main/crates/solor-render-gpu/src/lib.rs) | Integrate Solor frames with an application-owned wgpu device, queue and render target. |
-| [solor-effects](https://github.com/cradiy/solor/blob/main/crates/solor-effects/src/lib.rs) | Apply a CPU or GPU contour glow to a subtree with `ContourGlow::apply`, or use `into_shader` to compose its passes. Use `LiquidGlass` (`regular()`, `clear()`, `tinted(...)`, `.pill()`, `.lens()`, `GlassLight`, `GlassSpring`, `.apply(...)`, `.paint(...)`, `.into_shader()`, `LiquidGlass::cpu_filter()`) for cross-platform optical backdrop refraction, frost, dispersion and specular rim lighting on GPU and CPU. Use `ImageDrift` for a CPU or GPU image field driven by an image and elapsed time. Use `TimedText` for locally shaped karaoke lines on CPU or GPU, driven by a playback position signal. Use `CircularReveal`, `WaveReveal`, `PortalZoom`, `BlindsWipe`, `DirectionalWipe`, `CrossFade` and `TransitionPreset` for synchronized GPU WGSL + CPU-parity `SnapshotTransition` animations. |
+| [solor-effects](https://github.com/cradiy/solor/blob/main/crates/solor-effects/src/lib.rs) | `ContourGlow`, `LiquidGlass`, `ImageDrift`, `TimedText` and transition presets with GPU and software paths. Use `solor` for basic property transitions. |
 | [solor-shader](https://github.com/cradiy/solor/blob/main/crates/solor-shader/src/lib.rs) | Direct shader program validation and execution tooling. Applications applying an effect use the `solor` shader API. |
 | [solor-media](https://github.com/cradiy/solor/blob/main/crates/solor-media/src/lib.rs) | Audio/video players, playback state, a video element, shared playback contracts and system media controls. Select the features needed by the app. |
 | [solor-media-backend](https://github.com/cradiy/solor/blob/main/crates/solor-media-backend/src/lib.rs) | Platform implementations for audio and video playback. |
@@ -60,7 +70,7 @@ Put the window example from [the skill entry point](../SKILL.md) in `src/main.rs
 | Video | Enable `video` on `solor-media` and `solor-media-backend`. Use `VideoPlayer::with_backend(SystemVideoBackend::default())`. Use `video_container` to display it. System video is available on Linux (GStreamer 1.24+), macOS (AVFoundation), Android and Web. Linux builds need GStreamer 1.24+ development libraries and playback needs plugins for the source streams. | [Video recipe](recipes.md#open-a-video-with-application-owned-controls) |
 | Network media and desktop controls | Enable `solor-media-backend/network` for HTTP(S) with desktop audio or Linux video. Use `MediaRequest` for application headers. Enable `solor-media/system-controls` and spawn a foreground task that awaits `solor_media::system_controls::publish(&player, id, name)` for Linux MPRIS over D-Bus. Own the task at the playback lifetime so closing a transient control does not stop publication. | [Media requests](https://github.com/cradiy/solor/blob/main/crates/solor-media-core/src/source.rs) · [Publishing controls](https://github.com/cradiy/solor/blob/main/crates/solor-gallery/examples/video/player.rs) |
 
-For example, reuse the application's resolved `<SOLOR_REV>` in these additional entries under `[dependencies]` to play local audio and HTTP streams:
+For local audio and HTTP streams, add both entries under `[dependencies]` using the same resolved `<SOLOR_REV>`.
 
 ```toml
 solor-media = { git = "https://github.com/cradiy/solor.git", rev = "<SOLOR_REV>", features = ["audio"] }

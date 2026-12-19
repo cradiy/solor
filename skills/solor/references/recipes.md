@@ -87,3 +87,40 @@ fn video_screen(path: PathBuf) -> anyhow::Result<impl Render> {
 ```
 
 Give the screen a bounded height so the flexible video surface has space. Open the next source on the same player to keep controls attached. For status labels or custom subtitles, call `player.observe(cx, ...)` and update the signals that those controls display. For authenticated media, pass a `MediaRequest` with headers to `open` on a backend that supports them. Enable `solor-media-backend/network` for desktop network media. For audio-only playback enable `audio` on both crates and use `AudioPlayer::with_backend(SystemAudioBackend)`. With an application-supplied backend, enable `audio` or `video` and use the player's `with_backend` constructor. [Player lifecycle](https://github.com/cradiy/solor/blob/main/crates/solor-media/src/video.rs) · [Video container and overlays](https://github.com/cradiy/solor/blob/main/crates/solor-media/src/video/view.rs) · [Player controls and subtitles](https://github.com/cradiy/solor/blob/main/crates/solor-gallery/examples/video/player.rs) · [Audio UI](https://github.com/cradiy/solor/blob/main/crates/solor-gallery/src/audio.rs)
+
+## Track playback and publish controls
+
+Use `Playback::duration` for the known length and `Playback::seekable` for seek availability. Both can be unknown. `clock_anchor` is a sampled position. Read `MediaControls::timeline` for progress during playback.
+
+When scrubbing, capture the current source at the start of the drag so a delayed release cannot seek a newly opened track.
+
+- Audio uses `let snapshot = player.playback();` followed by `player.seek_if_current(&snapshot, position)?;` on release.
+- Video uses `player.playback().source_id`. If it was `Some(id)` at drag start, call `player.seek_if_current(id, position, SeekMode::Accurate)?;` on release.
+
+Use `SystemVideoBackend::with_subtitle_cues()` on Linux or macOS for application-rendered subtitles.
+
+For desktop integration enable `solor-media/system-controls` with `audio` or `video`. Keep the publication task in the player owner's scope. This Linux audio example takes an existing player and the window to raise.
+
+```rust
+use solor::{Context, platform::WindowHandle};
+use solor_media::{AudioPlayer, system_controls::MediaSession};
+
+fn publish_controls(cx: &mut Context<'_>, player: AudioPlayer, window: WindowHandle) {
+    cx.spawn(move |_| async move {
+        MediaSession::new("notes", "Notes")
+            .with_desktop_entry("org.example.Notes")
+            .with_raise(move || {
+                window.activate();
+                Ok(())
+            })
+            .publish_player(&player)
+            .await
+    });
+}
+```
+
+Supply the actual desktop file basename for Linux MPRIS. For application-owned transport state, `MediaSession::publish` takes a stream of `Playback` snapshots and a command handler. Keep artwork and command capabilities synchronized with the current source.
+
+For independent thumbnails, import `VideoBackend`, call `open_frame_extractor(&source)` on a supported backend and await `frame_at(position, mode)`. Reuse the extractor for serial requests. Opening can block, so keep that work off the UI thread on native targets. Handle unsupported backends separately from active playback.
+
+[Transport state](https://github.com/cradiy/solor/blob/main/crates/solor-media-core/src/controls.rs) · [MediaSession](https://github.com/cradiy/solor/blob/main/crates/solor-media/src/system_controls.rs) · [Frame extraction](https://github.com/cradiy/solor/blob/main/crates/solor-media-backend/tests/video_extract.rs)

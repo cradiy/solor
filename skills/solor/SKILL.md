@@ -1,42 +1,32 @@
 ---
 name: solor
-description: Build and debug Rust applications with Solor. Use for components, signals, virtual lists, rendering and media, or to run, diagnose and package a Solor app with its CLI.
+description: Build, debug, or package Rust apps using Solor. Use for shared GUI and TUI views, signals and virtual lists, widgets, platform services, media, charts, game views, 3D rendering, or the Solor CLI.
 ---
 
-# Build a Solor UI
+# Build applications with Solor
 
-Inspect the application's existing Solor dependencies before choosing features or APIs. Use the resolved source or local checkout to verify signatures and availability. Follow the [dependency setup](references/capabilities.md#choose-the-dependency-source) for a new application.
+Start in the **application** workspace. Inspect its Cargo targets, Solor source, revision and features. Read the matching crate at that revision when a signature or platform matters. The reference links point to upstream main for navigation. For a new Git dependency, [resolve and pin one full commit](references/capabilities.md#choose-the-dependency-source) across the Solor crates.
 
-| Task | Read |
+## Pick the host first
+
+| Application | Entry point and dependencies |
 | --- | --- |
-| Choose crates, features, codecs, assets or renderers | [Crates and features](references/capabilities.md) |
-| Run, diagnose or package a Cargo target | [Solor CLI commands](references/platforms.md#run-and-package-a-cargo-target) |
-| Open windows or use platform capabilities | [Platform integration](references/platforms.md) |
-| Build a reusable control, add keyboard or text input, or draw custom content | [Components and interaction](references/components.md) |
-| Use ready-made widgets, peer themes (`solor-neutral`, `solor-material3`, `solor-liquid-glass`), or mobile overlays | [Widgets and themes](references/widgets.md) |
-| Bind state, subscribe to changes, or publish results from background work | [Signal ownership and updates](references/state.md) |
-| Edit, reorder or page a virtual list | [List identity and paging](references/lists.md) |
-| Open, edit or export files, load images, or play media | [Application recipes](references/recipes.md) |
+| Desktop window, Android app or Web canvas | `solor` + `solor-platform`. Use `#[solor_platform::main]` and `run_window`. Choose `run_window_with` for a window handle. |
+| Terminal only | `solor` + `solor-tui`. Start with `run_tui` or configure `Tui`. |
+| Same view in a desktop window and terminal | Enable `tui` on `solor-platform`. Build one `Render` root and choose the host at startup. Keep editor state, commands and data in the shared view. |
+| Existing terminal loop or custom cell backend | Use `Tui::mount`, forward events and drive redraws. See [terminal ownership](references/tui.md#host-an-existing-event-loop). |
+| Headless state and layout checks | Use `Ui::mount`, deliver input, then `ui.flush()?`. Add layout and frame recording only when testing geometry or drawing. |
 
-## Use the Solor CLI
+## Build a retained view
 
-Use `cargo solor` from the Solor checkout and the installed `solor` command from an application workspace. Inspect `run --help` on the available command when checking flags.
-
-- To launch an app, select `solor run desktop`, `solor run web` or `solor run android --log` for the requested target. In automation, specify the platform and disambiguate Cargo targets with `-p`, `--bin` or `--example`.
-- To diagnose missing tools, use `solor doctor web` or `solor doctor android`. For a missing or mismatched wasm-bindgen CLI, report the installation command printed by the doctor.
-- To produce distributable files, use `solor build web --out-dir dist` or `solor build android`. See the [CLI reference](references/platforms.md#run-and-package-a-cargo-target) for installation, target selection and platform flags.
-
-## Compose the UI
-
-Use `solor` for UI declarations and state and `solor-platform` for app startup. A window takes a `Render` root. Use `component(|cx| ...)` for a closure or implement `Render` for a named component. Helpers that build children can return `impl IntoElement`. Import `Styled` for layout and style setters and give dimensions units such as `px(12.0)`. Use `solor::Instant` rather than `std::time::Instant` for monotonic timestamps so timing logic works on Web (`wasm32-unknown-unknown`) as well as desktop and Android.
+This desktop example needs `anyhow`, `solor` and `solor-platform`. The same `settings()` can be passed to `solor_tui::run_tui(Ui::new(), settings())` in a terminal binary.
 
 ```rust
-use solor::{Styled, Ui, component, div, px, text};
+use solor::{Render, Styled, Ui, component, div, px, text};
 use solor_platform::{WindowOptions, run_window};
 
-#[solor_platform::main]
-fn main() -> anyhow::Result<()> {
-    let settings = component(|cx| {
+fn settings() -> impl Render {
+    component(|cx| {
         let open = cx.signal(false);
         div()
             .flex_col()
@@ -47,11 +37,39 @@ fn main() -> anyhow::Result<()> {
                     .on_click(move |cx| cx.update(open, |value| *value = !*value)),
             )
             .child_when(open, || text("Output follows the system device."))
-    });
-    run_window(WindowOptions::new("Settings"), Ui::new(), settings)
+    })
+}
+
+#[solor_platform::main]
+fn main() -> anyhow::Result<()> {
+    run_window(WindowOptions::new("Settings"), Ui::new(), settings())
 }
 ```
 
-A component factory runs once per attachment. In this example, the click changes the mounted component's signal. `child_when` attaches or removes the details at the next flush. Use `.when(...)` for a condition already known when building a declaration. Keep state that must outlive a conditional child in its parent. Pass signal handles to live consumers such as a bound label, style property or paint closure. Call `cx.set(signal, next)?` directly without a manual `if *cx.read(signal)? != next` guard — `set` already checks `PartialEq` and skips queuing subscribers when the value is unchanged (only pre-check with `cx.read` when gating side effects, calling `update_in_place`, or avoiding an expensive value construction).
+A component factory runs once per attachment. A read during construction gives a snapshot. Pass a signal to the consuming property, bind a derived value, or read it inside paint for live updates. `.when(...)` chooses at construction, while `.child_when(...)` mounts and removes a child on changes. Own drafts and requests above any subtree that can disappear.
 
-To verify a control, mount it and dispatch the relevant input before calling `ui.flush()`. Check the affected state or children. Layout and frame recording verify geometry and drawing. Verify system input, presentation and platform services on the target host. [Composition tests](https://github.com/cradiy/solor/blob/main/crates/solor/tests/composition.rs)
+| What changes? | Choose |
+| --- | --- |
+| Fixed content or a construction option | Plain value |
+| One field or a coherent snapshot | `Signal<T>`. Use `set` for replacement, `update` for small edits, `update_in_place` for large or non-cloneable state. |
+| A projection or combination of other signals | `Property::from_signal` for a single property, `cx.derived` for a reusable computed signal. Reserve `subscribe` for side effects. |
+| Independent row edits and changes to order | `SignalVec<T>`. Retain the row handle across moves. Use a count or stable keys for a virtual list whose data already lives elsewhere. |
+
+## Follow the task
+
+Read only the relevant references. Use the application's target and feature flags for verification.
+
+| Task | Guide |
+| --- | --- |
+| Choose crates, Git revision, features, codecs or renderer | [Dependency and capability map](references/capabilities.md) |
+| Bind model state, observe changes, handle async work and cancellation | [Signal ownership and updates](references/state.md) |
+| Preserve row identity, edit, reorder, page or scroll a list | [Lists and SignalVec](references/lists.md) |
+| Build a custom component, bind actions, edit text or schedule paint | [Components and input](references/components.md) |
+| Use controls, charts, themes, responsive layouts and overlays | [Widgets and themes](references/widgets.md) |
+| Share GUI and TUI code, choose Kitty output, handle terminal keys, cursor or cell coordinates | [Terminal applications](references/tui.md) |
+| Integrate simulation, gamepads, 3D scenes or custom GPU passes | [Games and 3D](references/games.md) |
+| Pick, share or save files, load images, play audio or video | [Application recipes](references/recipes.md) |
+| Launch, diagnose or package a target with `solor` or `cargo solor`, open windows or integrate system services | [CLI and platform integration](references/platforms.md) |
+| Investigate focus, layout, stale state or unexpected redraws | [Inspector and verification](references/components.md#choose-the-verification-boundary) |
+
+In an external project use the installed `solor` CLI. In the Solor checkout use `cargo solor`. Specify the platform, package, `--bin` or `--example` and required `-F` features. Check browser, device, IME, terminal and GPU behavior on the intended host when those are part of the task.

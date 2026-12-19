@@ -2,9 +2,9 @@
 
 ## Run and package a Cargo target
 
-Use an ordinary Cargo binary or example with `#[solor_platform::main]`. Use `run_window` for a single view on desktop, Android or the Web canvas. Use `run_window_with` if the root needs a `WindowHandle` for window or appearance controls. Desktop apps that open several windows can use one `SystemPlatform::run` event loop and `app.open_window_with`.
+For a graphical host, use an ordinary Cargo binary or example with `#[solor_platform::main]`. Use `run_window` for a single view on desktop, Android or the Web canvas. Use `run_window_with` if the root needs a `WindowHandle` for window or appearance controls. Desktop apps that open several windows can use one `SystemPlatform::run` event loop and `app.open_window_with`.
 
-The `cargo-solor` package provides the standalone `solor` command and the `cargo-solor` Cargo subcommand. Use the built-in `cargo solor` alias at the root of the Solor checkout. When the developer asks how to install the CLI for other projects, give this command from that checkout:
+The `cargo-solor` package provides the standalone `solor` command and the `cargo-solor` Cargo subcommand. Use the built-in `cargo solor` alias at the root of the Solor checkout. For an external project, install the standalone binary from a checkout matching the application revision when installation is requested.
 
 ```sh
 cargo install --path crates/cargo-solor --locked --bin solor
@@ -14,7 +14,7 @@ After installation, run `solor` from the application workspace. Installing the `
 
 Use `--manifest-path` to select an application manifest from another directory. Resolve target names from Cargo metadata. Pass `-p` for the package, `--bin` for a named binary or `--example` for an example. Pass `-F` for the app features required by that target. Use `--locked` when the application lockfile must stay fixed and `--offline` when using cached dependencies.
 
-`solor run` can offer a platform and target picker in a terminal. In an automated run, pass the platform and enough Cargo target selectors to resolve a single target. These commands select targets in the Solor checkout:
+`solor run` can offer a platform and target picker in a terminal. In an automated run, pass the platform and enough Cargo target selectors to resolve a single target. The following examples select targets in the Solor checkout. In an external workspace substitute the application package and target, and use the installed `solor` command.
 
 ```sh
 cargo solor run desktop -p solor-platform --example mounted_window
@@ -25,15 +25,27 @@ cargo solor build web -p solor-gallery --example web_canvas --out-dir dist
 
 | Target | Develop | Package |
 | --- | --- | --- |
+| Terminal | `cargo run -p <package> --bin <binary>` in an interactive terminal. Pass application arguments after `--`. | Build the binary with Cargo. See [terminal host modes](tui.md). |
 | Linux Wayland or macOS | `solor run desktop` or `cargo run` | Use the application's native packaging workflow. |
 | Web | `solor doctor web`, then `solor run web` | `solor build web --out-dir dist` emits a static site. |
 | Android | `solor doctor android`, then `solor run android --log` | `solor build android` emits an APK. Use `--release --format aab` for an App Bundle and configure signing for your distribution workflow. |
+
+On Linux the CLI offers desktop targets only when it finds `WAYLAND_SOCKET` or a Wayland display socket. In a headless environment, check the target with Cargo directly, for example `cargo check -p solor-gallery -F tui --example field_notes` in this checkout. Run the desktop example in a Wayland session to verify window behavior.
 
 The Web runner generates the HTML and bindings from the Cargo target. Use `--no-open` to leave browser launch to the caller. Use `--port` to prefer a port. The default is 8000, and the runner tries another port when the preferred one is busy. Read the actual URL from the runner output. Run `doctor web` with the same selected target and features to check the wasm target and matching wasm-bindgen CLI. For a missing or mismatched CLI, use the exact install command in the diagnostic or pass the matching binary with `--wasm-bindgen`. A WebGPU build needs `solor-platform/gpu`; select it with `--renderer gpu`. The Web host can fall back to CPU when GPU initialization is unavailable. Serve the static output over HTTP. Use a fresh output directory or a previous Solor export.
 
 For Android, use `solor doctor android` to inspect the SDK, NDK and managed build tools. Use `solor android devices` for connected device serials and configured AVD names. Use `--device` or `--avd` with `solor run android` to target a specific one. `solor android start` can boot or reuse an AVD independently of the app. `--log` follows the launched application's process. The managed Android and Web build flows take ordinary Cargo targets and handle the platform-specific artifact setup.
 
 [Launcher options](https://github.com/cradiy/solor/blob/main/crates/cargo-solor/src/lib.rs) · [Shared startup API](https://github.com/cradiy/solor/blob/main/crates/solor-platform/src/lib.rs) · [Multiple desktop windows](https://github.com/cradiy/solor/blob/main/crates/solor-platform/examples/multiple_windows.rs)
+
+## Choose a window and resource owner
+
+- Set `WindowOptions::renderer` for one window, or `current_platform()?.with_renderer(...)` for a platform default. Compile `solor-platform/gpu` before selecting `Renderer::Gpu`. Use [GPU integration](games.md#draw-a-native-3d-scene) for application-managed passes and device replacement.
+- Keep one desktop event loop with `current_platform()?.run(...)` for multiple windows. Use `Application::open_window_with` when a view needs its own handle. Choose `WindowOptions::without_decorations` and `.window_drag_region()` on a custom title area. Keep interactive children outside the drag region.
+- For desktop IPC, create a bounded `Application::channel` during setup. Send owned messages from workers and open or update windows in the UI callback. Each live sender keeps the loop alive even with no windows. Drop it when the service stops.
+- Put Wayland-only imports and calls behind Linux target configuration. Use `Application::open_layer_surface` for panels, `open_popup` for anchored native menus, and ordinary in-view overlays for portable menus. Use `WindowHandle::activate` for a desktop activation request.
+
+[Desktop application API](https://github.com/cradiy/solor/blob/main/crates/solor-platform/src/lib.rs) · [Window options](https://github.com/cradiy/solor/blob/main/crates/solor/src/platform.rs) · [Layer panel](https://github.com/cradiy/solor/blob/main/crates/solor-platform/examples/layer_panel.rs)
 
 ## Configure an Android application
 
