@@ -145,8 +145,11 @@ fn lune_decodes_chunked_rgba_and_reuses_pixels_on_resize() -> Result<()> {
 }
 
 #[test]
-fn wrapped_words_keep_source_carets_and_cell_boundaries() -> Result<()> {
-    use solor::layout::Query;
+fn shaped_text_keeps_source_carets_and_cell_boundaries() -> Result<()> {
+    use solor::{
+        layout::Query,
+        style::{TextAttributes, Typography, WhiteSpace},
+    };
     Tui::default().mount(
         Ui::new(),
         component(|cx| {
@@ -164,9 +167,50 @@ fn wrapped_words_keep_source_carets_and_cell_boundaries() -> Result<()> {
                 assert_eq!((caret.origin.x, caret.origin.y), (px(0.), cell.height));
                 assert_eq!(paragraph.closest_caret(caret.origin), Some(5));
             }
+            let style = Typography {
+                attributes: Some(
+                    TextAttributes {
+                        white_space: Some(WhiteSpace::Pre),
+                        ..Default::default()
+                    }
+                    .into(),
+                ),
+                ..Default::default()
+            };
+            let paragraph = cx.shape_text("A\t界\nB", &style, Query::Natural).unwrap();
+            let caret = paragraph.caret_bounds(2, px(1.)).unwrap();
+            assert_eq!(caret.origin.x, cell.width * 4.);
+            assert_eq!(paragraph.closest_caret(caret.origin), Some(2));
             div()
         }),
     )?;
+    Ok(())
+}
+
+#[test]
+fn preformatted_rows_match_selectable_text_across_resizes() -> Result<()> {
+    use solor::style::WhiteSpace;
+    const SAMPLE: &str = "A\te\u{301}文\n\n\u{1f469}\u{200d}\u{1f4bb}\tB\n界\tend";
+    fn render(selectable: bool) -> Result<Vec<u8>> {
+        let mut view = Tui::default().graphics(GraphicsProtocol::None).mount(
+            Ui::new(),
+            component(move |_| {
+                text(SAMPLE)
+                    .w_full()
+                    .white_space(WhiteSpace::Pre)
+                    .text_center()
+                    .selectable(selectable)
+            }),
+        )?;
+        let mut buf = Vec::new();
+        for cols in [16, 6, 25] {
+            view.draw(&mut buf, cols, 5)?;
+        }
+        Ok(buf)
+    }
+    let rows = render(false)?;
+    assert!(String::from_utf8_lossy(&rows).contains("e\u{301}文"));
+    assert_eq!(rows, render(true)?);
     Ok(())
 }
 

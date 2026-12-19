@@ -5,8 +5,8 @@ use solor::{
     raster::{Clip, RasterScale},
     style::{TextAlign, TextOverflow, WhiteSpace},
     text::{
-        Glyph, Line, PlatformText, PlatformTextLayout, PlatformTextRaster, PlatformTextRequest,
-        TextMaskSink, TextMaskSource, VerticalAlign,
+        Glyph, Line, Paragraph, PlatformText, PlatformTextLayout, PlatformTextRaster,
+        PlatformTextRequest, TextMaskSink, TextMaskSource, VerticalAlign,
     },
 };
 use std::{io, ops::Range};
@@ -42,6 +42,10 @@ impl PlatformText for CellText {
         let wrap =
             width.is_some() && matches!(req.white_space, WhiteSpace::Normal | WhiteSpace::PreWrap);
         let clamp = req.line_clamp.map_or(usize::MAX, |v| v.get());
+        let defer = !req.editable
+            && req.white_space == WhiteSpace::Pre
+            && req.overflow == TextOverflow::Clip
+            && req.text.contains('\n');
         let mut lines = Vec::new();
         let mut offset = 0;
         let mut clipped = false;
@@ -60,6 +64,17 @@ impl PlatformText for CellText {
                 break;
             }
             let mut line = new_line(lines.len());
+            if defer {
+                if !paragraph.is_empty() {
+                    line.width = row_width(paragraph);
+                    let mut run = glyph(0..paragraph.len(), 0., line.width);
+                    run.id = ROW_RUN;
+                    line.glyphs = vec![run];
+                }
+                lines.push(line);
+                offset += paragraph.len() + 1;
+                continue;
+            }
             let mut breaks = linebreaks(paragraph).peekable();
             let mut split = 0;
             for (start, cluster) in paragraph.grapheme_indices(true) {
@@ -131,9 +146,70 @@ impl PlatformText for CellText {
     }
 }
 
+// A display-only row keeps its byte range and advance until it enters the viewport.
+const ROW_RUN: u16 = 1;
+
+fn row_width(text: &str) -> f32 {
+    if text.is_ascii() && !text.as_bytes().contains(&b'\t') {
+        return text.len() as f32 * COL;
+    }
+    row_clusters(text).fold(0., |x, cluster| x + cluster_width(cluster, x))
+}
+
+fn row_clusters(mut row: &str) -> impl Iterator<Item = &str> {
+    std::iter::from_fn(move || {
+        // Rows exclude LF. An ASCII pair always has a boundary between the
+        // bytes, but a following non-ASCII mark can extend the first cell.
+        let bytes = row.as_bytes();
+        let len = if bytes.first()?.is_ascii() && bytes.get(1).is_none_or(u8::is_ascii) {
+            1
+        } else {
+            row.graphemes(true).next()?.len()
+        };
+        let (cluster, rest) = row.split_at(len);
+        row = rest;
+        Some(cluster)
+    })
+}
+
+pub(super) fn row_cells<'a>(
+    paragraph: &'a Paragraph,
+    line: &'a Line,
+    range: Range<usize>,
+) -> impl Iterator<Item = (Range<usize>, f32, f32)> + 'a {
+    let (glyphs, text, x) = match &line.glyphs[range] {
+        [run] if paragraph.platform_raster.is_some() && run.id == ROW_RUN => {
+            let text = &paragraph.text[line.source_start..line.source_start + run.end];
+            (&[][..], text, run.x)
+        }
+        glyphs => (glyphs, "", 0.),
+    };
+    let mut start = line.source_start;
+    let mut advance = 0.;
+    glyphs
+        .iter()
+        .map(move |g| {
+            (
+                line.source_start + g.start..line.source_start + g.end,
+                g.x,
+                g.width,
+            )
+        })
+        .chain(row_clusters(text).map(move |cluster| {
+            let width = cluster_width(cluster, advance);
+            let end = start + cluster.len();
+            let cell = (start..end, x + advance, width);
+            advance += width;
+            start = end;
+            cell
+        }))
+}
+
 fn cluster_width(cluster: &str, x: f32) -> f32 {
     let cells = if cluster == "\t" {
         4 - (x / COL) as usize % 4
+    } else if cluster.len() == 1 {
+        1
     } else {
         cluster.width().clamp(1, 2)
     };

@@ -1508,10 +1508,15 @@ impl Text {
     /// Resolves a paragraph for the requested width, reusing recently shaped text across widths.
     pub fn resolve(&self, query: Query) -> Result<Rc<Paragraph>> {
         let runs = self.runs.as_deref();
-        self.resolve_runs(query, runs.map_or(&[], |r| r.fonts.as_slice()))
+        self.resolve_runs(query, runs.map_or(&[], |r| r.fonts.as_slice()), false)
     }
 
-    pub(crate) fn resolve_runs(&self, query: Query, runs: &[FontRun]) -> Result<Rc<Paragraph>> {
+    pub(crate) fn resolve_runs(
+        &self,
+        query: Query,
+        runs: &[FontRun],
+        require_cell_geometry: bool,
+    ) -> Result<Rc<Paragraph>> {
         let width = match query {
             Query::Natural => None,
             Query::AtMost(w) | Query::Exact(w) => Some(w),
@@ -1548,8 +1553,14 @@ impl Text {
                     })
             });
         if let Some((platform, family)) = host_platform {
-            let shaped =
-                self.resolve_platform(platform, family.as_ref(), &engine.preferences, width, runs)?;
+            let shaped = self.resolve_platform(
+                platform,
+                family.as_ref(),
+                &engine.preferences,
+                width,
+                runs,
+                require_cell_geometry,
+            )?;
             engine.counts.shapes += 1;
             let paragraph = Rc::clone(&shaped.paragraph);
             if self.cache_enabled {
@@ -1620,6 +1631,7 @@ impl Text {
         preferences: &FamilyPreferences,
         width: Option<Pixels>,
         runs: &[FontRun],
+        require_cell_geometry: bool,
     ) -> Result<Cached> {
         let style = &self.paragraph;
         let fallbacks = style.fallbacks.as_deref().unwrap_or_default();
@@ -1666,7 +1678,8 @@ impl Text {
             }
             Cow::Owned(out)
         };
-        let needs_glyph_geometry = self.input.is_some()
+        let needs_glyph_geometry = (require_cell_geometry && platform.cell_size().is_some())
+            || self.input.is_some()
             || self.selection.is_some()
             || !runs.is_empty()
             || self.runs.as_ref().is_some_and(|r| !r.is_empty());
@@ -1712,7 +1725,10 @@ impl Text {
             .transpose()?;
         Ok(Cached {
             width,
-            width_independent: false,
+            width_independent: platform.cell_size().is_some()
+                && style.white_space == WhiteSpace::Pre
+                && style.overflow == TextOverflow::Clip
+                && matches!(style.alignment, TextAlign::Start | TextAlign::Left),
             paragraph: Rc::new(Paragraph {
                 faces: Vec::new(),
                 text: self.content.clone(),

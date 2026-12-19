@@ -528,14 +528,17 @@ impl Grid {
                         let range = span
                             .as_ref()
                             .map_or(0..line.glyphs.len(), |s| s.glyphs.clone());
-                        for g in &line.glyphs[range] {
-                            let x = ((o.x.get() + g.x) / COL).round() as isize;
-                            let w = edge(g.width, COL);
+                        for (bytes, offset, width) in crate::text::row_cells(paragraph, line, range)
+                        {
+                            let x = ((o.x.get() + offset) / COL).round() as isize;
+                            if x >= clip.right as isize && paragraph.platform_raster.is_some() {
+                                break;
+                            }
+                            let w = edge(width, COL);
                             if w == 0 || x < clip.x as isize || x as usize + w > clip.right {
                                 continue;
                             }
-                            let src = &paragraph.text
-                                [line.source_start + g.start..line.source_start + g.end];
+                            let src = &paragraph.text[bytes.clone()];
                             let text = if src.is_empty() {
                                 "…"
                             } else if src == "\t" {
@@ -549,9 +552,9 @@ impl Grid {
                             };
                             if let Some((fg, attrs)) = glyph_style(
                                 cell_style.as_deref(),
-                                line.source_start + g.start,
+                                bytes.start,
                                 color,
-                                g.x,
+                                offset,
                                 line.top,
                                 *size,
                             )? {

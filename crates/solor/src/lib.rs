@@ -297,7 +297,7 @@ impl Context<'_> {
             false,
         )?;
         text.set_paragraph_style(typography.attributes.as_deref(), typography.letter_spacing);
-        Ok(text.resolve_runs(query, runs)?)
+        Ok(text.resolve_runs(query, runs, true)?)
     }
 
     /// Creates a typed signal owned by the active mount or application.
