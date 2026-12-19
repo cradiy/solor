@@ -347,3 +347,44 @@ fn terminal_styles_follow_graphemes_and_reset_between_runs() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn editor_cursor_survives_redraw_resize_and_return_to_text_input() -> Result<()> {
+    use solor_tui::{Cursor, KeyboardMode};
+    let mut view = Tui::default().keyboard_mode(KeyboardMode::Enhanced).mount(
+        Ui::new(),
+        component(|cx| {
+            let state = cx.signal(TextInputState::default());
+            div()
+                .w_full()
+                .text_input(state)
+                .auto_focus()
+                .child(text(state).w_full())
+        }),
+    )?;
+    let mut out = Vec::new();
+    let block = Cursor::at(15, 3).block();
+    view.set_cursor(&mut out, block)?;
+    view.draw(&mut out, 20, 5)?;
+    assert!(out.starts_with(b"\x1b[>1u"));
+    assert!(out.ends_with(b"\x1b[2 q\x1b[4;16H\x1b[?25h"));
+    out.clear();
+    view.set_cursor(&mut out, block)?;
+    view.set_cursor(&mut out, Cursor::at(16, 3).block())?;
+    assert_eq!(out, b"\x1b[4;17H");
+    out.clear();
+    view.event(Event::Paste("ab".into()))?;
+    view.draw(&mut out, 10, 2)?;
+    assert!(out.ends_with(b"\x1b[2;10H"));
+    out.clear();
+    view.draw(&mut out, 20, 5)?;
+    assert!(out.ends_with(b"\x1b[4;17H"));
+    out.clear();
+    view.set_cursor(&mut out, Cursor::at(16, 3).underline())?;
+    view.set_cursor(&mut out, Cursor::default().bar())?;
+    assert_eq!(out, b"\x1b[4 q\x1b[6 q\x1b[1;3H");
+    out.clear();
+    view.finish(&mut out)?;
+    assert_eq!(out, b"\x1b[<1u\x1b[0 q");
+    Ok(())
+}

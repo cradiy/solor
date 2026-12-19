@@ -1,6 +1,7 @@
 //! Full-screen terminal presentation of retained Solor views.
 
 mod canvas;
+mod caret;
 mod clipboard;
 mod grid;
 mod input;
@@ -9,9 +10,11 @@ pub mod kitty;
 mod text;
 
 use anyhow::{Result, ensure};
+pub use caret::Cursor;
 use crossterm::{cursor, execute, style, terminal};
 pub use crossterm::{event, terminal::WindowSize};
 use futures_core::Stream;
+pub use input::KeyboardMode;
 use solor::{
     Instant, Render, Ui, ViewFrame,
     layout::Size,
@@ -58,15 +61,49 @@ impl GraphicsProtocol {
     }
 }
 
+#[derive(Clone, Copy, Default)]
+enum QuitKey {
+    #[default]
+    CtrlCIfUnselected,
+    Shortcut(event::KeyCode, event::KeyModifiers),
+    Disabled,
+}
+
+impl QuitKey {
+    fn matches(self, key: event::KeyEvent) -> bool {
+        matches!(self, Self::Shortcut(code, modifiers) if (code, modifiers) == (key.code, key.modifiers))
+    }
+}
+
 /// Terminal host options. The default uses native cells for text, backgrounds and
 /// borders, and [`GraphicsProtocol::detect`] for embedded images.
 #[derive(Default)]
 pub struct Tui {
     canvas: bool,
+    keyboard: KeyboardMode,
+    quit_key: QuitKey,
     detect: Option<Box<dyn FnOnce() -> GraphicsProtocol>>,
 }
 
 impl Tui {
+    /// Selects how the terminal distinguishes Escape from Alt combinations.
+    pub fn keyboard_mode(mut self, mode: KeyboardMode) -> Self {
+        self.keyboard = mode;
+        self
+    }
+
+    /// Replaces the default Ctrl+C exit rule in [`Self::run`]. Mounted loops own all shortcuts.
+    pub fn quit_key(mut self, code: event::KeyCode, modifiers: event::KeyModifiers) -> Self {
+        self.quit_key = QuitKey::Shortcut(code, modifiers);
+        self
+    }
+
+    /// Lets the view handle all keyboard shortcuts in [`Self::run`], including Ctrl+C.
+    pub fn without_quit_key(mut self) -> Self {
+        self.quit_key = QuitKey::Disabled;
+        self
+    }
+
     /// Rasterizes the entire view when the selected terminal protocol supports graphics.
     pub fn canvas_mode(mut self) -> Self {
         self.canvas = true;
@@ -109,7 +146,10 @@ impl Tui {
             clipboard,
             output,
             cell: [COL, ROW],
-            cursor: None,
+            caret: caret::Caret::default(),
+            keyboard: self.keyboard,
+            keyboard_active: false,
+            quit_key: self.quit_key,
             reset: true,
         })
     }
@@ -120,9 +160,9 @@ impl Tui {
             io::stdin().is_terminal() && io::stdout().is_terminal(),
             "TUI requires an interactive terminal"
         );
-        let mut view = self.mount(ui, root)?;
+        let view = self.mount(ui, root)?;
         terminal::enable_raw_mode()?;
-        let _screen = Screen;
+        let mut screen = Screen { view };
         let mut out = io::BufWriter::new(io::stdout());
         execute!(
             out,
@@ -132,17 +172,20 @@ impl Tui {
             event::EnableFocusChange,
             event::EnableBracketedPaste
         )?;
-        let result = view.run(&mut out);
-        let cleanup = view.finish(&mut out);
+        let result = screen.view.run(&mut out);
+        let cleanup = screen.view.cleanup(&mut out);
         result?;
         Ok(cleanup?)
     }
 }
 
-struct Screen;
+struct Screen {
+    view: TuiView,
+}
 
 impl Drop for Screen {
     fn drop(&mut self) {
+        let _ = self.view.restore_modes(&mut io::stdout());
         let _ = execute!(
             io::stdout(),
             style::ResetColor,
@@ -178,7 +221,10 @@ pub struct TuiView {
     clipboard: Rc<clipboard::TerminalClipboard>,
     output: Output,
     cell: [f32; 2],
-    cursor: Option<(u16, u16)>,
+    caret: caret::Caret,
+    keyboard: KeyboardMode,
+    keyboard_active: bool,
+    quit_key: QuitKey,
     reset: bool,
 }
 
@@ -192,12 +238,29 @@ impl Wake for MainThread {
 impl TuiView {
     /// Routes a host event using the last presented layout.
     pub fn event(&mut self, event: event::Event) -> Result<()> {
+        for event in self.keyboard.decode(event) {
+            self.dispatch(event)?;
+        }
+        Ok(())
+    }
+
+    fn dispatch(&mut self, event: event::Event) -> Result<()> {
         input::dispatch(
             &mut self.window,
             event,
             self.cell,
             matches!(self.output, Output::Cells(..)),
         )
+    }
+
+    /// Updates only the terminal cursor. Before the first draw the position is deferred.
+    /// The override persists across frames until replaced with [`Cursor::default()`].
+    pub fn set_cursor(&mut self, out: &mut impl Write, cursor: Cursor) -> io::Result<()> {
+        self.caret.requested = cursor;
+        if self.reset {
+            return Ok(());
+        }
+        self.caret.present(out, false, false)
     }
 
     /// Writes changes since the previous frame. Returns whether animation is active.
@@ -222,6 +285,15 @@ impl TuiView {
             height,
         } = *window;
         ensure!(columns > 0 && rows > 0, "empty terminal viewport");
+        if self.keyboard == KeyboardMode::Enhanced && !self.keyboard_active {
+            crossterm::queue!(
+                out,
+                event::PushKeyboardEnhancementFlags(
+                    event::KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES
+                )
+            )?;
+            self.keyboard_active = true;
+        }
         let mut scale = RasterScale::ONE;
         let mut cell = [COL, ROW];
         if matches!(self.output, Output::Canvas(_)) && width >= columns && height >= rows {
@@ -239,10 +311,7 @@ impl TuiView {
         let cursor = frame.caret_bounds().map(|caret| {
             let x = caret.origin.x.get() / cell[0];
             let y = (caret.origin.y.get() + caret.size.height.get() * 0.5) / cell[1];
-            (
-                (x.round() as u16).min(columns - 1),
-                (y.floor() as u16).min(rows - 1),
-            )
+            (x.round() as u16, y.floor() as u16)
         });
         let changed = match &mut self.output {
             Output::Cells(grid, kitty) => {
@@ -250,29 +319,30 @@ impl TuiView {
             }
             Output::Canvas(canvas) => canvas.present(out, frame, size, scale, window, reset)?,
         };
-        // Terminals anchor IME composition to the cursor even when it is hidden.
-        if reset || changed || cursor != self.cursor {
-            if let Some((x, y)) = cursor {
-                write!(out, "\x1b[{};{}H", y + 1, x + 1)?;
-            }
-            if reset || cursor.is_some() != self.cursor.is_some() {
-                out.write_all(if cursor.is_some() {
-                    b"\x1b[?25h"
-                } else {
-                    b"\x1b[?25l"
-                })?;
-            }
-            out.flush()?;
-        }
+        self.caret.viewport = Some((columns, rows));
+        self.caret.automatic = cursor;
+        self.caret.present(out, changed, reset)?;
         self.window.frame_submitted()?;
-        self.cursor = cursor;
         self.cell = cell;
         self.reset = false;
         Ok(animate)
     }
 
-    /// Removes the images owned by this view from the terminal.
+    fn restore_modes(&mut self, out: &mut impl Write) -> io::Result<()> {
+        if self.keyboard_active {
+            crossterm::queue!(out, event::PopKeyboardEnhancementFlags)?;
+            self.keyboard_active = false;
+        }
+        self.caret.restore(out)
+    }
+
+    /// Restores terminal keyboard and cursor shape settings and removes the view's images.
     pub fn finish(mut self, out: &mut impl Write) -> io::Result<()> {
+        self.cleanup(out)
+    }
+
+    fn cleanup(&mut self, out: &mut impl Write) -> io::Result<()> {
+        self.restore_modes(out)?;
         self.clipboard.flush(out)?;
         match &mut self.output {
             Output::Cells(grid, _) => grid.clear_images(out),
@@ -285,6 +355,21 @@ impl TuiView {
         let events = event::EventStream::new();
         let (cols, rows) = terminal::size()?;
         self.run_events(out, events, window_size(cols, rows))
+    }
+
+    fn should_quit(&mut self, key: event::KeyEvent) -> Result<bool> {
+        if key.kind != event::KeyEventKind::Press {
+            return Ok(false);
+        }
+        Ok(match self.quit_key {
+            QuitKey::CtrlCIfUnselected => {
+                key.code == event::KeyCode::Char('c')
+                    && key.modifiers == event::KeyModifiers::CONTROL
+                    && !input::has_selection(&mut self.window)?
+            }
+            QuitKey::Shortcut(..) => self.quit_key.matches(key),
+            QuitKey::Disabled => false,
+        })
     }
 
     fn run_events(
@@ -332,26 +417,21 @@ impl TuiView {
             match next {
                 Poll::Ready(None) => return Ok(()),
                 Poll::Ready(Some(event)) => {
-                    let event = event?;
-                    match event {
-                        event::Event::Key(k)
-                            if k.code == event::KeyCode::Char('c')
-                                && k.modifiers == event::KeyModifiers::CONTROL
-                                && k.kind == event::KeyEventKind::Press
-                                && !input::has_selection(&mut self.window)? =>
-                        {
-                            return Ok(());
+                    for event in self.keyboard.decode(event?) {
+                        match event {
+                            event::Event::Key(k) if self.should_quit(k)? => return Ok(()),
+                            event::Event::Resize(cols, rows) => {
+                                size = window_size(cols, rows);
+                                self.reset = true;
+                                dirty = true;
+                            }
+                            #[cfg(unix)]
+                            event::Event::Key(k) if k.kind == event::KeyEventKind::Press => {
+                                queued =
+                                    input::press(&mut self.window, k, self.quit_key, &mut poll)?;
+                            }
+                            _ => self.dispatch(event)?,
                         }
-                        event::Event::Resize(cols, rows) => {
-                            size = window_size(cols, rows);
-                            self.reset = true;
-                            dirty = true;
-                        }
-                        #[cfg(unix)]
-                        event::Event::Key(k) if k.kind == event::KeyEventKind::Press => {
-                            queued = input::press(&mut self.window, k, poll)?;
-                        }
-                        _ => self.event(event)?,
                     }
                 }
                 Poll::Pending => {

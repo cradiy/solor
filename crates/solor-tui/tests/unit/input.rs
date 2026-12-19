@@ -144,3 +144,63 @@ fn editor_copies_and_pastes_before_quitting_with_an_empty_selection() -> Result<
     );
     Ok(())
 }
+
+#[test]
+fn modal_keys_reach_the_focused_view_until_the_chosen_exit_key() -> Result<()> {
+    use solor::{div, keyboard::Key};
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let keys = seen.clone();
+    let mut view = Tui::default()
+        .keyboard_mode(KeyboardMode::EscapePrefix)
+        .quit_key(KeyCode::F(10), KeyModifiers::NONE)
+        .mount(
+            Ui::new(),
+            component(move |_| {
+                div().focusable().auto_focus().on_key_down(move |event, _| {
+                    keys.borrow_mut().push((
+                        event.key.clone(),
+                        event.modifiers.control,
+                        event.modifiers.alt,
+                    ));
+                    Ok(())
+                })
+            }),
+        )?;
+    let events = [
+        ctrl('c'),
+        Event::Key(KeyEvent::new(KeyCode::Char('j'), KeyModifiers::ALT)),
+        Event::Key(KeyEvent::new(KeyCode::F(10), KeyModifiers::NONE)),
+        ctrl('r'),
+    ];
+    view.run_events(&mut Vec::new(), Ready(events.into()), SIZE)?;
+    assert_eq!(
+        &*seen.borrow(),
+        &[
+            (Key::Character('c'), true, false),
+            (Key::Escape, false, false),
+            (Key::Character('j'), false, false),
+        ]
+    );
+    Ok(())
+}
+
+#[test]
+fn editor_handles_ctrl_c_and_continues_receiving_commands() -> Result<()> {
+    use solor::{div, keyboard::Key};
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let commands = seen.clone();
+    let mut view = Tui::default().without_quit_key().mount(
+        Ui::new(),
+        component(move |_| {
+            div().focusable().auto_focus().on_key_down(move |event, _| {
+                if event.modifiers.control {
+                    commands.borrow_mut().push(event.key.clone());
+                }
+                Ok(())
+            })
+        }),
+    )?;
+    view.run_events(&mut Vec::new(), Ready([ctrl('c'), ctrl('r')].into()), SIZE)?;
+    assert_eq!(&*seen.borrow(), &[Key::Character('c'), Key::Character('r')]);
+    Ok(())
+}

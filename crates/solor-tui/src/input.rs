@@ -1,4 +1,4 @@
-use super::Recorder;
+use super::{QuitKey, Recorder};
 use anyhow::Result;
 use crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind};
 use solor::{
@@ -9,6 +9,39 @@ use solor::{
     px,
     text::TextInputEvent,
 };
+
+/// Interpretation of ambiguous terminal Escape sequences, independent of graphics support.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum KeyboardMode {
+    /// Keep the host's keyboard settings and Alt combinations.
+    #[default]
+    Standard,
+    /// Request Kitty keyboard disambiguation from the first draw until [`crate::TuiView::finish`].
+    /// Terminals that ignore the request still deliver ambiguous Alt combinations.
+    Enhanced,
+    /// Interpret Alt plus a printable character as Escape followed by that character.
+    /// Use this on traditional terminals when mode switches take priority over Alt shortcuts.
+    EscapePrefix,
+}
+
+impl KeyboardMode {
+    /// Splits ambiguous key events for caller-owned shortcut handlers.
+    /// [`crate::TuiView::event`] applies this policy automatically.
+    pub fn decode(self, mut event: Event) -> impl Iterator<Item = Event> {
+        let mut prefix = None;
+        if self == Self::EscapePrefix
+            && let Event::Key(key) = &mut event
+            && key.modifiers - KeyModifiers::SHIFT == KeyModifiers::ALT
+            && matches!(key.code, KeyCode::Char(ch) if !ch.is_control())
+        {
+            if key.kind == KeyEventKind::Press {
+                prefix = Some(Event::Key(KeyCode::Esc.into()));
+            }
+            key.modifiers.remove(KeyModifiers::ALT);
+        }
+        prefix.into_iter().chain(std::iter::once(event))
+    }
+}
 
 fn modifiers(m: KeyModifiers) -> Modifiers {
     Modifiers {
@@ -170,6 +203,7 @@ type Next = std::task::Poll<Option<std::io::Result<Event>>>;
 pub(super) fn press(
     window: &mut UiWindow<Recorder>,
     key: crossterm::event::KeyEvent,
+    quit_key: QuitKey,
     mut poll: impl FnMut() -> Next,
 ) -> Result<Option<Next>> {
     use std::task::Poll;
@@ -186,6 +220,7 @@ pub(super) fn press(
         for _ in 1..1024 {
             let next = poll();
             if let Poll::Ready(Some(Ok(Event::Key(k)))) = &next
+                && !quit_key.matches(*k)
                 && let Some(ch) = printable(*k)
             {
                 if text.is_empty() {
