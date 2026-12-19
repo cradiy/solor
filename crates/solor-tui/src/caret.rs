@@ -1,3 +1,4 @@
+use crate::TerminalArea;
 use crossterm::cursor::SetCursorStyle;
 use std::io::{self, Write};
 
@@ -46,21 +47,23 @@ impl Cursor {
 #[derive(Default)]
 pub(super) struct Caret {
     pub requested: Cursor,
-    pub viewport: Option<(u16, u16)>,
     pub automatic: Option<(u16, u16)>,
     sent: Cursor,
 }
 
 impl Caret {
-    pub fn present(&mut self, out: &mut impl Write, changed: bool, reset: bool) -> io::Result<()> {
-        let Some((columns, rows)) = self.viewport else {
-            return Ok(());
-        };
+    pub fn present(
+        &mut self,
+        out: &mut impl Write,
+        area: TerminalArea,
+        changed: bool,
+        reset: bool,
+    ) -> io::Result<()> {
         let mut next = self.requested;
         next.position = next
             .position
             .or(self.automatic)
-            .map(|(x, y)| (x.min(columns - 1), y.min(rows - 1)));
+            .map(|(x, y)| (x.min(area.columns - 1), y.min(area.rows - 1)));
         next.hidden |= next.position.is_none();
         if !changed && !reset && next == self.sent {
             return Ok(());
@@ -75,7 +78,7 @@ impl Caret {
         if (changed || reset || next.position != self.sent.position)
             && let Some((x, y)) = next.position
         {
-            write!(out, "\x1b[{};{}H", y + 1, x + 1)?;
+            area.move_to(out, x.into(), y.into())?;
         }
         if reset || next.hidden != self.sent.hidden {
             out.write_all(if next.hidden {

@@ -1,5 +1,5 @@
 use crate::{
-    WindowSize,
+    TerminalArea,
     kitty::{self, Action, Command},
 };
 use flate2::{Compress, Compression, FlushCompress, Status};
@@ -52,11 +52,11 @@ impl Canvas {
         frame: ViewFrame,
         size: Size,
         scale: RasterScale,
-        window: &WindowSize,
+        area: TerminalArea,
         reset: bool,
     ) -> anyhow::Result<bool> {
         let physical = scale.buffer_size(size)?;
-        let extent = (physical, window.columns, window.rows);
+        let extent = (physical, area.columns, area.rows);
         let reset = reset || self.extent != Some(extent);
         if reset {
             self.clear(out)?;
@@ -66,8 +66,8 @@ impl Canvas {
             return Ok(false);
         }
 
-        let cols = u32::from(window.columns);
-        let rows = u32::from(window.rows);
+        let cols = u32::from(area.columns);
+        let rows = u32::from(area.rows);
         let x = |c| u64::from(physical.width) * u64::from(c) / u64::from(cols);
         let y = |r| u64::from(physical.height) * u64::from(r) / u64::from(rows);
         let stride = physical.width as usize * 4;
@@ -121,7 +121,7 @@ impl Canvas {
                     .set('s', (tile.right - tile.left) as u32)
                     .set('v', (tile.bottom - tile.top) as u32)
                     .set('q', 2);
-                write!(out, "\x1b[{};{}H", row + 1, col + 1)?;
+                area.move_to(out, col as usize, row as usize)?;
                 if status == Status::StreamEnd {
                     command.set('o', 'z').write_to(
                         out,

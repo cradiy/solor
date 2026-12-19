@@ -1,7 +1,7 @@
 mod damage;
 
 use crate::{
-    COL, CellStyle, ROW,
+    COL, CellStyle, ROW, TerminalArea,
     cell_canvas::{CellRow, Op},
     kitty::{Graphics, Picture},
 };
@@ -190,6 +190,8 @@ fn glyph_style(
 
 struct CellWriter<'a, W> {
     out: &'a mut W,
+    area: TerminalArea,
+    fullscreen: bool,
     style: Option<CellStyle>,
 }
 
@@ -241,7 +243,7 @@ impl Target for Vec<Range<usize>> {
 impl<W: Write> Target for CellWriter<'_, W> {
     fn span(&mut self, start: usize, width: usize, cells: &[Cell]) -> io::Result<()> {
         let out = &mut *self.out;
-        write!(out, "\x1b[{};{}H", start / width + 1, start % width + 1)?;
+        self.area.move_to(out, start % width, start / width)?;
         for cell in cells {
             if cell.tail {
                 continue;
@@ -267,6 +269,9 @@ impl<W: Write> Target for CellWriter<'_, W> {
     }
 
     fn scroll(&mut self, repair: &Repair, height: usize) -> io::Result<bool> {
+        if !self.fullscreen {
+            return Ok(false);
+        }
         repair.scroll(self.out, height)?;
         Ok(true)
     }
@@ -313,18 +318,23 @@ impl Grid {
         &mut self,
         out: &mut impl Write,
         frame: ViewFrame,
-        cols: u16,
-        rows: u16,
+        area: TerminalArea,
+        fullscreen: bool,
         kitty: bool,
         reset: bool,
     ) -> anyhow::Result<bool> {
-        let mut writer = CellWriter { out, style: None };
-        let reset = self.render(&mut writer, frame, cols, rows, kitty, reset)?;
+        let mut writer = CellWriter {
+            out,
+            area,
+            fullscreen,
+            style: None,
+        };
+        let reset = self.render(&mut writer, frame, area.columns, area.rows, kitty, reset)?;
         let text_changed = writer.style.is_some();
         if text_changed {
             writer.out.write_all(b"\x1b[0m")?;
         }
-        let pictures_changed = self.graphics.sync(out, &mut self.pictures, reset)?;
+        let pictures_changed = self.graphics.sync(out, &mut self.pictures, area, reset)?;
         Ok(reset || pictures_changed || text_changed)
     }
 
@@ -496,8 +506,7 @@ impl Grid {
     }
 
     pub fn clear_images(&mut self, out: &mut impl Write) -> io::Result<()> {
-        self.graphics.sync(out, &mut Vec::new(), false)?;
-        Ok(())
+        self.graphics.clear(out)
     }
 
     fn index(&self, x: usize, y: usize) -> usize {

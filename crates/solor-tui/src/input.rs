@@ -135,6 +135,19 @@ pub(super) fn dispatch(view: &mut TuiView, event: Event) -> Result<()> {
             WindowEvent::Key(event)
         }
         Event::Mouse(m) => {
+            let (column, line) = if let Some(area) = view.area {
+                let Some(local) = area.local(m.column, m.row) else {
+                    let exit = match m.kind {
+                        MouseEventKind::Up(_) => PointerInput::Cancel(PointerId(1)),
+                        _ => PointerInput::Leave(PointerId(1)),
+                    };
+                    view.window_event(WindowEvent::Pointer(exit))?;
+                    return Ok(());
+                };
+                local
+            } else {
+                (m.column, m.row)
+            };
             let [col, row] = view.cell;
             let cells = matches!(view.output, Output::Cells(..));
             let center = |index: u16, unit: f32| {
@@ -147,8 +160,8 @@ pub(super) fn dispatch(view: &mut TuiView, event: Event) -> Result<()> {
                 id: PointerId(1),
                 kind: PointerKind::Mouse,
                 position: Origin {
-                    x: center(m.column, col),
-                    y: center(m.row, row),
+                    x: center(column, col),
+                    y: center(line, row),
                 },
                 modifiers: modifiers(m.modifiers),
             };

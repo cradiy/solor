@@ -1,7 +1,7 @@
 mod command;
 mod placeholder;
 
-use crate::grid::Rect;
+use crate::{TerminalArea, grid::Rect};
 pub use command::{Action, Command, Reply, Value};
 pub use placeholder::write_placeholders;
 use solor::{ImageAsset, raster::Clip};
@@ -38,10 +38,20 @@ pub(super) struct Graphics {
 }
 
 impl Graphics {
+    pub fn clear(&mut self, out: &mut impl Write) -> io::Result<()> {
+        for id in self.ids.values() {
+            delete(out, *id, true)?;
+        }
+        self.ids.clear();
+        self.visible.clear();
+        Ok(())
+    }
+
     pub fn sync(
         &mut self,
         out: &mut impl Write,
         pictures: &mut Vec<Picture>,
+        area: TerminalArea,
         reset: bool,
     ) -> io::Result<bool> {
         if !reset && self.visible == *pictures {
@@ -69,7 +79,7 @@ impl Graphics {
             };
             let r = picture.rect;
             let s = picture.source;
-            write!(out, "\x1b[{};{}H", r.y + 1, r.x + 1)?;
+            area.move_to(out, r.x, r.y)?;
             Command::new(Action::Place)
                 .set('i', id)
                 .set('q', 2)

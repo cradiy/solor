@@ -1,5 +1,6 @@
-//! Full-screen terminal presentation of retained Solor views.
+//! Terminal presentation of retained Solor views.
 
+mod area;
 mod canvas;
 mod caret;
 mod cell_canvas;
@@ -13,6 +14,7 @@ pub mod kitty;
 mod text;
 
 use anyhow::{Result, ensure};
+pub use area::TerminalArea;
 pub use caret::Cursor;
 pub use cell_canvas::{CellCanvas, CellStyle, cell_canvas, pointer_cell};
 pub use cells::{CellMetrics, CellSpan, CellViewport, ClippedLine, IndexedLine};
@@ -182,6 +184,7 @@ impl Tui {
             clipboard,
             output,
             changes: None,
+            area: None,
             cell: [COL, ROW],
             caret: caret::Caret::default(),
             keyboard: self.keyboard,
@@ -259,6 +262,7 @@ pub struct TuiView {
     clipboard: clipboard::TerminalClipboards,
     output: Output,
     changes: Option<Vec<std::ops::Range<usize>>>,
+    area: Option<TerminalArea>,
     cell: [f32; 2],
     caret: caret::Caret,
     keyboard: KeyboardMode,
@@ -371,7 +375,10 @@ impl TuiView {
         if self.redraw == Redraw::Full {
             return Ok(());
         }
-        self.caret.present(out, false, false)
+        if let Some(area) = self.area {
+            self.caret.present(out, area, false, false)?;
+        }
+        Ok(())
     }
 
     /// Writes changes since the previous frame. Returns whether animation is active.
@@ -389,13 +396,26 @@ impl TuiView {
 
     /// Draws using the reported terminal pixel extent. Zero pixel dimensions use 8 × 16 cells.
     pub fn draw_sized(&mut self, out: &mut impl Write, window: &WindowSize) -> Result<bool> {
-        let WindowSize {
-            columns,
-            rows,
-            width,
-            height,
-        } = *window;
+        self.draw_in(
+            out,
+            window,
+            TerminalArea::new(0, 0, window.columns, window.rows),
+        )
+    }
+
+    /// Lays out the view in the visible part of `area` and returns whether animation is active.
+    /// At least one cell must be visible. The host repaints cells vacated by a move or resize.
+    /// Cursor overrides are local to the area. Pass terminal mouse coordinates to [`Self::event`].
+    pub fn draw_in(
+        &mut self,
+        out: &mut impl Write,
+        window: &WindowSize,
+        area: TerminalArea,
+    ) -> Result<bool> {
+        let area = area.clipped(window);
+        let TerminalArea { columns, rows, .. } = area;
         ensure!(columns > 0 && rows > 0, "empty terminal viewport");
+        let fullscreen = columns == window.columns && rows == window.rows;
         if self.keyboard == KeyboardMode::Enhanced && !self.keyboard_active {
             crossterm::queue!(
                 out,
@@ -407,9 +427,13 @@ impl TuiView {
         }
         let mut scale = RasterScale::ONE;
         let mut cell = [COL, ROW];
-        if matches!(self.output, Output::Canvas(_)) && width >= columns && height >= rows {
-            scale = RasterScale(f64::from(height) / (f64::from(rows) * f64::from(ROW)));
-            cell[0] = f32::from(width) / f32::from(columns) / scale.0 as f32;
+        if matches!(self.output, Output::Canvas(_))
+            && window.width >= window.columns
+            && window.height >= window.rows
+        {
+            scale =
+                RasterScale(f64::from(window.height) / (f64::from(window.rows) * f64::from(ROW)));
+            cell[0] = f32::from(window.width) / f32::from(window.columns) / scale.0 as f32;
         }
         let size = Size {
             width: px(f32::from(columns) * cell[0]),
@@ -421,20 +445,25 @@ impl TuiView {
         let reset = std::mem::replace(&mut self.redraw, Redraw::Full) == Redraw::Full
             || self.changes.is_some();
         self.changes = None;
+        let moved = self
+            .area
+            .is_some_and(|old| old.column != area.column || old.row != area.row);
         let cursor = caret_position(&frame, cell, columns, rows);
         let changed = match &mut self.output {
             Output::Cells(grid, kitty) => {
                 if reset && *kitty {
                     grid.clear_images(out)?;
                 }
-                grid.present(out, frame, columns, rows, *kitty, reset)?
+                grid.present(out, frame, area, fullscreen, *kitty, reset || moved)?
             }
-            Output::Canvas(canvas) => canvas.present(out, frame, size, scale, window, reset)?,
+            Output::Canvas(canvas) => {
+                canvas.present(out, frame, size, scale, area, reset || moved)?
+            }
         };
-        self.caret.viewport = Some((columns, rows));
         self.caret.automatic = cursor;
-        self.caret.present(out, changed, reset)?;
+        self.caret.present(out, area, changed, reset)?;
         self.window.frame_submitted()?;
+        self.area = Some(area);
         self.cell = cell;
         self.redraw = Redraw::Idle;
         Ok(animate)

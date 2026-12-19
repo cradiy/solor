@@ -60,6 +60,7 @@ impl TuiView {
         let changes = self.changes.get_or_insert_default();
         let cells = grid.render_cells(frame, columns, lines, reset, changes)?;
         self.window.frame_submitted()?;
+        self.area = None;
         self.redraw = Redraw::Idle;
         let (clipboard, primary_selection) = self.clipboard.take_pending();
         Ok(CellFrame {

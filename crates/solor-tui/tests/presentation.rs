@@ -5,7 +5,7 @@ use lune_kitty_graphics::{Decoder, ImageChange, ImageStore};
 use solor::{
     ImageAsset, SharedString, Styled, Ui, component, div, image, px, text, text::TextInputState,
 };
-use solor_tui::{GraphicsProtocol, Tui, cols, rows};
+use solor_tui::{GraphicsProtocol, TerminalArea, Tui, WindowSize, cols, rows};
 use solor_widgets::{Button, TextInput};
 
 fn key(code: KeyCode) -> Event {
@@ -395,6 +395,25 @@ fn kitty_placements_leave_ime_at_the_input_caret() -> Result<()> {
         } else {
             assert!(out.contains("你") && out.ends_with("\x1b[3;8H"), "{out:?}");
         }
+        let local_caret = out
+            .rsplit_once("\x1b[3;")
+            .unwrap()
+            .1
+            .strip_suffix('H')
+            .unwrap()
+            .parse::<u16>()?;
+        let larger = WindowSize {
+            columns: 80,
+            rows: 30,
+            width: 1200,
+            height: 720,
+        };
+        buf.clear();
+        view.draw_in(&mut buf, &larger, TerminalArea::new(7, 4, 60, 20))?;
+        let moved = std::str::from_utf8(&buf)?;
+        let action = if canvas { 'T' } else { 'p' };
+        assert!(moved.contains(&format!("\x1b[5;8H\x1b_Ga={action}")));
+        assert!(moved.ends_with(&format!("\x1b[7;{}H", local_caret + 7)));
     }
     Ok(())
 }
@@ -743,12 +762,83 @@ fn native_scroll_keeps_fixed_rows_and_repositions_the_editor_cursor() -> Result<
     }
     assert_eq!(screen[14].text(), "d");
     assert!(frame.rows().flatten().eq(&screen));
+
+    let window = WindowSize {
+        columns: 30,
+        rows: 20,
+        width: 0,
+        height: 0,
+    };
+    let pane = TerminalArea::new(6, 3, 12, 12);
+    view.draw_in(&mut out, &window, pane)?;
+    view.event(Event::Mouse(MouseEvent {
+        kind: MouseEventKind::ScrollUp,
+        column: 13,
+        row: 7,
+        modifiers: KeyModifiers::NONE,
+    }))?;
+    out.clear();
+    view.draw_in(&mut out, &window, pane)?;
+    let update = std::str::from_utf8(&out)?;
+    assert!(
+        update.starts_with("\x1b[5;9H") && update.contains("aaaaaaaaaa"),
+        "{update:?}"
+    );
+    assert!(update.ends_with("\x1b[9;9H"));
+    Ok(())
+}
+
+#[test]
+fn fixed_area_clips_layout_and_maps_mouse_and_cursor_positions() -> Result<()> {
+    use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
+    use solor_tui::{Cursor, cell_canvas, pointer_cell};
+
+    let window = WindowSize {
+        columns: 20,
+        rows: 8,
+        width: 0,
+        height: 0,
+    };
+    let pane = TerminalArea::new(12, 5, 16, 6);
+    let mut ui = Ui::new();
+    let hit = ui.context().signal(None);
+    let mut view = Tui::default().mount(
+        ui,
+        component(move |_| {
+            cell_canvas(move |canvas, _| {
+                canvas.put(0, 0, "123456789");
+                Ok(())
+            })
+            .w_full()
+            .h_full()
+            .on_pointer_down(move |ev, cx| cx.set(hit, pointer_cell(ev)))
+        }),
+    )?;
+    let mut out = Vec::new();
+    view.draw_in(&mut out, &window, pane)?;
+    let frame = std::str::from_utf8(&out)?;
+    assert!(frame.starts_with("\x1b[6;13H") && frame.contains("12345678\x1b[7;13H"));
+    out.clear();
+    view.set_cursor(&mut out, Cursor::at(15, 5))?;
+    assert!(out.starts_with(b"\x1b[8;20H"));
+    let click = |column, row| {
+        Event::Mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column,
+            row,
+            modifiers: KeyModifiers::NONE,
+        })
+    };
+    view.event(click(1, 1))?;
+    assert_eq!(*view.context().read(hit)?, None);
+    view.event(click(14, 6))?;
+    assert_eq!(*view.context().read(hit)?, Some((2, 1)));
     Ok(())
 }
 
 #[test]
 fn cell_layout_tracks_sidebar_width_and_terminal_resize() -> Result<()> {
-    use solor_tui::{WindowSize, cell_canvas};
+    use solor_tui::cell_canvas;
     use std::{cell::Cell, rc::Rc};
 
     for protocol in [GraphicsProtocol::None, GraphicsProtocol::Kitty] {
