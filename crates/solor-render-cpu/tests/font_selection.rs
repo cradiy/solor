@@ -90,7 +90,7 @@ impl PlatformText for TestPlatformText {
                 baseline: 10.0,
                 height: 18.0,
                 width: 12.0,
-                glyphs: vec![Glyph {
+                glyphs: [Glyph {
                     start: 2,
                     end: 3,
                     vertical_align: Default::default(),
@@ -103,7 +103,8 @@ impl PlatformText for TestPlatformText {
                     width: 6.0,
                     x_offset: 0.0,
                     y_offset: 0.0,
-                }],
+                }]
+                .into(),
             }],
             raster: PlatformTextRaster::new(Self),
         })
@@ -250,7 +251,7 @@ fn inherited_family_falls_back_and_a_child_can_override_it() -> Result<()> {
     assert_eq!(fallback.cache_key(), child.faces[0].cache_key());
     drop(ui);
     let image = Surface::draw_view(&frame, SIZE, RasterScale::ONE)?;
-    for glyph in glyphs {
+    for glyph in glyphs.iter() {
         let start = glyph.x.ceil() as usize;
         let end = (glyph.x + glyph.width).floor() as usize;
         assert!(
@@ -372,7 +373,7 @@ fn rasterizer_skips_glyphs_without_outline_or_bitmap_instead_of_failing_frame() 
         panic!("expected one paragraph");
     };
     let mut missing = paragraph.as_ref().clone();
-    missing.lines[0].glyphs[0].id = u16::MAX;
+    std::sync::Arc::make_mut(&mut missing.lines[0].glyphs)[0].id = u16::MAX;
 
     let mut rasterizer = GlyphRasterizer::default();
     let clip = Clip {

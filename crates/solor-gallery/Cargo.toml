@@ -13,6 +13,7 @@ application-id = "dev.solor.gallery"
 workspace = true
 
 [features]
+tui = ["solor-platform/tui"]
 background-playback = ["media", "solor-media/background-playback"]
 media = ["dep:solor-media", "solor-media/audio", "solor-media-backend/audio", "solor-media/system-controls", "solor-media-backend/network", "solor-platform/audio-routing"]
 video = ["dep:solor-media", "solor-media/video", "solor-media-backend/video", "solor-media/system-controls"]
@@ -80,3 +81,7 @@ required-features = ["solor/webp"]
 [[example]]
 name = "beacon"
 required-features = ["gpu"]
+
+[[example]]
+name = "field_notes"
+required-features = ["tui"]

@@ -1,7 +1,4 @@
-use std::{
-    io::{Error, Result},
-    rc::Rc,
-};
+use std::io::{Error, Result};
 
 use crate::glyph_masks::GlyphMasks;
 use crate::pixels::{Clip, DeviceSize, RasterScale, Surface, TextRaster, blend, blend_solid_span};
@@ -10,7 +7,7 @@ use solor::{
     Draw, Fill, Pixels, Transform2D, ViewFrame,
     layout::{Origin, Size},
     px,
-    raster::{BoxShadowGeometry, Damage, OpaqueLinearGradient, shift_draws},
+    raster::{BoxShadowGeometry, Damage, OpaqueLinearGradient, same_draw, shift_draws},
     style::Corners,
 };
 
@@ -912,6 +909,12 @@ impl Surface {
                         replay,
                     )?;
                 }
+                Draw::Host { .. } => {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::Unsupported,
+                        "host primitive requires its matching renderer",
+                    ));
+                }
                 Draw::ImageBatch { origin, batch, .. } => {
                     self.draw_image_batch(batch, *origin, scale, bounds)?;
                 }
@@ -1754,9 +1757,9 @@ fn primitive_bounds(draw: &Draw, scale: RasterScale) -> Result<Clip> {
             shadow,
             ..
         } => Ok(BoxShadowGeometry::new(*origin, *size, *corner_radii, *shadow, scale).bounds()),
-        Draw::Svg { origin, size, .. } | Draw::Text { origin, size, .. } => {
-            Ok(scale.bounds(*origin, *size))
-        }
+        Draw::Host { origin, size, .. }
+        | Draw::Svg { origin, size, .. }
+        | Draw::Text { origin, size, .. } => Ok(scale.bounds(*origin, *size)),
         Draw::WavyUnderline { origin, size, .. } => {
             box_bounds(*origin, *size, Corners::default(), scale)
         }
@@ -1904,63 +1907,6 @@ pub(super) fn common_prefix_len(old: &[Draw], new: &[Draw], start: usize) -> usi
             .zip(&new[start..])
             .take_while(|(a, b)| same_draw(a, b))
             .count()
-}
-
-fn same_draw(a: &Draw, b: &Draw) -> bool {
-    match (a, b) {
-        (
-            Draw::Group {
-                clip,
-                transform,
-                alpha,
-                gradient_map,
-                blend_mode,
-                draws,
-            },
-            Draw::Group {
-                clip: other_clip,
-                transform: other_transform,
-                alpha: other,
-                blend_mode: other_mode,
-                gradient_map: other_map,
-                draws: children,
-            },
-        ) => {
-            clip == other_clip
-                && transform == other_transform
-                && alpha == other
-                && blend_mode == other_mode
-                && gradient_map == other_map
-                && draws.len() == children.len()
-                && draws.iter().zip(children).all(|(a, b)| same_draw(a, b))
-        }
-        (
-            Draw::Text {
-                origin,
-                size,
-                color,
-                paragraph,
-                span,
-                clip,
-            },
-            Draw::Text {
-                origin: at,
-                size: extent,
-                color: ink,
-                paragraph: shaped,
-                span: other_span,
-                clip: other_clip,
-            },
-        ) => {
-            origin == at
-                && size == extent
-                && color == ink
-                && clip == other_clip
-                && span == other_span
-                && Rc::ptr_eq(paragraph, shaped)
-        }
-        _ => a == b,
-    }
 }
 
 fn include_fill_change(

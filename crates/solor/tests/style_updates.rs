@@ -104,7 +104,7 @@ fn signed_letter_spacing_uses_the_view_rem_and_changes_wrapping() -> Result<()> 
     for (index, spacing) in [(0, 2.5), (2, -0.75)] {
         let line = &wide[index].lines[0];
         assert_eq!(line.glyphs.len(), normal.glyphs.len());
-        for (i, (glyph, base)) in line.glyphs.iter().zip(&normal.glyphs).enumerate() {
+        for (i, (glyph, base)) in line.glyphs.iter().zip(normal.glyphs.iter()).enumerate() {
             assert_eq!(
                 (glyph.id, glyph.start, glyph.end),
                 (base.id, base.start, base.end)
@@ -162,7 +162,7 @@ fn tracked_clamped_line_starts_at_the_same_position_as_the_full_line() -> Result
         panic!("expected two labels");
     };
     let marked = &preview.lines[0].glyphs;
-    let unmarked = &full.lines[0].glyphs;
+    let unmarked = full.lines[0].glyphs.as_ref();
     assert!(marked.len() > unmarked.len());
     assert_eq!(&marked[..unmarked.len()], unmarked);
     Ok(())

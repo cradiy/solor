@@ -15,6 +15,9 @@ use std::{
 
 /// Text and layout constraints sent to a host that can use its own fonts.
 pub struct PlatformTextRequest<'a> {
+    /// Previous layout for a fixed-grid edit at a compatible width and style.
+    /// Its source offsets refer to the previous text.
+    pub previous: Option<&'a super::Paragraph>,
     /// Display text with collapsible whitespace already normalized.
     pub text: &'a str,
     /// Font size and logical line height.
@@ -49,6 +52,12 @@ pub struct PlatformTextRequest<'a> {
 
 /// Measures text with host-managed fonts and supplies matching rasterization.
 pub trait PlatformText {
+    /// Fixed character cell dimensions for grid displays. These hosts measure all
+    /// text on the grid, including registered and isolated font families.
+    fn cell_size(&self) -> Option<crate::layout::Size> {
+        None
+    }
+
     /// Produces the layout and its raster source from the same font settings.
     fn layout(&self, request: PlatformTextRequest<'_>) -> Result<PlatformTextLayout>;
 }

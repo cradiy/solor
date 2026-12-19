@@ -26,6 +26,35 @@ pub use sharing::{
 #[doc(hidden)]
 pub use solor_android as __android;
 pub use solor_macros::main;
+#[cfg(all(
+    feature = "tui",
+    any(target_os = "linux", target_os = "macos", target_os = "windows")
+))]
+pub use solor_tui::{self as tui, GraphicsProtocol, Tui, run_tui};
+
+/// Supplies missing system clipboard providers before mounting a windowless UI.
+/// Wayland also supplies the primary selection and requires compositor data-control
+/// support. Without a local desktop provider, the terminal host handles copies.
+#[cfg(feature = "system-clipboard")]
+pub fn attach_system_clipboard(ui: &mut Ui) {
+    #[cfg(target_os = "linux")]
+    if std::env::var_os("WAYLAND_DISPLAY").is_some_and(|display| !display.is_empty()) {
+        use solor_linux::WaylandClipboard;
+        use std::rc::Rc;
+        if !ui.clipboard().is_available() {
+            ui.set_clipboard(Rc::new(WaylandClipboard::Regular));
+        }
+        if !ui.primary_selection().is_available() {
+            ui.set_primary_selection(Rc::new(WaylandClipboard::Primary));
+        }
+    }
+    #[cfg(target_os = "macos")]
+    if !ui.clipboard().is_available() {
+        ui.set_clipboard(std::rc::Rc::new(solor_macos::MacClipboard));
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    let _ = ui;
+}
 
 /// Bluetooth LE scanning and GATT connections.
 #[cfg(all(target_os = "android", feature = "bluetooth-le"))]

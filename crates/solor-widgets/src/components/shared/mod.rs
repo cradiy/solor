@@ -1,4 +1,6 @@
 //! Shared motion, selection binding, key-context, and shortcut helpers for `solor-widgets`.
+use solor::{Edges, Length, layout::Size, px};
+
 mod binding;
 mod motion;
 mod popup;
@@ -20,3 +22,15 @@ pub(crate) use tactile::{
     ActiveIndicatorMotion, ButtonPullState, PILL_TRACK_SWELL_X, PILL_TRACK_SWELL_Y, PillLensSpring,
     attach_glass_cap, pill_lens_crossfade, pill_lens_scale,
 };
+
+pub(crate) fn fit_control_to_row(
+    cell: Size,
+    height: &mut Length,
+    min_height: &mut Length,
+    padding: &mut Edges,
+) {
+    *height = cell.height.into();
+    *min_height = cell.height.into();
+    padding.top = px(0.);
+    padding.bottom = px(0.);
+}

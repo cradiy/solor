@@ -134,11 +134,11 @@ pub use element::svg::{Svg, SvgAsset, SvgSource, svg};
 mod snapshot_transition;
 pub use element::{
     AnyElement, BlendMode, Bloom, BlurEdge, Children, CpuLayerEffect, CpuLayerPair,
-    CpuSubtreeFilter, Div, Draw, Element, FillRule, FilterRegion, IntoElement, Label, LayerShader,
-    LineCap, LineJoin, Node, PaintContext, ParentElement, Pixelate, ProgressiveBlur, RefreshMode,
-    RefreshPolicy, Render, Stroke, StrokeDash, StrokeSide, TextContent, alpha_mask, bloom, div,
-    element, layer_pair, pixelate, progressive_blur, subtree_filter, subtree_filter_with_params,
-    text,
+    CpuSubtreeFilter, Div, Draw, Element, FillRule, FilterRegion, HostPrimitive, IntoElement,
+    Label, LayerShader, LineCap, LineJoin, Node, PaintContext, ParentElement, Pixelate,
+    ProgressiveBlur, RefreshMode, RefreshPolicy, Render, Stroke, StrokeDash, StrokeSide,
+    TextContent, alpha_mask, bloom, div, element, layer_pair, pixelate, progressive_blur,
+    subtree_filter, subtree_filter_with_params, text,
 };
 pub use fill::{
     Checkerboard, ColorSpace, ColorStop, DiagonalStripes, Fill, Gradient, GradientColor,
@@ -258,6 +258,24 @@ impl Context<'_> {
         self.tasks.clipboard.clone()
     }
 
+    /// Returns the primary selection independently of the copy/paste clipboard.
+    pub fn primary_selection(&self) -> clipboard::Clipboard {
+        self.tasks
+            .primary_selection
+            .get_or_init(Default::default)
+            .clone()
+    }
+
+    /// Whether the host draws the caret and preedit text over the focused editor.
+    pub fn host_draws_caret(&self) -> bool {
+        self.engine.host_draws_caret
+    }
+
+    /// Logical dimensions of one character cell on a fixed-grid display.
+    pub fn text_cell_size(&self) -> Option<layout::Size> {
+        self.engine.cell_size()
+    }
+
     /// Shapes text using this UI's fonts for drawing a retained paragraph.
     pub fn shape_text(
         &self,
@@ -287,7 +305,7 @@ impl Context<'_> {
             false,
         )?;
         text.set_paragraph_style(typography.attributes.as_deref(), typography.letter_spacing);
-        Ok(text.resolve_runs(query, runs)?)
+        Ok(text.resolve_runs(query, runs, true)?)
     }
 
     /// Creates a typed signal owned by the active mount or application.
@@ -2150,9 +2168,13 @@ impl Ui {
         self.engine.reject_missing_glyphs();
     }
 
-    /// Uses host-managed text for system fonts. Paragraphs selecting registered
-    /// families use the supplied bytes. Install this before mounting views.
-    /// Isolated font collections continue to use the supplied bytes throughout.
+    /// Set before mounting views when the host draws the caret and handles preedit locally.
+    pub fn set_host_draws_caret(&mut self, external: bool) {
+        self.engine.host_draws_caret = external;
+    }
+
+    /// Installs host text layout before mounting views. Registered and isolated fonts
+    /// use their own metrics unless the host requires native metrics.
     pub fn set_default_platform_text(&mut self, text: Rc<dyn text::PlatformText>) {
         self.engine.set_platform_text(text);
     }

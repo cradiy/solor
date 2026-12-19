@@ -523,7 +523,7 @@ fn button_supports_builtin_custom_and_suffix_icons() -> Result<()> {
             .child(Button::new("Built-in").icon(BuiltinIcon::Search))
             .child(
                 Button::new("Prefix + Suffix")
-                    .prefix_icon(TEST_BUTTON_SVG)
+                    .prefix_icon(IconSource::from(TEST_BUTTON_SVG).cell_glyph("↓"))
                     .suffix_icon(custom_suffix.clone()),
             )
     }))?;

@@ -10,6 +10,7 @@ mod monospace;
 mod platform;
 mod selection;
 mod surrounding;
+pub use decoration::CellTextStyle;
 use decoration::Decorations;
 pub(crate) use decoration::Stroke;
 pub use edit::{
@@ -40,6 +41,7 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::num::NonZeroUsize;
 use std::rc::{Rc, Weak};
+use std::sync::Arc;
 
 use crate::style::{FontFeature, FontStyle, TextAlign, TextAttributes, TextOverflow, WhiteSpace};
 use crate::{Pixels, SharedString, px};
@@ -267,7 +269,7 @@ impl RunGradient {
             return regions;
         }
         for line in &paragraph.lines {
-            for glyph in &line.glyphs {
+            for glyph in line.glyphs.iter() {
                 let byte = line.source_start + glyph.start;
                 let index = regions.partition_point(|r| r.range.end <= byte);
                 if let Some(region) = regions.get_mut(index).filter(|r| r.range.contains(&byte)) {
@@ -336,7 +338,7 @@ pub struct Line {
     /// Shaped width of the line.
     pub width: f32,
     /// Glyphs in drawing order.
-    pub glyphs: Vec<Glyph>,
+    pub glyphs: Arc<[Glyph]>,
 }
 
 impl Glyph {
@@ -370,7 +372,7 @@ impl Line {
             .iter()
             .map(|g| g.font_extents(faces))
             .fold((0f32, 0f32), |(a, d), (up, down)| (a.max(up), d.max(down)));
-        for glyph in &mut self.glyphs {
+        for glyph in Arc::make_mut(&mut self.glyphs) {
             let (ascent, descent) = glyph.font_extents(faces);
             let top = ascent - above;
             let bottom = below - descent;
@@ -568,7 +570,7 @@ impl Paragraph {
     }
 
     // The source backing is shared with the node and adds no cache-owned allocation.
-    /// Estimates storage retained by this paragraph and its line and glyph vectors.
+    /// Estimates storage retained by this paragraph and its lines and shared glyphs.
     pub fn retained_bytes(&self) -> usize {
         std::mem::size_of::<Self>()
             + self.faces.capacity() * std::mem::size_of::<FontFace>()
@@ -576,7 +578,7 @@ impl Paragraph {
             + self
                 .lines
                 .iter()
-                .map(|l| l.glyphs.capacity() * std::mem::size_of::<Glyph>())
+                .map(|l| std::mem::size_of_val(&*l.glyphs))
                 .sum::<usize>()
     }
 }
@@ -626,6 +628,14 @@ fn spacing_em(spacing: Pixels, size: f32) -> Result<f32> {
 }
 
 impl ParagraphStyle {
+    fn font_style(&self) -> FontStyle {
+        match self.slant {
+            fontdb::Style::Normal => FontStyle::Normal,
+            fontdb::Style::Italic => FontStyle::Italic,
+            fontdb::Style::Oblique => FontStyle::Oblique,
+        }
+    }
+
     fn from_attributes(attrs: Option<&TextAttributes>, letter_spacing: Pixels) -> Self {
         Self {
             family: attrs.and_then(|a| a.font_family.clone()),
@@ -707,6 +717,7 @@ pub struct Engine {
 pub type SharedEngine = Rc<RefCell<Engine>>;
 
 pub(crate) struct TextSystem {
+    pub(crate) host_draws_caret: bool,
     engine: std::cell::OnceCell<SharedEngine>,
     collection: std::cell::Cell<Option<Box<Fonts>>>,
     pub(crate) platform_family: Option<fn() -> Option<String>>,
@@ -718,6 +729,7 @@ pub(crate) struct TextSystem {
 impl Default for TextSystem {
     fn default() -> Self {
         Self {
+            host_draws_caret: false,
             engine: std::cell::OnceCell::new(),
             collection: std::cell::Cell::new(None),
             platform_family: None,
@@ -760,8 +772,12 @@ impl TextSystem {
         })
     }
 
+    pub(crate) fn cell_size(&self) -> Option<Size> {
+        self.platform.as_ref()?.cell_size()
+    }
+
     pub(crate) fn set_platform_text(&mut self, platform: Rc<dyn PlatformText>) {
-        if self.isolated_fonts {
+        if self.isolated_fonts && platform.cell_size().is_none() {
             return;
         }
         if let Some(engine) = self.engine.get() {
@@ -842,7 +858,9 @@ impl Engine {
         let selected = self
             .preferences
             .host_family(family.unwrap_or(&self.preferences.default));
-        if matches!(&selected, FontFamily::Named(name) if self.registered_families.contains(name)) {
+        if platform.cell_size().is_none()
+            && matches!(&selected, FontFamily::Named(name) if self.registered_families.contains(name))
+        {
             return None;
         }
         let use_default = family.is_none() && selected == FontFamily::default();
@@ -1167,7 +1185,7 @@ impl Engine {
                 baseline: run.line_y,
                 height: run.line_height,
                 width: line_width,
-                glyphs,
+                glyphs: glyphs.into(),
             };
             if prepared.has_vertical_alignment {
                 line.align_glyphs(&faces);
@@ -1293,6 +1311,43 @@ struct Cached {
     paragraph: Rc<Paragraph>,
 }
 
+enum ParagraphCache {
+    Current(VecDeque<Cached>),
+    // Reuse a displayed layout without extending the lifetime of its text or glyphs.
+    Edited {
+        paragraph: Weak<Paragraph>,
+        width: Option<Pixels>,
+        width_independent: bool,
+    },
+}
+
+impl Default for ParagraphCache {
+    fn default() -> Self {
+        Self::Current(VecDeque::new())
+    }
+}
+
+impl ParagraphCache {
+    fn last(&self) -> Option<&Cached> {
+        match self {
+            Self::Current(entries) => entries.back(),
+            Self::Edited { .. } => None,
+        }
+    }
+
+    fn insert(&mut self, shaped: Cached) {
+        match self {
+            Self::Current(entries) => {
+                if entries.len() == CACHE_SLOTS {
+                    entries.pop_front();
+                }
+                entries.push_back(shaped);
+            }
+            Self::Edited { .. } => *self = Self::Current(VecDeque::from([shaped])),
+        }
+    }
+}
+
 /// Retained text leaf with a bounded paragraph cache.
 pub struct Text {
     pub(crate) runs: Option<std::sync::Arc<TextRuns>>,
@@ -1303,7 +1358,7 @@ pub struct Text {
     style: TextStyle,
     paragraph: ParagraphStyle,
     pub(crate) decorations: Option<Box<Decorations>>,
-    cache: RefCell<VecDeque<Cached>>,
+    cache: RefCell<ParagraphCache>,
     cache_enabled: bool,
 }
 
@@ -1312,6 +1367,8 @@ pub(crate) struct InputLabel {
     pub(crate) selection_color: Option<crate::Rgba>,
     pub(crate) caret_color: Option<crate::Rgba>,
     pub(crate) caret_width: Pixels,
+    pub(crate) cell_width: Option<Pixels>,
+    pub(crate) host_draws_caret: bool,
     scroll: std::cell::Cell<Pixels>,
     scrolled_position: std::cell::Cell<Option<(usize, Pixels)>>,
 }
@@ -1328,6 +1385,8 @@ impl Text {
         &mut self,
         source: crate::Signal<TextInputState>,
         runs: Option<std::sync::Arc<TextRuns>>,
+        cell_width: Option<Pixels>,
+        host_draws_caret: bool,
     ) {
         self.runs = runs;
         self.input = Some(Box::new(InputLabel {
@@ -1335,6 +1394,8 @@ impl Text {
             selection_color: None,
             caret_color: None,
             caret_width: px(1.),
+            cell_width,
+            host_draws_caret,
             scroll: Default::default(),
             scrolled_position: Default::default(),
         }));
@@ -1431,7 +1492,29 @@ impl Text {
         if let Some(sel) = &self.selection {
             sel.sync_text(self.content.clone());
         }
-        self.release_cache();
+        let cache = self.cache.get_mut();
+        if let Some(last) = cache.last()
+            && last.paragraph.platform_raster.is_some()
+            && last.paragraph.lines.len() > 1
+            && self.runs.is_none()
+            && self
+                .engine
+                .borrow()
+                .platform
+                .as_ref()
+                .is_some_and(|p| p.cell_size().is_some())
+        {
+            *cache = ParagraphCache::Edited {
+                paragraph: Rc::downgrade(&last.paragraph),
+                width: last.width,
+                width_independent: last.width_independent,
+            };
+        } else if matches!(cache, ParagraphCache::Current(_)) {
+            *cache = ParagraphCache::default();
+        }
+        if let Some(input) = &self.input {
+            input.scrolled_position.set(None);
+        }
     }
 
     /// Applies changed font metrics and releases stale paragraphs.
@@ -1463,7 +1546,7 @@ impl Text {
 
     /// Releases the node's paragraph cache.
     pub fn release_cache(&self) {
-        *self.cache.borrow_mut() = VecDeque::new();
+        *self.cache.borrow_mut() = ParagraphCache::default();
         if let Some(input) = &self.input {
             input.scrolled_position.set(None);
         }
@@ -1472,6 +1555,9 @@ impl Text {
     /// Returns the cached paragraph count and estimated retained bytes.
     pub fn cache_usage(&self) -> (usize, usize) {
         let cache = self.cache.borrow();
+        let ParagraphCache::Current(cache) = &*cache else {
+            return (0, 0);
+        };
         (
             cache.len(),
             cache.capacity() * std::mem::size_of::<Cached>()
@@ -1485,10 +1571,15 @@ impl Text {
     /// Resolves a paragraph for the requested width, reusing recently shaped text across widths.
     pub fn resolve(&self, query: Query) -> Result<Rc<Paragraph>> {
         let runs = self.runs.as_deref();
-        self.resolve_runs(query, runs.map_or(&[], |r| r.fonts.as_slice()))
+        self.resolve_runs(query, runs.map_or(&[], |r| r.fonts.as_slice()), false)
     }
 
-    pub(crate) fn resolve_runs(&self, query: Query, runs: &[FontRun]) -> Result<Rc<Paragraph>> {
+    pub(crate) fn resolve_runs(
+        &self,
+        query: Query,
+        runs: &[FontRun],
+        require_cell_geometry: bool,
+    ) -> Result<Rc<Paragraph>> {
         let width = match query {
             Query::Natural => None,
             Query::AtMost(w) | Query::Exact(w) => Some(w),
@@ -1498,10 +1589,10 @@ impl Text {
         }
         let mut engine = self.engine.borrow_mut();
         engine.counts.requests += 1;
-        let mut cache = self.cache.borrow_mut();
-        if let Some(cached) = cache
-            .iter()
-            .find(|c| c.width_independent || c.width == width)
+        if let ParagraphCache::Current(cache) = &*self.cache.borrow()
+            && let Some(cached) = cache
+                .iter()
+                .find(|c| c.width_independent || c.width == width)
         {
             engine.counts.hits += 1;
             return Ok(Rc::clone(&cached.paragraph));
@@ -1525,19 +1616,22 @@ impl Text {
                     })
             });
         if let Some((platform, family)) = host_platform {
-            let shaped =
-                self.resolve_platform(platform, family.as_ref(), &engine.preferences, width, runs)?;
+            let shaped = self.resolve_platform(
+                platform,
+                family.as_ref(),
+                &engine.preferences,
+                width,
+                runs,
+                require_cell_geometry,
+            )?;
             engine.counts.shapes += 1;
             let paragraph = Rc::clone(&shaped.paragraph);
             if self.cache_enabled {
-                if cache.len() == CACHE_SLOTS {
-                    cache.pop_front();
-                }
-                cache.push_back(shaped);
+                self.cache.borrow_mut().insert(shaped);
             }
             return Ok(paragraph);
         }
-        let reusable = cache.back().and_then(|last| {
+        let reusable = self.cache.borrow().last().and_then(|last| {
             let index = engine
                 .recent_shapes
                 .iter()
@@ -1579,11 +1673,8 @@ impl Text {
                     .recent_shapes
                     .push_back((Rc::downgrade(&shaped.paragraph), prepared));
             }
-            if cache.len() == CACHE_SLOTS {
-                cache.pop_front();
-            }
             let paragraph = Rc::clone(&shaped.paragraph);
-            cache.push_back(shaped);
+            self.cache.borrow_mut().insert(shaped);
             Ok(paragraph)
         } else {
             Ok(shaped.paragraph)
@@ -1597,6 +1688,7 @@ impl Text {
         preferences: &FamilyPreferences,
         width: Option<Pixels>,
         runs: &[FontRun],
+        require_cell_geometry: bool,
     ) -> Result<Cached> {
         let style = &self.paragraph;
         let fallbacks = style.fallbacks.as_deref().unwrap_or_default();
@@ -1643,22 +1735,30 @@ impl Text {
             }
             Cow::Owned(out)
         };
-        let needs_glyph_geometry = self.input.is_some()
+        let needs_glyph_geometry = (require_cell_geometry && platform.cell_size().is_some())
+            || self.input.is_some()
             || self.selection.is_some()
             || !runs.is_empty()
             || self.runs.as_ref().is_some_and(|r| !r.is_empty());
+        let previous = match &*self.cache.borrow() {
+            ParagraphCache::Edited {
+                paragraph,
+                width: old_width,
+                width_independent,
+            } if (*width_independent || *old_width == width) && self.runs.is_none() => {
+                paragraph.upgrade()
+            }
+            _ => None,
+        };
         let PlatformTextLayout { mut lines, raster } = platform.layout(PlatformTextRequest {
+            previous: previous.as_deref(),
             text,
             style: self.style,
             width,
             family,
             fallbacks: &fallbacks,
             weight: style.weight.0,
-            slant: match style.slant {
-                fontdb::Style::Normal => FontStyle::Normal,
-                fontdb::Style::Italic => FontStyle::Italic,
-                fontdb::Style::Oblique => FontStyle::Oblique,
-            },
+            slant: style.font_style(),
             features: style.features.as_deref().unwrap_or_default(),
             letter_spacing: style.letter_spacing,
             alignment: style.alignment,
@@ -1681,7 +1781,7 @@ impl Text {
                         .ok_or(LayoutError::Node("invalid platform text source offset"))
                 };
                 line.source_start = original_offset(0)?;
-                for glyph in &mut line.glyphs {
+                for glyph in Arc::make_mut(&mut line.glyphs) {
                     glyph.start = original_offset(glyph.start)? - line.source_start;
                     glyph.end = original_offset(glyph.end)? - line.source_start;
                 }
@@ -1693,7 +1793,10 @@ impl Text {
             .transpose()?;
         Ok(Cached {
             width,
-            width_independent: false,
+            width_independent: platform.cell_size().is_some()
+                && style.white_space == WhiteSpace::Pre
+                && style.overflow == TextOverflow::Clip
+                && matches!(style.alignment, TextAlign::Start | TextAlign::Left),
             paragraph: Rc::new(Paragraph {
                 faces: Vec::new(),
                 text: self.content.clone(),

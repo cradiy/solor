@@ -243,6 +243,10 @@ impl Paragraph {
     /// Returns the UTF-8 byte offset of the character directly beneath a paragraph-local point,
     /// or `None` when the point lies outside all line/glyph boxes.
     pub fn character_at(&self, point: Origin) -> Option<usize> {
+        self.character_range_at(point).map(|range| range.start)
+    }
+
+    pub(crate) fn character_range_at(&self, point: Origin) -> Option<std::ops::Range<usize>> {
         let x = point.x.get();
         let y = point.y.get();
         let line = self
@@ -268,7 +272,7 @@ impl Paragraph {
                 return slice
                     .grapheme_indices(true)
                     .nth(index)
-                    .map(|(i, _)| bytes.start + i);
+                    .map(|(i, grapheme)| bytes.start + i..bytes.start + i + grapheme.len());
             }
         }
         None
@@ -368,11 +372,16 @@ impl Paragraph {
         &self,
         offset: usize,
     ) -> Option<(usize, f32, &Line, Option<&super::Glyph>)> {
+        // Wrapped rows can share a source offset. Search the whole logical
+        // line in visual order so a wrap boundary keeps its caret affinity.
+        let through = self
+            .lines
+            .partition_point(|line| line.source_start <= offset);
+        let rows = &self.lines[..through];
+        let source_line = rows.last()?.source_line;
+        let first = rows.partition_point(|line| line.source_line < source_line);
         let mut end = None;
-        for (index, line) in self.lines.iter().enumerate() {
-            if offset < line.source_start {
-                break;
-            }
+        for (index, line) in rows.iter().enumerate().skip(first) {
             if line.glyphs.is_empty() && offset == line.source_start {
                 return Some((index, 0., line, None));
             }
@@ -407,25 +416,19 @@ pub(crate) struct FrameCaret {
 }
 
 impl FrameCaret {
-    pub(crate) fn new(
-        label: NodeId,
-        input: &TextInputState,
-        selection_color: crate::Rgba,
-        caret_color: Option<crate::Rgba>,
-        caret_width: Pixels,
-    ) -> Self {
+    pub(crate) fn new(label: NodeId, input: &TextInputState, style: &super::InputLabel) -> Self {
         let selection = input.display_selection();
         let head = selection.map_or_else(|| input.reveal_offset(), |s| s.head);
         let anchor = selection.map_or(head, |s| s.anchor);
         Self {
             selected: head.min(anchor)..head.max(anchor),
-            selection_color,
-            caret_color,
-            caret_width,
+            selection_color: style.selection_color.unwrap_or(crate::rgba(0x3684eb60)),
+            caret_color: style.caret_color,
+            caret_width: style.caret_width,
             label,
             head,
             anchor,
-            visible: selection.is_some(),
+            visible: selection.is_some() && !style.host_draws_caret,
             bounds: TextSelectionBounds::default(),
         }
     }

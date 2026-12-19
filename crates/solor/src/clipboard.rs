@@ -127,6 +127,11 @@ impl Default for ClipboardState {
 }
 
 impl Clipboard {
+    /// Returns whether a clipboard provider is attached to this UI.
+    pub fn is_available(&self) -> bool {
+        self.0.borrow().platform.is_some()
+    }
+
     /// Publishes several representations of one item in a single clipboard write.
     pub fn write_data(&self, item: impl IntoIterator<Item = ClipboardData>) -> ClipboardWrite {
         let state = self.0.borrow().clone();
@@ -248,5 +253,18 @@ impl crate::Ui {
     /// Connects the clipboard handle to its window-system implementation.
     pub fn set_clipboard(&mut self, clipboard: Rc<dyn PlatformClipboard>) {
         self.tasks.clipboard.0.borrow_mut().platform = Some(clipboard);
+    }
+
+    /// Returns a handle to the primary selection, even before a host is attached.
+    pub fn primary_selection(&self) -> Clipboard {
+        self.tasks
+            .primary_selection
+            .get_or_init(Default::default)
+            .clone()
+    }
+
+    /// Supplies the primary selection independently of the copy/paste clipboard.
+    pub fn set_primary_selection(&mut self, selection: Rc<dyn PlatformClipboard>) {
+        self.primary_selection().0.borrow_mut().platform = Some(selection);
     }
 }

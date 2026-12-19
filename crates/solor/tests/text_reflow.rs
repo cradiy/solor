@@ -106,7 +106,7 @@ fn font_runs_wrap_with_shared_caret_and_highlight_geometry() -> anyhow::Result<(
         );
     }
     for line in &layout.lines {
-        for glyph in &line.glyphs {
+        for glyph in line.glyphs.iter() {
             let large = (3..9).contains(&(line.source_start + glyph.start));
             assert_eq!(glyph.font_size, px(if large { 32. } else { 16. }));
         }

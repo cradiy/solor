@@ -7,6 +7,7 @@ publish.workspace = true
 description = "Linux platform implementation for Solor"
 
 [features]
+wayland-clipboard = ["dep:wl-clipboard-rs", "dep:solor-io"]
 gpu = ["dep:solor-render-gpu", "dep:wgpu", "dep:pollster", "wayland-client/system"]
 
 [lints]
@@ -29,6 +30,8 @@ rustix = { version = "1", features = ["fs", "time", "event", "pipe"] }
 percent-encoding = "2"
 futures-channel = "0.3"
 wayland-client = "0.31"
+wl-clipboard-rs = { version = "0.9.5", optional = true }
+solor-io = { workspace = true, optional = true }
 wayland-scanner = "0.31"
 xcursor = "0.3"
 cursor-icon = "1"

@@ -1077,6 +1077,7 @@ fn build_input_signals(
         })
         .expect("input live state");
 
+    let cell = cx.text_cell_size();
     let visual = cx
         .derived(move |r| {
             let state = *r.read(live_state)?;
@@ -1092,6 +1093,17 @@ fn build_input_signals(
             } else {
                 InputStyle::unstyled(spec, state)
             };
+            if let Some(cell) = cell {
+                style.line_height = cell.height;
+                if !multiline {
+                    super::super::shared::fit_control_to_row(
+                        cell,
+                        &mut style.height,
+                        &mut style.min_height,
+                        &mut style.padding,
+                    );
+                }
+            }
             if let Some(custom) = &style_customizer {
                 custom(&mut style, state, r)?;
             }
@@ -1251,8 +1263,12 @@ impl Render for TextInput {
             })
             .expect("floating label state signal")
         });
+        let host_draws_caret = cx.host_draws_caret();
         let show_placeholder = cx
             .derived(move |r| {
+                if host_draws_caret && r.read(live_state)?.focused {
+                    return Ok(false);
+                }
                 let s = r.read(state_sig)?;
                 let empty = s.text().is_empty() && s.preedit().is_none();
                 if let Some(floated) = label_floated
@@ -1823,8 +1839,12 @@ impl Render for TextArea {
         let resized_dims = cx.signal(ResizedSize::default());
 
         let state_sig = self.state;
+        let host_draws_caret = cx.host_draws_caret();
         let show_placeholder = cx
             .derived(move |r| {
+                if host_draws_caret && r.read(live_state)?.focused {
+                    return Ok(false);
+                }
                 let s = r.read(state_sig)?;
                 Ok(s.text().is_empty() && s.preedit().is_none())
             })

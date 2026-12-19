@@ -221,6 +221,7 @@ impl PointerRouter {
 
 // The callback can change signals, but structural reconciliation occurs only at flush.
 struct Delivery<'a> {
+    consumed: bool,
     focus_request: Option<crate::FocusHandle>,
     touch_fling: super::TouchFlingConfig,
     tasks: &'a crate::Tasks,
@@ -378,8 +379,7 @@ impl Delivery<'_> {
         anchor_label: NodeId,
         anchor_range: std::ops::Range<usize>,
         head_label: NodeId,
-        head_byte: usize,
-        granularity: super::frame::SelectionGranularity,
+        head_range: std::ops::Range<usize>,
     ) -> bool {
         let labels: Vec<NodeId> = self
             .instance
@@ -394,26 +394,6 @@ impl Delivery<'_> {
         };
         let Some(head_idx) = labels.iter().position(|&id| id == head_label) else {
             return false;
-        };
-        let head_range = {
-            let Ok(text_body) = self
-                .instance
-                .scene
-                .body::<crate::styled_body::StyledBody<crate::text::Text>>(head_label)
-            else {
-                return false;
-            };
-            let Some(sel) = text_body.content.selection.as_ref() else {
-                return false;
-            };
-            let current = sel.state.borrow();
-            let text = current.text.as_str();
-            let byte = text.floor_char_boundary(head_byte.min(text.len()));
-            match granularity {
-                super::frame::SelectionGranularity::Character => byte..byte,
-                super::frame::SelectionGranularity::Word => crate::text::word_range_at(text, byte),
-                super::frame::SelectionGranularity::Line => crate::text::line_range_at(text, byte),
-            }
         };
         let mut any_changed = false;
         for (idx, label_id) in labels.into_iter().enumerate() {
@@ -439,33 +419,7 @@ impl Delivery<'_> {
                     if idx != anchor_idx {
                         crate::text::TextSelection::caret(0)
                     } else {
-                        match granularity {
-                            super::frame::SelectionGranularity::Character => {
-                                crate::text::TextSelection {
-                                    anchor: a_start,
-                                    head: head_range.start.min(len),
-                                }
-                            }
-                            super::frame::SelectionGranularity::Word
-                            | super::frame::SelectionGranularity::Line => {
-                                if head_range.start < a_start {
-                                    crate::text::TextSelection {
-                                        anchor: a_end,
-                                        head: head_range.start.min(len),
-                                    }
-                                } else if head_range.end > a_end {
-                                    crate::text::TextSelection {
-                                        anchor: a_start,
-                                        head: head_range.end.min(len),
-                                    }
-                                } else {
-                                    crate::text::TextSelection {
-                                        anchor: a_start,
-                                        head: a_end,
-                                    }
-                                }
-                            }
-                        }
+                        super::frame::drag_selection(text, anchor_range.clone(), head_range.clone())
                     }
                 } else if head_idx > anchor_idx {
                     if idx < anchor_idx || idx > head_idx {
@@ -478,7 +432,7 @@ impl Delivery<'_> {
                     } else if idx == head_idx {
                         crate::text::TextSelection {
                             anchor: 0,
-                            head: head_range.end.min(len),
+                            head: text.floor_char_boundary(head_range.end.min(len)),
                         }
                     } else {
                         crate::text::TextSelection {
@@ -491,7 +445,7 @@ impl Delivery<'_> {
                 } else if idx == head_idx {
                     crate::text::TextSelection {
                         anchor: len,
-                        head: head_range.start.min(len),
+                        head: text.floor_char_boundary(head_range.start.min(len)),
                     }
                 } else if idx == anchor_idx {
                     crate::text::TextSelection {
@@ -564,6 +518,7 @@ impl Delivery<'_> {
                         already_focused,
                         click_count,
                         allow_drag,
+                        self.engine.cell_size().is_some(),
                         self.state,
                     )?
                 {
@@ -620,8 +575,7 @@ impl Delivery<'_> {
                                 prev_label,
                                 prev_byte..prev_byte,
                                 leaf,
-                                byte,
-                                super::frame::SelectionGranularity::Character,
+                                byte..byte,
                             );
                             if allow_drag {
                                 self.instance.pointer.text_drags.insert(
@@ -668,8 +622,7 @@ impl Delivery<'_> {
                                 leaf,
                                 anchor_range.clone(),
                                 leaf,
-                                byte,
-                                granularity,
+                                anchor_range.clone(),
                             );
                             if allow_drag {
                                 self.instance.pointer.text_drags.insert(
@@ -705,8 +658,7 @@ impl Delivery<'_> {
                                 prev_label,
                                 prev_byte..prev_byte,
                                 nearest_label,
-                                byte,
-                                super::frame::SelectionGranularity::Character,
+                                byte..byte,
                             );
                             if allow_drag {
                                 self.instance.pointer.text_drags.insert(
@@ -729,8 +681,7 @@ impl Delivery<'_> {
                                 nearest_label,
                                 byte..byte,
                                 nearest_label,
-                                byte,
-                                super::frame::SelectionGranularity::Character,
+                                byte..byte,
                             );
                             if allow_drag {
                                 self.instance.pointer.text_drags.insert(
@@ -854,6 +805,31 @@ impl Delivery<'_> {
                     );
                 }
             }
+            // A cell drag includes both endpoint graphemes, but a click still places a caret.
+            if !sample.modifiers.shift
+                && let Some(drag) = self.instance.pointer.text_drags.get_mut(&sample.id)
+                && drag.granularity == super::frame::SelectionGranularity::Character
+                && self.engine.cell_size().is_some()
+                && let Some(frame) = self.instance.pointer.frame.as_ref()
+                && !matches!(drag.kind, TextDragKind::Input)
+            {
+                let label = match drag.kind {
+                    TextDragKind::SelectionScope { anchor_label } => anchor_label,
+                    _ => drag.owner,
+                };
+                drag.granularity = super::frame::SelectionGranularity::Cell;
+                let range = frame.selectable_drag_range(
+                    label,
+                    sample.position,
+                    drag.anchor_start,
+                    drag.granularity,
+                );
+                drag.anchor_start = range.start;
+                drag.anchor_end = range.end;
+            }
+            self.consumed |= next_focus.is_some()
+                || self.instance.pointer.has_text_drag(sample.id)
+                || self.instance.pointer.range_clicks.contains_key(&sample.id);
             self.instance
                 .set_focus(next_focus, false, self.state, self.engine, self.tasks);
         }
@@ -940,6 +916,7 @@ impl Delivery<'_> {
                 self.state,
                 &mut self.focus_request,
             )? {
+                self.consumed = true;
                 return Ok(None);
             }
         }
@@ -957,6 +934,7 @@ impl Delivery<'_> {
                 && let Some(context_menu) = &handlers.context_menu
             {
                 context_menu(&event, &mut cx)?;
+                self.consumed = true;
             }
         }
         let target = match capture {
@@ -965,6 +943,7 @@ impl Delivery<'_> {
         };
         let mut window_control = None;
         if let Some(owner) = target.filter(|&id| self.instance.is_pointer_active(id)) {
+            self.consumed = true;
             let event = self.event(owner, sample, Some(button))?;
             let fixed_size = self.instance.pointer.fixed_size;
             let (handlers, context) = self.handlers(owner).expect("live recipient");
@@ -1028,6 +1007,7 @@ impl Delivery<'_> {
             )? {
                 TouchPanResponse::Claim => {
                     touch_pan_claimed = true;
+                    self.consumed = true;
                     self.instance.pointer.touch_pan = Some(ActiveTouchPan {
                         id: sample.id,
                         owner: pan_owner,
@@ -1204,6 +1184,7 @@ impl Delivery<'_> {
             )?;
             match response {
                 TouchPanResponse::Claim => {
+                    self.consumed = true;
                     let was_claimed = tp.claimed;
                     tp.claimed = true;
                     self.instance.pointer.touch_pan = Some(tp);
@@ -1231,6 +1212,7 @@ impl Delivery<'_> {
                 let travel_y = (sample.position.y - ts.start.y).get();
                 if travel_x.hypot(travel_y) >= TOUCH_SCROLL_SLOP_PX {
                     ts.active = true;
+                    self.consumed = true;
                     ts.motion.record(sample.position, now);
                     let delta = ScrollDelta {
                         x: ts.last.x - sample.position.x,
@@ -1253,6 +1235,7 @@ impl Delivery<'_> {
                 ts.last = sample.position;
                 self.instance.pointer.touch_scroll = Some(ts);
             } else {
+                self.consumed = true;
                 let delta = ScrollDelta {
                     x: ts.last.x - sample.position.x,
                     y: ts.last.y - sample.position.y,
@@ -1279,20 +1262,23 @@ impl Delivery<'_> {
                     .get(&drag.owner)
                     .is_some_and(|b| b.visible && b.can_focus());
             if valid && self.instance.pointer.frame.is_some() {
+                self.consumed = true;
                 match drag.kind {
                     TextDragKind::SelectionScope { anchor_label } => {
-                        let target =
-                            self.instance.pointer.frame.as_ref().and_then(|frame| {
+                        if let Some(frame) = self.instance.pointer.frame.as_ref()
+                            && let Some((head_label, _, head_byte)) =
                                 frame.scope_position_at(drag.owner, sample.position)
-                            });
-                        if let Some((head_label, _, head_byte)) = target
                             && self.apply_scope_selection(
                                 drag.owner,
                                 anchor_label,
                                 drag.anchor_start..drag.anchor_end,
                                 head_label,
-                                head_byte,
-                                drag.granularity,
+                                frame.selectable_drag_range(
+                                    head_label,
+                                    sample.position,
+                                    head_byte,
+                                    drag.granularity,
+                                ),
                             )
                             && let Some(rc) = self.instance.pointer.range_clicks.get_mut(&sample.id)
                         {
@@ -1314,51 +1300,17 @@ impl Delivery<'_> {
                             let selection = {
                                 let current = sel.state.borrow();
                                 let text = current.text.as_str();
-                                let len = text.len();
-                                let byte = text.floor_char_boundary(byte.min(len));
-                                let anchor_start =
-                                    text.floor_char_boundary(drag.anchor_start.min(len));
-                                let anchor_end = text
-                                    .floor_char_boundary(drag.anchor_end.min(len))
-                                    .max(anchor_start);
-                                match drag.granularity {
-                                    super::frame::SelectionGranularity::Character => {
-                                        crate::text::TextSelection {
-                                            anchor: anchor_start,
-                                            head: byte,
-                                        }
-                                    }
-                                    super::frame::SelectionGranularity::Word
-                                    | super::frame::SelectionGranularity::Line => {
-                                        let target = match drag.granularity {
-                                            super::frame::SelectionGranularity::Word => {
-                                                crate::text::word_range_at(text, byte)
-                                            }
-                                            super::frame::SelectionGranularity::Line => {
-                                                crate::text::line_range_at(text, byte)
-                                            }
-                                            super::frame::SelectionGranularity::Character => {
-                                                unreachable!()
-                                            }
-                                        };
-                                        if target.start < anchor_start {
-                                            crate::text::TextSelection {
-                                                anchor: anchor_end,
-                                                head: target.start,
-                                            }
-                                        } else if target.end > anchor_end {
-                                            crate::text::TextSelection {
-                                                anchor: anchor_start,
-                                                head: target.end,
-                                            }
-                                        } else {
-                                            crate::text::TextSelection {
-                                                anchor: anchor_start,
-                                                head: anchor_end,
-                                            }
-                                        }
-                                    }
-                                }
+                                let target = frame.selectable_drag_range(
+                                    drag.owner,
+                                    sample.position,
+                                    byte,
+                                    drag.granularity,
+                                );
+                                super::frame::drag_selection(
+                                    text,
+                                    drag.anchor_start..drag.anchor_end,
+                                    target,
+                                )
                             };
                             if sel.set_selection(selection, Some(self.state)) {
                                 self.instance.repaints.borrow_mut().invalidate(drag.owner);
@@ -1403,9 +1355,11 @@ impl Delivery<'_> {
             return Ok(());
         };
         let event = self.event(target, sample, None)?;
+        self.consumed |= capture.is_some();
         let (handlers, mut cx) = self.handlers(target).expect("live recipient");
         if let Some(moved) = &handlers.moved {
             moved(&event, &mut cx)?;
+            self.consumed = true;
         }
         Ok(())
     }
@@ -1434,6 +1388,7 @@ impl Delivery<'_> {
                 },
             )?;
             if tp.claimed || response == TouchPanResponse::Claim {
+                self.consumed = true;
                 if !tp.claimed {
                     self.cancel_presses_only(sample.id)?;
                 }
@@ -1456,6 +1411,7 @@ impl Delivery<'_> {
                 }
             }
             if ts.active {
+                self.consumed = true;
                 let delta = ScrollDelta {
                     x: ts.last.x - sample.position.x,
                     y: ts.last.y - sample.position.y,
@@ -1492,7 +1448,12 @@ impl Delivery<'_> {
             }
         }
         if button == PointerButton::Primary {
-            self.instance.pointer.text_drags.remove(&sample.id);
+            self.consumed |= self
+                .instance
+                .pointer
+                .text_drags
+                .remove(&sample.id)
+                .is_some();
             if let Some(rc) = self.instance.pointer.range_clicks.remove(&sample.id)
                 && !rc.dragged
                 && self.instance.is_pointer_active(rc.owner)
@@ -1528,12 +1489,14 @@ impl Delivery<'_> {
                         .map(|node| &mut node.owned),
                 };
                 (range_click.callback)(down_idx, &mut cx)?;
+                self.consumed = true;
             }
         }
         let capture = self.instance.pointer.capture(sample.id);
         let Some(press) = self.instance.pointer.release(sample.id, button) else {
             return Ok(None);
         };
+        self.consumed = true;
         let Some(target) = capture
             .or_else(|| {
                 self.instance
@@ -1570,6 +1533,7 @@ impl Delivery<'_> {
         if let Some(tp) = self.instance.pointer.touch_pan
             && tp.id == id
         {
+            self.consumed |= tp.claimed;
             self.instance.pointer.touch_pan = None;
             let _ = self.invoke_touch_pan(
                 tp.owner,
@@ -1586,23 +1550,23 @@ impl Delivery<'_> {
                 },
             )?;
         }
-        if self
-            .instance
-            .pointer
-            .touch_scroll
-            .is_some_and(|ts| ts.id == id)
+        if let Some(ts) = self.instance.pointer.touch_scroll
+            && ts.id == id
         {
+            self.consumed |= ts.active;
             self.instance.pointer.touch_scroll = None;
         }
         self.cancel_presses_only(id)
     }
 
     fn cancel_presses_only(&mut self, id: PointerId) -> Result<()> {
-        self.instance.pointer.text_drags.remove(&id);
-        self.instance.pointer.range_clicks.remove(&id);
-        let Some(presses) = self.instance.pointer.presses.remove(&id) else {
+        let router = &mut self.instance.pointer;
+        self.consumed |= router.text_drags.remove(&id).is_some();
+        self.consumed |= router.range_clicks.remove(&id).is_some();
+        let Some(presses) = router.presses.remove(&id) else {
             return Ok(());
         };
+        self.consumed = true;
         let mut result = Ok(());
         for (index, press) in presses.iter().enumerate() {
             if presses[..index]
@@ -1695,6 +1659,7 @@ impl Ui {
             .get_mut(&view)
             .context("pointer view is no longer mounted")?;
         let mut delivery = Delivery {
+            consumed: false,
             focus_request: None,
             touch_fling: self.touch_fling,
             instance,
@@ -2175,14 +2140,7 @@ impl Ui {
                             return Ok(false);
                         }
                         delivery.instance.pointer.scope_anchor = Some((focus, leaf, range.start));
-                        delivery.apply_scope_selection(
-                            focus,
-                            leaf,
-                            range.clone(),
-                            leaf,
-                            byte,
-                            super::frame::SelectionGranularity::Word,
-                        );
+                        delivery.apply_scope_selection(focus, leaf, range.clone(), leaf, range);
                         return Ok(true);
                     }
                     crate::text::ReadOnlySelectionOp::Anchor
@@ -2251,8 +2209,7 @@ impl Ui {
                             new_anchor.0,
                             new_anchor.1..new_anchor.1,
                             new_head.0,
-                            new_head.1,
-                            super::frame::SelectionGranularity::Character,
+                            new_head.1..new_head.1,
                         ));
                     }
                 }
@@ -2583,7 +2540,7 @@ impl Ui {
             .map(|(_, consumed)| consumed)
     }
 
-    fn route_pointer(
+    pub(crate) fn route_pointer(
         &mut self,
         view: ViewId,
         input: PointerInput,
@@ -2615,7 +2572,9 @@ impl Ui {
                 }
                 PointerInput::Leave(_) => Ok(None),
             };
-            hover.and(routed).map(|control| (control, false))
+            hover
+                .and(routed)
+                .map(|control| (control, delivery.consumed))
         })
     }
 

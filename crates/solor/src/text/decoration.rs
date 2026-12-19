@@ -49,7 +49,47 @@ pub(crate) struct Decorations {
     pub strike: Option<Stroke>,
 }
 
+/// Typography retained for hosts that paint a character grid.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CellTextStyle {
+    /// Default font weight before inline overrides.
+    pub weight: u16,
+    /// Default font slant before inline overrides.
+    pub slant: crate::style::FontStyle,
+    /// Underline applied to the whole label.
+    pub underline: Option<(UnderlineStyle, Option<Ink>)>,
+    /// Strike through the whole label.
+    pub strikethrough: bool,
+    /// Inline overrides in source byte coordinates.
+    pub runs: Option<std::sync::Arc<super::TextRuns>>,
+}
+
 impl Text {
+    pub(crate) fn cell_style(&self) -> Option<std::rc::Rc<CellTextStyle>> {
+        let decorations = self.decorations.as_deref();
+        if self.runs.is_none()
+            && self.paragraph.weight.0 == 400
+            && self.paragraph.slant == cosmic_text::fontdb::Style::Normal
+            && decorations.is_none_or(|d| d.underline.is_none() && d.strike.is_none())
+        {
+            return None;
+        }
+        self.engine.borrow().platform.as_ref()?.cell_size()?;
+        let visible = |stroke: &Stroke| !stroke.color.as_ref().is_some_and(Ink::is_clear_solid);
+        Some(std::rc::Rc::new(CellTextStyle {
+            weight: self.paragraph.weight.0,
+            slant: self.paragraph.font_style(),
+            underline: decorations
+                .and_then(|d| d.underline.as_ref())
+                .filter(|(stroke, _)| visible(stroke))
+                .map(|(stroke, kind)| (*kind, stroke.color.clone())),
+            strikethrough: decorations
+                .and_then(|d| d.strike.as_ref())
+                .is_some_and(visible),
+            runs: self.runs.clone(),
+        }))
+    }
+
     pub(crate) fn set_decorations(&mut self, text: &Typography) -> Result<()> {
         if [text.underline_thickness, text.strikethrough_thickness]
             .into_iter()
