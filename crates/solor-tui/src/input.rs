@@ -1,8 +1,8 @@
-use super::{QuitKey, Recorder};
+use super::{Output, Recorder, TuiView};
 use anyhow::Result;
 use crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind};
 use solor::{
-    keyboard::{Key, KeyEvent, KeyState, Modifiers, NamedKey, with_command_modifier},
+    keyboard::{Key, KeyEvent, KeyState, Modifiers, NamedKey},
     layout::Origin,
     platform::{UiWindow, WindowEvent, WindowHandler},
     pointer::{PointerButton, PointerId, PointerInput, PointerKind, PointerSample, ScrollDelta},
@@ -122,25 +122,21 @@ pub(super) fn has_selection(window: &mut UiWindow<Recorder>) -> Result<bool> {
         .is_some_and(|state| state.direction != 0))
 }
 
-fn send_key(window: &mut UiWindow<Recorder>, key: KeyEvent) -> Result<()> {
-    with_command_modifier(false, || window.event(WindowEvent::Key(key)))?;
-    Ok(())
-}
-
-pub(super) fn dispatch(
-    window: &mut UiWindow<Recorder>,
-    event: Event,
-    [col, row]: [f32; 2],
-    cells: bool,
-) -> Result<()> {
+pub(super) fn dispatch(view: &mut TuiView, event: Event) -> Result<()> {
     let event = match event {
+        Event::Resize(..) => {
+            view.request_redraw();
+            return Ok(());
+        }
         Event::Key(k) => {
             let Some(event) = keyboard_event(k) else {
                 return Ok(());
             };
-            return send_key(window, event);
+            WindowEvent::Key(event)
         }
         Event::Mouse(m) => {
+            let [col, row] = view.cell;
+            let cells = matches!(view.output, Output::Cells(..));
             let center = |index: u16, unit: f32| {
                 let mid = (f32::from(index) + 0.5) * unit;
                 // Grid edges round half cells up, so an edge at the center
@@ -170,15 +166,15 @@ pub(super) fn dispatch(
         }
         Event::FocusGained => WindowEvent::KeyboardFocus(true),
         Event::FocusLost => {
-            window.event(WindowEvent::Pointer(PointerInput::Cancel(PointerId(1))))?;
+            view.window_event(WindowEvent::Pointer(PointerInput::Cancel(PointerId(1))))?;
             WindowEvent::KeyboardFocus(false)
         }
-        Event::Paste(s) if window.text_input_session().is_some() => {
+        Event::Paste(s) if view.window.text_input_session().is_some() => {
             WindowEvent::TextInput(TextInputEvent::Commit(s))
         }
         _ => return Ok(()),
     };
-    window.event(event)?;
+    view.window_event(event)?;
     Ok(())
 }
 
@@ -201,9 +197,8 @@ type Next = std::task::Poll<Option<std::io::Result<Event>>>;
 // transaction boundaries, so join only printable keys already ready for this editor.
 #[cfg(unix)]
 pub(super) fn press(
-    window: &mut UiWindow<Recorder>,
+    view: &mut TuiView,
     key: crossterm::event::KeyEvent,
-    quit_key: QuitKey,
     mut poll: impl FnMut() -> Next,
 ) -> Result<Option<Next>> {
     use std::task::Poll;
@@ -212,7 +207,7 @@ pub(super) fn press(
     };
     let mut queued = None;
     if let Some(first) = printable(key)
-        && window.text_input_session().is_some()
+        && view.window.text_input_session().is_some()
     {
         let mut text = String::new();
         // A full crossterm TTY read holds up to 1024 keys. Yield between
@@ -220,7 +215,7 @@ pub(super) fn press(
         for _ in 1..1024 {
             let next = poll();
             if let Poll::Ready(Some(Ok(Event::Key(k)))) = &next
-                && !quit_key.matches(*k)
+                && !view.quit_key.matches(*k)
                 && let Some(ch) = printable(*k)
             {
                 if text.is_empty() {
@@ -240,7 +235,7 @@ pub(super) fn press(
     }
     let mut up = down.clone();
     up.state = KeyState::Up;
-    send_key(window, down)?;
-    send_key(window, up)?;
+    view.window_event(WindowEvent::Key(down))?;
+    view.window_event(WindowEvent::Key(up))?;
     Ok(queued)
 }

@@ -51,6 +51,11 @@ impl<R: ViewRenderer> UiWindow<R> {
         })
     }
 
+    /// Opens the application state for host-driven signal updates and tasks.
+    pub fn context(&mut self) -> crate::Context<'_> {
+        self.ui.context()
+    }
+
     /// Accesses the renderer for read-only presentation status checks.
     pub fn renderer(&self) -> &R {
         &self.renderer

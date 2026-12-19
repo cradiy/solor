@@ -18,7 +18,7 @@ pub use input::KeyboardMode;
 use solor::{
     Instant, Render, Ui, ViewFrame,
     layout::Size,
-    platform::{Presentation, UiWindow, ViewRenderer, WindowEvent, WindowHandler},
+    platform::{EventResponse, Presentation, UiWindow, ViewRenderer, WindowEvent, WindowHandler},
     px,
     raster::RasterScale,
 };
@@ -162,7 +162,7 @@ impl Tui {
             keyboard: self.keyboard,
             keyboard_active: false,
             quit_key: self.quit_key,
-            reset: true,
+            redraw: Redraw::Full,
         })
     }
 
@@ -238,7 +238,14 @@ pub struct TuiView {
     keyboard: KeyboardMode,
     keyboard_active: bool,
     quit_key: QuitKey,
-    reset: bool,
+    redraw: Redraw,
+}
+
+#[derive(PartialEq)]
+enum Redraw {
+    Idle,
+    Pending,
+    Full,
 }
 
 struct MainThread(thread::Thread);
@@ -249,28 +256,77 @@ impl Wake for MainThread {
 }
 
 impl TuiView {
-    /// Routes a host event using the last presented layout.
-    pub fn event(&mut self, event: event::Event) -> Result<()> {
-        for event in self.keyboard.decode(event) {
-            self.dispatch(event)?;
-        }
-        Ok(())
+    /// Opens application state for updating signals or spawning tasks from host events.
+    pub fn context(&mut self) -> solor::Context<'_> {
+        self.window.context()
     }
 
-    fn dispatch(&mut self, event: event::Event) -> Result<()> {
-        input::dispatch(
-            &mut self.window,
-            event,
-            self.cell,
-            matches!(self.output, Output::Cells(..)),
-        )
+    /// Runs ready foreground tasks once. Poll before checking deadlines and use
+    /// a waker that interrupts the host's wait even when no input arrives.
+    pub fn poll_tasks(&mut self, waker: &Waker) -> Result<()> {
+        self.window.poll_tasks(waker)
+    }
+
+    /// Earliest time the host should draw, including initial output and pending copies.
+    /// Recheck after events, task polling and drawing. Animation ticks use the host's clock.
+    pub fn next_redraw(&self) -> Option<Instant> {
+        if self.redraw != Redraw::Idle || self.clipboard.pending() {
+            Some(Instant::now())
+        } else {
+            self.window.next_redraw()
+        }
+    }
+
+    /// Schedules a frame using the retained terminal contents for comparison.
+    pub fn request_redraw(&mut self) {
+        if self.redraw == Redraw::Idle {
+            self.redraw = Redraw::Pending;
+        }
+    }
+
+    /// Restores the entire view, including Kitty image data, after external output.
+    pub fn invalidate(&mut self) {
+        self.redraw = Redraw::Full;
+    }
+
+    /// Size of a terminal cell in Solor layout coordinates for custom pointer input.
+    pub fn cell_size(&self) -> Size {
+        Size {
+            width: px(self.cell[0]),
+            height: px(self.cell[1]),
+        }
+    }
+
+    /// Delivers a Solor event directly, including custom input and IME edits.
+    /// When drawing requests animation, send [`WindowEvent::FrameReady`] at
+    /// the next host tick with elapsed time from a fixed monotonic origin.
+    pub fn window_event(&mut self, event: WindowEvent) -> Result<EventResponse> {
+        let response = match event {
+            WindowEvent::Key(_) => {
+                solor::keyboard::with_command_modifier(false, || self.window.event(event))?
+            }
+            _ => self.window.event(event)?,
+        };
+        if response.redraw {
+            self.request_redraw();
+        }
+        Ok(response)
+    }
+
+    /// Routes a terminal event using the last presented layout.
+    /// After a resize, pass the new dimensions to the next draw.
+    pub fn event(&mut self, event: event::Event) -> Result<()> {
+        for event in self.keyboard.decode(event) {
+            input::dispatch(self, event)?;
+        }
+        Ok(())
     }
 
     /// Updates only the terminal cursor. Before the first draw the position is deferred.
     /// The override persists across frames until replaced with [`Cursor::default()`].
     pub fn set_cursor(&mut self, out: &mut impl Write, cursor: Cursor) -> io::Result<()> {
         self.caret.requested = cursor;
-        if self.reset {
+        if self.redraw == Redraw::Full {
             return Ok(());
         }
         self.caret.present(out, false, false)
@@ -320,14 +376,19 @@ impl TuiView {
         let frame = self.window.frame(size, scale)?;
         self.clipboard.flush(out)?;
         let animate = frame.requests_animation_frame();
-        let reset = std::mem::replace(&mut self.reset, true);
+        let reset = std::mem::replace(&mut self.redraw, Redraw::Full) == Redraw::Full;
         let cursor = frame.caret_bounds().map(|caret| {
             let x = caret.origin.x.get() / cell[0];
             let y = (caret.origin.y.get() + caret.size.height.get() * 0.5) / cell[1];
             (x.round() as u16, y.floor() as u16)
         });
         let changed = match &mut self.output {
-            Output::Cells(grid, kitty) => grid.present(out, frame, columns, rows, *kitty, reset)?,
+            Output::Cells(grid, kitty) => {
+                if reset && *kitty {
+                    grid.clear_images(out)?;
+                }
+                grid.present(out, frame, columns, rows, *kitty, reset)?
+            }
             Output::Canvas(canvas) => canvas.present(out, frame, size, scale, window, reset)?,
         };
         self.caret.viewport = Some((columns, rows));
@@ -335,7 +396,7 @@ impl TuiView {
         self.caret.present(out, changed, reset)?;
         self.window.frame_submitted()?;
         self.cell = cell;
-        self.reset = false;
+        self.redraw = Redraw::Idle;
         Ok(animate)
     }
 
@@ -395,30 +456,21 @@ impl TuiView {
         let waker = Waker::from(Arc::new(MainThread(thread::current())));
         let mut cx = Context::from_waker(&waker);
 
-        let mut dirty = true;
         let mut animation = None;
         loop {
-            self.window.poll_tasks(&waker)?;
+            self.poll_tasks(&waker)?;
             self.clipboard.flush(out)?;
             let now = Instant::now();
             if animation.is_some_and(|at| now >= at) {
-                self.window
-                    .event(WindowEvent::FrameReady(start.elapsed()))?;
-                dirty = true;
+                self.window_event(WindowEvent::FrameReady(start.elapsed()))?;
                 animation = None;
             }
-            if dirty
-                || self
-                    .window
-                    .next_redraw()
-                    .is_some_and(|at| at <= Instant::now())
-            {
+            if self.next_redraw().is_some_and(|at| at <= Instant::now()) {
                 if size.columns != 0 && size.rows != 0 && self.draw_sized(out, &size)? {
                     animation.get_or_insert(now + Duration::from_secs_f64(1. / 60.));
                 } else {
                     animation = None;
                 }
-                dirty = false;
             }
             let mut poll = || Pin::new(&mut events).poll_next(&mut cx);
             #[cfg(unix)]
@@ -433,20 +485,18 @@ impl TuiView {
                             event::Event::Key(k) if self.should_quit(k)? => return Ok(()),
                             event::Event::Resize(cols, rows) => {
                                 size = window_size(cols, rows);
-                                self.reset = true;
-                                dirty = true;
+                                self.request_redraw();
                             }
                             #[cfg(unix)]
                             event::Event::Key(k) if k.kind == event::KeyEventKind::Press => {
-                                queued =
-                                    input::press(&mut self.window, k, self.quit_key, &mut poll)?;
+                                queued = input::press(self, k, &mut poll)?;
                             }
-                            _ => self.dispatch(event)?,
+                            _ => input::dispatch(self, event)?,
                         }
                     }
                 }
                 Poll::Pending => {
-                    let deadline = animation.into_iter().chain(self.window.next_redraw()).min();
+                    let deadline = animation.into_iter().chain(self.next_redraw()).min();
                     match deadline {
                         Some(at) if size.columns > 0 && size.rows > 0 => {
                             thread::park_timeout(at.saturating_duration_since(Instant::now()))

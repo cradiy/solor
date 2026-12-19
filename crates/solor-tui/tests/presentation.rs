@@ -93,7 +93,14 @@ fn lune_decodes_chunked_rgba_and_reuses_pixels_on_resize() -> Result<()> {
     let mut store = ImageStore::new(1024 * 1024, 4);
     let mut decoder = Decoder::default();
     let mut id = None;
-    for cols in [8, 6] {
+    for (cols, lost) in [(8, false), (6, false), (6, true)] {
+        if lost {
+            store.clear();
+            view.invalidate();
+            id = None;
+        } else if id.is_some() {
+            view.event(Event::Resize(cols, 2))?;
+        }
         let mut buf = Vec::new();
         view.draw(&mut buf, cols, 2)?;
         let out = String::from_utf8(buf)?;
