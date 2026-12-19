@@ -80,6 +80,7 @@ impl QuitKey {
 #[derive(Default)]
 pub struct Tui {
     canvas: bool,
+    native_scroll: Option<bool>,
     keyboard: KeyboardMode,
     quit_key: QuitKey,
     detect: Option<Box<dyn FnOnce() -> GraphicsProtocol>>,
@@ -101,6 +102,14 @@ impl Tui {
     /// Lets the view handle all keyboard shortcuts in [`Self::run`], including Ctrl+C.
     pub fn without_quit_key(mut self) -> Self {
         self.quit_key = QuitKey::Disabled;
+        self
+    }
+
+    /// Uses terminal line insertion and deletion for scrolling text. Requires
+    /// full-screen output with standard scrolling margins. Enabled by default
+    /// for [`Self::run`] on Unix and opt-in for [`Self::mount`].
+    pub fn native_scroll(mut self, enabled: bool) -> Self {
+        self.native_scroll = Some(enabled);
         self
     }
 
@@ -132,7 +141,10 @@ impl Tui {
             Output::Canvas(Box::new(canvas::Canvas::new()))
         } else {
             ui.set_default_platform_text(Rc::new(text::CellText));
-            Output::Cells(Box::default(), graphics == GraphicsProtocol::Kitty)
+            Output::Cells(
+                Box::new(grid::Grid::new(self.native_scroll.unwrap_or(false))),
+                graphics == GraphicsProtocol::Kitty,
+            )
         };
         ui.set_host_draws_caret(true);
         let clipboard = Rc::new(clipboard::TerminalClipboard::default());
@@ -155,11 +167,12 @@ impl Tui {
     }
 
     /// Uses the controlling terminal for input and standard output for presentation.
-    pub fn run(self, ui: Ui, root: impl Render) -> Result<()> {
+    pub fn run(mut self, ui: Ui, root: impl Render) -> Result<()> {
         ensure!(
             io::stdin().is_terminal() && io::stdout().is_terminal(),
             "TUI requires an interactive terminal"
         );
+        self.native_scroll.get_or_insert(cfg!(unix));
         let view = self.mount(ui, root)?;
         terminal::enable_raw_mode()?;
         let mut screen = Screen { view };

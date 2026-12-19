@@ -185,6 +185,7 @@ fn blend(top: Rgba, bottom: Option<Rgba>) -> Rgba {
 
 #[derive(Default)]
 pub(super) struct Grid {
+    native_scroll: bool,
     width: usize,
     first_row: usize,
     draws: Vec<Draw>,
@@ -196,6 +197,13 @@ pub(super) struct Grid {
 }
 
 impl Grid {
+    pub fn new(native_scroll: bool) -> Self {
+        Self {
+            native_scroll,
+            ..Self::default()
+        }
+    }
+
     pub fn present(
         &mut self,
         out: &mut impl Write,
@@ -246,7 +254,15 @@ impl Grid {
         } else {
             [fresh, &[]]
         };
-        let text_changed = self.write_cells(out, parts, start, reset)?;
+        let first = exposed.y * width;
+        let text_changed =
+            if self.native_scroll && repair.shift != 0 && self.worth_scrolling(&repair) {
+                repair.scroll(out, height)?;
+                self.write_cells(out, [fresh, &[]], first, true)?;
+                true
+            } else {
+                self.write_cells(out, parts, start, reset)?
+            };
         let pictures_changed = self.graphics.sync(out, &mut self.pictures, reset)?;
         if count == len {
             std::mem::swap(&mut self.cells, &mut self.previous);
@@ -256,11 +272,32 @@ impl Grid {
             } else if repair.shift > 0 {
                 self.previous[start..bottom].rotate_right(count);
             }
-            let first = exposed.y * width;
             self.previous[first..first + count].swap_with_slice(&mut self.cells);
         }
         self.draws = draws;
         Ok(reset || pictures_changed || text_changed)
+    }
+
+    // Sparse edits can cost less than rewriting every newly exposed cell.
+    fn worth_scrolling(&self, repair: &Repair) -> bool {
+        let band = &self.previous[repair.rows.y * self.width..repair.rows.bottom * self.width];
+        let moved = self.cells.len();
+        let retained = (band.len() - moved) / self.width;
+        if retained <= repair.shift.unsigned_abs() {
+            return false;
+        }
+        let sample = [0, retained / 2, retained - 1];
+        sample
+            .into_iter()
+            .flat_map(|row| {
+                let start = row * self.width;
+                band[start..start + self.width]
+                    .iter()
+                    .zip(&band[start + moved..])
+            })
+            .filter(|(a, b)| a != b)
+            .nth(moved * sample.len() / retained)
+            .is_some()
     }
 
     fn write_cells(

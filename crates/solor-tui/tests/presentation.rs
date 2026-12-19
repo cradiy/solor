@@ -514,3 +514,57 @@ fn scrolling_and_replacing_visible_lines_emit_the_same_cells() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn native_scroll_keeps_fixed_rows_and_repositions_the_editor_cursor() -> Result<()> {
+    use crossterm::event::{MouseEvent, MouseEventKind};
+    let lines = ('a'..='p')
+        .map(|c| format!("中{}", c.to_string().repeat(10)))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let mut view = Tui::default().native_scroll(true).mount(
+        Ui::new(),
+        component(move |_| {
+            div()
+                .w_full()
+                .h_full()
+                .flex_col()
+                .child(text("Header").h(px(16.)))
+                .child(
+                    div().w_full().h(px(160.)).overflow_y_scroll().child(
+                        text(lines)
+                            .white_space(solor::style::WhiteSpace::Pre)
+                            .flex_shrink(0.),
+                    ),
+                )
+                .child(text("Footer").h(px(16.)))
+        }),
+    )?;
+    let mut out = Vec::new();
+    view.set_cursor(&mut out, solor_tui::Cursor::at(2, 5).block())?;
+    view.draw(&mut out, 12, 12)?;
+    for (kind, scroll, exposed) in [
+        (MouseEventKind::ScrollDown, "3M", "kkkkkkkkkk"),
+        (MouseEventKind::ScrollUp, "3L", "aaaaaaaaaa"),
+    ] {
+        view.event(Event::Mouse(MouseEvent {
+            kind,
+            column: 7,
+            row: 4,
+            modifiers: KeyModifiers::NONE,
+        }))?;
+        out.clear();
+        view.draw(&mut out, 12, 12)?;
+        let update = std::str::from_utf8(&out)?;
+        assert!(
+            update.starts_with(&format!("\x1b[2;11r\x1b[2;1H\x1b[{scroll}\x1b[r")),
+            "{update:?}"
+        );
+        assert!(
+            update.matches('中').count() == 3 && update.contains(exposed),
+            "{update:?}"
+        );
+        assert!(update.ends_with("\x1b[6;3H"), "{update:?}");
+    }
+    Ok(())
+}

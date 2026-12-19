@@ -1,5 +1,6 @@
 use super::{ROW, Rect, edge};
 use solor::{Draw, Fill, raster::same_draw};
+use std::io::{self, Write};
 
 pub(super) struct Repair {
     pub rows: Rect,
@@ -20,6 +21,25 @@ impl Repair {
             rows.y = rows.bottom - self.shift.unsigned_abs();
         }
         rows
+    }
+
+    pub fn scroll(&self, out: &mut impl Write, height: usize) -> io::Result<()> {
+        let top = self.rows.y + 1;
+        let bottom = self.rows.bottom;
+        let command = if self.shift < 0 { 'M' } else { 'L' };
+        // Insert/delete affects the cursor row through the bottom margin.
+        if bottom < height {
+            write!(out, "\x1b[{top};{bottom}r")?;
+        }
+        let result = write!(
+            out,
+            "\x1b[{top};1H\x1b[{}{command}",
+            self.shift.unsigned_abs()
+        );
+        if bottom < height {
+            out.write_all(b"\x1b[r")?;
+        }
+        result
     }
 
     pub fn between(old: &[Draw], new: &[Draw], viewport: Rect) -> Self {
