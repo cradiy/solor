@@ -431,3 +431,86 @@ fn moving_an_overlay_restores_the_underlying_wide_glyph() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn scrolling_and_replacing_visible_lines_emit_the_same_cells() -> Result<()> {
+    use crossterm::event::{MouseEvent, MouseEventKind};
+    use solor::rgb;
+    fn updates(scroll: bool, overlay: bool) -> Result<Vec<Vec<u8>>> {
+        let icon = ImageAsset::from_rgba8(1, 1, vec![255; 4])?;
+        let mut view = Tui::default().graphics(GraphicsProtocol::Kitty).mount(
+            Ui::new(),
+            component(move |cx| {
+                let lines = |first, count| {
+                    SharedString::from(
+                        (first..first + count)
+                            .map(|n| format!("行{n:02} 中文"))
+                            .collect::<Vec<_>>()
+                            .join("\n"),
+                    )
+                };
+                let text_value = cx.signal(lines(0, if scroll { 12 } else { 6 }));
+                div()
+                    .w_full()
+                    .h_full()
+                    .flex_col()
+                    .bg(rgb(0x102030))
+                    .focusable()
+                    .auto_focus()
+                    .on_key_down(move |key, cx| {
+                        let first = if key.key == solor::keyboard::Key::ArrowDown {
+                            3
+                        } else {
+                            0
+                        };
+                        cx.set(text_value, lines(first, 6))
+                    })
+                    .child(image(icon).w(px(8.)).h(px(16.)))
+                    .child(
+                        div().w_full().h(px(96.)).overflow_y_scroll().child(
+                            text(text_value)
+                                .white_space(solor::style::WhiteSpace::Pre)
+                                .flex_shrink(0.),
+                        ),
+                    )
+                    .when(overlay, |d| {
+                        d.child(
+                            div()
+                                .absolute()
+                                .top(px(48.))
+                                .w(px(16.))
+                                .h(px(16.))
+                                .bg(rgb(0xabcdef)),
+                        )
+                    })
+            }),
+        )?;
+        view.draw(&mut Vec::new(), 20, 7)?;
+        let mut updates = Vec::new();
+        for (kind, code) in [
+            (MouseEventKind::ScrollDown, KeyCode::Down),
+            (MouseEventKind::ScrollUp, KeyCode::Up),
+        ] {
+            view.event(if scroll {
+                Event::Mouse(MouseEvent {
+                    kind,
+                    column: 8,
+                    row: 4,
+                    modifiers: KeyModifiers::NONE,
+                })
+            } else {
+                key(code)
+            })?;
+            let mut bytes = Vec::new();
+            view.draw(&mut bytes, 20, 7)?;
+            updates.push(bytes);
+        }
+        Ok(updates)
+    }
+    for overlay in [false, true] {
+        let actual = updates(true, overlay)?;
+        assert!(actual.iter().all(|bytes| !bytes.is_empty()));
+        assert_eq!(actual, updates(false, overlay)?);
+    }
+    Ok(())
+}

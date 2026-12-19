@@ -1,12 +1,15 @@
+mod damage;
+
 use crate::{
     COL, ROW,
     kitty::{Graphics, Picture},
 };
+use damage::Repair;
 use smol_str::SmolStr;
 use solor::{
     Draw, Fill, ImageAsset, ImageCache, Ink, Rgba, Transform2D, ViewFrame,
     layout::{Origin, Size},
-    raster::{Clip, RasterScale, same_draw},
+    raster::{Clip, RasterScale},
     style::{FontStyle, UnderlineStyle},
     text::{CellTextStyle, InkRun},
 };
@@ -180,66 +183,6 @@ fn blend(top: Rgba, bottom: Option<Rgba>) -> Rgba {
     )
 }
 
-// Rebuild complete rows so a change to either half of a wide glyph also
-// restores the cells underneath it. Both old and new coverage matter on removal.
-fn changed_rows(old: &[Draw], new: &[Draw], viewport: Rect) -> Rect {
-    let prefix = old
-        .iter()
-        .zip(new)
-        .take_while(|(a, b)| same_draw(a, b))
-        .count();
-    let (old, new) = (&old[prefix..], &new[prefix..]);
-    let suffix = old
-        .iter()
-        .rev()
-        .zip(new.iter().rev())
-        .take_while(|(a, b)| same_draw(a, b))
-        .count();
-    let mut rows = Rect {
-        y: viewport.bottom,
-        bottom: 0,
-        ..viewport
-    };
-    for draw in old[..old.len() - suffix]
-        .iter()
-        .chain(&new[..new.len() - suffix])
-    {
-        let clip = viewport.clipped(draw);
-        if clip.empty() {
-            continue;
-        }
-        let coverage = match draw {
-            Draw::Fill { origin, size, .. } | Draw::Border { origin, size, .. } => {
-                clip.intersect(Rect::bounds(*origin, *size))
-            }
-            Draw::Text {
-                origin,
-                paragraph,
-                span,
-                ..
-            } => {
-                for (n, line) in paragraph.lines.iter().enumerate() {
-                    if span.as_ref().is_some_and(|s| s.line != n) {
-                        continue;
-                    }
-                    let y = edge(origin.y.get() + line.top, ROW);
-                    if (clip.y..clip.bottom).contains(&y) {
-                        rows.y = rows.y.min(y);
-                        rows.bottom = rows.bottom.max(y + 1);
-                    }
-                }
-                continue;
-            }
-            _ => clip,
-        };
-        if !coverage.empty() {
-            rows.y = rows.y.min(coverage.y);
-            rows.bottom = rows.bottom.max(coverage.bottom);
-        }
-    }
-    rows
-}
-
 #[derive(Default)]
 pub(super) struct Grid {
     width: usize,
@@ -274,73 +217,99 @@ impl Grid {
             bottom: height,
         };
         let (draws, _) = frame.into_parts();
-        let dirty = if reset {
-            viewport
+        let repair = if reset {
+            Repair::full(viewport)
         } else {
-            changed_rows(&self.draws, &draws, viewport)
+            Repair::between(&self.draws, &draws, viewport)
         };
-        if dirty.empty() && !kitty {
+        let rows = repair.rows;
+        if rows.empty() && !kitty {
             self.draws = draws;
             return Ok(false);
         }
-        // For a near-full scroll, swap buffers instead of copying most rows back.
-        let dirty = if dirty.bottom.saturating_sub(dirty.y) * 4 >= height * 3 {
-            viewport
-        } else {
-            dirty
-        };
-        self.first_row = dirty.y;
-        let start = dirty.y * width;
-        let count = dirty.bottom.saturating_sub(dirty.y) * width;
+        let start = rows.y * width;
+        let exposed = repair.exposed();
+        let count = exposed.bottom.saturating_sub(exposed.y) * width;
+        self.first_row = exposed.y;
         self.cells.clear();
         self.cells.try_reserve(count)?;
         self.cells.resize(count, Cell::default());
         self.pictures.clear();
-        self.draw(&draws, viewport, dirty, Transform2D::IDENTITY, kitty)?;
-        // Repaint blank cells on resize too. Erasing the display can evict Kitty images.
+        self.draw(&draws, viewport, exposed, Transform2D::IDENTITY, kitty)?;
+        // Compare in screen order while the source rows are still in place.
+        let fresh = self.cells.as_slice();
+        let bottom = rows.bottom * width;
+        let parts = if repair.shift < 0 {
+            [&self.previous[start + count..bottom], fresh]
+        } else if repair.shift > 0 {
+            [fresh, &self.previous[start..bottom - count]]
+        } else {
+            [fresh, &[]]
+        };
+        let text_changed = self.write_cells(out, parts, start, reset)?;
+        let pictures_changed = self.graphics.sync(out, &mut self.pictures, reset)?;
+        if count == len {
+            std::mem::swap(&mut self.cells, &mut self.previous);
+        } else {
+            if repair.shift < 0 {
+                self.previous[start..bottom].rotate_left(count);
+            } else if repair.shift > 0 {
+                self.previous[start..bottom].rotate_right(count);
+            }
+            let first = exposed.y * width;
+            self.previous[first..first + count].swap_with_slice(&mut self.cells);
+        }
+        self.draws = draws;
+        Ok(reset || pictures_changed || text_changed)
+    }
+
+    fn write_cells(
+        &self,
+        out: &mut impl Write,
+        parts: [&[Cell]; 2],
+        mut base: usize,
+        reset: bool,
+    ) -> io::Result<bool> {
+        let width = self.width;
         let mut end = None;
         let mut style = None;
-        for (offset, cell) in self.cells.iter().enumerate() {
-            let i = start + offset;
-            if cell.tail || (!reset && self.previous[i] == *cell) {
-                continue;
-            }
-            if end != Some(i) || i % width == 0 {
-                write!(out, "\x1b[{};{}H", i / width + 1, i % width + 1)?;
-            }
-            if style != Some((cell.fg, cell.bg, cell.attrs)) {
-                out.write_all(b"\x1b[0")?;
-                cell.attrs.write(out)?;
-                for (kind, c) in [
-                    (38, cell.fg),
-                    (48, cell.bg),
-                    (58, cell.attrs.underline_color),
-                ] {
-                    if let Some(c) = c {
-                        write!(out, ";{kind};2;{};{};{}", c.red, c.green, c.blue)?;
-                    }
+        for part in parts {
+            for (offset, cell) in part.iter().enumerate() {
+                let i = base + offset;
+                if cell.tail || (!reset && self.previous[i] == *cell) {
+                    continue;
                 }
-                out.write_all(b"m")?;
-                style = Some((cell.fg, cell.bg, cell.attrs));
+                if end != Some(i) || i.is_multiple_of(width) {
+                    write!(out, "\x1b[{};{}H", i / width + 1, i % width + 1)?;
+                }
+                if style != Some((cell.fg, cell.bg, cell.attrs)) {
+                    out.write_all(b"\x1b[0")?;
+                    cell.attrs.write(out)?;
+                    for (kind, c) in [
+                        (38, cell.fg),
+                        (48, cell.bg),
+                        (58, cell.attrs.underline_color),
+                    ] {
+                        if let Some(c) = c {
+                            write!(out, ";{kind};2;{};{};{}", c.red, c.green, c.blue)?;
+                        }
+                    }
+                    out.write_all(b"m")?;
+                    style = Some((cell.fg, cell.bg, cell.attrs));
+                }
+                out.write_all(if cell.text.is_empty() {
+                    b" "
+                } else {
+                    cell.text.as_bytes()
+                })?;
+                end = Some(i + 1);
             }
-            out.write_all(if cell.text.is_empty() {
-                b" "
-            } else {
-                cell.text.as_bytes()
-            })?;
-            end = Some(i + 1);
+            base += part.len();
         }
         if style.is_some() {
             out.write_all(b"\x1b[0m")?;
         }
-        let changed = self.graphics.sync(out, &mut self.pictures, reset)?;
-        if count == len {
-            std::mem::swap(&mut self.cells, &mut self.previous);
-        } else {
-            self.previous[start..start + count].swap_with_slice(&mut self.cells);
-        }
-        self.draws = draws;
-        Ok(reset || changed || end.is_some())
+        Ok(end.is_some())
     }
 
     pub fn clear_images(&mut self, out: &mut impl Write) -> io::Result<()> {
