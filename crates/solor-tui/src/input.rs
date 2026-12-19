@@ -1,8 +1,11 @@
 use super::{Output, Recorder, TuiView};
 use anyhow::Result;
-use crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind};
+use crossterm::event::{
+    Event, KeyCode, KeyEventKind, KeyModifiers, KeyboardEnhancementFlags as Flags, ModifierKeyCode,
+    MouseButton, MouseEventKind,
+};
 use solor::{
-    keyboard::{Key, KeyEvent, KeyState, Modifiers, NamedKey},
+    keyboard::{Key, KeyEvent, KeyState, Modifiers, NamedKey, PhysicalKey},
     layout::Origin,
     platform::{UiWindow, WindowEvent, WindowHandler},
     pointer::{PointerButton, PointerId, PointerInput, PointerKind, PointerSample, ScrollDelta},
@@ -10,7 +13,7 @@ use solor::{
     text::TextInputEvent,
 };
 
-/// Interpretation of ambiguous terminal Escape sequences, independent of graphics support.
+/// Terminal keyboard reporting and Escape handling, independent of graphics support.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum KeyboardMode {
     /// Keep the host's keyboard settings and Alt combinations.
@@ -19,12 +22,28 @@ pub enum KeyboardMode {
     /// Request Kitty keyboard disambiguation from the first draw until [`crate::TuiView::finish`].
     /// Terminals that ignore the request still deliver ambiguous Alt combinations.
     Enhanced,
+    /// Request Kitty press, repeat and release events, including printable and modifier keys.
+    /// The Unix event loop relies on the terminal to report releases in this mode.
+    ReportEvents,
     /// Interpret Alt plus a printable character as Escape followed by that character.
     /// Use this on traditional terminals when mode switches take priority over Alt shortcuts.
     EscapePrefix,
 }
 
 impl KeyboardMode {
+    pub(super) fn enhancements(self) -> Option<Flags> {
+        match self {
+            Self::Standard | Self::EscapePrefix => None,
+            Self::Enhanced => Some(Flags::DISAMBIGUATE_ESCAPE_CODES),
+            Self::ReportEvents => Some(
+                Flags::DISAMBIGUATE_ESCAPE_CODES
+                    | Flags::REPORT_EVENT_TYPES
+                    | Flags::REPORT_ALTERNATE_KEYS
+                    | Flags::REPORT_ALL_KEYS_AS_ESCAPE_CODES,
+            ),
+        }
+    }
+
     /// Splits ambiguous key events for caller-owned shortcut handlers.
     /// [`crate::TuiView::event`] applies this policy automatically.
     pub fn decode(self, mut event: Event) -> impl Iterator<Item = Event> {
@@ -48,14 +67,30 @@ fn modifiers(m: KeyModifiers) -> Modifiers {
         control: m.contains(KeyModifiers::CONTROL),
         alt: m.contains(KeyModifiers::ALT),
         shift: m.contains(KeyModifiers::SHIFT),
-        meta: m.intersects(KeyModifiers::META | KeyModifiers::SUPER),
+        meta: m.intersects(KeyModifiers::META | KeyModifiers::SUPER | KeyModifiers::HYPER),
     }
 }
 
-fn key(code: KeyCode) -> Option<Key> {
+fn key(code: KeyCode) -> Option<(Key, PhysicalKey)> {
     use KeyCode::*;
-    Some(Key::Named(match code {
-        Char(c) => return Some(Key::Character(c)),
+    let named = match code {
+        Char(c) => return Some((Key::Character(c), PhysicalKey::Unidentified)),
+        Modifier(m) => {
+            use ModifierKeyCode::*;
+            let (name, position) = match m {
+                LeftShift => (NamedKey::Shift, PhysicalKey::ShiftLeft),
+                RightShift => (NamedKey::Shift, PhysicalKey::ShiftRight),
+                LeftControl => (NamedKey::Control, PhysicalKey::ControlLeft),
+                RightControl => (NamedKey::Control, PhysicalKey::ControlRight),
+                LeftAlt => (NamedKey::Alt, PhysicalKey::AltLeft),
+                RightAlt => (NamedKey::Alt, PhysicalKey::AltRight),
+                LeftSuper | LeftMeta | LeftHyper => (NamedKey::Meta, PhysicalKey::MetaLeft),
+                RightSuper | RightMeta | RightHyper => (NamedKey::Meta, PhysicalKey::MetaRight),
+                IsoLevel3Shift => (NamedKey::AltGraph, PhysicalKey::Unidentified),
+                IsoLevel5Shift => return None,
+            };
+            return Some((Key::Named(name), position));
+        }
         Enter => NamedKey::Enter,
         Tab | BackTab => NamedKey::Tab,
         Esc => NamedKey::Escape,
@@ -70,23 +105,24 @@ fn key(code: KeyCode) -> Option<Key> {
         Backspace => NamedKey::Backspace,
         Delete => NamedKey::Delete,
         Insert => NamedKey::Insert,
-        F(n) => *[
-            NamedKey::F1,
-            NamedKey::F2,
-            NamedKey::F3,
-            NamedKey::F4,
-            NamedKey::F5,
-            NamedKey::F6,
-            NamedKey::F7,
-            NamedKey::F8,
-            NamedKey::F9,
-            NamedKey::F10,
-            NamedKey::F11,
-            NamedKey::F12,
-        ]
-        .get(usize::from(n.checked_sub(1)?))?,
+        CapsLock => NamedKey::CapsLock,
+        ScrollLock => NamedKey::ScrollLock,
+        NumLock => NamedKey::NumLock,
+        PrintScreen => NamedKey::PrintScreen,
+        Pause => NamedKey::Pause,
+        Menu => NamedKey::ContextMenu,
+        F(n) => {
+            use NamedKey::*;
+            const KEYS: [NamedKey; 35] = [
+                F1, F2, F3, F4, F5, F6, F7, F8, F9, F10, F11, F12, F13, F14, F15, F16, F17, F18,
+                F19, F20, F21, F22, F23, F24, F25, F26, F27, F28, F29, F30, F31, F32, F33, F34,
+                F35,
+            ];
+            *KEYS.get(usize::from(n.checked_sub(1)?))?
+        }
         _ => return None,
-    }))
+    };
+    Some((Key::Named(named), PhysicalKey::Unidentified))
 }
 
 fn button(b: MouseButton) -> PointerButton {
@@ -103,7 +139,9 @@ fn keyboard_event(k: crossterm::event::KeyEvent) -> Option<KeyEvent> {
     } else {
         KeyState::Down
     };
-    let mut event = KeyEvent::new(key(k.code)?, state);
+    let (key, physical_key) = key(k.code)?;
+    let mut event = KeyEvent::new(key, state);
+    event.physical_key = physical_key;
     event.modifiers = modifiers(k.modifiers);
     event.modifiers.shift |= k.code == KeyCode::BackTab;
     event.repeat = k.kind == KeyEventKind::Repeat;
@@ -206,7 +244,7 @@ fn printable(key: crossterm::event::KeyEvent) -> Option<char> {
 #[cfg(unix)]
 type Next = std::task::Poll<Option<std::io::Result<Event>>>;
 
-// Unix terminals report presses without releases. A PTY does not preserve IME
+// Legacy terminals report presses without releases. A PTY does not preserve IME
 // transaction boundaries, so join only printable keys already ready for this editor.
 #[cfg(unix)]
 pub(super) fn press(

@@ -56,6 +56,70 @@ fn ctrl(ch: char) -> Event {
 }
 
 #[test]
+fn reported_keys_preserve_chords_until_the_terminal_releases_them() -> Result<()> {
+    use event::{KeyEventKind::*, ModifierKeyCode};
+    use solor::{
+        div,
+        keyboard::{Key, KeyState, NamedKey, PhysicalKey},
+    };
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let down = seen.clone();
+    let up = seen.clone();
+    let mut view = Tui::default()
+        .keyboard_mode(KeyboardMode::ReportEvents)
+        .mount(
+            Ui::new(),
+            component(move |_| {
+                div()
+                    .focusable()
+                    .auto_focus()
+                    .on_key_down(move |event, _| {
+                        down.borrow_mut().push(event.clone());
+                        Ok(())
+                    })
+                    .on_key_up(move |event, _| {
+                        up.borrow_mut().push(event.clone());
+                        Ok(())
+                    })
+            }),
+        )?;
+    let ctrl = KeyCode::Modifier(ModifierKeyCode::RightControl);
+    let w = KeyCode::Char('w');
+    let events = [
+        (ctrl, Press),
+        (w, Press),
+        (w, Repeat),
+        (w, Release),
+        (ctrl, Release),
+    ]
+    .map(|(code, kind)| Event::Key(KeyEvent::new_with_kind(code, KeyModifiers::CONTROL, kind)));
+    let mut out = Vec::new();
+    view.run_events(&mut out, Ready(events.into()), SIZE, None)?;
+    view.finish(&mut out)?;
+    let output = String::from_utf8(out)?;
+    assert_eq!(output.matches("\x1b[>15u").count(), 1);
+    assert_eq!(output.matches("\x1b[<1u").count(), 1);
+    let seen = seen.borrow();
+    let ctrl = Key::Named(NamedKey::Control);
+    let w = Key::Character('w');
+    assert_eq!(
+        seen.iter()
+            .map(|e| (&e.key, e.state, e.repeat))
+            .collect::<Vec<_>>(),
+        [
+            (&ctrl, KeyState::Down, false),
+            (&w, KeyState::Down, false),
+            (&w, KeyState::Down, true),
+            (&w, KeyState::Up, false),
+            (&ctrl, KeyState::Up, false),
+        ]
+    );
+    assert_eq!(seen[0].physical_key, PhysicalKey::ControlRight);
+    assert_eq!(seen[4].physical_key, PhysicalKey::ControlRight);
+    Ok(())
+}
+
+#[test]
 fn guarded_quit_keeps_the_prompt_active_until_the_app_confirms() -> Result<()> {
     use solor::div;
     let mut tui = Tui::default().inline(1).graphics(GraphicsProtocol::None);

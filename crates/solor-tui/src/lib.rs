@@ -157,7 +157,7 @@ impl Tui {
         self
     }
 
-    /// Selects how the terminal distinguishes Escape from Alt combinations.
+    /// Selects keyboard event reporting and Escape handling.
     pub fn keyboard_mode(mut self, mode: KeyboardMode) -> Self {
         self.keyboard = mode;
         self
@@ -620,13 +620,10 @@ impl TuiView {
         let TerminalArea { columns, rows, .. } = area;
         ensure!(columns > 0 && rows > 0, "empty terminal viewport");
         let fullscreen = columns == window.columns && rows == window.rows;
-        if self.keyboard == KeyboardMode::Enhanced && !self.keyboard_active {
-            crossterm::queue!(
-                out,
-                event::PushKeyboardEnhancementFlags(
-                    event::KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES
-                )
-            )?;
+        if !self.keyboard_active
+            && let Some(flags) = self.keyboard.enhancements()
+        {
+            crossterm::queue!(out, event::PushKeyboardEnhancementFlags(flags))?;
             self.keyboard_active = true;
         }
         let mut scale = RasterScale::ONE;
@@ -783,7 +780,10 @@ impl TuiView {
                                 }
                             }
                             #[cfg(unix)]
-                            event::Event::Key(k) if k.kind == event::KeyEventKind::Press => {
+                            event::Event::Key(k)
+                                if k.kind == event::KeyEventKind::Press
+                                    && self.keyboard != KeyboardMode::ReportEvents =>
+                            {
                                 queued = input::press(self, k, &mut poll)?;
                             }
                             _ => input::dispatch(self, event)?,
