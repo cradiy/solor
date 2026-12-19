@@ -521,9 +521,53 @@ impl<T: Into<Arc<str>>> From<T> for LayerShader {
     }
 }
 
+trait Primitive: std::any::Any {
+    fn same(&self, other: &dyn std::any::Any) -> bool;
+}
+
+impl<T: PartialEq + 'static> Primitive for T {
+    fn same(&self, other: &dyn std::any::Any) -> bool {
+        other.downcast_ref::<T>() == Some(self)
+    }
+}
+
+/// Immutable drawing data interpreted by the host that owns the view.
+#[derive(Clone)]
+pub struct HostPrimitive(Rc<dyn Primitive>);
+
+impl HostPrimitive {
+    /// Borrows the payload when it matches the renderer's primitive type.
+    pub fn downcast_ref<T: 'static>(&self) -> Option<&T> {
+        (self.0.as_ref() as &dyn std::any::Any).downcast_ref()
+    }
+}
+
+impl PartialEq for HostPrimitive {
+    fn eq(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.0, &other.0) || self.0.same(other.0.as_ref())
+    }
+}
+
+impl std::fmt::Debug for HostPrimitive {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("HostPrimitive")
+    }
+}
+
 /// A recorded drawing operation. Origins are local to the recording target.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Draw {
+    /// A bounded primitive for a dedicated presentation host.
+    Host {
+        /// Ancestor clip in the recording coordinate space.
+        clip: Option<Arc<ContentClip>>,
+        /// Upper-left corner of the primitive.
+        origin: Origin,
+        /// Logical extent of the primitive.
+        size: Size,
+        /// Retained data in the host's own format.
+        primitive: HostPrimitive,
+    },
     /// Composites the enclosed commands as a single layer over the destination.
     Group {
         /// Ancestor clip applied after compositing this group into its parent space.
@@ -763,7 +807,8 @@ impl Draw {
             | Self::LayerPair { clip, .. }
             | Self::Group { clip, .. }
             | Self::Masked { clip, .. } => clip.as_deref(),
-            Self::BackdropEffect { clip, .. }
+            Self::Host { clip, .. }
+            | Self::BackdropEffect { clip, .. }
             | Self::WavyUnderline { clip, .. }
             | Self::BackdropBlur { clip, .. }
             | Self::Shadow { clip, .. }
@@ -835,6 +880,31 @@ fn validate_points(points: &[Origin]) -> Result<()> {
 }
 
 impl<'paint> PaintContext<'paint> {
+    /// Records immutable data for a matching host renderer. Equal values must
+    /// produce the same output within the specified bounds.
+    pub fn draw_host(
+        &mut self,
+        offset: Origin,
+        size: Size,
+        primitive: impl PartialEq + 'static,
+    ) -> Result<()> {
+        let origin = self
+            .origin
+            .checked_add(offset)
+            .context("invalid paint offset")?;
+        anyhow::ensure!(
+            size.width.is_extent() && size.height.is_extent(),
+            "invalid host primitive size"
+        );
+        self.commands.push(Draw::Host {
+            clip: self.clip.clone(),
+            origin,
+            size,
+            primitive: HostPrimitive(Rc::new(primitive)),
+        });
+        Ok(())
+    }
+
     /// Draws shaped glyphs at the local origin. The size bounds the ink and clips the glyphs.
     pub fn draw_paragraph(
         &mut self,

@@ -11,6 +11,51 @@ pub struct CellSpan {
     pub columns: Range<usize>,
 }
 
+/// Visible text with a byte mapping for selections and syntax highlights.
+#[derive(Debug)]
+pub struct ClippedLine<'a> {
+    text: Cow<'a, str>,
+    map: ByteMap,
+}
+
+#[derive(Debug, Default)]
+struct ByteMap {
+    source: Range<usize>,
+    // Only replacements that change the byte count affect subsequent offsets.
+    replacements: Vec<(Range<usize>, usize)>,
+}
+
+impl ClippedLine<'_> {
+    /// The visible slice with tabs and partial glyphs expanded to spaces.
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    /// Maps a source byte range at grapheme boundaries to bytes in [`Self::text`].
+    /// Returns `None` when no part of the range is visible.
+    pub fn map_range(&self, bytes: Range<usize>) -> Option<Range<usize>> {
+        let start = bytes.start.max(self.map.source.start);
+        let end = bytes.end.min(self.map.source.end);
+        if start >= end {
+            return None;
+        }
+        Some(self.offset(start)?..self.offset(end)?)
+    }
+
+    fn offset(&self, byte: usize) -> Option<usize> {
+        let changes = &self.map.replacements;
+        let i = changes.partition_point(|(span, _)| span.end <= byte);
+        if changes.get(i).is_some_and(|(span, _)| byte > span.start) {
+            return None;
+        }
+        let offset = match changes[..i].last() {
+            Some((span, end)) => end + (byte - span.end),
+            None => byte - self.map.source.start,
+        };
+        self.text.is_char_boundary(offset).then_some(offset)
+    }
+}
+
 /// Fixed-grid measurement for a single logical line without its line ending.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CellMetrics {
@@ -61,7 +106,7 @@ impl CellMetrics {
         self.spans_from(line, (0, 0))
     }
 
-    fn spans_from(
+    pub(super) fn spans_from(
         self,
         line: &str,
         (mut byte, mut column): (usize, usize),
@@ -123,23 +168,42 @@ impl CellMetrics {
     /// Extracts the visible columns. Tabs and clipped halves of wide glyphs
     /// become spaces, preserving alignment when the slice is drawn at column zero.
     pub fn clip(self, line: &str, columns: Range<usize>) -> Cow<'_, str> {
+        self.clipped(line, columns, None)
+    }
+
+    /// Clips once and retains the mapping for any number of source ranges.
+    pub fn clip_mapped(self, line: &str, columns: Range<usize>) -> ClippedLine<'_> {
+        let mut map = ByteMap::default();
+        let text = self.clipped(line, columns, Some(&mut map));
+        ClippedLine { text, map }
+    }
+
+    fn clipped<'a>(
+        self,
+        line: &'a str,
+        columns: Range<usize>,
+        map: Option<&mut ByteMap>,
+    ) -> Cow<'a, str> {
         if columns.is_empty() {
             return Cow::Borrowed("");
         }
         let start = (!simple_prefix(line, columns.end)).then_some((0, 0));
-        self.clip_from(line, columns, start)
+        self.clip_from(line, columns, start, map)
     }
 
-    fn clip_from(
+    fn clip_from<'a>(
         self,
-        line: &str,
+        line: &'a str,
         columns: Range<usize>,
         checkpoint: Option<(usize, usize)>,
-    ) -> Cow<'_, str> {
+        mut map: Option<&mut ByteMap>,
+    ) -> Cow<'a, str> {
         let Some(checkpoint) = checkpoint else {
-            return Cow::Borrowed(
-                &line[columns.start.min(line.len())..columns.end.min(line.len())],
-            );
+            let source = columns.start.min(line.len())..columns.end.min(line.len());
+            if let Some(map) = map {
+                map.source = source.clone();
+            }
+            return Cow::Borrowed(&line[source]);
         };
         let mut start = 0;
         let mut end = 0;
@@ -150,6 +214,9 @@ impl CellMetrics {
             }
             if end == 0 {
                 start = span.bytes.start;
+                if let Some(map) = &mut map {
+                    map.source.start = start;
+                }
             }
             end = span.bytes.end;
             let left = span.columns.start.max(columns.start);
@@ -160,11 +227,19 @@ impl CellMetrics {
             {
                 out.push_str(&line[start..span.bytes.start]);
                 out.extend(std::iter::repeat_n(' ', right - left));
+                if span.bytes.len() != right - left
+                    && let Some(map) = &mut map
+                {
+                    map.replacements.push((span.bytes, out.len()));
+                }
                 start = end;
             }
             if right == columns.end {
                 break;
             }
+        }
+        if let Some(map) = map {
+            map.source.end = end;
         }
         if out.is_empty() {
             Cow::Borrowed(&line[start..end])
@@ -255,11 +330,22 @@ impl IndexedLine<'_> {
 
     /// Extracts visible columns with the same edge handling as [`CellMetrics::clip`].
     pub fn clip(&self, columns: Range<usize>) -> Cow<'_, str> {
+        self.clipped(columns, None)
+    }
+
+    /// Clips with source byte mapping, starting at the nearest indexed boundary.
+    pub fn clip_mapped(&self, columns: Range<usize>) -> ClippedLine<'_> {
+        let mut map = ByteMap::default();
+        let text = self.clipped(columns, Some(&mut map));
+        ClippedLine { text, map }
+    }
+
+    fn clipped(&self, columns: Range<usize>, map: Option<&mut ByteMap>) -> Cow<'_, str> {
         if columns.is_empty() || columns.start >= self.width {
             return Cow::Borrowed("");
         }
         let start = self.checkpoint(|&(_, c)| c <= columns.start);
-        self.metrics.clip_from(&self.text, columns, start)
+        self.metrics.clip_from(&self.text, columns, start, map)
     }
 }
 
@@ -299,13 +385,25 @@ impl CellViewport {
 
     /// Scrolls only as far as necessary to reveal a cell on each nonempty axis.
     pub fn reveal(&mut self, column: usize, row: usize) {
-        fn adjust(start: &mut usize, size: u16, target: usize) {
+        self.reveal_span(column..column, row);
+    }
+
+    /// Keeps a whole grapheme visible. An oversized span shows its leading
+    /// cells, and an empty span reveals the caret at its start.
+    pub fn reveal_span(&mut self, columns: Range<usize>, row: usize) {
+        fn adjust(start: &mut usize, size: u16, target: usize, width: usize) {
             if size > 0 {
-                *start = (*start).clamp(target.saturating_sub(usize::from(size - 1)), target);
+                let margin = usize::from(size).saturating_sub(width);
+                *start = (*start).clamp(target.saturating_sub(margin), target);
             }
         }
-        adjust(&mut self.left, self.columns, column);
-        adjust(&mut self.top, self.rows, row);
+        adjust(
+            &mut self.left,
+            self.columns,
+            columns.start,
+            columns.len().max(1),
+        );
+        adjust(&mut self.top, self.rows, row, 1);
     }
 
     /// Converts a document cell to a viewport-local cursor position.

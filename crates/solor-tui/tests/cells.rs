@@ -27,6 +27,39 @@ fn editor_hit_testing_and_clipping_preserve_whole_graphemes() {
 }
 
 #[test]
+fn horizontal_scroll_keeps_the_cursor_and_selection_aligned() {
+    let metrics = CellMetrics::default();
+    let prefix = "a".repeat(1024);
+    let emoji = "\u{1f469}\u{200d}\u{1f4bb}";
+    let line = metrics.index(format!("{prefix}A\t中e\u{301}{emoji}!"));
+    let cursor = line.text().find(emoji).unwrap();
+    let column = line.column_at(cursor).unwrap();
+    let mut viewport = CellViewport::new(7, 3);
+    viewport.reveal_span(column..column + 2, 9);
+    assert_eq!(viewport.to_screen(column, 9), Some((5, 2)));
+    let clipped = line.clip_mapped(viewport.visible_columns());
+    assert_eq!(clipped.text(), format!("  中e\u{301}{emoji}"));
+    assert_eq!(clipped.map_range(0..prefix.len() + 1), None);
+    assert_eq!(
+        clipped.map_range(prefix.len()..prefix.len() + 2),
+        Some(0..2)
+    );
+    let selected = clipped.map_range(prefix.len() + 2..cursor).unwrap();
+    assert_eq!(&clipped.text()[selected], "中e\u{301}");
+    let selected = clipped.map_range(cursor..line.text().len()).unwrap();
+    assert_eq!(&clipped.text()[selected], emoji);
+}
+
+#[test]
+fn clipped_wide_glyphs_own_their_visible_padding() {
+    let clipped = CellMetrics::default().clip_mapped("中a文", 1..4);
+    assert_eq!(clipped.text(), " a ");
+    assert_eq!(clipped.map_range(0..3), Some(0..1));
+    assert_eq!(clipped.map_range(3..4), Some(1..2));
+    assert_eq!(clipped.map_range(4..7), Some(2..3));
+}
+
+#[test]
 fn configured_tabs_align_deferred_and_selectable_rows() -> anyhow::Result<()> {
     let metrics = CellMetrics::new(8);
     let mut view = Tui::default()

@@ -538,9 +538,10 @@ fn editor_cursor_survives_redraw_resize_and_return_to_text_input() -> Result<()>
 #[test]
 fn moving_an_overlay_restores_the_underlying_wide_glyph() -> Result<()> {
     use solor::rgb;
+    let icon = ImageAsset::from_rgba8(1, 1, vec![0, 128, 255, 255])?;
     let mut view = Tui::default().graphics(GraphicsProtocol::Kitty).mount(
         Ui::new(),
-        component(|cx| {
+        component(move |cx| {
             let top = cx.signal(px(16.));
             div()
                 .w_full()
@@ -550,6 +551,7 @@ fn moving_an_overlay_restores_the_underlying_wide_glyph() -> Result<()> {
                 .on_key_down(move |_, cx| cx.set(top, px(48.)))
                 .child(text("中文").absolute().top(px(16.)))
                 .child(text("AB").absolute().top(px(48.)))
+                .child(image(icon).absolute().top(px(32.)).w(px(8.)).h(px(16.)))
                 .child(
                     div()
                         .absolute()
@@ -563,10 +565,13 @@ fn moving_an_overlay_restores_the_underlying_wide_glyph() -> Result<()> {
     )?;
     let mut out = Vec::new();
     view.draw(&mut out, 20, 8)?;
+    assert!(out.windows(3).any(|bytes| bytes == b"\x1b_G"));
     view.event(key(KeyCode::Down))?;
     out.clear();
     view.draw(&mut out, 20, 8)?;
     let output = String::from_utf8(out)?;
+    // The placement between the repaired rows remains on screen.
+    assert!(!output.contains("\x1b_G"), "{output:?}");
     assert!(
         output.contains("\x1b[2;1H") && output.contains('中'),
         "{output:?}"
@@ -724,5 +729,70 @@ fn native_scroll_keeps_fixed_rows_and_repositions_the_editor_cursor() -> Result<
         );
         assert!(update.ends_with("\x1b[6;3H"), "{update:?}");
     }
+    Ok(())
+}
+
+#[test]
+fn canvas_uses_content_cells_for_pointer_edits_and_clips_wide_text() -> Result<()> {
+    use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
+    use solor::rgb;
+    use solor_tui::{CellStyle, cell_canvas, pointer_cell};
+
+    let mut view = Tui::default().graphics(GraphicsProtocol::Kitty).mount(
+        Ui::new(),
+        component(|cx| {
+            let mark = cx.signal(None);
+            cell_canvas(move |canvas, cx| {
+                canvas.fill(0..canvas.columns(), 0..1, rgb(0x102030));
+                canvas.put_styled(
+                    0,
+                    0,
+                    "Header",
+                    CellStyle {
+                        fg: Some(rgb(0x456789)),
+                        bold: true,
+                        ..Default::default()
+                    },
+                );
+                canvas.put(1, 1, "a\t中");
+                canvas.put(canvas.columns().saturating_sub(1), 1, "文");
+                if let Some((x, y)) = *cx.read(mark)? {
+                    canvas.put(x, y, "X");
+                }
+                Ok(())
+            })
+            .w_full()
+            .h_full()
+            .px(px(8.))
+            .py(px(16.))
+            .on_pointer_down(move |event, cx| cx.set(mark, pointer_cell(event)))
+        }),
+    )?;
+    let mut bytes = Vec::new();
+    view.draw(&mut bytes, 10, 5)?;
+    let frame = String::from_utf8(bytes)?;
+    assert!(
+        frame.contains("0;1;38;2;69;103;137;48;2;16;32;48mHeader"),
+        "{frame:?}"
+    );
+    assert!(
+        frame.contains("a  中") && !frame.contains('文'),
+        "{frame:?}"
+    );
+
+    // Hitting the trailing cell replaces both halves of the previous glyph.
+    view.event(Event::Mouse(MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: 6,
+        row: 2,
+        modifiers: KeyModifiers::NONE,
+    }))?;
+    let mut update = Vec::new();
+    view.draw(&mut update, 10, 5)?;
+    let update = String::from_utf8(update)?;
+    assert!(
+        update.contains("\x1b[3;6H") && update.contains('X') && !update.contains("Header"),
+        "{update:?}"
+    );
     Ok(())
 }

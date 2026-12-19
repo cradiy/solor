@@ -2,6 +2,7 @@
 
 mod canvas;
 mod caret;
+mod cell_canvas;
 mod cells;
 mod clipboard;
 mod grid;
@@ -12,7 +13,8 @@ mod text;
 
 use anyhow::{Result, ensure};
 pub use caret::Cursor;
-pub use cells::{CellMetrics, CellSpan, CellViewport, IndexedLine};
+pub use cell_canvas::{CellCanvas, CellStyle, cell_canvas, pointer_cell};
+pub use cells::{CellMetrics, CellSpan, CellViewport, ClippedLine, IndexedLine};
 use crossterm::{cursor, execute, style, terminal};
 pub use crossterm::{event, terminal::WindowSize};
 use futures_core::Stream;

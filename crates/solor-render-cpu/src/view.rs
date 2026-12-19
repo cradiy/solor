@@ -909,6 +909,12 @@ impl Surface {
                         replay,
                     )?;
                 }
+                Draw::Host { .. } => {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::Unsupported,
+                        "host primitive requires its matching renderer",
+                    ));
+                }
                 Draw::ImageBatch { origin, batch, .. } => {
                     self.draw_image_batch(batch, *origin, scale, bounds)?;
                 }
@@ -1751,9 +1757,9 @@ fn primitive_bounds(draw: &Draw, scale: RasterScale) -> Result<Clip> {
             shadow,
             ..
         } => Ok(BoxShadowGeometry::new(*origin, *size, *corner_radii, *shadow, scale).bounds()),
-        Draw::Svg { origin, size, .. } | Draw::Text { origin, size, .. } => {
-            Ok(scale.bounds(*origin, *size))
-        }
+        Draw::Host { origin, size, .. }
+        | Draw::Svg { origin, size, .. }
+        | Draw::Text { origin, size, .. } => Ok(scale.bounds(*origin, *size)),
         Draw::WavyUnderline { origin, size, .. } => {
             box_bounds(*origin, *size, Corners::default(), scale)
         }

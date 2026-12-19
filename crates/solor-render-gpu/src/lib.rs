@@ -1878,6 +1878,7 @@ fn logical_draw_bounds(draws: &[Draw], scale: RasterScale) -> Option<(Origin, Si
             | Draw::BackdropBlur { origin, size, .. }
             | Draw::WavyUnderline { origin, size, .. }
             | Draw::Svg { origin, size, .. }
+            | Draw::Host { origin, size, .. }
             | Draw::Text { origin, size, .. } => {
                 let x0 = origin.x.get();
                 let y0 = origin.y.get();
@@ -1952,6 +1953,7 @@ fn logical_draw_bounds(draws: &[Draw], scale: RasterScale) -> Option<(Origin, Si
 
 fn draw_name(draw: &Draw) -> &'static str {
     match draw {
+        Draw::Host { .. } => "Host",
         Draw::ImageBatch { .. } => "ImageBatch",
         Draw::Fill { .. } => "Fill",
         Draw::WavyUnderline { .. } => "WavyUnderline",

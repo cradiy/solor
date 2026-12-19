@@ -1,4 +1,5 @@
 use super::{ROW, Rect, line_at_row, text_row, visible_lines};
+use smallvec::{SmallVec, smallvec};
 use solor::{Draw, Fill, raster::same_draw, text::Line};
 use std::io::{self, Write};
 
@@ -42,7 +43,7 @@ impl Repair {
         result
     }
 
-    pub fn between(old: &[Draw], new: &[Draw], viewport: Rect) -> Self {
+    pub fn between(old: &[Draw], new: &[Draw], viewport: Rect) -> SmallVec<[Self; 2]> {
         let prefix = old
             .iter()
             .zip(new)
@@ -57,39 +58,83 @@ impl Repair {
             .count();
         let before = &before[..before.len() - suffix];
         let after = &after[..after.len() - suffix];
-        // Cover both sides of a wide glyph, including any cells revealed by removal.
-        let mut rows = Rect {
-            y: viewport.bottom,
-            bottom: 0,
-            ..viewport
+        // Every band spans whole rows so replacing either half of a wide
+        // glyph also repairs its neighbour.
+        let mut bands = SmallVec::<[Self; 2]>::new();
+        let mut add = |rect: Rect| {
+            if rect.empty() {
+                return;
+            }
+            if let Some(last) = bands.last_mut()
+                && rect.y <= last.rows.bottom
+                && rect.bottom >= last.rows.y
+            {
+                last.rows.y = last.rows.y.min(rect.y);
+                last.rows.bottom = last.rows.bottom.max(rect.bottom);
+            } else {
+                bands.push(Self::full(Rect {
+                    y: rect.y,
+                    bottom: rect.bottom,
+                    ..viewport
+                }));
+            }
         };
-        for draw in before.iter().chain(after) {
-            let rect = coverage(draw, viewport);
-            if !rect.empty() {
-                rows.y = rows.y.min(rect.y);
-                rows.bottom = rows.bottom.max(rect.bottom);
+        if before.len() == after.len() {
+            for (from, to) in before.iter().zip(after) {
+                if before.len() > 1 && same_draw(from, to) {
+                    continue;
+                }
+                let a = coverage(from, viewport);
+                let b = coverage(to, viewport);
+                if !a.empty() && !b.empty() {
+                    let rows = Rect {
+                        y: a.y.min(b.y),
+                        bottom: a.bottom.max(b.bottom),
+                        ..viewport
+                    };
+                    if before.len() == 1
+                        && let Some(shift) = text_shift(from, to, rows)
+                        && new[..prefix]
+                            .iter()
+                            .chain(&new[new.len() - suffix..])
+                            .all(|draw| uniform_rows(draw, rows))
+                    {
+                        return smallvec![Self { rows, shift }];
+                    }
+                    if rows.bottom > rows.y + 1
+                        && let Some(changed) = edited_rows(from, to, rows)
+                    {
+                        add(changed);
+                        continue;
+                    }
+                }
+                add(a);
+                add(b);
             }
-        }
-        if let ([from], [to]) = (before, after) {
-            if let Some(shift) = text_shift(from, to, rows)
-                && new[..prefix]
-                    .iter()
-                    .chain(&new[new.len() - suffix..])
-                    .all(|draw| uniform_rows(draw, rows))
-            {
-                return Self { rows, shift };
-            }
-            if rows.bottom > rows.y + 1
-                && let Some(changed) = edited_rows(from, to, rows)
-            {
-                rows = changed;
-            }
-        }
-        // For a near-full repaint, swap buffers instead of copying most rows back.
-        if rows.bottom.saturating_sub(rows.y) * 4 >= viewport.bottom * 3 {
-            Self::full(viewport)
         } else {
-            Self::full(rows)
+            for draw in before.iter().chain(after) {
+                add(coverage(draw, viewport));
+            }
+        }
+        // Replaying a band visits the command list again. Merge small gaps
+        // when a pass would visit more commands than the cells it skips.
+        bands.sort_unstable_by_key(|band| band.rows.y);
+        bands.dedup_by(|next, previous| {
+            let gap = next.rows.y.saturating_sub(previous.rows.bottom);
+            if gap * viewport.right > new.len() {
+                return false;
+            }
+            previous.rows.bottom = previous.rows.bottom.max(next.rows.bottom);
+            true
+        });
+        let height: usize = bands
+            .iter()
+            .map(|band| band.rows.bottom - band.rows.y)
+            .sum();
+        if height * 4 >= viewport.bottom * 3 {
+            smallvec![Self::full(viewport)]
+        } else {
+            bands
         }
     }
 }
@@ -162,9 +207,9 @@ fn coverage(draw: &Draw, viewport: Rect) -> Rect {
         return clip;
     }
     match draw {
-        Draw::Fill { origin, size, .. } | Draw::Border { origin, size, .. } => {
-            clip.intersect(Rect::bounds(*origin, *size))
-        }
+        Draw::Host { origin, size, .. }
+        | Draw::Fill { origin, size, .. }
+        | Draw::Border { origin, size, .. } => clip.intersect(Rect::bounds(*origin, *size)),
         Draw::Text {
             origin,
             paragraph,

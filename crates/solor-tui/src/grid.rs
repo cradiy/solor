@@ -2,6 +2,7 @@ mod damage;
 
 use crate::{
     COL, ROW,
+    cell_canvas::{CellRow, Op},
     kitty::{Graphics, Picture},
 };
 use damage::Repair;
@@ -187,6 +188,11 @@ fn glyph_style(
     Ok(Some((fg, attrs)))
 }
 
+struct CellWriter<'a, W> {
+    out: &'a mut W,
+    style: Option<(Option<Rgba>, Option<Rgba>, Attributes)>,
+}
+
 #[derive(Default, Clone, PartialEq)]
 struct Cell {
     attrs: Attributes,
@@ -254,16 +260,51 @@ impl Grid {
             bottom: height,
         };
         let (draws, _) = frame.into_parts();
-        let repair = if reset {
-            Repair::full(viewport)
+        let repairs = if reset {
+            smallvec::smallvec![Repair::full(viewport)]
         } else {
             Repair::between(&self.draws, &draws, viewport)
         };
-        let rows = repair.rows;
-        if rows.empty() && !kitty {
-            self.draws = draws;
-            return Ok(false);
+        self.pictures.clear();
+        let mut writer = CellWriter { out, style: None };
+        for (i, repair) in repairs.iter().enumerate() {
+            // Only the first pass reconciles placements across the whole viewport.
+            self.repair(
+                &mut writer,
+                &draws,
+                viewport,
+                repair,
+                kitty && i == 0,
+                reset,
+            )?;
         }
+        let text_changed = writer.style.is_some();
+        if text_changed {
+            writer.out.write_all(b"\x1b[0m")?;
+        }
+        if kitty && repairs.is_empty() {
+            let empty = Rect {
+                bottom: 0,
+                ..viewport
+            };
+            self.draw(&draws, viewport, empty, Transform2D::IDENTITY, true)?;
+        }
+        let pictures_changed = self.graphics.sync(out, &mut self.pictures, reset)?;
+        self.draws = draws;
+        Ok(reset || pictures_changed || text_changed)
+    }
+
+    fn repair(
+        &mut self,
+        writer: &mut CellWriter<'_, impl Write>,
+        draws: &[Draw],
+        viewport: Rect,
+        repair: &Repair,
+        kitty: bool,
+        reset: bool,
+    ) -> anyhow::Result<()> {
+        let width = self.width;
+        let rows = repair.rows;
         let start = rows.y * width;
         let exposed = repair.exposed();
         let count = exposed.bottom.saturating_sub(exposed.y) * width;
@@ -271,8 +312,7 @@ impl Grid {
         self.cells.clear();
         self.cells.try_reserve(count)?;
         self.cells.resize(count, Cell::default());
-        self.pictures.clear();
-        self.draw(&draws, viewport, exposed, Transform2D::IDENTITY, kitty)?;
+        self.draw(draws, viewport, exposed, Transform2D::IDENTITY, kitty)?;
         // Compare in screen order while the source rows are still in place.
         let fresh = self.cells.as_slice();
         let bottom = rows.bottom * width;
@@ -284,16 +324,13 @@ impl Grid {
             [fresh, &[]]
         };
         let first = exposed.y * width;
-        let text_changed =
-            if self.native_scroll && repair.shift != 0 && self.worth_scrolling(&repair) {
-                repair.scroll(out, height)?;
-                self.write_cells(out, [fresh, &[]], first, true)?;
-                true
-            } else {
-                self.write_cells(out, parts, start, reset)?
-            };
-        let pictures_changed = self.graphics.sync(out, &mut self.pictures, reset)?;
-        if count == len {
+        if self.native_scroll && repair.shift != 0 && self.worth_scrolling(repair) {
+            repair.scroll(writer.out, viewport.bottom)?;
+            self.write_cells(writer, [fresh, &[]], first, true)?;
+        } else {
+            self.write_cells(writer, parts, start, reset)?;
+        }
+        if count == viewport.bottom * width {
             std::mem::swap(&mut self.cells, &mut self.previous);
         } else {
             if repair.shift < 0 {
@@ -303,8 +340,7 @@ impl Grid {
             }
             self.previous[first..first + count].swap_with_slice(&mut self.cells);
         }
-        self.draws = draws;
-        Ok(reset || pictures_changed || text_changed)
+        Ok(())
     }
 
     // Sparse edits can cost less than rewriting every newly exposed cell.
@@ -331,14 +367,14 @@ impl Grid {
 
     fn write_cells(
         &self,
-        out: &mut impl Write,
+        writer: &mut CellWriter<'_, impl Write>,
         parts: [&[Cell]; 2],
         mut base: usize,
         reset: bool,
-    ) -> io::Result<bool> {
+    ) -> io::Result<()> {
         let width = self.width;
         let mut end = None;
-        let mut style = None;
+        let out = &mut *writer.out;
         for part in parts {
             for (offset, cell) in part.iter().enumerate() {
                 let i = base + offset;
@@ -348,7 +384,7 @@ impl Grid {
                 if end != Some(i) || i.is_multiple_of(width) {
                     write!(out, "\x1b[{};{}H", i / width + 1, i % width + 1)?;
                 }
-                if style != Some((cell.fg, cell.bg, cell.attrs)) {
+                if writer.style != Some((cell.fg, cell.bg, cell.attrs)) {
                     out.write_all(b"\x1b[0")?;
                     cell.attrs.write(out)?;
                     for (kind, c) in [
@@ -361,7 +397,7 @@ impl Grid {
                         }
                     }
                     out.write_all(b"m")?;
-                    style = Some((cell.fg, cell.bg, cell.attrs));
+                    writer.style = Some((cell.fg, cell.bg, cell.attrs));
                 }
                 out.write_all(if cell.text.is_empty() {
                     b" "
@@ -372,10 +408,7 @@ impl Grid {
             }
             base += part.len();
         }
-        if style.is_some() {
-            out.write_all(b"\x1b[0m")?;
-        }
-        Ok(end.is_some())
+        Ok(())
     }
 
     pub fn clear_images(&mut self, out: &mut impl Write) -> io::Result<()> {
@@ -412,13 +445,85 @@ impl Grid {
             self.erase(j);
         }
         let cell = &mut self.cells[i];
-        cell.text = SmolStr::new(text);
+        cell.text = if text.chars().any(char::is_control) || text.chars().all(char::is_whitespace) {
+            SmolStr::new_static(" ")
+        } else {
+            SmolStr::new(text)
+        };
         cell.fg = Some(blend(color, cell.bg));
         attrs.underline_color = attrs.underline_color.map(|c| blend(c, cell.bg));
         cell.attrs = attrs;
         for tail in &mut self.cells[i + 1..i + width] {
             tail.tail = true;
         }
+    }
+
+    fn draw_cell_row(
+        &mut self,
+        row: &CellRow,
+        origin: Origin,
+        size: Size,
+        clip: Rect,
+    ) -> anyhow::Result<()> {
+        let clip = clip.intersect(Rect::bounds(origin, size));
+        if clip.empty() {
+            return Ok(());
+        }
+        let x = (origin.x.get() / COL).round() as isize;
+        let y = clip.y;
+        let visible = |start: usize, end: usize| Rect {
+            x: (x + start as isize).max(clip.x as isize) as usize,
+            right: (x + end as isize).clamp(0, clip.right as isize) as usize,
+            y,
+            bottom: y + 1,
+        };
+        for op in &row.ops {
+            match op {
+                Op::Fill(range, color) => {
+                    self.fill(visible(range.start.into(), range.end.into()), |_, _| *color);
+                }
+                Op::Text(column, text, style) => {
+                    let attrs = Attributes {
+                        bold: style.bold,
+                        italic: style.italic,
+                        underline: style.underline,
+                        underline_color: style.underline_color,
+                        strike: style.strike,
+                    };
+                    for span in self.metrics.spans_from(text, (0, (*column).into())) {
+                        let columns = span.columns;
+                        if x + columns.start as isize >= clip.right as isize {
+                            break;
+                        }
+                        let r = visible(columns.start, columns.end);
+                        if r.empty() {
+                            continue;
+                        }
+                        if let Some(bg) = style.bg {
+                            self.fill(r, |_, _| bg);
+                        }
+                        let color = if let Some(fg) = style.fg {
+                            fg
+                        } else if let Some((fg, _)) =
+                            glyph_style(None, 0, &row.ink, columns.start as f32 * COL, 0., size)?
+                        {
+                            fg
+                        } else {
+                            continue;
+                        };
+                        let glyph = &text[span.bytes];
+                        if glyph == "\t" || r.right - r.x != columns.len() {
+                            for col in r.x..r.right {
+                                self.put(self.index(col, y), 1, " ", color, attrs);
+                            }
+                        } else {
+                            self.put(self.index(r.x, y), columns.len(), glyph, color, attrs);
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 
     fn draw(
@@ -435,7 +540,8 @@ impl Grid {
             if !kitty
                 || matches!(
                     draw,
-                    Draw::Text { .. }
+                    Draw::Host { .. }
+                        | Draw::Text { .. }
                         | Draw::Border { .. }
                         | Draw::Fill {
                             fill: Fill::Solid(_) | Fill::Gradient(_),
@@ -449,6 +555,17 @@ impl Grid {
                 continue;
             }
             match draw {
+                Draw::Host {
+                    origin,
+                    size,
+                    primitive,
+                    ..
+                } => {
+                    let row = primitive
+                        .downcast_ref::<CellRow>()
+                        .ok_or_else(|| anyhow::anyhow!("unsupported terminal host primitive"))?;
+                    self.draw_cell_row(row, transform.map_point(*origin), *size, clip)?;
+                }
                 Draw::Group {
                     draws,
                     alpha,
@@ -545,15 +662,7 @@ impl Grid {
                                 continue;
                             }
                             let src = &paragraph.text[bytes.clone()];
-                            let text = if src.is_empty() {
-                                "…"
-                            } else if src.chars().any(char::is_control)
-                                || src.chars().all(char::is_whitespace)
-                            {
-                                " "
-                            } else {
-                                src
-                            };
+                            let text = if src.is_empty() { "…" } else { src };
                             if let Some((fg, attrs)) = glyph_style(
                                 cell_style.as_deref(),
                                 bytes.start,
