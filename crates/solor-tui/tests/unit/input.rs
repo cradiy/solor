@@ -46,7 +46,7 @@ fn consecutive_input_reaches_the_editor_once_before_submit() -> Result<()> {
         .chain([KeyCode::Enter])
         .map(|key| Event::Key(KeyEvent::new(key, KeyModifiers::NONE)))
         .collect();
-    view.run_events(&mut Vec::new(), Ready(keys), SIZE)?;
+    view.run_events(&mut Vec::new(), Ready(keys), SIZE, None)?;
     assert_eq!(&*edits.borrow(), &["你好，世界", "submit 你好，世界"]);
     Ok(())
 }
@@ -101,7 +101,7 @@ fn drag_copies_wide_cells_with_the_selected_background() -> Result<()> {
             ctrl('c'),
         ];
         let mut bytes = Vec::new();
-        view.run_events(&mut bytes, Ready(events.into()), SIZE)?;
+        view.run_events(&mut bytes, Ready(events.into()), SIZE, None)?;
         let output = String::from_utf8(bytes)?;
         assert!(
             output.contains("38;2;240;224;208;48;2;16;32;48mAB中"),
@@ -136,7 +136,7 @@ fn editor_copies_and_pastes_before_quitting_with_an_empty_selection() -> Result<
         ctrl('c'),
         Event::Paste("extra".into()),
     ];
-    view.run_events(&mut Vec::new(), Ready(events.into()), SIZE)?;
+    view.run_events(&mut Vec::new(), Ready(events.into()), SIZE, None)?;
     let session = view.window.text_input_session().unwrap();
     assert_eq!(
         view.window.text_input_state(session)?.unwrap().text(),
@@ -172,7 +172,7 @@ fn modal_keys_reach_the_focused_view_until_the_chosen_exit_key() -> Result<()> {
         Event::Key(KeyEvent::new(KeyCode::F(10), KeyModifiers::NONE)),
         ctrl('r'),
     ];
-    view.run_events(&mut Vec::new(), Ready(events.into()), SIZE)?;
+    view.run_events(&mut Vec::new(), Ready(events.into()), SIZE, None)?;
     assert_eq!(
         &*seen.borrow(),
         &[
@@ -200,7 +200,12 @@ fn editor_handles_ctrl_c_and_continues_receiving_commands() -> Result<()> {
             })
         }),
     )?;
-    view.run_events(&mut Vec::new(), Ready([ctrl('c'), ctrl('r')].into()), SIZE)?;
+    view.run_events(
+        &mut Vec::new(),
+        Ready([ctrl('c'), ctrl('r')].into()),
+        SIZE,
+        None,
+    )?;
     assert_eq!(&*seen.borrow(), &[Key::Character('c'), Key::Character('r')]);
     Ok(())
 }

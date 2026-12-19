@@ -8,6 +8,7 @@ mod cells;
 mod clipboard;
 mod frame;
 mod grid;
+mod inline;
 mod input;
 /// Kitty graphics commands for applications managing their own terminal stream.
 pub mod kitty;
@@ -23,6 +24,7 @@ pub use crossterm::{event, terminal::WindowSize};
 pub use frame::CellFrame;
 use futures_core::Stream;
 pub use grid::Cell;
+use inline::Inline;
 pub use input::KeyboardMode;
 use solor::{
     Instant, Pixels, Render, Ui, ViewFrame,
@@ -101,12 +103,21 @@ pub struct Tui {
     metrics: CellMetrics,
     canvas: bool,
     native_scroll: Option<bool>,
+    inline_rows: Option<u16>,
     keyboard: KeyboardMode,
     quit_key: QuitKey,
     detect: Option<Box<dyn FnOnce() -> GraphicsProtocol>>,
 }
 
 impl Tui {
+    /// Runs in the main terminal buffer for up to `rows` lines, starting on a
+    /// fresh line. [`Self::run`] clears the view on exit. Requires cursor position
+    /// reports. Caller-managed loops can use [`TuiView::draw_in`] directly.
+    pub fn inline(mut self, rows: u16) -> Self {
+        self.inline_rows = Some(rows);
+        self
+    }
+
     /// Uses these metrics for native cell layout and output, including deferred rows.
     pub fn cell_metrics(mut self, metrics: CellMetrics) -> Self {
         self.metrics = metrics;
@@ -200,20 +211,36 @@ impl Tui {
             io::stdin().is_terminal() && io::stdout().is_terminal(),
             "TUI requires an interactive terminal"
         );
-        self.native_scroll.get_or_insert(cfg!(unix));
-        let view = self.mount(ui, root)?;
+        ensure!(self.inline_rows != Some(0), "empty inline viewport");
+        let inline = self.inline_rows.map(Inline::new);
+        self.native_scroll
+            .get_or_insert(cfg!(unix) && inline.is_none());
+        let mut view = self.mount(ui, root)?;
+        view.caret.park_hidden = inline.is_some();
         terminal::enable_raw_mode()?;
-        let mut screen = Screen { view };
+        let mut screen = Screen { view, inline };
         let mut out = io::BufWriter::new(io::stdout());
+        if screen.inline.is_none() {
+            crossterm::queue!(out, terminal::EnterAlternateScreen)?;
+        }
         execute!(
             out,
-            terminal::EnterAlternateScreen,
             cursor::Hide,
             event::EnableMouseCapture,
             event::EnableFocusChange,
             event::EnableBracketedPaste
         )?;
-        let result = screen.view.run(&mut out);
+        let (cols, rows) = terminal::size()?;
+        let size = window_size(cols, rows);
+        if let Some(inline) = &mut screen.inline {
+            inline.reserve(&mut out, &size, 0)?;
+        }
+        let result = screen.view.run_events(
+            &mut out,
+            event::EventStream::new(),
+            size,
+            screen.inline.as_mut(),
+        );
         let cleanup = screen.view.cleanup(&mut out);
         result?;
         Ok(cleanup?)
@@ -222,20 +249,26 @@ impl Tui {
 
 struct Screen {
     view: TuiView,
+    inline: Option<Inline>,
 }
 
 impl Drop for Screen {
     fn drop(&mut self) {
-        let _ = self.view.restore_modes(&mut io::stdout());
-        let _ = execute!(
-            io::stdout(),
+        let mut out = io::stdout();
+        let _ = self.view.restore_modes(&mut out);
+        let _ = crossterm::queue!(
+            out,
             style::ResetColor,
             event::DisableBracketedPaste,
             event::DisableFocusChange,
-            event::DisableMouseCapture,
-            cursor::Show,
-            terminal::LeaveAlternateScreen
+            event::DisableMouseCapture
         );
+        if let Some(inline) = &self.inline {
+            let _ = inline.clear(&mut out);
+        } else {
+            let _ = crossterm::queue!(out, terminal::LeaveAlternateScreen);
+        }
+        let _ = execute!(out, cursor::Show);
         let _ = terminal::disable_raw_mode();
     }
 }
@@ -492,12 +525,6 @@ impl TuiView {
         out.flush()
     }
 
-    fn run(&mut self, out: &mut impl Write) -> Result<()> {
-        let events = event::EventStream::new();
-        let (cols, rows) = terminal::size()?;
-        self.run_events(out, events, window_size(cols, rows))
-    }
-
     fn should_quit(&mut self, key: event::KeyEvent) -> Result<bool> {
         if key.kind != event::KeyEventKind::Press {
             return Ok(false);
@@ -518,6 +545,7 @@ impl TuiView {
         out: &mut impl Write,
         mut events: impl Stream<Item = io::Result<event::Event>> + Unpin,
         mut size: WindowSize,
+        mut inline: Option<&mut Inline>,
     ) -> Result<()> {
         let start = Instant::now();
         #[cfg(unix)]
@@ -535,7 +563,11 @@ impl TuiView {
                 animation = None;
             }
             if self.next_redraw().is_some_and(|at| at <= Instant::now()) {
-                if size.columns != 0 && size.rows != 0 && self.draw_sized(out, &size)? {
+                let area = inline
+                    .as_ref()
+                    .and_then(|v| v.area)
+                    .unwrap_or(TerminalArea::new(0, 0, size.columns, size.rows));
+                if size.columns != 0 && size.rows != 0 && self.draw_in(out, &size, area)? {
                     animation.get_or_insert(now + Duration::from_secs_f64(1. / 60.));
                 } else {
                     animation = None;
@@ -554,7 +586,13 @@ impl TuiView {
                             event::Event::Key(k) if self.should_quit(k)? => return Ok(()),
                             event::Event::Resize(cols, rows) => {
                                 size = window_size(cols, rows);
-                                self.request_redraw();
+                                if let Some(inline) = &mut inline {
+                                    let offset = self.caret.automatic.map_or(0, |(_, row)| row);
+                                    inline.reserve(out, &size, offset)?;
+                                    self.invalidate();
+                                } else {
+                                    self.request_redraw();
+                                }
                             }
                             #[cfg(unix)]
                             event::Event::Key(k) if k.kind == event::KeyEventKind::Press => {

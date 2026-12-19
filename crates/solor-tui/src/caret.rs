@@ -47,6 +47,7 @@ impl Cursor {
 #[derive(Default)]
 pub(super) struct Caret {
     pub requested: Cursor,
+    pub park_hidden: bool,
     pub automatic: Option<(u16, u16)>,
     sent: Cursor,
 }
@@ -65,6 +66,9 @@ impl Caret {
             .or(self.automatic)
             .map(|(x, y)| (x.min(area.columns - 1), y.min(area.rows - 1)));
         next.hidden |= next.position.is_none();
+        if self.park_hidden {
+            next.position.get_or_insert((0, 0));
+        }
         if !changed && !reset && next == self.sent {
             return Ok(());
         }
