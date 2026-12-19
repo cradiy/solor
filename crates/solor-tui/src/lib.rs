@@ -385,11 +385,12 @@ impl TuiWindowExt for WindowHandle {
     }
 }
 
+type NextEvent = Poll<Option<io::Result<event::Event>>>;
+
 struct RunState {
     start: Instant,
     queued: std::collections::VecDeque<event::Event>,
-    #[cfg(unix)]
-    lookahead: Option<input::Next>,
+    lookahead: NextEvent,
 }
 
 impl RunState {
@@ -397,9 +398,19 @@ impl RunState {
         Self {
             start: Instant::now(),
             queued: Default::default(),
-            #[cfg(unix)]
-            lookahead: None,
+            lookahead: Poll::Pending,
         }
+    }
+
+    fn next_text(lookahead: &mut NextEvent, next: NextEvent, quit: QuitKey) -> Option<char> {
+        if let Poll::Ready(Some(Ok(event::Event::Key(k)))) = &next
+            && !quit.matches(*k)
+            && let Some(ch) = input::printable(*k)
+        {
+            return Some(ch);
+        }
+        *lookahead = next;
+        None
     }
 
     // Dropping EventStream wakes the shared reader. Drain up to that wake so
@@ -678,11 +689,32 @@ impl TuiView {
         Ok(response)
     }
 
-    /// Routes a terminal event using the last presented layout.
+    /// Routes a terminal event using the last presented layout. Legacy Unix
+    /// presses include a matching release. Use ReportEvents for terminals
+    /// that provide their own key releases.
     /// After a resize, pass the new dimensions to the next draw.
     pub fn event(&mut self, event: event::Event) -> Result<()> {
-        for event in self.keyboard.decode(event) {
-            input::dispatch(self, event)?;
+        self.events([event])
+    }
+
+    /// Routes a batch of ready events. On legacy Unix terminals adjacent printable
+    /// presses in a focused editor are delivered together. The host owns quit shortcuts.
+    pub fn events(&mut self, events: impl IntoIterator<Item = event::Event>) -> Result<()> {
+        let mut events = events.into_iter().peekable();
+        while let Some(event) = events.next() {
+            for event in self.keyboard.decode(event) {
+                input::dispatch(self, event, || {
+                    let event::Event::Key(key) = events.peek()? else {
+                        return None;
+                    };
+                    let ch = input::printable(*key)?;
+                    events.next();
+                    Some(ch)
+                })?;
+                if !self.is_open() {
+                    return Ok(());
+                }
+            }
         }
         Ok(())
     }
@@ -926,10 +958,10 @@ impl TuiView {
                 Some(event) => Poll::Ready(Some(Ok(event))),
                 None => Pin::new(&mut events).poll_next(&mut cx),
             };
-            #[cfg(unix)]
-            let next = state.lookahead.take().unwrap_or_else(&mut poll);
-            #[cfg(not(unix))]
-            let next = poll();
+            let next = match std::mem::replace(&mut state.lookahead, Poll::Pending) {
+                Poll::Pending => poll(),
+                ready => ready,
+            };
             match next {
                 Poll::Ready(None) => break,
                 Poll::Ready(Some(event)) => {
@@ -946,14 +978,12 @@ impl TuiView {
                                     self.request_redraw();
                                 }
                             }
-                            #[cfg(unix)]
-                            event::Event::Key(k)
-                                if k.kind == event::KeyEventKind::Press
-                                    && self.keyboard != KeyboardMode::ReportEvents =>
-                            {
-                                state.lookahead = input::press(self, k, &mut poll)?;
+                            _ => {
+                                let quit = self.quit_key;
+                                input::dispatch(self, event, || {
+                                    RunState::next_text(&mut state.lookahead, poll(), quit)
+                                })?;
                             }
-                            _ => input::dispatch(self, event)?,
                         }
                         if !self.is_open() {
                             break;

@@ -20,7 +20,7 @@ use std::{
     sync::Arc,
 };
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Default, PartialEq)]
 pub(super) struct Rect {
     pub x: usize,
     pub y: usize,
@@ -300,6 +300,22 @@ fn blend(top: Rgba, bottom: Option<Rgba>) -> Rgba {
         return top;
     };
     let a = u32::from(top.alpha);
+    if bg.alpha != 255 {
+        let front = a * 255;
+        let back = u32::from(bg.alpha) * (255 - a);
+        let sum = front + back;
+        if sum == 0 {
+            return bg;
+        }
+        let mix =
+            |c: u8, b: u8| ((u32::from(c) * front + u32::from(b) * back + sum / 2) / sum) as u8;
+        return Rgba::new(
+            mix(top.red, bg.red),
+            mix(top.green, bg.green),
+            mix(top.blue, bg.blue),
+            ((sum + 127) / 255) as u8,
+        );
+    }
     let mix = |c: u8, b: u8| ((u32::from(c) * a + u32::from(b) * (255 - a) + 127) / 255) as u8;
     Rgba::new(
         mix(top.red, bg.red),
@@ -316,7 +332,8 @@ pub(super) struct Grid {
     color: ColorMode,
     native_scroll: bool,
     width: usize,
-    first_row: usize,
+    target: Rect,
+    base: usize,
     draws: Vec<Draw>,
     cells: Vec<Cell>,
     previous: Vec<Cell>,
@@ -450,7 +467,7 @@ impl Grid {
         let start = rows.y * width;
         let exposed = repair.exposed();
         let count = exposed.bottom.saturating_sub(exposed.y) * width;
-        self.first_row = exposed.y;
+        self.target = exposed;
         self.cells.clear();
         self.cells.try_reserve(count)?;
         self.cells.resize(count, Cell::default());
@@ -557,7 +574,8 @@ impl Grid {
     }
 
     fn index(&self, x: usize, y: usize) -> usize {
-        (y - self.first_row) * self.width + x
+        let r = self.target;
+        self.base + (y - r.y) * (r.right - r.x) + (x - r.x)
     }
 
     // Overwriting either half of a wide grapheme erases the entire character.
@@ -718,13 +736,18 @@ impl Grid {
                     alpha,
                     transform: t,
                     ..
-                } if *alpha > 0 => self.draw(
-                    draws,
-                    clip,
-                    dirty,
-                    transform.concat(t.unwrap_or_default()),
-                    kitty,
-                )?,
+                } if *alpha > 0 => {
+                    let transform = transform.concat(t.unwrap_or_default());
+                    if *alpha == 255 || dirty.empty() {
+                        self.draw(draws, clip, dirty, transform, kitty)?;
+                    } else {
+                        let mut area = dirty.intersect(clip);
+                        if transform == Transform2D::IDENTITY {
+                            area = damage::group_bounds(draws, area);
+                        }
+                        self.draw_layer(draws, clip, area, transform, kitty, *alpha)?;
+                    }
+                }
                 Draw::Bloom { content, .. }
                 | Draw::ProgressiveBlur { content, .. }
                 | Draw::Pixelate { content, .. } => {
@@ -893,19 +916,88 @@ impl Grid {
         Ok(())
     }
 
+    // Isolate overlapping children before applying opacity once. Nested layers
+    // occupy the end of the repair buffer and release their slots on return.
+    fn draw_layer(
+        &mut self,
+        draws: &[Draw],
+        clip: Rect,
+        area: Rect,
+        transform: Transform2D,
+        kitty: bool,
+        alpha: u8,
+    ) -> anyhow::Result<()> {
+        if area.empty() {
+            // Placements are collected even outside the current dirty band.
+            if kitty {
+                self.draw(draws, clip, area, transform, true)?;
+            }
+            return Ok(());
+        }
+        let start = self.cells.len();
+        let count = (area.right - area.x) * (area.bottom - area.y);
+        self.cells.try_reserve_exact(count)?;
+        self.cells.resize(start + count, Cell::default());
+        let parent = std::mem::replace(&mut self.target, area);
+        let base = std::mem::replace(&mut self.base, start);
+        let result = self.draw(draws, clip, area, transform, kitty);
+        self.target = parent;
+        self.base = base;
+        if result.is_ok() {
+            let mut src = start;
+            for y in area.y..area.bottom {
+                let dst = self.index(area.x, y);
+                for i in dst..dst + (area.right - area.x) {
+                    let cell = std::mem::take(&mut self.cells[src]);
+                    self.composite(i, cell, alpha);
+                    src += 1;
+                }
+            }
+        }
+        self.cells.truncate(start);
+        result
+    }
+
+    fn composite(&mut self, i: usize, mut src: Cell, alpha: u8) {
+        let fade = |mut c: Rgba| {
+            c.alpha = ((u16::from(c.alpha) * u16::from(alpha) + 127) / 255) as u8;
+            c
+        };
+        if src.text.is_empty() && !src.tail {
+            if let Some(bg) = src.style.bg {
+                self.fill_cell(i, fade(bg));
+            }
+            return;
+        }
+        let bg = self.cells[i].style.bg;
+        self.erase(i);
+        let over = |c| blend(fade(c), bg);
+        src.style.bg = src.style.bg.map(over).or(bg);
+        src.style.fg = src.style.fg.map(over);
+        src.style.underline_color = src.style.underline_color.map(over);
+        self.cells[i] = src;
+    }
+
+    fn fill_cell(&mut self, i: usize, color: Rgba) {
+        if color.alpha == 0 {
+            return;
+        }
+        if color.alpha == 255 && (!self.cells[i].text.is_empty() || self.cells[i].tail) {
+            self.erase(i);
+        }
+        let style = &mut self.cells[i].style;
+        style.bg = Some(blend(color, style.bg));
+        if color.alpha < 255 {
+            let tint = |c| blend(color, Some(c));
+            style.fg = style.fg.map(tint);
+            style.underline_color = style.underline_color.map(tint);
+        }
+    }
+
     fn fill(&mut self, r: Rect, mut color: impl FnMut(usize, usize) -> Rgba) {
         for y in r.y..r.bottom {
             for x in r.x..r.right {
-                let c = color(x, y);
-                if c.alpha == 0 {
-                    continue;
-                }
-                let i = self.index(x, y);
-                if c.alpha == 255 && (!self.cells[i].text.is_empty() || self.cells[i].tail) {
-                    self.erase(i);
-                }
-                let cell = &mut self.cells[i];
-                cell.style.bg = Some(blend(c, cell.style.bg));
+                self.fill_cell(self.index(x, y), color(x, y));
             }
         }
     }

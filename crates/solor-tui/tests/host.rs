@@ -266,3 +266,62 @@ fn hyperlink_diffs_follow_the_target_and_visible_graphemes() -> Result<()> {
     assert_eq!(row[3].link(), None);
     Ok(())
 }
+
+#[test]
+fn group_opacity_combines_overlaps_before_fading_nested_text() -> Result<()> {
+    use solor::{Styled, rgb};
+    use solor_tui::{CellStyle, cell_canvas, cols, rows};
+
+    let mut ui = Ui::new();
+    let alpha = ui.context().signal(0.5f32);
+    let mut view = Tui::default().mount(
+        ui,
+        component(move |_| {
+            div().w_full().h_full().bg(rgb(0)).child(
+                div()
+                    .absolute()
+                    .top(rows(1))
+                    .left(cols(1))
+                    .w(cols(4))
+                    .h(rows(1))
+                    .bg(rgb(0xff0000))
+                    .opacity(alpha)
+                    .child(
+                        cell_canvas(|canvas, _| {
+                            canvas.fill(0..4, 0..1, rgb(0x0000ff));
+                            canvas.put_link(
+                                1,
+                                0,
+                                "界",
+                                "https://example.org",
+                                CellStyle {
+                                    fg: Some(rgb(0xffffff)),
+                                    ..Default::default()
+                                },
+                            )
+                        })
+                        .w_full()
+                        .h_full()
+                        .opacity(0.5),
+                    ),
+            )
+        }),
+    )?;
+    for (opacity, background, foreground) in [(0.5, 0x400040, 0x804040), (1.0, 0x7f0080, 0xff8080)]
+    {
+        view.context().set(alpha, opacity)?;
+        let frame = view.draw_cells(6, 3)?;
+        let row = frame.rows().nth(1).unwrap();
+        assert_eq!(row[0].style().bg, Some(rgb(0)));
+        assert_eq!(row[1].style().bg, Some(rgb(background)));
+        assert_eq!(row[2].text(), "界");
+        assert_eq!(row[2].style().fg, Some(rgb(foreground)));
+        assert!(row[3].is_continuation());
+        assert_eq!(row[3].link(), Some("https://example.org"));
+        assert_eq!(row[4].style().bg, row[1].style().bg);
+        if opacity == 1.0 {
+            assert!(frame.changes().all(|(_, y, _)| y == 1));
+        }
+    }
+    Ok(())
+}

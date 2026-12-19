@@ -54,6 +54,19 @@ fn consecutive_input_reaches_the_editor_once_before_submit() -> Result<()> {
         &mut RunState::new(),
     )?;
     assert_eq!(&*edits.borrow(), &["你好，世界", "submit 你好，世界"]);
+
+    edits.borrow_mut().clear();
+    view.events(
+        "中文"
+            .chars()
+            .map(KeyCode::Char)
+            .chain([KeyCode::Enter])
+            .map(|code| Event::Key(KeyEvent::new(code, KeyModifiers::NONE))),
+    )?;
+    assert_eq!(
+        &*edits.borrow(),
+        &["你好，世界中文", "submit 你好，世界中文"]
+    );
     Ok(())
 }
 

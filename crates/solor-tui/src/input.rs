@@ -195,7 +195,11 @@ pub(super) fn has_selection(window: &mut UiWindow<Recorder>) -> Result<bool> {
         .is_some_and(|state| state.direction != 0))
 }
 
-pub(super) fn dispatch(view: &mut TuiView, event: Event) -> Result<()> {
+pub(super) fn dispatch(
+    view: &mut TuiView,
+    event: Event,
+    next_text: impl FnMut() -> Option<char>,
+) -> Result<()> {
     let event = match event {
         Event::Resize(..) => {
             view.request_redraw();
@@ -205,6 +209,12 @@ pub(super) fn dispatch(view: &mut TuiView, event: Event) -> Result<()> {
             let Some(event) = keyboard_event(k) else {
                 return Ok(());
             };
+            if cfg!(unix)
+                && k.kind == KeyEventKind::Press
+                && view.keyboard != KeyboardMode::ReportEvents
+            {
+                return press(view, event, k, next_text);
+            }
             WindowEvent::Key(event)
         }
         Event::Mouse(m) => {
@@ -264,8 +274,7 @@ pub(super) fn dispatch(view: &mut TuiView, event: Event) -> Result<()> {
     Ok(())
 }
 
-#[cfg(unix)]
-fn printable(key: crossterm::event::KeyEvent) -> Option<char> {
+pub(super) fn printable(key: crossterm::event::KeyEvent) -> Option<char> {
     match key.code {
         KeyCode::Char(ch)
             if key.kind == KeyEventKind::Press && key.modifiers.is_empty() && !ch.is_control() =>
@@ -276,22 +285,14 @@ fn printable(key: crossterm::event::KeyEvent) -> Option<char> {
     }
 }
 
-#[cfg(unix)]
-pub(super) type Next = std::task::Poll<Option<std::io::Result<Event>>>;
-
 // Legacy terminals report presses without releases. A PTY does not preserve IME
 // transaction boundaries, so join only printable keys already ready for this editor.
-#[cfg(unix)]
-pub(super) fn press(
+fn press(
     view: &mut TuiView,
+    mut down: KeyEvent,
     key: crossterm::event::KeyEvent,
-    mut poll: impl FnMut() -> Next,
-) -> Result<Option<Next>> {
-    use std::task::Poll;
-    let Some(mut down) = keyboard_event(key) else {
-        return Ok(None);
-    };
-    let mut queued = None;
+    mut next_text: impl FnMut() -> Option<char>,
+) -> Result<()> {
     if let Some(first) = printable(key)
         && view.window.text_input_session().is_some()
     {
@@ -299,21 +300,11 @@ pub(super) fn press(
         // A full crossterm TTY read holds up to 1024 keys. Yield between
         // batches so a continuous writer cannot starve rendering or timers.
         for _ in 1..1024 {
-            let next = poll();
-            if let Poll::Ready(Some(Ok(Event::Key(k)))) = &next
-                && !view.quit_key.matches(*k)
-                && let Some(ch) = printable(*k)
-            {
-                if text.is_empty() {
-                    text.push(first);
-                }
-                text.push(ch);
-            } else {
-                if next.is_ready() {
-                    queued = Some(next);
-                }
-                break;
+            let Some(ch) = next_text() else { break };
+            if text.is_empty() {
+                text.push(first);
             }
+            text.push(ch);
         }
         if !text.is_empty() {
             down.key = Key::Text(text.into());
@@ -323,5 +314,5 @@ pub(super) fn press(
     up.state = KeyState::Up;
     view.window_event(WindowEvent::Key(down))?;
     view.window_event(WindowEvent::Key(up))?;
-    Ok(queued)
+    Ok(())
 }

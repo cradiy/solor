@@ -201,12 +201,31 @@ fn line_text<'a>(text: &'a str, line: &Line) -> &'a str {
     }
 }
 
+pub(super) fn group_bounds(draws: &[Draw], clip: Rect) -> Rect {
+    draws
+        .iter()
+        .map(|draw| coverage(draw, clip))
+        .filter(|r| !r.empty())
+        .reduce(|a, b| Rect {
+            x: a.x.min(b.x),
+            y: a.y.min(b.y),
+            right: a.right.max(b.right),
+            bottom: a.bottom.max(b.bottom),
+        })
+        .unwrap_or_default()
+}
+
 fn coverage(draw: &Draw, viewport: Rect) -> Rect {
     let clip = viewport.clipped(draw);
     if clip.empty() {
         return clip;
     }
     match draw {
+        Draw::Group {
+            draws,
+            transform: None,
+            ..
+        } => group_bounds(draws, clip),
         Draw::Host { origin, size, .. }
         | Draw::Fill { origin, size, .. }
         | Draw::Border { origin, size, .. } => clip.intersect(Rect::bounds(*origin, *size)),
