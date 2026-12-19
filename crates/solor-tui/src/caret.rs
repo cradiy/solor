@@ -53,6 +53,10 @@ pub(super) struct Caret {
 }
 
 impl Caret {
+    pub fn sent_row(&self) -> u16 {
+        self.sent.position.map_or(0, |(_, row)| row)
+    }
+
     pub fn present(
         &mut self,
         out: &mut impl Write,

@@ -37,6 +37,7 @@ pub(super) fn channel(capacity: usize) -> (InlineOutput, Inbox) {
 
 pub(super) struct Inline {
     height: u16,
+    skip_cursor_query: bool,
     metrics: CellMetrics,
     inbox: Option<Inbox>,
     pending: Option<String>,
@@ -44,14 +45,15 @@ pub(super) struct Inline {
 }
 
 impl Inline {
-    pub fn new(height: u16, metrics: CellMetrics, inbox: Option<Inbox>) -> Self {
-        Self {
-            height,
-            metrics,
-            inbox,
+    pub fn take_from(host: &mut crate::Tui) -> Option<Self> {
+        Some(Self {
+            height: host.inline_rows?,
+            skip_cursor_query: host.skip_cursor_query,
+            metrics: host.metrics,
+            inbox: host.inline_inbox.take(),
             pending: None,
             area: None,
-        }
+        })
     }
 
     pub fn reserve(
@@ -63,8 +65,23 @@ impl Inline {
         if size.columns == 0 || size.rows == 0 {
             return Ok(());
         }
+        if self.skip_cursor_query {
+            return self.reserve_bottom(out, size, caret_row);
+        }
         out.flush()?;
-        let (column, row) = cursor::position()?;
+        let (column, row) = match cursor::position() {
+            Ok(position) => position,
+            Err(e) => {
+                match e.kind() {
+                    io::ErrorKind::TimedOut | io::ErrorKind::Unsupported => {}
+                    // Crossterm uses Other for a missing cursor reply on Unix.
+                    io::ErrorKind::Other if cfg!(unix) && e.raw_os_error().is_none() => {}
+                    _ => return Err(e),
+                }
+                self.skip_cursor_query = true;
+                return self.reserve_bottom(out, size, caret_row);
+            }
+        };
         let top = if self.area.is_some() {
             // A resize can move the entire view when the terminal reflows history.
             row.saturating_sub(caret_row)
@@ -76,6 +93,44 @@ impl Inline {
         };
         queue!(out, cursor::MoveTo(0, top))?;
         self.reserve_from(out, size, top)
+    }
+
+    fn reserve_bottom(
+        &mut self,
+        out: &mut impl Write,
+        size: &WindowSize,
+        caret_row: u16,
+    ) -> io::Result<()> {
+        let height = self.height.min(size.rows);
+        if let Some(area) = self.area
+            && height < size.rows
+        {
+            // Reflow may have moved the old rows. Clear relative to the parked cursor.
+            if caret_row > 0 {
+                queue!(out, cursor::MoveUp(caret_row))?;
+            }
+            for row in 0..area.rows {
+                if row > 0 {
+                    queue!(out, cursor::MoveDown(1))?;
+                }
+                queue!(out, terminal::Clear(terminal::ClearType::CurrentLine))?;
+            }
+        }
+        // Scroll only newly claimed lines into the main buffer, preserving shell history.
+        let reserved = self.area.map_or(0, |area| area.rows);
+        if height > reserved {
+            queue!(out, cursor::MoveTo(0, size.rows - 1))?;
+            for _ in reserved..height {
+                out.write_all(b"\r\n")?;
+            }
+        }
+        self.area = Some(TerminalArea::new(
+            0,
+            size.rows - height,
+            size.columns,
+            height,
+        ));
+        Ok(())
     }
 
     fn reserve_from(

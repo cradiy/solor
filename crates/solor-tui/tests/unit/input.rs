@@ -149,7 +149,7 @@ fn guarded_quit_keeps_the_prompt_active_until_the_app_confirms() -> Result<()> {
     use solor::div;
     let mut tui = Tui::default().inline(1).graphics(GraphicsProtocol::None);
     let output = tui.inline_output(2)?;
-    let mut inline = Inline::new(1, tui.metrics, tui.inline_inbox.take());
+    let mut inline = Inline::take_from(&mut tui).unwrap();
     inline.area = Some(TerminalArea::new(0, 0, SIZE.columns, 1));
     let mut view = tui.mount_with(Ui::new(), |window| {
         let prompt = output.clone();
@@ -182,6 +182,33 @@ fn guarded_quit_keeps_the_prompt_active_until_the_app_confirms() -> Result<()> {
 }
 
 #[test]
+fn bottom_inline_view_reserves_fresh_lines_and_tracks_the_cursor_on_resize() -> Result<()> {
+    let mut tui = Tui::default()
+        .inline(2)
+        .cursor_reports(false)
+        .graphics(GraphicsProtocol::None);
+    let mut inline = Inline::take_from(&mut tui).unwrap();
+    let mut out = Vec::new();
+    inline.reserve(&mut out, &SIZE, 0)?;
+    assert_eq!(out, b"\x1b[3;1H\r\n\r\n");
+    let mut view = tui.mount(Ui::new(), component(|_| solor::div()))?;
+    view.set_cursor(&mut out, Cursor::at(2, 10))?;
+    view.run_events(
+        &mut out,
+        Ready([Event::Resize(30, 6)].into()),
+        SIZE,
+        Some(&mut inline),
+        &mut RunState::new(),
+    )?;
+    assert_eq!(view.area, Some(TerminalArea::new(0, 4, 30, 2)));
+    let rendered = String::from_utf8(out)?;
+    let (_, resize) = rendered.split_once("\x1b[3;3H").unwrap();
+    assert!(resize.contains("\x1b[1A\x1b[2K"));
+    assert!(resize.ends_with("\x1b[6;3H\x1b[?25h"));
+    Ok(())
+}
+
+#[test]
 fn inline_messages_wrap_above_the_prompt_and_keep_its_cursor() -> Result<()> {
     use solor::{Styled, div, text};
     let mut tui = Tui::default()
@@ -189,7 +216,7 @@ fn inline_messages_wrap_above_the_prompt_and_keep_its_cursor() -> Result<()> {
         .graphics(GraphicsProtocol::None)
         .synchronized_updates(true);
     let output = tui.inline_output(2)?;
-    let mut inline = Inline::new(2, tui.metrics, tui.inline_inbox.take());
+    let mut inline = Inline::take_from(&mut tui).unwrap();
     inline.area = Some(TerminalArea::new(0, 0, 6, 2));
     let mut view = tui.mount(
         Ui::new(),

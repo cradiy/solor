@@ -118,6 +118,7 @@ pub struct Tui {
     native_scroll: Option<bool>,
     synchronized_updates: Option<bool>,
     inline_rows: Option<u16>,
+    skip_cursor_query: bool,
     inline_inbox: Option<inline::Inbox>,
     keyboard: KeyboardMode,
     quit_key: QuitKey,
@@ -133,10 +134,16 @@ impl Tui {
     }
 
     /// Runs in the main terminal buffer for up to `rows` lines, starting on a
-    /// fresh line. [`Self::run`] clears the view on exit. Requires cursor position
-    /// reports. Caller-managed loops can use [`TuiView::draw_in`] directly.
+    /// fresh line. After a cursor query timeout the view stays at the bottom
+    /// for the rest of the session. [`Self::run`] clears the view on exit.
     pub fn inline(mut self, rows: u16) -> Self {
         self.inline_rows = Some(rows);
+        self
+    }
+
+    /// Disable cursor position queries to place an inline view at the bottom immediately.
+    pub fn cursor_reports(mut self, enabled: bool) -> Self {
+        self.skip_cursor_query = !enabled;
         self
     }
 
@@ -318,9 +325,7 @@ impl Tui {
             "TUI requires an interactive terminal"
         );
         ensure!(self.inline_rows != Some(0), "empty inline viewport");
-        let inline = self
-            .inline_rows
-            .map(|rows| Inline::new(rows, self.metrics, self.inline_inbox.take()));
+        let inline = Inline::take_from(&mut self);
         self.native_scroll
             .get_or_insert(cfg!(unix) && inline.is_none());
         self.synchronized_updates.get_or_insert(cfg!(unix));
@@ -971,8 +976,7 @@ impl TuiView {
                             event::Event::Resize(cols, rows) => {
                                 size = window_size(cols, rows);
                                 if let Some(inline) = &mut inline {
-                                    let offset = self.caret.automatic.map_or(0, |(_, row)| row);
-                                    inline.reserve(out, &size, offset)?;
+                                    inline.reserve(out, &size, self.caret.sent_row())?;
                                     self.invalidate();
                                 } else {
                                     self.request_redraw();
