@@ -25,6 +25,7 @@ pub use frame::CellFrame;
 use futures_core::Stream;
 pub use grid::Cell;
 use inline::Inline;
+pub use inline::InlineOutput;
 pub use input::KeyboardMode;
 use solor::{
     Instant, Pixels, Render, Ui, ViewFrame,
@@ -104,6 +105,7 @@ pub struct Tui {
     canvas: bool,
     native_scroll: Option<bool>,
     inline_rows: Option<u16>,
+    inline_inbox: Option<inline::Inbox>,
     keyboard: KeyboardMode,
     quit_key: QuitKey,
     detect: Option<Box<dyn FnOnce() -> GraphicsProtocol>>,
@@ -116,6 +118,23 @@ impl Tui {
     pub fn inline(mut self, rows: u16) -> Self {
         self.inline_rows = Some(rows);
         self
+    }
+
+    /// Creates a bounded queue for plain text above the inline view in [`Self::run`].
+    /// Clone the returned handle to share it with other producers.
+    pub fn inline_output(&mut self, capacity: usize) -> Result<InlineOutput> {
+        ensure!(
+            self.inline_rows.is_some_and(|rows| rows > 0),
+            "inline output requires an inline viewport"
+        );
+        ensure!(capacity > 0, "inline output needs a positive capacity");
+        ensure!(
+            self.inline_inbox.is_none(),
+            "inline output already configured"
+        );
+        let (output, inbox) = inline::channel(capacity);
+        self.inline_inbox = Some(inbox);
+        Ok(output)
     }
 
     /// Uses these metrics for native cell layout and output, including deferred rows.
@@ -171,6 +190,10 @@ impl Tui {
     /// Without an application clipboard, copies go to the terminal via OSC 52
     /// and Ctrl+V pastes the last local copy. Terminal paste uses bracketed paste.
     pub fn mount(self, mut ui: Ui, root: impl Render) -> Result<TuiView> {
+        ensure!(
+            self.inline_inbox.is_none(),
+            "inline output requires Tui::run"
+        );
         let graphics = self
             .detect
             .map_or_else(GraphicsProtocol::detect, |detect| detect());
@@ -212,7 +235,9 @@ impl Tui {
             "TUI requires an interactive terminal"
         );
         ensure!(self.inline_rows != Some(0), "empty inline viewport");
-        let inline = self.inline_rows.map(Inline::new);
+        let inline = self
+            .inline_rows
+            .map(|rows| Inline::new(rows, self.metrics, self.inline_inbox.take()));
         self.native_scroll
             .get_or_insert(cfg!(unix) && inline.is_none());
         let mut view = self.mount(ui, root)?;
@@ -518,11 +543,15 @@ impl TuiView {
     fn cleanup(&mut self, out: &mut impl Write) -> io::Result<()> {
         self.restore_modes(out)?;
         self.clipboard.flush(out)?;
+        self.clear_images(out)?;
+        out.flush()
+    }
+
+    fn clear_images(&mut self, out: &mut impl Write) -> io::Result<()> {
         match &mut self.output {
             Output::Cells(grid, _) => grid.clear_images(out),
             Output::Canvas(canvas) => canvas.clear(out),
-        }?;
-        out.flush()
+        }
     }
 
     fn should_quit(&mut self, key: event::KeyEvent) -> Result<bool> {
@@ -557,6 +586,9 @@ impl TuiView {
         loop {
             self.poll_tasks(&waker)?;
             self.clipboard.flush(out)?;
+            if let Some(inline) = &mut inline {
+                inline.write_pending(out, &size, self)?;
+            }
             let now = Instant::now();
             if animation.is_some_and(|at| now >= at) {
                 self.window_event(WindowEvent::FrameReady(start.elapsed()))?;

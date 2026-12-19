@@ -56,6 +56,47 @@ fn ctrl(ch: char) -> Event {
 }
 
 #[test]
+fn inline_messages_wrap_above_the_prompt_and_keep_its_cursor() -> Result<()> {
+    use solor::{Styled, div, text};
+    let mut tui = Tui::default().inline(2).graphics(GraphicsProtocol::None);
+    let output = tui.inline_output(2)?;
+    let mut inline = Inline::new(2, tui.metrics, tui.inline_inbox.take());
+    inline.area = Some(TerminalArea::new(0, 0, 6, 2));
+    let mut view = tui.mount(
+        Ui::new(),
+        component(move |_| {
+            div()
+                .w_full()
+                .h_full()
+                .focusable()
+                .auto_focus()
+                .child(text("run"))
+                .on_key_down(move |_, _| {
+                    output.try_send("12345中文\r\n")?;
+                    output.try_send("a\tb\n\x1b[2J")?;
+                    Ok(())
+                })
+        }),
+    )?;
+    let mut out = Vec::new();
+    view.set_cursor(&mut out, Cursor::at(3, 0))?;
+    let size = WindowSize {
+        columns: 6,
+        rows: 5,
+        ..SIZE
+    };
+    let events = Ready([ctrl('r')].into());
+    view.run_events(&mut out, events, size, Some(&mut inline))?;
+    let rendered = String::from_utf8(out)?;
+    let (before, after) = rendered
+        .split_once("12345\r\n中文\r\na   b\r\n?[2J\r\n")
+        .unwrap();
+    assert!(before.contains("run") && after.contains("run"));
+    assert!(after.ends_with("\x1b[4;4H\x1b[?25h"));
+    Ok(())
+}
+
+#[test]
 fn drag_copies_wide_cells_with_the_selected_background() -> Result<()> {
     use event::{
         MouseButton::Left,
