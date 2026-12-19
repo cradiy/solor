@@ -13,6 +13,27 @@ use solor::{
     text::TextInputEvent,
 };
 
+pub(super) struct Modes {
+    pub mouse_capture: std::cell::Cell<bool>,
+    pub focus_reporting: bool,
+    pub bracketed_paste: bool,
+}
+
+impl Default for Modes {
+    fn default() -> Self {
+        Self {
+            mouse_capture: std::cell::Cell::new(true),
+            focus_reporting: true,
+            bracketed_paste: true,
+        }
+    }
+}
+
+pub(super) fn cancel_mouse(view: &mut TuiView) -> Result<()> {
+    view.window_event(WindowEvent::Pointer(PointerInput::Cancel(PointerId(1))))?;
+    Ok(())
+}
+
 /// Terminal keyboard reporting and Escape handling, independent of graphics support.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum KeyboardMode {
@@ -281,7 +302,7 @@ pub(super) fn dispatch(
         Event::FocusGained | Event::FocusLost => {
             let active = event == Event::FocusGained;
             if !active {
-                view.window_event(WindowEvent::Pointer(PointerInput::Cancel(PointerId(1))))?;
+                cancel_mouse(view)?;
             }
             view.window_event(WindowEvent::KeyboardFocus(active))?;
             return Ok(false);

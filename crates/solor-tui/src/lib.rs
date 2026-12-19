@@ -122,6 +122,7 @@ pub struct Tui {
     inline_rows: Option<u16>,
     skip_cursor_query: bool,
     inline_inbox: Option<inline::Inbox>,
+    modes: input::Modes,
     keyboard: KeyboardMode,
     on_input: Option<InputHandler>,
     quit_key: QuitKey,
@@ -183,6 +184,25 @@ impl Tui {
     /// Selects keyboard event reporting and Escape handling.
     pub fn keyboard_mode(mut self, mode: KeyboardMode) -> Self {
         self.keyboard = mode;
+        self
+    }
+
+    /// Captures mouse input in [`Self::run`] by default. Disable it to let
+    /// the terminal handle selection and scrolling.
+    pub fn mouse_capture(self, enabled: bool) -> Self {
+        self.modes.mouse_capture.set(enabled);
+        self
+    }
+
+    /// Requests focus gain and loss reports in [`Self::run`]. Enabled by default.
+    pub fn focus_reporting(mut self, enabled: bool) -> Self {
+        self.modes.focus_reporting = enabled;
+        self
+    }
+
+    /// Requests a single event per paste in [`Self::run`]. Enabled by default.
+    pub fn bracketed_paste(mut self, enabled: bool) -> Self {
+        self.modes.bracketed_paste = enabled;
         self
     }
 
@@ -297,6 +317,7 @@ impl Tui {
         let clipboard = clipboard::TerminalClipboards::attach(&mut ui, self.passthrough);
         let life = Rc::new(TerminalWindow {
             managed,
+            modes: self.modes,
             ..Default::default()
         });
         life.schedule.set(self.pacing);
@@ -318,6 +339,7 @@ impl Tui {
             keyboard: self.keyboard,
             on_input: self.on_input,
             keyboard_active: None,
+            mouse_active: false,
             quit_key: self.quit_key,
             reset: true,
         })
@@ -387,12 +409,24 @@ impl Tui {
 
 /// Terminal operations for windows created by [`Tui::run_with`].
 pub trait TuiWindowExt {
+    /// Changes mouse capture on the next event-loop turn. Releasing it cancels active drags.
+    fn set_mouse_capture(&self, enabled: bool) -> Result<()>;
+
     /// Runs a callback on the UI thread with the terminal restored, then redraws the view.
     /// Wait for any interactive child process to exit before returning.
     fn suspend_tui(&self, callback: impl FnOnce() + 'static) -> Result<()>;
 }
 
 impl TuiWindowExt for WindowHandle {
+    fn set_mouse_capture(&self, enabled: bool) -> Result<()> {
+        self.with_platform_window(|window: &TerminalWindow| {
+            ensure!(window.managed, "the caller owns this terminal session");
+            window.modes.mouse_capture.set(enabled);
+            Ok(())
+        })
+        .unwrap_or_else(|| anyhow::bail!("no open terminal window"))
+    }
+
     fn suspend_tui(&self, callback: impl FnOnce() + 'static) -> Result<()> {
         self.with_platform_window(|window: &TerminalWindow| {
             ensure!(window.managed, "the caller owns this terminal session");
@@ -456,13 +490,16 @@ impl Screen {
         if self.inline.is_none() {
             crossterm::queue!(out, terminal::EnterAlternateScreen)?;
         }
-        execute!(
-            out,
-            cursor::Hide,
-            event::EnableMouseCapture,
-            event::EnableFocusChange,
-            event::EnableBracketedPaste
-        )?;
+        crossterm::queue!(out, cursor::Hide)?;
+        self.view
+            .sync_mouse(out, self.view.life.modes.mouse_capture.get())?;
+        if self.view.life.modes.focus_reporting {
+            crossterm::queue!(out, event::EnableFocusChange)?;
+        }
+        if self.view.life.modes.bracketed_paste {
+            crossterm::queue!(out, event::EnableBracketedPaste)?;
+        }
+        out.flush()?;
         let (cols, rows) = terminal::size()?;
         let size = window_size(cols, rows);
         if let Some(inline) = &mut self.inline {
@@ -474,13 +511,14 @@ impl Screen {
 
     fn leave(&mut self, out: &mut impl Write) -> io::Result<()> {
         let cleanup = self.view.suspend(out);
-        crossterm::queue!(
-            out,
-            style::ResetColor,
-            event::DisableBracketedPaste,
-            event::DisableFocusChange,
-            event::DisableMouseCapture
-        )?;
+        crossterm::queue!(out, style::ResetColor)?;
+        if self.view.life.modes.bracketed_paste {
+            crossterm::queue!(out, event::DisableBracketedPaste)?;
+        }
+        if self.view.life.modes.focus_reporting {
+            crossterm::queue!(out, event::DisableFocusChange)?;
+        }
+        self.view.sync_mouse(out, false)?;
         if let Some(inline) = &self.inline {
             inline.clear(out)?;
         } else {
@@ -535,6 +573,7 @@ pub struct TuiView {
     keyboard: KeyboardMode,
     on_input: Option<InputHandler>,
     keyboard_active: Option<event::KeyboardEnhancementFlags>,
+    mouse_active: bool,
     quit_key: QuitKey,
     reset: bool,
 }
@@ -560,6 +599,7 @@ impl FrameClock {
 #[derive(Default)]
 struct TerminalWindow {
     managed: bool,
+    modes: input::Modes,
     handoff: cell::RefCell<Option<Box<dyn FnOnce()>>>,
     schedule: FrameSchedule,
     closed: cell::Cell<bool>,
@@ -756,6 +796,18 @@ impl TuiView {
             out.flush()?;
         }
         self.keyboard = mode;
+        Ok(())
+    }
+
+    fn sync_mouse(&mut self, out: &mut impl Write, enabled: bool) -> io::Result<()> {
+        if self.mouse_active != enabled {
+            if enabled {
+                crossterm::queue!(out, event::EnableMouseCapture)?;
+            } else {
+                crossterm::queue!(out, event::DisableMouseCapture)?;
+            }
+            self.mouse_active = enabled;
+        }
         Ok(())
     }
 
@@ -978,6 +1030,15 @@ impl TuiView {
             if self.life.handoff.borrow().is_some() {
                 continue;
             }
+            let capture = self.life.modes.mouse_capture.get();
+            if self.life.managed && self.mouse_active != capture {
+                self.sync_mouse(out, capture)?;
+                out.flush()?;
+                if !capture {
+                    input::cancel_mouse(self)?;
+                    continue;
+                }
+            }
             let mut poll = || match state.queued.pop_front() {
                 Some(event) => Poll::Ready(Some(Ok(event))),
                 None => Pin::new(&mut events).poll_next(&mut cx),
@@ -991,6 +1052,9 @@ impl TuiView {
                 Poll::Ready(Some(event)) => {
                     for event in self.keyboard.decode(event?) {
                         match event {
+                            event::Event::Mouse(_) if self.life.managed && !self.mouse_active => {
+                                continue;
+                            }
                             event::Event::Resize(cols, rows) => {
                                 size = window_size(cols, rows);
                                 if let Some(inline) = &mut inline {

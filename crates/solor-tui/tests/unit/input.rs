@@ -308,6 +308,69 @@ fn inline_messages_wrap_above_the_prompt_and_keep_its_cursor() -> Result<()> {
 }
 
 #[test]
+fn releasing_mouse_capture_cancels_a_drag_before_the_next_press() -> Result<()> {
+    use event::{
+        MouseButton::Left,
+        MouseEvent,
+        MouseEventKind::{Down, Up},
+    };
+    use solor::{Styled, div, keyboard::Key};
+    let mut ui = Ui::new();
+    let actions = ui.context().signal(Vec::new());
+    let mut view = Tui::default().mount_inner(
+        ui,
+        move |window| {
+            component(move |_| {
+                div()
+                    .w_full()
+                    .h_full()
+                    .focusable()
+                    .auto_focus()
+                    .on_key_down(move |key, _| {
+                        window.set_mouse_capture(key.key == Key::Character('m'))
+                    })
+                    .on_pointer_down(move |_, cx| {
+                        cx.capture_pointer();
+                        cx.update(actions, |v| v.push("down"))
+                    })
+                    .on_pointer_cancel(move |_, cx| cx.update(actions, |v| v.push("cancel")))
+                    .on_pointer_up(move |_, cx| cx.update(actions, |v| v.push("up")))
+            })
+        },
+        true,
+    )?;
+    let mouse = |kind| {
+        Event::Mouse(MouseEvent {
+            kind,
+            column: 1,
+            row: 0,
+            modifiers: KeyModifiers::NONE,
+        })
+    };
+    let events = [
+        mouse(Down(Left)),
+        ctrl('n'),
+        mouse(Up(Left)),
+        mouse(Down(Left)),
+        ctrl('m'),
+        mouse(Down(Left)),
+        mouse(Up(Left)),
+    ];
+    view.run_events(
+        &mut Vec::new(),
+        Ready(events.into()),
+        SIZE,
+        None,
+        &mut RunState::new(),
+    )?;
+    assert_eq!(
+        view.context().read(actions)?.as_slice(),
+        ["down", "cancel", "down", "up"]
+    );
+    Ok(())
+}
+
+#[test]
 fn drag_copies_wide_cells_with_the_selected_background() -> Result<()> {
     use event::{
         MouseButton::Left,
