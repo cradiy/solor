@@ -2,7 +2,8 @@
 //!
 //! Widgets resolve built-in glyphs through [`WidgetIcons`] (which can be provided
 //! application- or subtree-wide with [`provide_icons`] and overridden per widget
-//! instance), falling back to Solor's built-in crisp vector [`BuiltinIcon`] glyphs.
+//! instance), falling back to [`BuiltinIcon`] symbols on character grids and vector
+//! artwork on pixel displays.
 use std::{
     borrow::Cow,
     fmt,
@@ -17,10 +18,10 @@ use solor::{
     layout::Origin,
     provide_context, px,
     style::{PointerEvents, Property},
-    svg,
+    svg, text,
 };
 
-/// Built-in crisp geometric vector icons used as default fallbacks across widgets.
+/// Default icons shared by widgets.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum BuiltinIcon {
     /// Magnifying glass glyph for search fields.
@@ -67,6 +68,31 @@ pub enum BuiltinIcon {
     Loader,
     /// Grid calendar glyph for [`super::Calendar`] and [`super::DatePicker`] triggers.
     Calendar,
+}
+
+impl BuiltinIcon {
+    fn cell_glyph(self) -> &'static str {
+        match self {
+            Self::Search => "⌕",
+            Self::Clear | Self::WindowClose | Self::CircleX => "×",
+            Self::Eye => "◉",
+            Self::EyeOff => "⊘",
+            Self::ResizeGrip => "◢",
+            Self::Check | Self::CircleCheck => "✓",
+            Self::Minus | Self::WindowMinimize => "−",
+            Self::ChevronDown => "▾",
+            Self::ChevronUp => "▴",
+            Self::ChevronLeft => "‹",
+            Self::ChevronRight => "›",
+            Self::WindowMaximize => "□",
+            Self::WindowRestore => "❐",
+            Self::Plus => "+",
+            Self::Info => "i",
+            Self::CircleAlert => "!",
+            Self::Loader => "◌",
+            Self::Calendar => "▦",
+        }
+    }
 }
 
 /// Theme-reactive sizing and tint context passed when rendering an [`IconSource`].
@@ -129,6 +155,18 @@ impl IconSource {
         Self::ColorSvg(source.into())
     }
 
+    /// Uses a tinted text symbol on character grids, keeping the artwork on pixel displays.
+    pub fn cell_glyph(self, glyph: impl Into<SharedString>) -> Self {
+        let glyph = glyph.into();
+        Self::custom(move |icon_cx, cx| {
+            if cx.text_cell_size().is_some() {
+                render_cell_glyph(glyph.clone(), icon_cx)
+            } else {
+                self.render(icon_cx, cx)
+            }
+        })
+    }
+
     /// Selects a custom element builder rendered with reactive size and color.
     pub fn custom<E: IntoElement>(
         builder: impl Fn(&IconContext, &mut Context<'_>) -> E + 'static,
@@ -165,6 +203,9 @@ impl IconSource {
             el
         };
         match self {
+            Self::Builtin(glyph) if cx.text_cell_size().is_some() => {
+                render_cell_glyph(glyph.cell_glyph().into(), icon_cx)
+            }
             Self::Builtin(glyph) => {
                 let glyph = *glyph;
                 let color_sig = icon_cx.color;
@@ -215,6 +256,15 @@ impl IconSource {
             }
         }
     }
+}
+
+fn render_cell_glyph(glyph: SharedString, icon_cx: &IconContext) -> AnyElement {
+    text(glyph)
+        .whitespace_nowrap()
+        .flex_shrink(0.0)
+        .pointer_events(PointerEvents::None)
+        .text_color(Property::from_signal(icon_cx.color, |color| *color))
+        .into_element()
 }
 
 impl From<BuiltinIcon> for IconSource {

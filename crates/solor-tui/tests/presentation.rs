@@ -50,6 +50,56 @@ fn mounted_widgets_edit_and_activate_from_terminal_input() -> Result<()> {
 }
 
 #[test]
+fn icon_buttons_show_their_state_and_accept_clicks_on_the_glyph() -> Result<()> {
+    use crossterm::event::{
+        MouseButton::Left,
+        MouseEvent,
+        MouseEventKind::{Down, Up},
+    };
+    use solor::rgb;
+    use solor_widgets::{BuiltinIcon, IconSource};
+
+    for protocol in [GraphicsProtocol::None, GraphicsProtocol::Kitty] {
+        let mut view = Tui::default().graphics(protocol).mount(
+            Ui::new(),
+            component(|cx| {
+                let tint = cx.signal(rgb(0x2266cc));
+                let add = Button::new("")
+                    .icon(BuiltinIcon::Plus)
+                    .style_with_cx(move |style, _, cx| {
+                        style.icon_color = *cx.read(tint)?;
+                        Ok(())
+                    })
+                    .on_press(move |cx| cx.set(tint, rgb(0x888888)));
+                let save = Button::new("Save").icon(IconSource::svg("save.svg").cell_glyph("↓"));
+                div().flex_row().items_center().child(add).child(save)
+            }),
+        )?;
+        let frame = view.draw_cells(32, 1)?;
+        let row = frame.rows().next().unwrap();
+        let column = row
+            .iter()
+            .position(|cell| cell.text() == "+")
+            .expect("plus icon");
+        assert_eq!(row[column].style().fg, Some(rgb(0x2266cc)));
+        assert!(row.iter().any(|cell| cell.text() == "↓"));
+        for kind in [Down(Left), Up(Left)] {
+            view.event(Event::Mouse(MouseEvent {
+                kind,
+                column: column as u16,
+                row: 0,
+                modifiers: KeyModifiers::NONE,
+            }))?;
+        }
+        let frame = view.draw_cells(32, 1)?;
+        let icon = &frame.rows().next().unwrap()[column];
+        assert_eq!(icon.text(), "+");
+        assert_eq!(icon.style().fg, Some(rgb(0x888888)));
+    }
+    Ok(())
+}
+
+#[test]
 fn terminal_wraps_graphemes_and_filters_control_sequences() -> Result<()> {
     let mut view = Tui::default().mount(
         Ui::new(),
