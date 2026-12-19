@@ -742,7 +742,12 @@ impl Ui {
         Ok(self.route_key(view, event, false)? == KeyDispatch::Consumed)
     }
 
-    fn route_key(&mut self, view: ViewId, event: &KeyEvent, wrap_tab: bool) -> Result<KeyDispatch> {
+    pub(crate) fn route_key(
+        &mut self,
+        view: ViewId,
+        event: &KeyEvent,
+        wrap_tab: bool,
+    ) -> Result<KeyDispatch> {
         let instance = self
             .instances
             .get_mut(&view)
@@ -1085,7 +1090,7 @@ impl Ui {
 }
 
 #[derive(PartialEq, Eq)]
-enum KeyDispatch {
+pub(crate) enum KeyDispatch {
     Ignored,
     Delivered,
     Consumed,

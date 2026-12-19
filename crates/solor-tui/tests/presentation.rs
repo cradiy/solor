@@ -37,9 +37,9 @@ fn mounted_widgets_edit_and_activate_from_terminal_input() -> Result<()> {
     view.draw(&mut buf, 60, 2)?;
     let out = String::from_utf8(buf)?;
     assert!(out.contains("Apply") && out.contains("Waiting"), "{out:?}");
-    view.event(key(KeyCode::Char('你')))?;
-    view.event(Event::Paste("bc".to_string()))?;
-    view.event(key(KeyCode::Tab))?;
+    assert!(view.event(key(KeyCode::Char('你')))?);
+    assert!(view.event(Event::Paste("bc".to_string()))?);
+    assert!(view.event(key(KeyCode::Tab))?);
     view.draw(&mut Vec::new(), 60, 2)?;
     view.event(key(KeyCode::Enter))?;
     let mut buf = Vec::new();
@@ -865,18 +865,23 @@ fn fixed_area_clips_layout_and_maps_mouse_and_cursor_positions() -> Result<()> {
     out.clear();
     view.set_cursor(&mut out, Cursor::at(15, 5))?;
     assert!(out.starts_with(b"\x1b[8;20H"));
-    let click = |column, row| {
+    let pointer = |kind, column, row| {
         Event::Mouse(MouseEvent {
-            kind: MouseEventKind::Down(MouseButton::Left),
+            kind,
             column,
             row,
             modifiers: KeyModifiers::NONE,
         })
     };
-    view.event(click(1, 1))?;
+    let down = MouseEventKind::Down(MouseButton::Left);
+    let up = MouseEventKind::Up(MouseButton::Left);
+    assert!(!view.event(pointer(down, 1, 1))?);
     assert_eq!(*view.context().read(hit)?, None);
-    view.event(click(14, 6))?;
+    assert!(view.event(pointer(down, 14, 6))?);
     assert_eq!(*view.context().read(hit)?, Some((2, 1)));
+    assert!(view.event(pointer(up, 1, 1))?);
+    assert!(view.event(pointer(down, 15, 6))?);
+    assert_eq!(*view.context().read(hit)?, Some((3, 1)));
     Ok(())
 }
 

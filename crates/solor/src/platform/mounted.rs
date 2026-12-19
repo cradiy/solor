@@ -428,16 +428,18 @@ impl<R: ViewRenderer> WindowHandler<R::Target> for UiWindow<R> {
                 self.ui.file_drop_hover(self.view, target, hovered)?;
             }
             WindowEvent::TextInput(edit) => {
-                self.ui.dispatch_text_input(self.view, edit)?;
+                response.consumed = self.ui.dispatch_text_input(self.view, edit)?;
             }
             WindowEvent::Pointer(input) => {
-                response.window_control = self.ui.dispatch_pointer(self.view, input)?
+                (response.window_control, response.consumed) =
+                    self.ui.route_pointer(self.view, input)?;
             }
             WindowEvent::KeyboardFocus(active) => {
                 self.ui.set_window_keyboard_focus(self.view, active)?;
             }
             WindowEvent::Key(event) => {
-                self.ui.dispatch_key(self.view, &event)?;
+                response.consumed = self.ui.route_key(self.view, &event, true)?
+                    == crate::keyboard::KeyDispatch::Consumed;
             }
             WindowEvent::FrameReady(time) if std::mem::take(&mut self.animate) => {
                 self.ui.dispatch_frame(self.view, time)?;

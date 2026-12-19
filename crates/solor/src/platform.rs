@@ -1331,6 +1331,9 @@ pub trait Platform {
 /// Work requested by a handler while processing one window event.
 #[derive(Default)]
 pub struct EventResponse {
+    /// Input claimed by the view, including default actions. A passive key
+    /// listener or a redraw alone leaves the input available to the host.
+    pub consumed: bool,
     /// Schedule a frame for pending UI changes.
     pub redraw: bool,
     /// Apply this operation to the originating window during dispatch.

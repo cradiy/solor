@@ -221,6 +221,7 @@ impl PointerRouter {
 
 // The callback can change signals, but structural reconciliation occurs only at flush.
 struct Delivery<'a> {
+    consumed: bool,
     focus_request: Option<crate::FocusHandle>,
     touch_fling: super::TouchFlingConfig,
     tasks: &'a crate::Tasks,
@@ -826,6 +827,9 @@ impl Delivery<'_> {
                 drag.anchor_start = range.start;
                 drag.anchor_end = range.end;
             }
+            self.consumed |= next_focus.is_some()
+                || self.instance.pointer.has_text_drag(sample.id)
+                || self.instance.pointer.range_clicks.contains_key(&sample.id);
             self.instance
                 .set_focus(next_focus, false, self.state, self.engine, self.tasks);
         }
@@ -912,6 +916,7 @@ impl Delivery<'_> {
                 self.state,
                 &mut self.focus_request,
             )? {
+                self.consumed = true;
                 return Ok(None);
             }
         }
@@ -929,6 +934,7 @@ impl Delivery<'_> {
                 && let Some(context_menu) = &handlers.context_menu
             {
                 context_menu(&event, &mut cx)?;
+                self.consumed = true;
             }
         }
         let target = match capture {
@@ -937,6 +943,7 @@ impl Delivery<'_> {
         };
         let mut window_control = None;
         if let Some(owner) = target.filter(|&id| self.instance.is_pointer_active(id)) {
+            self.consumed = true;
             let event = self.event(owner, sample, Some(button))?;
             let fixed_size = self.instance.pointer.fixed_size;
             let (handlers, context) = self.handlers(owner).expect("live recipient");
@@ -1000,6 +1007,7 @@ impl Delivery<'_> {
             )? {
                 TouchPanResponse::Claim => {
                     touch_pan_claimed = true;
+                    self.consumed = true;
                     self.instance.pointer.touch_pan = Some(ActiveTouchPan {
                         id: sample.id,
                         owner: pan_owner,
@@ -1176,6 +1184,7 @@ impl Delivery<'_> {
             )?;
             match response {
                 TouchPanResponse::Claim => {
+                    self.consumed = true;
                     let was_claimed = tp.claimed;
                     tp.claimed = true;
                     self.instance.pointer.touch_pan = Some(tp);
@@ -1203,6 +1212,7 @@ impl Delivery<'_> {
                 let travel_y = (sample.position.y - ts.start.y).get();
                 if travel_x.hypot(travel_y) >= TOUCH_SCROLL_SLOP_PX {
                     ts.active = true;
+                    self.consumed = true;
                     ts.motion.record(sample.position, now);
                     let delta = ScrollDelta {
                         x: ts.last.x - sample.position.x,
@@ -1225,6 +1235,7 @@ impl Delivery<'_> {
                 ts.last = sample.position;
                 self.instance.pointer.touch_scroll = Some(ts);
             } else {
+                self.consumed = true;
                 let delta = ScrollDelta {
                     x: ts.last.x - sample.position.x,
                     y: ts.last.y - sample.position.y,
@@ -1251,6 +1262,7 @@ impl Delivery<'_> {
                     .get(&drag.owner)
                     .is_some_and(|b| b.visible && b.can_focus());
             if valid && self.instance.pointer.frame.is_some() {
+                self.consumed = true;
                 match drag.kind {
                     TextDragKind::SelectionScope { anchor_label } => {
                         if let Some(frame) = self.instance.pointer.frame.as_ref()
@@ -1343,9 +1355,11 @@ impl Delivery<'_> {
             return Ok(());
         };
         let event = self.event(target, sample, None)?;
+        self.consumed |= capture.is_some();
         let (handlers, mut cx) = self.handlers(target).expect("live recipient");
         if let Some(moved) = &handlers.moved {
             moved(&event, &mut cx)?;
+            self.consumed = true;
         }
         Ok(())
     }
@@ -1374,6 +1388,7 @@ impl Delivery<'_> {
                 },
             )?;
             if tp.claimed || response == TouchPanResponse::Claim {
+                self.consumed = true;
                 if !tp.claimed {
                     self.cancel_presses_only(sample.id)?;
                 }
@@ -1396,6 +1411,7 @@ impl Delivery<'_> {
                 }
             }
             if ts.active {
+                self.consumed = true;
                 let delta = ScrollDelta {
                     x: ts.last.x - sample.position.x,
                     y: ts.last.y - sample.position.y,
@@ -1432,7 +1448,12 @@ impl Delivery<'_> {
             }
         }
         if button == PointerButton::Primary {
-            self.instance.pointer.text_drags.remove(&sample.id);
+            self.consumed |= self
+                .instance
+                .pointer
+                .text_drags
+                .remove(&sample.id)
+                .is_some();
             if let Some(rc) = self.instance.pointer.range_clicks.remove(&sample.id)
                 && !rc.dragged
                 && self.instance.is_pointer_active(rc.owner)
@@ -1468,12 +1489,14 @@ impl Delivery<'_> {
                         .map(|node| &mut node.owned),
                 };
                 (range_click.callback)(down_idx, &mut cx)?;
+                self.consumed = true;
             }
         }
         let capture = self.instance.pointer.capture(sample.id);
         let Some(press) = self.instance.pointer.release(sample.id, button) else {
             return Ok(None);
         };
+        self.consumed = true;
         let Some(target) = capture
             .or_else(|| {
                 self.instance
@@ -1510,6 +1533,7 @@ impl Delivery<'_> {
         if let Some(tp) = self.instance.pointer.touch_pan
             && tp.id == id
         {
+            self.consumed |= tp.claimed;
             self.instance.pointer.touch_pan = None;
             let _ = self.invoke_touch_pan(
                 tp.owner,
@@ -1526,23 +1550,23 @@ impl Delivery<'_> {
                 },
             )?;
         }
-        if self
-            .instance
-            .pointer
-            .touch_scroll
-            .is_some_and(|ts| ts.id == id)
+        if let Some(ts) = self.instance.pointer.touch_scroll
+            && ts.id == id
         {
+            self.consumed |= ts.active;
             self.instance.pointer.touch_scroll = None;
         }
         self.cancel_presses_only(id)
     }
 
     fn cancel_presses_only(&mut self, id: PointerId) -> Result<()> {
-        self.instance.pointer.text_drags.remove(&id);
-        self.instance.pointer.range_clicks.remove(&id);
-        let Some(presses) = self.instance.pointer.presses.remove(&id) else {
+        let router = &mut self.instance.pointer;
+        self.consumed |= router.text_drags.remove(&id).is_some();
+        self.consumed |= router.range_clicks.remove(&id).is_some();
+        let Some(presses) = router.presses.remove(&id) else {
             return Ok(());
         };
+        self.consumed = true;
         let mut result = Ok(());
         for (index, press) in presses.iter().enumerate() {
             if presses[..index]
@@ -1635,6 +1659,7 @@ impl Ui {
             .get_mut(&view)
             .context("pointer view is no longer mounted")?;
         let mut delivery = Delivery {
+            consumed: false,
             focus_request: None,
             touch_fling: self.touch_fling,
             instance,
@@ -2515,7 +2540,7 @@ impl Ui {
             .map(|(_, consumed)| consumed)
     }
 
-    fn route_pointer(
+    pub(crate) fn route_pointer(
         &mut self,
         view: ViewId,
         input: PointerInput,
@@ -2547,7 +2572,9 @@ impl Ui {
                 }
                 PointerInput::Leave(_) => Ok(None),
             };
-            hover.and(routed).map(|control| (control, false))
+            hover
+                .and(routed)
+                .map(|control| (control, delivery.consumed))
         })
     }
 

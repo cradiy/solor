@@ -106,6 +106,8 @@ impl QuitKey {
     }
 }
 
+type InputHandler = Box<dyn FnMut(&WindowEvent, &mut solor::Context<'_>) -> Result<bool>>;
+
 /// Terminal host options. The default uses native cells for text, backgrounds and
 /// borders, and [`GraphicsProtocol::detect`] for embedded images.
 #[derive(Default)]
@@ -121,6 +123,7 @@ pub struct Tui {
     skip_cursor_query: bool,
     inline_inbox: Option<inline::Inbox>,
     keyboard: KeyboardMode,
+    on_input: Option<InputHandler>,
     quit_key: QuitKey,
     detect: Option<Box<dyn FnOnce() -> GraphicsProtocol>>,
 }
@@ -180,6 +183,17 @@ impl Tui {
     /// Selects keyboard event reporting and Escape handling.
     pub fn keyboard_mode(mut self, mode: KeyboardMode) -> Self {
         self.keyboard = mode;
+        self
+    }
+
+    /// Intercepts terminal keys, pointer events and paste before shortcuts and view dispatch.
+    /// Return `Ok(true)` to consume the input. Paste arrives as a text commit even
+    /// without a focused editor. Legacy editor input may arrive as a single text key.
+    pub fn on_input(
+        mut self,
+        handler: impl FnMut(&WindowEvent, &mut solor::Context<'_>) -> Result<bool> + 'static,
+    ) -> Self {
+        self.on_input = Some(Box::new(handler));
         self
     }
 
@@ -302,6 +316,7 @@ impl Tui {
             cell: [COL, ROW],
             caret: caret::Caret::default(),
             keyboard: self.keyboard,
+            on_input: self.on_input,
             keyboard_active: None,
             quit_key: self.quit_key,
             reset: true,
@@ -518,6 +533,7 @@ pub struct TuiView {
     cell: [f32; 2],
     caret: caret::Caret,
     keyboard: KeyboardMode,
+    on_input: Option<InputHandler>,
     keyboard_active: Option<event::KeyboardEnhancementFlags>,
     quit_key: QuitKey,
     reset: bool,
@@ -668,7 +684,7 @@ impl TuiView {
         }
     }
 
-    /// Delivers a Solor event directly, including custom input and IME edits.
+    /// Delivers a Solor event directly, bypassing [`Tui::on_input`].
     /// When drawing requests animation, send [`WindowEvent::FrameReady`] at
     /// the next host tick with elapsed time from a fixed monotonic origin.
     pub fn window_event(&mut self, event: WindowEvent) -> Result<EventResponse> {
@@ -697,18 +713,21 @@ impl TuiView {
     /// Routes a terminal event using the last presented layout. Legacy Unix
     /// presses include a matching release. Use ReportEvents for terminals
     /// that provide their own key releases.
-    /// After a resize, pass the new dimensions to the next draw.
-    pub fn event(&mut self, event: event::Event) -> Result<()> {
+    /// Returns whether the input was consumed. After a resize, pass the new
+    /// dimensions to the next draw.
+    pub fn event(&mut self, event: event::Event) -> Result<bool> {
         self.events([event])
     }
 
     /// Routes a batch of ready events. On legacy Unix terminals adjacent printable
     /// presses in a focused editor are delivered together. The host owns quit shortcuts.
-    pub fn events(&mut self, events: impl IntoIterator<Item = event::Event>) -> Result<()> {
+    /// Returns whether any input in the batch was consumed.
+    pub fn events(&mut self, events: impl IntoIterator<Item = event::Event>) -> Result<bool> {
+        let mut consumed = false;
         let mut events = events.into_iter().peekable();
         while let Some(event) = events.next() {
             for event in self.keyboard.decode(event) {
-                input::dispatch(self, event, || {
+                consumed |= input::dispatch(self, event, false, || {
                     let event::Event::Key(key) = events.peek()? else {
                         return None;
                     };
@@ -717,11 +736,11 @@ impl TuiView {
                     Some(ch)
                 })?;
                 if !self.is_open() {
-                    return Ok(());
+                    return Ok(consumed);
                 }
             }
         }
-        Ok(())
+        Ok(consumed)
     }
 
     /// Changes input handling without remounting the view. Terminal settings
@@ -972,7 +991,6 @@ impl TuiView {
                 Poll::Ready(Some(event)) => {
                     for event in self.keyboard.decode(event?) {
                         match event {
-                            event::Event::Key(k) if self.should_quit(k)? => self.request_close(),
                             event::Event::Resize(cols, rows) => {
                                 size = window_size(cols, rows);
                                 if let Some(inline) = &mut inline {
@@ -984,7 +1002,7 @@ impl TuiView {
                             }
                             _ => {
                                 let quit = self.quit_key;
-                                input::dispatch(self, event, || {
+                                input::dispatch(self, event, true, || {
                                     RunState::next_text(&mut state.lookahead, poll(), quit)
                                 })?;
                             }

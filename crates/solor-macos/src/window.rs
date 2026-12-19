@@ -2404,6 +2404,7 @@ impl WindowRecord {
             Ok(EventResponse {
                 redraw,
                 window_control,
+                ..
             }) => {
                 {
                     let mut rec = record.borrow_mut();

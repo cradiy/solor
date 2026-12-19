@@ -75,6 +75,52 @@ fn ctrl(ch: char) -> Event {
 }
 
 #[test]
+fn input_filter_can_override_quit_and_receive_paste_outside_an_editor() -> Result<()> {
+    use solor::{div, keyboard::Key, text::TextInputEvent};
+    let mut ui = Ui::new();
+    let pasted = ui.context().signal(String::new());
+    let keys = ui.context().signal(Vec::new());
+    let mut view = Tui::default()
+        .on_input(move |event, cx| match event {
+            WindowEvent::Key(k) => Ok(k.modifiers.control && k.key == Key::Character('c')),
+            WindowEvent::TextInput(TextInputEvent::Commit(s)) => {
+                cx.set(pasted, s.clone())?;
+                Ok(true)
+            }
+            _ => Ok(false),
+        })
+        .mount(
+            ui,
+            component(move |_| {
+                div()
+                    .focusable()
+                    .auto_focus()
+                    .on_key_down(move |k, cx| {
+                        if k.key == Key::Character('r') {
+                            cx.prevent_default();
+                        }
+                        cx.update(keys, |v| v.push(k.key.clone()))
+                    })
+                    .on_key_up(move |k, cx| cx.update(keys, |v| v.push(k.key.clone())))
+            }),
+        )?;
+    view.run_events(
+        &mut Vec::new(),
+        Ready([ctrl('c'), Event::Paste("one\ntwo".into())].into()),
+        SIZE,
+        None,
+        &mut RunState::new(),
+    )?;
+    assert!(view.is_open());
+    assert_eq!(view.context().read(pasted)?.as_str(), "one\ntwo");
+    assert!(view.context().read(keys)?.is_empty());
+    assert!(!view.event(ctrl('k'))?);
+    assert!(view.event(ctrl('r'))?);
+    assert_eq!(view.context().read(keys)?.len(), 4);
+    Ok(())
+}
+
+#[test]
 fn reported_keys_preserve_chords_until_the_terminal_releases_them() -> Result<()> {
     use event::{KeyEventKind::*, ModifierKeyCode};
     use solor::{

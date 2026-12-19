@@ -312,7 +312,7 @@ fn uncapped_animation_waits_for_buffers_and_stops_after_unchanged_output() -> an
             }
             Ok(EventResponse {
                 redraw,
-                window_control: None,
+                ..Default::default()
             })
         }
 

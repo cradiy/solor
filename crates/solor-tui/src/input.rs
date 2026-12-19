@@ -198,24 +198,43 @@ pub(super) fn has_selection(window: &mut UiWindow<Recorder>) -> Result<bool> {
 pub(super) fn dispatch(
     view: &mut TuiView,
     event: Event,
+    managed: bool,
     next_text: impl FnMut() -> Option<char>,
-) -> Result<()> {
+) -> Result<bool> {
+    if !view.is_open() {
+        return Ok(false);
+    }
+    let mut release = None;
+    let mut quit = false;
     let event = match event {
         Event::Resize(..) => {
             view.request_redraw();
-            return Ok(());
+            return Ok(false);
         }
         Event::Key(k) => {
-            let Some(event) = keyboard_event(k) else {
-                return Ok(());
+            quit = managed && view.should_quit(k)?;
+            let Some(mut key) = keyboard_event(k) else {
+                if quit {
+                    view.request_close();
+                }
+                return Ok(quit);
             };
             if cfg!(unix)
                 && k.kind == KeyEventKind::Press
                 && view.keyboard != KeyboardMode::ReportEvents
             {
-                return press(view, event, k, next_text);
+                if !quit
+                    && let Some(first) = printable(k)
+                    && view.window.text_input_session().is_some()
+                    && let Some(text) = batch_text(first, next_text)
+                {
+                    key.key = Key::Text(text.into());
+                }
+                let mut up = key.clone();
+                up.state = KeyState::Up;
+                release = Some(up);
             }
-            WindowEvent::Key(event)
+            WindowEvent::Key(key)
         }
         Event::Mouse(m) => {
             let (column, line) = if let Some(area) = view.area {
@@ -224,8 +243,7 @@ pub(super) fn dispatch(
                         MouseEventKind::Up(_) => PointerInput::Cancel(PointerId(1)),
                         _ => PointerInput::Leave(PointerId(1)),
                     };
-                    view.window_event(WindowEvent::Pointer(exit))?;
-                    return Ok(());
+                    return Ok(view.window_event(WindowEvent::Pointer(exit))?.consumed);
                 };
                 local
             } else {
@@ -260,18 +278,33 @@ pub(super) fn dispatch(
                 ScrollRight => scroll(col * 3., 0.),
             })
         }
-        Event::FocusGained => WindowEvent::KeyboardFocus(true),
-        Event::FocusLost => {
-            view.window_event(WindowEvent::Pointer(PointerInput::Cancel(PointerId(1))))?;
-            WindowEvent::KeyboardFocus(false)
+        Event::FocusGained | Event::FocusLost => {
+            let active = event == Event::FocusGained;
+            if !active {
+                view.window_event(WindowEvent::Pointer(PointerInput::Cancel(PointerId(1))))?;
+            }
+            view.window_event(WindowEvent::KeyboardFocus(active))?;
+            return Ok(false);
         }
-        Event::Paste(s) if view.window.text_input_session().is_some() => {
-            WindowEvent::TextInput(TextInputEvent::Commit(s))
-        }
-        _ => return Ok(()),
+        Event::Paste(s) => WindowEvent::TextInput(TextInputEvent::Commit(s)),
     };
-    view.window_event(event)?;
-    Ok(())
+    if let Some(handler) = &mut view.on_input
+        && handler(&event, &mut view.window.context())?
+    {
+        if let WindowEvent::Pointer(PointerInput::Up(sample, _)) = event {
+            view.window_event(WindowEvent::Pointer(PointerInput::Cancel(sample.id)))?;
+        }
+        return Ok(true);
+    }
+    if quit {
+        view.request_close();
+        return Ok(true);
+    }
+    let mut consumed = view.window_event(event)?.consumed;
+    if let Some(up) = release {
+        consumed |= view.window_event(WindowEvent::Key(up))?.consumed;
+    }
+    Ok(consumed)
 }
 
 pub(super) fn printable(key: crossterm::event::KeyEvent) -> Option<char> {
@@ -287,32 +320,14 @@ pub(super) fn printable(key: crossterm::event::KeyEvent) -> Option<char> {
 
 // Legacy terminals report presses without releases. A PTY does not preserve IME
 // transaction boundaries, so join only printable keys already ready for this editor.
-fn press(
-    view: &mut TuiView,
-    mut down: KeyEvent,
-    key: crossterm::event::KeyEvent,
-    mut next_text: impl FnMut() -> Option<char>,
-) -> Result<()> {
-    if let Some(first) = printable(key)
-        && view.window.text_input_session().is_some()
-    {
-        let mut text = String::new();
-        // A full crossterm TTY read holds up to 1024 keys. Yield between
-        // batches so a continuous writer cannot starve rendering or timers.
-        for _ in 1..1024 {
-            let Some(ch) = next_text() else { break };
-            if text.is_empty() {
-                text.push(first);
-            }
-            text.push(ch);
-        }
-        if !text.is_empty() {
-            down.key = Key::Text(text.into());
-        }
+fn batch_text(first: char, mut next_text: impl FnMut() -> Option<char>) -> Option<String> {
+    let second = next_text()?;
+    let mut text = String::from(first);
+    text.push(second);
+    // Bound one batch to a crossterm TTY read so input cannot starve frame ticks.
+    for _ in 2..1024 {
+        let Some(ch) = next_text() else { break };
+        text.push(ch);
     }
-    let mut up = down.clone();
-    up.state = KeyState::Up;
-    view.window_event(WindowEvent::Key(down))?;
-    view.window_event(WindowEvent::Key(up))?;
-    Ok(())
+    Some(text)
 }
