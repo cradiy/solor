@@ -49,9 +49,46 @@ impl PlatformText for CellText {
         let mut lines = Vec::new();
         let mut offset = 0;
         let mut clipped = false;
-        'paragraphs: for (index, paragraph) in req.text.split('\n').enumerate() {
+        let mut paragraphs = req.text.split('\n');
+        let mut index = 0;
+        let mut suffix = &[][..];
+        if let Some(previous) = req.previous
+            && matches!(req.white_space, WhiteSpace::Pre | WhiteSpace::PreWrap)
+            && req.overflow == TextOverflow::Clip
+            && req.line_clamp.is_none()
+            && matches!(req.alignment, TextAlign::Start | TextAlign::Left)
+        {
+            // Wrapping and tab stops restart at each hard break. Keep every
+            // visual row belonging to an unchanged prefix or suffix line.
+            let mut old = previous.text.split('\n');
+            while let (Some(a), Some(b)) = (old.clone().next(), paragraphs.clone().next())
+                && a == b
+            {
+                old.next();
+                paragraphs.next();
+                offset += b.len() + 1;
+                index += 1;
+            }
+            let mut end = previous.lines.last().map_or(0, |line| line.source_line + 1);
+            while let (Some(a), Some(b)) = (old.next_back(), paragraphs.clone().next_back())
+                && a == b
+            {
+                paragraphs.next_back();
+                end -= 1;
+            }
+            let prefix = previous
+                .lines
+                .partition_point(|line| line.source_line < index);
+            lines.extend_from_slice(&previous.lines[..prefix]);
+            suffix = &previous.lines[previous
+                .lines
+                .partition_point(|line| line.source_line < end)..];
+        }
+        'paragraphs: for paragraph in paragraphs {
+            let source_line = index;
+            index += 1;
             let new_line = |row: usize| Line {
-                source_line: index,
+                source_line,
                 source_start: offset,
                 top: row as f32 * ROW,
                 baseline: (row as f32 + 0.8) * ROW,
@@ -120,6 +157,16 @@ impl PlatformText for CellText {
             }
             lines.push(line);
             offset += paragraph.len() + 1;
+        }
+        if let Some(first) = suffix.first() {
+            lines.reserve(suffix.len());
+            for mut line in suffix.iter().cloned() {
+                line.source_line = index + (line.source_line - first.source_line);
+                line.source_start = offset + (line.source_start - first.source_start);
+                line.top = lines.len() as f32 * ROW;
+                line.baseline = (lines.len() as f32 + 0.8) * ROW;
+                lines.push(line);
+            }
         }
         let count = lines.len();
         for (i, line) in lines.iter_mut().enumerate() {

@@ -15,6 +15,9 @@ use std::{
 
 /// Text and layout constraints sent to a host that can use its own fonts.
 pub struct PlatformTextRequest<'a> {
+    /// Previous layout for a fixed-grid edit at a compatible width and style.
+    /// Its source offsets refer to the previous text.
+    pub previous: Option<&'a super::Paragraph>,
     /// Display text with collapsible whitespace already normalized.
     pub text: &'a str,
     /// Font size and logical line height.

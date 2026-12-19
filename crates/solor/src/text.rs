@@ -1310,6 +1310,43 @@ struct Cached {
     paragraph: Rc<Paragraph>,
 }
 
+enum ParagraphCache {
+    Current(VecDeque<Cached>),
+    // Reuse a displayed layout without extending the lifetime of its text or glyphs.
+    Edited {
+        paragraph: Weak<Paragraph>,
+        width: Option<Pixels>,
+        width_independent: bool,
+    },
+}
+
+impl Default for ParagraphCache {
+    fn default() -> Self {
+        Self::Current(VecDeque::new())
+    }
+}
+
+impl ParagraphCache {
+    fn last(&self) -> Option<&Cached> {
+        match self {
+            Self::Current(entries) => entries.back(),
+            Self::Edited { .. } => None,
+        }
+    }
+
+    fn insert(&mut self, shaped: Cached) {
+        match self {
+            Self::Current(entries) => {
+                if entries.len() == CACHE_SLOTS {
+                    entries.pop_front();
+                }
+                entries.push_back(shaped);
+            }
+            Self::Edited { .. } => *self = Self::Current(VecDeque::from([shaped])),
+        }
+    }
+}
+
 /// Retained text leaf with a bounded paragraph cache.
 pub struct Text {
     pub(crate) runs: Option<std::sync::Arc<TextRuns>>,
@@ -1320,7 +1357,7 @@ pub struct Text {
     style: TextStyle,
     paragraph: ParagraphStyle,
     pub(crate) decorations: Option<Box<Decorations>>,
-    cache: RefCell<VecDeque<Cached>>,
+    cache: RefCell<ParagraphCache>,
     cache_enabled: bool,
 }
 
@@ -1454,7 +1491,29 @@ impl Text {
         if let Some(sel) = &self.selection {
             sel.sync_text(self.content.clone());
         }
-        self.release_cache();
+        let cache = self.cache.get_mut();
+        if let Some(last) = cache.last()
+            && last.paragraph.platform_raster.is_some()
+            && last.paragraph.lines.len() > 1
+            && self.runs.is_none()
+            && self
+                .engine
+                .borrow()
+                .platform
+                .as_ref()
+                .is_some_and(|p| p.cell_size().is_some())
+        {
+            *cache = ParagraphCache::Edited {
+                paragraph: Rc::downgrade(&last.paragraph),
+                width: last.width,
+                width_independent: last.width_independent,
+            };
+        } else if matches!(cache, ParagraphCache::Current(_)) {
+            *cache = ParagraphCache::default();
+        }
+        if let Some(input) = &self.input {
+            input.scrolled_position.set(None);
+        }
     }
 
     /// Applies changed font metrics and releases stale paragraphs.
@@ -1486,7 +1545,7 @@ impl Text {
 
     /// Releases the node's paragraph cache.
     pub fn release_cache(&self) {
-        *self.cache.borrow_mut() = VecDeque::new();
+        *self.cache.borrow_mut() = ParagraphCache::default();
         if let Some(input) = &self.input {
             input.scrolled_position.set(None);
         }
@@ -1495,6 +1554,9 @@ impl Text {
     /// Returns the cached paragraph count and estimated retained bytes.
     pub fn cache_usage(&self) -> (usize, usize) {
         let cache = self.cache.borrow();
+        let ParagraphCache::Current(cache) = &*cache else {
+            return (0, 0);
+        };
         (
             cache.len(),
             cache.capacity() * std::mem::size_of::<Cached>()
@@ -1526,10 +1588,10 @@ impl Text {
         }
         let mut engine = self.engine.borrow_mut();
         engine.counts.requests += 1;
-        let mut cache = self.cache.borrow_mut();
-        if let Some(cached) = cache
-            .iter()
-            .find(|c| c.width_independent || c.width == width)
+        if let ParagraphCache::Current(cache) = &*self.cache.borrow()
+            && let Some(cached) = cache
+                .iter()
+                .find(|c| c.width_independent || c.width == width)
         {
             engine.counts.hits += 1;
             return Ok(Rc::clone(&cached.paragraph));
@@ -1564,14 +1626,11 @@ impl Text {
             engine.counts.shapes += 1;
             let paragraph = Rc::clone(&shaped.paragraph);
             if self.cache_enabled {
-                if cache.len() == CACHE_SLOTS {
-                    cache.pop_front();
-                }
-                cache.push_back(shaped);
+                self.cache.borrow_mut().insert(shaped);
             }
             return Ok(paragraph);
         }
-        let reusable = cache.back().and_then(|last| {
+        let reusable = self.cache.borrow().last().and_then(|last| {
             let index = engine
                 .recent_shapes
                 .iter()
@@ -1613,11 +1672,8 @@ impl Text {
                     .recent_shapes
                     .push_back((Rc::downgrade(&shaped.paragraph), prepared));
             }
-            if cache.len() == CACHE_SLOTS {
-                cache.pop_front();
-            }
             let paragraph = Rc::clone(&shaped.paragraph);
-            cache.push_back(shaped);
+            self.cache.borrow_mut().insert(shaped);
             Ok(paragraph)
         } else {
             Ok(shaped.paragraph)
@@ -1683,7 +1739,18 @@ impl Text {
             || self.selection.is_some()
             || !runs.is_empty()
             || self.runs.as_ref().is_some_and(|r| !r.is_empty());
+        let previous = match &*self.cache.borrow() {
+            ParagraphCache::Edited {
+                paragraph,
+                width: old_width,
+                width_independent,
+            } if (*width_independent || *old_width == width) && self.runs.is_none() => {
+                paragraph.upgrade()
+            }
+            _ => None,
+        };
         let PlatformTextLayout { mut lines, raster } = platform.layout(PlatformTextRequest {
+            previous: previous.as_deref(),
             text,
             style: self.style,
             width,

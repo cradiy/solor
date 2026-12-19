@@ -215,6 +215,63 @@ fn preformatted_rows_match_selectable_text_across_resizes() -> Result<()> {
 }
 
 #[test]
+fn edited_wrapped_rows_match_fresh_cells_and_selection_geometry() -> Result<()> {
+    use solor::{TextSelectionHandle, style::WhiteSpace};
+    const SHORT: &str = "heading\n界\tend of line\n";
+    const LONG: &str = "heading\n\nmore words to wrap\n界\tend of line\n";
+    let mount = |initial: &'static str| -> Result<_> {
+        let handle = TextSelectionHandle::new();
+        let selection = handle.clone();
+        let view = Tui::default().graphics(GraphicsProtocol::None).mount(
+            Ui::new(),
+            component(move |cx| {
+                let value = cx.signal(SharedString::from(initial));
+                div()
+                    .focusable()
+                    .auto_focus()
+                    .on_key_down(move |key, cx| {
+                        let next = if key.key == solor::keyboard::Key::ArrowDown {
+                            LONG
+                        } else {
+                            SHORT
+                        };
+                        cx.set(value, SharedString::from(next))
+                    })
+                    .child(
+                        text(value)
+                            .w_full()
+                            .white_space(WhiteSpace::PreWrap)
+                            .selection_handle(&selection),
+                    )
+            }),
+        )?;
+        Ok((view, handle))
+    };
+    let (mut view, handle) = mount(SHORT)?;
+    view.draw(&mut Vec::new(), 8, 16)?;
+    for (code, value, cols) in [
+        (KeyCode::Down, LONG, 8),
+        (KeyCode::Up, SHORT, 8),
+        (KeyCode::Down, LONG, 12),
+    ] {
+        view.event(key(code))?;
+        view.invalidate();
+        let mut cells = Vec::new();
+        view.draw(&mut cells, cols, 16)?;
+        let (mut fresh, reference) = mount(value)?;
+        let mut expected = Vec::new();
+        fresh.draw(&mut expected, cols, 16)?;
+        assert_eq!(cells, expected);
+        let start = value.find("end").unwrap();
+        let range = start..start + 3;
+        let geometry = reference.range_geometry(range.clone()).unwrap();
+        assert!(!geometry.is_empty());
+        assert_eq!(handle.range_geometry(range).unwrap(), geometry);
+    }
+    Ok(())
+}
+
+#[test]
 fn terminal_elides_paths_and_clamped_labels_on_grapheme_boundaries() -> Result<()> {
     let mut view = Tui::default().mount(
         Ui::new(),
