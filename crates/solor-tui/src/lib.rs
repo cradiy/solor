@@ -13,6 +13,7 @@ mod input;
 /// Kitty graphics commands for applications managing their own terminal stream.
 pub mod kitty;
 mod text;
+mod update;
 
 use anyhow::{Result, ensure};
 pub use area::TerminalArea;
@@ -109,6 +110,7 @@ pub struct Tui {
     pacing: FramePacing,
     canvas: bool,
     native_scroll: Option<bool>,
+    synchronized_updates: Option<bool>,
     inline_rows: Option<u16>,
     inline_inbox: Option<inline::Inbox>,
     keyboard: KeyboardMode,
@@ -181,6 +183,14 @@ impl Tui {
         self
     }
 
+    /// Groups each frame with terminal synchronized updates (DEC mode 2026).
+    /// Enabled by default for [`Self::run`] on Unix. Mounted views opt in so
+    /// the host can group multiple views in one update.
+    pub fn synchronized_updates(mut self, enabled: bool) -> Self {
+        self.synchronized_updates = Some(enabled);
+        self
+    }
+
     /// Rasterizes the entire view when the selected terminal protocol supports graphics.
     pub fn canvas_mode(mut self) -> Self {
         self.canvas = true;
@@ -245,6 +255,7 @@ impl Tui {
             window,
             clipboard,
             output,
+            synchronized_updates: self.synchronized_updates.unwrap_or(false),
             changes: None,
             area: None,
             cell: [COL, ROW],
@@ -278,6 +289,7 @@ impl Tui {
             .map(|rows| Inline::new(rows, self.metrics, self.inline_inbox.take()));
         self.native_scroll
             .get_or_insert(cfg!(unix) && inline.is_none());
+        self.synchronized_updates.get_or_insert(cfg!(unix));
         let mut view = self.mount_with(ui, root)?;
         view.caret.park_hidden = inline.is_some();
         terminal::enable_raw_mode()?;
@@ -359,6 +371,7 @@ pub struct TuiView {
     window: UiWindow<Recorder>,
     clipboard: clipboard::TerminalClipboards,
     output: Output,
+    synchronized_updates: bool,
     changes: Option<Vec<std::ops::Range<usize>>>,
     area: Option<TerminalArea>,
     cell: [f32; 2],
@@ -555,7 +568,9 @@ impl TuiView {
             return Ok(());
         }
         if let Some(area) = self.area {
-            self.caret.present(out, area, false, false)?;
+            let mut update = update::Update::new(out, self.synchronized_updates);
+            self.caret.present(&mut update, area, false, false)?;
+            update.finish().inspect_err(|_| self.reset = true)?;
         }
         Ok(())
     }
@@ -591,7 +606,17 @@ impl TuiView {
         window: &WindowSize,
         area: TerminalArea,
     ) -> Result<bool> {
-        let area = area.clipped(window);
+        self.draw_frame(out, window, area, None)
+    }
+
+    fn draw_frame(
+        &mut self,
+        out: &mut impl Write,
+        window: &WindowSize,
+        area: TerminalArea,
+        inline: Option<&mut Inline>,
+    ) -> Result<bool> {
+        let mut area = area.clipped(window);
         let TerminalArea { columns, rows, .. } = area;
         ensure!(columns > 0 && rows > 0, "empty terminal viewport");
         let fullscreen = columns == window.columns && rows == window.rows;
@@ -619,10 +644,17 @@ impl TuiView {
             height: px(f32::from(rows) * cell[1]),
         };
         let start = Instant::now();
-        let reset = std::mem::replace(&mut self.reset, true) || self.changes.is_some();
+        let mut reset = std::mem::replace(&mut self.reset, true) || self.changes.is_some();
         self.life.redraw.set(false);
         let frame = self.window.frame(size, scale)?;
         self.clipboard.flush(out)?;
+        let out = &mut update::Update::new(out, self.synchronized_updates);
+        if let Some(inline) = inline
+            && let Some(moved) = inline.write_pending(out, window, self)?
+        {
+            area = moved;
+            reset = true;
+        }
         let animate = frame.requests_animation_frame();
         self.changes = None;
         let moved = self
@@ -642,6 +674,7 @@ impl TuiView {
         };
         self.caret.automatic = cursor;
         self.caret.present(out, area, changed, reset)?;
+        out.finish()?;
         self.window.frame_submitted()?;
         self.clock.submitted(start, animate);
         self.reset = false;
@@ -719,14 +752,11 @@ impl TuiView {
                 self.window_event(WindowEvent::FrameReady(now.duration_since(start)))?;
             }
             if visible && self.is_open() && (tick || redraw.is_some_and(|at| at <= now)) {
-                if let Some(inline) = &mut inline {
-                    inline.write_pending(out, &size, self)?;
-                }
                 let area = inline
                     .as_ref()
                     .and_then(|v| v.area)
                     .unwrap_or(TerminalArea::new(0, 0, size.columns, size.rows));
-                self.draw_in(out, &size, area)?;
+                self.draw_frame(out, &size, area, inline.as_deref_mut())?;
             }
             if !self.is_open() {
                 break;

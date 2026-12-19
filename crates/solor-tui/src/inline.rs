@@ -112,12 +112,12 @@ impl Inline {
         out: &mut impl Write,
         size: &WindowSize,
         view: &mut TuiView,
-    ) -> io::Result<()> {
+    ) -> io::Result<Option<TerminalArea>> {
         let (Some(inbox), Some(area)) = (&self.inbox, self.area) else {
-            return Ok(());
+            return Ok(None);
         };
         if size.columns == 0 || size.rows == 0 {
-            return Ok(());
+            return Ok(None);
         }
         // A producer that refills the queue wakes the next event-loop turn.
         let mut messages = self
@@ -127,10 +127,9 @@ impl Inline {
             .chain(inbox.rx.try_iter().take(inbox.capacity))
             .peekable();
         if messages.peek().is_none() {
-            return Ok(());
+            return Ok(None);
         }
         view.clear_images(out)?;
-        view.invalidate();
         queue!(out, cursor::Hide, style::ResetColor)?;
         self.clear(out)?;
         let mut top = area.row;
@@ -141,7 +140,8 @@ impl Inline {
                 top = top.saturating_add(rows);
             }
         }
-        self.reserve_from(out, size, top)
+        self.reserve_from(out, size, top)?;
+        Ok(self.area)
     }
 
     pub fn clear(&self, out: &mut impl Write) -> io::Result<()> {

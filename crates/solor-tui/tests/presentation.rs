@@ -77,6 +77,42 @@ fn terminal_wraps_graphemes_and_filters_control_sequences() -> Result<()> {
 }
 
 #[test]
+fn interrupted_synchronized_frame_releases_the_terminal_and_repaints() -> Result<()> {
+    use std::io::{self, Write};
+
+    #[derive(Default)]
+    struct InterruptedFrame {
+        bytes: Vec<u8>,
+        failed: bool,
+    }
+    impl Write for InterruptedFrame {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            if !self.failed && self.bytes.ends_with(b"\x1b[?2026h") {
+                self.failed = true;
+                return Err(io::Error::other("interrupted frame"));
+            }
+            self.bytes.write(bytes)
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut view = Tui::default()
+        .synchronized_updates(true)
+        .mount(Ui::new(), component(|_| text("Ready")))?;
+    let mut out = InterruptedFrame::default();
+    assert!(view.draw(&mut out, 10, 2).is_err());
+    assert!(out.bytes.ends_with(b"\x1b[?2026l"));
+    out.bytes.clear();
+    view.draw(&mut out, 10, 2)?;
+    assert!(std::str::from_utf8(&out.bytes)?.contains("Ready"));
+    out.bytes.clear();
+    view.draw(&mut out, 10, 2)?;
+    assert!(out.bytes.is_empty());
+    Ok(())
+}
+
+#[test]
 fn lune_decodes_chunked_rgba_and_reuses_pixels_on_resize() -> Result<()> {
     let image_data = ImageAsset::from_rgba8(64, 32, [255, 0, 0, 128].repeat(64 * 32))?;
     let mut view = Tui::default()

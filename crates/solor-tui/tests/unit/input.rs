@@ -89,7 +89,10 @@ fn guarded_quit_keeps_the_prompt_active_until_the_app_confirms() -> Result<()> {
 #[test]
 fn inline_messages_wrap_above_the_prompt_and_keep_its_cursor() -> Result<()> {
     use solor::{Styled, div, text};
-    let mut tui = Tui::default().inline(2).graphics(GraphicsProtocol::None);
+    let mut tui = Tui::default()
+        .inline(2)
+        .graphics(GraphicsProtocol::None)
+        .synchronized_updates(true);
     let output = tui.inline_output(2)?;
     let mut inline = Inline::new(2, tui.metrics, tui.inline_inbox.take());
     inline.area = Some(TerminalArea::new(0, 0, 6, 2));
@@ -119,11 +122,14 @@ fn inline_messages_wrap_above_the_prompt_and_keep_its_cursor() -> Result<()> {
     let events = Ready([ctrl('r')].into());
     view.run_events(&mut out, events, size, Some(&mut inline))?;
     let rendered = String::from_utf8(out)?;
-    let (before, after) = rendered
+    let (first, update) = rendered.split_once("\x1b[?2026l\x1b[?2026h").unwrap();
+    assert!(first.contains("run"));
+    let (before, after) = update
         .split_once("12345\r\n中文\r\na   b\r\n?[2J\r\n")
         .unwrap();
-    assert!(before.contains("run") && after.contains("run"));
-    assert!(after.ends_with("\x1b[4;4H\x1b[?25h"));
+    assert!(before.contains("\x1b[2K") && after.contains("run"));
+    assert!(after.ends_with("\x1b[4;4H\x1b[?25h\x1b[?2026l"));
+    assert_eq!(rendered.matches("\x1b[?2026h").count(), 2);
     Ok(())
 }
 

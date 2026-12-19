@@ -91,7 +91,6 @@ impl Caret {
                 b"\x1b[?25h"
             })?;
         }
-        out.flush()?;
         self.sent = next;
         Ok(())
     }
