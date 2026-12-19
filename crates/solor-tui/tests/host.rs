@@ -77,7 +77,7 @@ fn cell_backend_replaces_wide_glyphs_and_refreshes_after_switching_outputs() -> 
             .sum::<usize>(),
         24
     );
-    for value in ["文", "a"] {
+    for (value, wide) in [("文", true), ("\u{3000}", true), ("a", false)] {
         view.context().set(label, value)?;
         let frame = view.draw_cells(8, 3)?;
         let mut changes = frame.changes();
@@ -86,7 +86,7 @@ fn cell_backend_replaces_wide_glyphs_and_refreshes_after_switching_outputs() -> 
         assert_eq!((x, y, span.len()), (1, 1, 2));
         assert_eq!(span[0].text(), value);
         assert_eq!(span[0].style(), style);
-        assert_eq!(span[1].is_continuation(), value == "文");
+        assert_eq!(span[1].is_continuation(), wide);
     }
     view.context().clipboard().write_text("copy")?;
     let frame = view.draw_cells(8, 3)?;

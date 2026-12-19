@@ -276,7 +276,7 @@ fn shaped_text_keeps_source_carets_and_cell_boundaries() -> Result<()> {
 #[test]
 fn preformatted_rows_match_selectable_text_across_resizes() -> Result<()> {
     use solor::style::WhiteSpace;
-    const SAMPLE: &str = "A\te\u{301}文\n\n\u{1f469}\u{200d}\u{1f4bb}\tB\n界\tend";
+    const SAMPLE: &str = "A\te\u{301}文\n\n\u{1f469}\u{200d}\u{1f4bb}\tB\n界\tend\nA\u{3000}B";
     fn render(selectable: bool) -> Result<Vec<u8>> {
         let mut view = Tui::default().graphics(GraphicsProtocol::None).mount(
             Ui::new(),
@@ -295,7 +295,9 @@ fn preformatted_rows_match_selectable_text_across_resizes() -> Result<()> {
         Ok(buf)
     }
     let rows = render(false)?;
-    assert!(String::from_utf8_lossy(&rows).contains("e\u{301}文"));
+    let output = std::str::from_utf8(&rows)?;
+    assert!(output.contains("e\u{301}文"));
+    assert!(output.contains("A\u{3000}B"));
     assert_eq!(rows, render(true)?);
     Ok(())
 }

@@ -613,7 +613,7 @@ impl Grid {
             self.erase(j);
         }
         let cell = &mut self.cells[i];
-        cell.text = if text.chars().any(char::is_control) || text.chars().all(char::is_whitespace) {
+        cell.text = if text.chars().any(char::is_control) {
             SmolStr::new_static(" ")
         } else {
             SmolStr::new(text)
