@@ -1,4 +1,4 @@
-use super::{ROW, Rect, edge};
+use super::{ROW, Rect, line_at_row, text_row, visible_lines};
 use solor::{Draw, Fill, raster::same_draw};
 use std::io::{self, Write};
 
@@ -103,22 +103,19 @@ fn coverage(draw: &Draw, viewport: Rect) -> Rect {
             span,
             ..
         } => {
-            let mut rows = Rect {
-                y: clip.bottom,
-                bottom: 0,
-                ..clip
-            };
-            for (n, line) in paragraph.lines.iter().enumerate() {
-                if span.as_ref().is_some_and(|s| s.line != n) {
-                    continue;
-                }
-                let y = edge(origin.y.get() + line.top, ROW);
-                if (clip.y..clip.bottom).contains(&y) {
-                    rows.y = rows.y.min(y);
-                    rows.bottom = rows.bottom.max(y + 1);
-                }
+            let y = origin.y.get();
+            let lines = visible_lines(&paragraph.lines, span.as_ref(), y, clip);
+            match (lines.first(), lines.last()) {
+                (Some(first), Some(last)) => Rect {
+                    y: text_row(y, first) as usize,
+                    bottom: text_row(y, last) as usize + 1,
+                    ..clip
+                },
+                _ => Rect {
+                    bottom: clip.y,
+                    ..clip
+                },
             }
-            rows
         }
         _ => clip,
     }
@@ -165,13 +162,14 @@ fn text_shift(from: &Draw, to: &Draw, rows: Rect) -> Option<isize> {
     if !same_draw(&moved, to) {
         return None;
     }
-    // Rounding across zero can move a half-cell line by an extra row.
-    paragraph
-        .lines
+    // Check both viewports: rounding across zero can move a half-cell line
+    // by an extra row when it enters or leaves the screen.
+    let (old, new) = (old.y.get(), new.y.get());
+    let lines = &paragraph.lines;
+    let start = line_at_row(lines, old.max(new), rows.y);
+    let end = line_at_row(lines, old.min(new), rows.bottom);
+    lines[start..end]
         .iter()
-        .all(|line| {
-            ((new.y.get() + line.top) / ROW).round() - ((old.y.get() + line.top) / ROW).round()
-                == delta
-        })
+        .all(|line| text_row(new, line) - text_row(old, line) == delta)
         .then_some(delta as isize)
 }

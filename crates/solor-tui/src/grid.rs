@@ -11,7 +11,7 @@ use solor::{
     layout::{Origin, Size},
     raster::{Clip, RasterScale},
     style::{FontStyle, UnderlineStyle},
-    text::{CellTextStyle, InkRun},
+    text::{CellTextStyle, GlyphSpan, InkRun, Line},
 };
 use std::io::{self, Write};
 
@@ -25,6 +25,33 @@ pub(super) struct Rect {
 
 fn edge(value: f32, unit: f32) -> usize {
     (value / unit).round() as usize
+}
+
+fn text_row(origin: f32, line: &Line) -> f32 {
+    ((origin + line.top) / ROW).round()
+}
+
+// Visual lines are ordered by top. Keep rows signed until clipping so lines
+// above the viewport do not land on row zero.
+fn line_at_row(lines: &[Line], origin: f32, row: usize) -> usize {
+    lines.partition_point(|line| text_row(origin, line) < row as f32)
+}
+
+fn visible_lines<'a>(
+    lines: &'a [Line],
+    span: Option<&GlyphSpan>,
+    origin: f32,
+    clip: Rect,
+) -> &'a [Line] {
+    if let Some(span) = span {
+        return lines
+            .get(span.line)
+            .filter(|line| (clip.y as f32..clip.bottom as f32).contains(&text_row(origin, line)))
+            .map_or(&[], std::slice::from_ref);
+    }
+    let start = line_at_row(lines, origin, clip.y);
+    let end = line_at_row(lines, origin, clip.bottom);
+    &lines[start..end]
 }
 
 impl Rect {
@@ -496,18 +523,8 @@ impl Grid {
                     ..
                 } => {
                     let o = transform.map_point(*origin);
-                    for (n, line) in paragraph.lines.iter().enumerate() {
-                        let row = ((o.y.get() + line.top) / ROW).round();
-                        if row < 0. {
-                            continue;
-                        }
-                        let y = row as usize;
-                        if y < clip.y
-                            || y >= clip.bottom
-                            || span.as_ref().is_some_and(|s| s.line != n)
-                        {
-                            continue;
-                        }
+                    for line in visible_lines(&paragraph.lines, span.as_ref(), o.y.get(), clip) {
+                        let y = text_row(o.y.get(), line) as usize;
                         let range = span
                             .as_ref()
                             .map_or(0..line.glyphs.len(), |s| s.glyphs.clone());

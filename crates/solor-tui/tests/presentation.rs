@@ -442,8 +442,11 @@ fn moving_an_overlay_restores_the_underlying_wide_glyph() -> Result<()> {
 #[test]
 fn scrolling_and_replacing_visible_lines_emit_the_same_cells() -> Result<()> {
     use crossterm::event::{MouseEvent, MouseEventKind};
-    use solor::rgb;
+    use solor::{ScrollHandle, rgb};
+    const MIDDLE: usize = 512;
     fn updates(scroll: bool, overlay: bool) -> Result<Vec<Vec<u8>>> {
+        let offset = ScrollHandle::new();
+        offset.scroll_to_percent(50.)?;
         let icon = ImageAsset::from_rgba8(1, 1, vec![255; 4])?;
         let mut view = Tui::default().graphics(GraphicsProtocol::Kitty).mount(
             Ui::new(),
@@ -456,7 +459,11 @@ fn scrolling_and_replacing_visible_lines_emit_the_same_cells() -> Result<()> {
                             .join("\n"),
                     )
                 };
-                let text_value = cx.signal(lines(0, if scroll { 12 } else { 6 }));
+                let text_value = cx.signal(if scroll {
+                    lines(0, MIDDLE * 2 + 6)
+                } else {
+                    lines(MIDDLE, 6)
+                });
                 div()
                     .w_full()
                     .h_full()
@@ -470,15 +477,20 @@ fn scrolling_and_replacing_visible_lines_emit_the_same_cells() -> Result<()> {
                         } else {
                             0
                         };
-                        cx.set(text_value, lines(first, 6))
+                        cx.set(text_value, lines(MIDDLE + first, 6))
                     })
                     .child(image(icon).w(px(8.)).h(px(16.)))
                     .child(
-                        div().w_full().h(px(96.)).overflow_y_scroll().child(
-                            text(text_value)
-                                .white_space(solor::style::WhiteSpace::Pre)
-                                .flex_shrink(0.),
-                        ),
+                        div()
+                            .w_full()
+                            .h(px(96.))
+                            .overflow_y_scroll()
+                            .track_scroll(&offset)
+                            .child(
+                                text(text_value)
+                                    .white_space(solor::style::WhiteSpace::Pre)
+                                    .flex_shrink(0.),
+                            ),
                     )
                     .when(overlay, |d| {
                         d.child(
