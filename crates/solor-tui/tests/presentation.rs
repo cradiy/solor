@@ -336,6 +336,37 @@ fn kitty_placements_leave_ime_at_the_input_caret() -> Result<()> {
 }
 
 #[test]
+fn editing_an_earlier_row_moves_inline_color_to_the_correct_cell() -> Result<()> {
+    use solor::{Ink, rgb, style::WhiteSpace, text::StyledText};
+    let styled = |s| -> Result<StyledText> {
+        let mut value = StyledText::new(s, Default::default())?;
+        value.format(5..6, |f| f.foreground(Ink::from(rgb(0x123456))))?;
+        Ok(value)
+    };
+    let initial = styled("abc\nXYZ\nfooter")?;
+    let edited = styled("abcd\nXYZ\nfooter")?;
+    let mut view = Tui::default().graphics(GraphicsProtocol::None).mount(
+        Ui::new(),
+        component(move |cx| {
+            let label = cx.signal(initial);
+            div()
+                .focusable()
+                .auto_focus()
+                .on_key_down(move |_, cx| cx.set(label, edited.clone()))
+                .child(text(label).white_space(WhiteSpace::Pre))
+        }),
+    )?;
+    let mut first = Vec::new();
+    view.draw(&mut first, 16, 6)?;
+    assert!(String::from_utf8(first)?.contains("38;2;18;52;86mY"));
+    view.event(key(KeyCode::Down))?;
+    let mut update = Vec::new();
+    view.draw(&mut update, 16, 6)?;
+    assert!(String::from_utf8(update)?.contains("38;2;18;52;86mX"));
+    Ok(())
+}
+
+#[test]
 fn terminal_styles_follow_graphemes_and_reset_between_runs() -> Result<()> {
     use solor::{Ink, rgb, text::StyledText};
     let mut label = StyledText::new("A中B", Default::default())?;

@@ -1,5 +1,5 @@
 use super::{ROW, Rect, line_at_row, text_row, visible_lines};
-use solor::{Draw, Fill, raster::same_draw};
+use solor::{Draw, Fill, raster::same_draw, text::Line};
 use std::io::{self, Write};
 
 pub(super) struct Repair {
@@ -70,14 +70,20 @@ impl Repair {
                 rows.bottom = rows.bottom.max(rect.bottom);
             }
         }
-        if let ([from], [to]) = (before, after)
-            && let Some(shift) = text_shift(from, to, rows)
-            && new[..prefix]
-                .iter()
-                .chain(&new[new.len() - suffix..])
-                .all(|draw| uniform_rows(draw, rows))
-        {
-            return Self { rows, shift };
+        if let ([from], [to]) = (before, after) {
+            if let Some(shift) = text_shift(from, to, rows)
+                && new[..prefix]
+                    .iter()
+                    .chain(&new[new.len() - suffix..])
+                    .all(|draw| uniform_rows(draw, rows))
+            {
+                return Self { rows, shift };
+            }
+            if rows.bottom > rows.y + 1
+                && let Some(changed) = edited_rows(from, to, rows)
+            {
+                rows = changed;
+            }
         }
         // For a near-full repaint, swap buffers instead of copying most rows back.
         if rows.bottom.saturating_sub(rows.y) * 4 >= viewport.bottom * 3 {
@@ -85,6 +91,68 @@ impl Repair {
         } else {
             Self::full(rows)
         }
+    }
+}
+
+// A new paragraph can move every subsequent byte offset without changing the
+// cells on those rows. Inline styles, however, are indexed by absolute byte.
+fn edited_rows(from: &Draw, to: &Draw, mut rows: Rect) -> Option<Rect> {
+    let (
+        Draw::Text {
+            paragraph: old,
+            origin,
+            span: None,
+            cell_style,
+            ..
+        },
+        Draw::Text {
+            paragraph: new,
+            origin: at,
+            ..
+        },
+    ) = (from, to)
+    else {
+        return None;
+    };
+    if origin != at || old.platform_raster.is_none() || new.platform_raster.is_none() {
+        return None;
+    }
+    let mut updated = from.clone();
+    if let Draw::Text { paragraph, .. } = &mut updated {
+        paragraph.clone_from(new);
+    }
+    if !same_draw(&updated, to) {
+        return None;
+    }
+    let y = origin.y.get();
+    let before = visible_lines(&old.lines, None, y, rows);
+    let after = visible_lines(&new.lines, None, y, rows);
+    if before.len() != after.len() {
+        return None;
+    }
+    let styled = cell_style.as_ref().is_some_and(|s| s.runs.is_some());
+    let mut changed = before.iter().zip(after).filter(|(a, b)| {
+        a.top != b.top
+            || (styled && a.source_start != b.source_start)
+            || line_text(&old.text, a) != line_text(&new.text, b)
+            || a.glyphs != b.glyphs
+    });
+    if let Some((a, b)) = changed.next() {
+        rows.y = text_row(y, a).min(text_row(y, b)) as usize;
+        let (a, b) = changed.next_back().unwrap_or((a, b));
+        rows.bottom = text_row(y, a).max(text_row(y, b)) as usize + 1;
+    } else {
+        rows.bottom = rows.y;
+    }
+    Some(rows)
+}
+
+fn line_text<'a>(text: &'a str, line: &Line) -> &'a str {
+    match (line.glyphs.first(), line.glyphs.last()) {
+        (Some(first), Some(last)) => {
+            &text[line.source_start + first.start..line.source_start + last.end]
+        }
+        _ => "",
     }
 }
 
