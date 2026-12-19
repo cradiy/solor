@@ -729,6 +729,20 @@ fn native_scroll_keeps_fixed_rows_and_repositions_the_editor_cursor() -> Result<
         );
         assert!(update.ends_with("\x1b[6;3H"), "{update:?}");
     }
+    let mut screen: Vec<_> = view.draw_cells(12, 12)?.rows().flatten().cloned().collect();
+    view.event(Event::Mouse(MouseEvent {
+        kind: MouseEventKind::ScrollDown,
+        column: 7,
+        row: 4,
+        modifiers: KeyModifiers::NONE,
+    }))?;
+    let frame = view.draw_cells(12, 12)?;
+    for (x, y, span) in frame.changes() {
+        let start = usize::from(y) * 12 + usize::from(x);
+        screen[start..start + span.len()].clone_from_slice(span);
+    }
+    assert_eq!(screen[14].text(), "d");
+    assert!(frame.rows().flatten().eq(&screen));
     Ok(())
 }
 

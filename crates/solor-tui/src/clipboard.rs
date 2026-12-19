@@ -52,6 +52,17 @@ impl TerminalClipboards {
         self.clipboard.pending.get() || self.primary.pending.get()
     }
 
+    pub fn take_pending(&self) -> (Option<String>, Option<String>) {
+        let take = |selection: &TerminalClipboard| {
+            if selection.pending.replace(false) {
+                selection.text.borrow().clone()
+            } else {
+                None
+            }
+        };
+        (take(&self.clipboard), take(&self.primary))
+    }
+
     pub fn flush(&self, out: &mut impl Write) -> io::Result<()> {
         for (target, selection) in [('c', &self.clipboard), ('p', &self.primary)] {
             if selection.pending.get()

@@ -1,7 +1,7 @@
 mod damage;
 
 use crate::{
-    COL, ROW,
+    COL, CellStyle, ROW,
     cell_canvas::{CellRow, Op},
     kitty::{Graphics, Picture},
 };
@@ -14,7 +14,10 @@ use solor::{
     style::{FontStyle, UnderlineStyle},
     text::{CellTextStyle, GlyphSpan, InkRun, Line},
 };
-use std::io::{self, Write};
+use std::{
+    io::{self, Write},
+    ops::Range,
+};
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) struct Rect {
@@ -94,16 +97,7 @@ impl Rect {
     }
 }
 
-#[derive(Default, Clone, Copy, PartialEq)]
-struct Attributes {
-    bold: bool,
-    italic: bool,
-    underline: Option<UnderlineStyle>,
-    underline_color: Option<Rgba>,
-    strike: bool,
-}
-
-impl Attributes {
+impl CellStyle {
     fn write(self, out: &mut impl Write) -> std::io::Result<()> {
         if self.bold {
             out.write_all(b";1")?;
@@ -129,6 +123,14 @@ fn ink_at(runs: &[InkRun], byte: usize) -> Option<&Ink> {
         .map(|run| &run.ink)
 }
 
+fn sample_ink(ink: &Ink, x: f32, y: f32, size: Size) -> anyhow::Result<Option<Rgba>> {
+    Ok(match ink {
+        Ink::Solid(c) => Some(*c),
+        Ink::Gradient(g) => Some(g.sample_at(x, y, size)?),
+        _ => None,
+    })
+}
+
 fn glyph_style(
     style: Option<&CellTextStyle>,
     byte: usize,
@@ -136,16 +138,13 @@ fn glyph_style(
     x: f32,
     y: f32,
     size: Size,
-) -> anyhow::Result<Option<(Rgba, Attributes)>> {
-    let sample = |ink: &Ink| -> anyhow::Result<Option<Rgba>> {
-        Ok(match ink {
-            Ink::Solid(c) => Some(*c),
-            Ink::Gradient(g) => Some(g.sample_at(x, y, size)?),
-            _ => None,
-        })
-    };
+) -> anyhow::Result<Option<CellStyle>> {
+    let sample = |ink: &Ink| sample_ink(ink, x, y, size);
     let Some(style) = style else {
-        return Ok(sample(color)?.map(|c| (c, Attributes::default())));
+        return Ok(sample(color)?.map(|fg| CellStyle {
+            fg: Some(fg),
+            ..Default::default()
+        }));
     };
     let runs = style.runs.as_deref();
     let font = runs
@@ -160,7 +159,8 @@ fn glyph_style(
     let Some(fg) = sample(ink)? else {
         return Ok(None);
     };
-    let mut attrs = Attributes {
+    let mut attrs = CellStyle {
+        fg: Some(fg),
         bold: font.and_then(|f| f.weight).unwrap_or(style.weight) >= 600,
         italic: font.and_then(|f| f.style).unwrap_or(style.slant) != FontStyle::Normal,
         strike: style.strikethrough
@@ -185,21 +185,91 @@ fn glyph_style(
             attrs.underline_color = color;
         }
     }
-    Ok(Some((fg, attrs)))
+    Ok(Some(attrs))
 }
 
 struct CellWriter<'a, W> {
     out: &'a mut W,
-    style: Option<(Option<Rgba>, Option<Rgba>, Attributes)>,
+    style: Option<CellStyle>,
 }
 
-#[derive(Default, Clone, PartialEq)]
-struct Cell {
-    attrs: Attributes,
+/// One physical terminal column, including the continuation of a wide grapheme.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Cell {
+    style: CellStyle,
     text: SmolStr,
-    fg: Option<Rgba>,
-    bg: Option<Rgba>,
     tail: bool,
+}
+
+impl Cell {
+    /// A grapheme, a space for a blank cell, or an empty string for a continuation.
+    pub fn text(&self) -> &str {
+        if self.text.is_empty() && !self.tail {
+            " "
+        } else {
+            &self.text
+        }
+    }
+
+    /// Whether the grapheme starts in a preceding column.
+    pub fn is_continuation(&self) -> bool {
+        self.tail
+    }
+
+    /// Colors and text attributes after compositing.
+    pub fn style(&self) -> CellStyle {
+        self.style
+    }
+}
+
+trait Target {
+    fn span(&mut self, start: usize, width: usize, cells: &[Cell]) -> io::Result<()>;
+    fn scroll(&mut self, repair: &Repair, height: usize) -> io::Result<bool>;
+}
+
+impl Target for Vec<Range<usize>> {
+    fn span(&mut self, start: usize, _: usize, cells: &[Cell]) -> io::Result<()> {
+        self.push(start..start + cells.len());
+        Ok(())
+    }
+
+    fn scroll(&mut self, _: &Repair, _: usize) -> io::Result<bool> {
+        Ok(false)
+    }
+}
+
+impl<W: Write> Target for CellWriter<'_, W> {
+    fn span(&mut self, start: usize, width: usize, cells: &[Cell]) -> io::Result<()> {
+        let out = &mut *self.out;
+        write!(out, "\x1b[{};{}H", start / width + 1, start % width + 1)?;
+        for cell in cells {
+            if cell.tail {
+                continue;
+            }
+            if self.style != Some(cell.style) {
+                out.write_all(b"\x1b[0")?;
+                cell.style.write(out)?;
+                for (kind, c) in [
+                    (38, cell.style.fg),
+                    (48, cell.style.bg),
+                    (58, cell.style.underline_color),
+                ] {
+                    if let Some(c) = c {
+                        write!(out, ";{kind};2;{};{};{}", c.red, c.green, c.blue)?;
+                    }
+                }
+                out.write_all(b"m")?;
+                self.style = Some(cell.style);
+            }
+            out.write_all(cell.text().as_bytes())?;
+        }
+        Ok(())
+    }
+
+    fn scroll(&mut self, repair: &Repair, height: usize) -> io::Result<bool> {
+        repair.scroll(self.out, height)?;
+        Ok(true)
+    }
 }
 
 fn blend(top: Rgba, bottom: Option<Rgba>) -> Rgba {
@@ -248,6 +318,38 @@ impl Grid {
         kitty: bool,
         reset: bool,
     ) -> anyhow::Result<bool> {
+        let mut writer = CellWriter { out, style: None };
+        let reset = self.render(&mut writer, frame, cols, rows, kitty, reset)?;
+        let text_changed = writer.style.is_some();
+        if text_changed {
+            writer.out.write_all(b"\x1b[0m")?;
+        }
+        let pictures_changed = self.graphics.sync(out, &mut self.pictures, reset)?;
+        Ok(reset || pictures_changed || text_changed)
+    }
+
+    pub fn render_cells(
+        &mut self,
+        frame: ViewFrame,
+        cols: u16,
+        rows: u16,
+        reset: bool,
+        changes: &mut Vec<Range<usize>>,
+    ) -> anyhow::Result<&[Cell]> {
+        changes.clear();
+        self.render(changes, frame, cols, rows, false, reset)?;
+        Ok(&self.previous)
+    }
+
+    fn render(
+        &mut self,
+        writer: &mut impl Target,
+        frame: ViewFrame,
+        cols: u16,
+        rows: u16,
+        kitty: bool,
+        reset: bool,
+    ) -> anyhow::Result<bool> {
         let width = usize::from(cols);
         let height = usize::from(rows);
         let len = width * height;
@@ -266,21 +368,9 @@ impl Grid {
             Repair::between(&self.draws, &draws, viewport)
         };
         self.pictures.clear();
-        let mut writer = CellWriter { out, style: None };
         for (i, repair) in repairs.iter().enumerate() {
             // Only the first pass reconciles placements across the whole viewport.
-            self.repair(
-                &mut writer,
-                &draws,
-                viewport,
-                repair,
-                kitty && i == 0,
-                reset,
-            )?;
-        }
-        let text_changed = writer.style.is_some();
-        if text_changed {
-            writer.out.write_all(b"\x1b[0m")?;
+            self.repair(writer, &draws, viewport, repair, kitty && i == 0, reset)?;
         }
         if kitty && repairs.is_empty() {
             let empty = Rect {
@@ -289,14 +379,13 @@ impl Grid {
             };
             self.draw(&draws, viewport, empty, Transform2D::IDENTITY, true)?;
         }
-        let pictures_changed = self.graphics.sync(out, &mut self.pictures, reset)?;
         self.draws = draws;
-        Ok(reset || pictures_changed || text_changed)
+        Ok(reset)
     }
 
     fn repair(
         &mut self,
-        writer: &mut CellWriter<'_, impl Write>,
+        writer: &mut impl Target,
         draws: &[Draw],
         viewport: Rect,
         repair: &Repair,
@@ -324,8 +413,11 @@ impl Grid {
             [fresh, &[]]
         };
         let first = exposed.y * width;
-        if self.native_scroll && repair.shift != 0 && self.worth_scrolling(repair) {
-            repair.scroll(writer.out, viewport.bottom)?;
+        if self.native_scroll
+            && repair.shift != 0
+            && self.worth_scrolling(repair)
+            && writer.scroll(repair, viewport.bottom)?
+        {
             self.write_cells(writer, [fresh, &[]], first, true)?;
         } else {
             self.write_cells(writer, parts, start, reset)?;
@@ -367,46 +459,38 @@ impl Grid {
 
     fn write_cells(
         &self,
-        writer: &mut CellWriter<'_, impl Write>,
+        writer: &mut impl Target,
         parts: [&[Cell]; 2],
         mut base: usize,
         reset: bool,
     ) -> io::Result<()> {
         let width = self.width;
-        let mut end = None;
-        let out = &mut *writer.out;
         for part in parts {
-            for (offset, cell) in part.iter().enumerate() {
-                let i = base + offset;
-                if cell.tail || (!reset && self.previous[i] == *cell) {
-                    continue;
-                }
-                if end != Some(i) || i.is_multiple_of(width) {
-                    write!(out, "\x1b[{};{}H", i / width + 1, i % width + 1)?;
-                }
-                if writer.style != Some((cell.fg, cell.bg, cell.attrs)) {
-                    out.write_all(b"\x1b[0")?;
-                    cell.attrs.write(out)?;
-                    for (kind, c) in [
-                        (38, cell.fg),
-                        (48, cell.bg),
-                        (58, cell.attrs.underline_color),
-                    ] {
-                        if let Some(c) = c {
-                            write!(out, ";{kind};2;{};{};{}", c.red, c.green, c.blue)?;
-                        }
-                    }
-                    out.write_all(b"m")?;
-                    writer.style = Some((cell.fg, cell.bg, cell.attrs));
-                }
-                out.write_all(if cell.text.is_empty() {
-                    b" "
+            for row in part.chunks_exact(width) {
+                if reset {
+                    writer.span(base, width, row)?;
                 } else {
-                    cell.text.as_bytes()
-                })?;
-                end = Some(i + 1);
+                    let old = &self.previous[base..base + width];
+                    let mut x = 0;
+                    while x < width {
+                        if row[x] == old[x] {
+                            x += 1;
+                            continue;
+                        }
+                        // Include the complete new grapheme even if just one column changed.
+                        let mut start = x;
+                        while row[start].tail {
+                            start -= 1;
+                        }
+                        x += 1;
+                        while x < width && (row[x].tail || row[x] != old[x]) {
+                            x += 1;
+                        }
+                        writer.span(base + start, width, &row[start..x])?;
+                    }
+                }
+                base += width;
             }
-            base += part.len();
         }
         Ok(())
     }
@@ -431,16 +515,19 @@ impl Grid {
                 break;
             }
             self.cells[j] = Cell {
-                bg: self.cells[j].bg,
+                style: CellStyle {
+                    bg: self.cells[j].style.bg,
+                    ..Default::default()
+                },
                 ..Default::default()
             };
         }
     }
 
-    fn put(&mut self, i: usize, width: usize, text: &str, color: Rgba, mut attrs: Attributes) {
-        if color.alpha == 0 {
+    fn put(&mut self, i: usize, width: usize, text: &str, mut attrs: CellStyle) {
+        let Some(color) = attrs.fg.filter(|color| color.alpha != 0) else {
             return;
-        }
+        };
         for j in i..i + width {
             self.erase(j);
         }
@@ -450,9 +537,10 @@ impl Grid {
         } else {
             SmolStr::new(text)
         };
-        cell.fg = Some(blend(color, cell.bg));
-        attrs.underline_color = attrs.underline_color.map(|c| blend(c, cell.bg));
-        cell.attrs = attrs;
+        attrs.bg = cell.style.bg;
+        attrs.fg = Some(blend(color, attrs.bg));
+        attrs.underline_color = attrs.underline_color.map(|c| blend(c, cell.style.bg));
+        cell.style = attrs;
         for tail in &mut self.cells[i + 1..i + width] {
             tail.tail = true;
         }
@@ -483,13 +571,6 @@ impl Grid {
                     self.fill(visible(range.start.into(), range.end.into()), |_, _| *color);
                 }
                 Op::Text(column, text, style) => {
-                    let attrs = Attributes {
-                        bold: style.bold,
-                        italic: style.italic,
-                        underline: style.underline,
-                        underline_color: style.underline_color,
-                        strike: style.strike,
-                    };
                     for span in self.metrics.spans_from(text, (0, (*column).into())) {
                         let columns = span.columns;
                         if x + columns.start as isize >= clip.right as isize {
@@ -502,22 +583,17 @@ impl Grid {
                         if let Some(bg) = style.bg {
                             self.fill(r, |_, _| bg);
                         }
-                        let color = if let Some(fg) = style.fg {
-                            fg
-                        } else if let Some((fg, _)) =
-                            glyph_style(None, 0, &row.ink, columns.start as f32 * COL, 0., size)?
-                        {
-                            fg
-                        } else {
-                            continue;
-                        };
+                        let mut attrs = *style;
+                        if attrs.fg.is_none() {
+                            attrs.fg = sample_ink(&row.ink, columns.start as f32 * COL, 0., size)?;
+                        }
                         let glyph = &text[span.bytes];
                         if glyph == "\t" || r.right - r.x != columns.len() {
                             for col in r.x..r.right {
-                                self.put(self.index(col, y), 1, " ", color, attrs);
+                                self.put(self.index(col, y), 1, " ", attrs);
                             }
                         } else {
-                            self.put(self.index(r.x, y), columns.len(), glyph, color, attrs);
+                            self.put(self.index(r.x, y), columns.len(), glyph, attrs);
                         }
                     }
                 }
@@ -663,7 +739,7 @@ impl Grid {
                             }
                             let src = &paragraph.text[bytes.clone()];
                             let text = if src.is_empty() { "…" } else { src };
-                            if let Some((fg, attrs)) = glyph_style(
+                            if let Some(attrs) = glyph_style(
                                 cell_style.as_deref(),
                                 bytes.start,
                                 color,
@@ -675,10 +751,10 @@ impl Grid {
                                     let left = x.max(clip.x as isize) as usize;
                                     let right = ((x + w as isize) as usize).min(clip.right);
                                     for column in left..right {
-                                        self.put(self.index(column, y), 1, " ", fg, attrs);
+                                        self.put(self.index(column, y), 1, " ", attrs);
                                     }
                                 } else if x >= clip.x as isize && x as usize + w <= clip.right {
-                                    self.put(self.index(x as usize, y), w, text, fg, attrs);
+                                    self.put(self.index(x as usize, y), w, text, attrs);
                                 }
                             }
                         }
@@ -726,7 +802,15 @@ impl Grid {
                                 (true, _, _, _) | (_, true, _, _) => "─",
                                 _ => "│",
                             };
-                            self.put(self.index(x, y), 1, ch, *c, Attributes::default());
+                            self.put(
+                                self.index(x, y),
+                                1,
+                                ch,
+                                CellStyle {
+                                    fg: Some(*c),
+                                    ..Default::default()
+                                },
+                            );
                         }
                     }
                 }
@@ -748,7 +832,7 @@ impl Grid {
                     self.erase(i);
                 }
                 let cell = &mut self.cells[i];
-                cell.bg = Some(blend(c, cell.bg));
+                cell.style.bg = Some(blend(c, cell.style.bg));
             }
         }
     }

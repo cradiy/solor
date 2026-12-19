@@ -9,6 +9,61 @@ use std::{
 };
 
 #[test]
+fn cell_backend_replaces_wide_glyphs_and_refreshes_after_switching_outputs() -> Result<()> {
+    use solor::{Styled, rgb};
+    use solor_tui::{CellStyle, cell_canvas};
+
+    let mut ui = Ui::new();
+    let label = ui.context().signal("中");
+    let style = CellStyle {
+        fg: Some(rgb(0x93b1d4)),
+        bold: true,
+        ..Default::default()
+    };
+    let mut view = Tui::default().mount(
+        ui,
+        component(move |_| {
+            cell_canvas(move |canvas, cx| {
+                canvas.put_styled(1, 1, cx.read(label)?, style);
+                Ok(())
+            })
+            .w_full()
+            .h_full()
+        }),
+    )?;
+    let first = view.draw_cells(8, 3)?;
+    assert_eq!(
+        first
+            .changes()
+            .map(|(_, _, cells)| cells.len())
+            .sum::<usize>(),
+        24
+    );
+    for value in ["文", "a"] {
+        view.context().set(label, value)?;
+        let frame = view.draw_cells(8, 3)?;
+        let mut changes = frame.changes();
+        assert_eq!(changes.len(), 1);
+        let (x, y, span) = changes.next().unwrap();
+        assert_eq!((x, y, span.len()), (1, 1, 2));
+        assert_eq!(span[0].text(), value);
+        assert_eq!(span[0].style(), style);
+        assert_eq!(span[1].is_continuation(), value == "文");
+    }
+    view.context().clipboard().write_text("copy")?;
+    let frame = view.draw_cells(8, 3)?;
+    assert_eq!(frame.clipboard.as_deref(), Some("copy"));
+    assert_eq!(frame.changes().len(), 0);
+    assert!(view.next_redraw().is_none());
+    assert_eq!(view.draw_cells(10, 4)?.changes().len(), 4);
+    let mut ansi = Vec::new();
+    view.draw(&mut ansi, 10, 4)?;
+    assert!(ansi.contains(&b'a'));
+    assert_eq!(view.draw_cells(10, 4)?.changes().len(), 4);
+    Ok(())
+}
+
+#[test]
 fn worker_completion_redraws_an_idle_terminal_without_input() -> Result<()> {
     struct Host(mpsc::Sender<()>);
     impl Wake for Host {

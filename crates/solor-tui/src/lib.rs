@@ -5,6 +5,7 @@ mod caret;
 mod cell_canvas;
 mod cells;
 mod clipboard;
+mod frame;
 mod grid;
 mod input;
 /// Kitty graphics commands for applications managing their own terminal stream.
@@ -17,7 +18,9 @@ pub use cell_canvas::{CellCanvas, CellStyle, cell_canvas, pointer_cell};
 pub use cells::{CellMetrics, CellSpan, CellViewport, ClippedLine, IndexedLine};
 use crossterm::{cursor, execute, style, terminal};
 pub use crossterm::{event, terminal::WindowSize};
+pub use frame::CellFrame;
 use futures_core::Stream;
+pub use grid::Cell;
 pub use input::KeyboardMode;
 use solor::{
     Instant, Pixels, Render, Ui, ViewFrame,
@@ -178,6 +181,7 @@ impl Tui {
             window,
             clipboard,
             output,
+            changes: None,
             cell: [COL, ROW],
             caret: caret::Caret::default(),
             keyboard: self.keyboard,
@@ -254,6 +258,7 @@ pub struct TuiView {
     window: UiWindow<Recorder>,
     clipboard: clipboard::TerminalClipboards,
     output: Output,
+    changes: Option<Vec<std::ops::Range<usize>>>,
     cell: [f32; 2],
     caret: caret::Caret,
     keyboard: KeyboardMode,
@@ -274,6 +279,22 @@ impl Wake for MainThread {
     fn wake(self: Arc<Self>) {
         self.0.unpark();
     }
+}
+
+fn caret_position(
+    frame: &ViewFrame,
+    cell: [f32; 2],
+    columns: u16,
+    rows: u16,
+) -> Option<(u16, u16)> {
+    frame.caret_bounds().map(|caret| {
+        let x = caret.origin.x.get() / cell[0];
+        let y = (caret.origin.y.get() + caret.size.height.get() * 0.5) / cell[1];
+        (
+            (x.round() as u16).min(columns - 1),
+            (y.floor() as u16).min(rows - 1),
+        )
+    })
 }
 
 impl TuiView {
@@ -397,12 +418,10 @@ impl TuiView {
         let frame = self.window.frame(size, scale)?;
         self.clipboard.flush(out)?;
         let animate = frame.requests_animation_frame();
-        let reset = std::mem::replace(&mut self.redraw, Redraw::Full) == Redraw::Full;
-        let cursor = frame.caret_bounds().map(|caret| {
-            let x = caret.origin.x.get() / cell[0];
-            let y = (caret.origin.y.get() + caret.size.height.get() * 0.5) / cell[1];
-            (x.round() as u16, y.floor() as u16)
-        });
+        let reset = std::mem::replace(&mut self.redraw, Redraw::Full) == Redraw::Full
+            || self.changes.is_some();
+        self.changes = None;
+        let cursor = caret_position(&frame, cell, columns, rows);
         let changed = match &mut self.output {
             Output::Cells(grid, kitty) => {
                 if reset && *kitty {
