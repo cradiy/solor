@@ -58,7 +58,14 @@ impl CellMetrics {
 
     /// Visits graphemes lazily, starting at column zero.
     pub fn spans(self, line: &str) -> impl Iterator<Item = CellSpan> + '_ {
-        let (mut byte, mut column) = (0, 0);
+        self.spans_from(line, (0, 0))
+    }
+
+    fn spans_from(
+        self,
+        line: &str,
+        (mut byte, mut column): (usize, usize),
+    ) -> impl Iterator<Item = CellSpan> + '_ {
         std::iter::from_fn(move || {
             let rest = &line[byte..];
             // An ASCII pair has a boundary here. A non-ASCII mark can extend
@@ -82,16 +89,20 @@ impl CellMetrics {
 
     /// Maps a grapheme boundary to a column. Interior bytes and invalid offsets return `None`.
     pub fn column_at(self, line: &str, byte: usize) -> Option<usize> {
-        if byte == 0 {
-            return Some(0);
-        }
         if !line.is_char_boundary(byte) {
             return None;
         }
         if simple_prefix(line, byte) {
             return Some(byte);
         }
-        let span = self.spans(line).find(|s| s.bytes.end >= byte)?;
+        self.column_from(line, byte, (0, 0))
+    }
+
+    fn column_from(self, line: &str, byte: usize, start: (usize, usize)) -> Option<usize> {
+        if byte == start.0 {
+            return Some(start.1);
+        }
+        let span = self.spans_from(line, start).find(|s| s.bytes.end >= byte)?;
         (byte == span.bytes.end).then_some(span.columns.end)
     }
 
@@ -100,7 +111,11 @@ impl CellMetrics {
         if simple_prefix(line, column) {
             return column.min(line.len());
         }
-        self.spans(line)
+        self.byte_from(line, column, (0, 0))
+    }
+
+    fn byte_from(self, line: &str, column: usize, start: (usize, usize)) -> usize {
+        self.spans_from(line, start)
             .find(|s| s.columns.end > column)
             .map_or(line.len(), |s| s.bytes.start)
     }
@@ -111,15 +126,25 @@ impl CellMetrics {
         if columns.is_empty() {
             return Cow::Borrowed("");
         }
-        if simple_prefix(line, columns.end) {
+        let start = (!simple_prefix(line, columns.end)).then_some((0, 0));
+        self.clip_from(line, columns, start)
+    }
+
+    fn clip_from(
+        self,
+        line: &str,
+        columns: Range<usize>,
+        checkpoint: Option<(usize, usize)>,
+    ) -> Cow<'_, str> {
+        let Some(checkpoint) = checkpoint else {
             return Cow::Borrowed(
                 &line[columns.start.min(line.len())..columns.end.min(line.len())],
             );
-        }
+        };
         let mut start = 0;
         let mut end = 0;
         let mut out = String::new();
-        for span in self.spans(line) {
+        for span in self.spans_from(line, checkpoint) {
             if span.columns.end <= columns.start {
                 continue;
             }
@@ -147,6 +172,94 @@ impl CellMetrics {
             out.push_str(&line[start..end]);
             Cow::Owned(out)
         }
+    }
+
+    /// Scans a line once for repeated scrolling and hit testing. Keep the result
+    /// while the line is unchanged. Passing a String transfers its storage.
+    pub fn index<'a>(self, line: impl Into<Cow<'a, str>>) -> IndexedLine<'a> {
+        let text = line.into();
+        let mut width = text.len();
+        let checkpoints = (!simple_prefix(&text, text.len())).then(|| {
+            // Only restart at grapheme boundaries, with the original column for tabs.
+            const STRIDE: usize = 512;
+            let mut points = Vec::with_capacity(text.len() / STRIDE);
+            let mut next = STRIDE;
+            for span in self.spans(&text) {
+                if span.bytes.start >= next {
+                    points.push((span.bytes.start, span.columns.start));
+                    next = span.bytes.start + STRIDE;
+                }
+                width = span.columns.end;
+            }
+            points
+        });
+        IndexedLine {
+            text,
+            metrics: self,
+            width,
+            checkpoints,
+        }
+    }
+}
+
+/// An immutable logical line with a sparse index for repeated display queries.
+pub struct IndexedLine<'a> {
+    text: Cow<'a, str>,
+    metrics: CellMetrics,
+    width: usize,
+    // None for ASCII without tabs. The origin is implicit for every line.
+    checkpoints: Option<Vec<(usize, usize)>>,
+}
+
+impl IndexedLine<'_> {
+    /// The original UTF-8 line, including tabs.
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    /// Total display columns, measured at construction.
+    pub fn width(&self) -> usize {
+        self.width
+    }
+
+    fn checkpoint(&self, before: impl FnMut(&(usize, usize)) -> bool) -> Option<(usize, usize)> {
+        let points = self.checkpoints.as_ref()?;
+        let i = points.partition_point(before);
+        Some(points[..i].last().copied().unwrap_or((0, 0)))
+    }
+
+    /// Returns the display column at a grapheme boundary.
+    pub fn column_at(&self, byte: usize) -> Option<usize> {
+        if !self.text.is_char_boundary(byte) {
+            return None;
+        }
+        if byte == self.text.len() {
+            return Some(self.width);
+        }
+        match self.checkpoint(|&(b, _)| b <= byte) {
+            Some(start) => self.metrics.column_from(&self.text, byte, start),
+            None => Some(byte),
+        }
+    }
+
+    /// Returns the first byte of the grapheme occupying this column, or the line end.
+    pub fn byte_at(&self, column: usize) -> usize {
+        if column >= self.width {
+            return self.text.len();
+        }
+        match self.checkpoint(|&(_, c)| c <= column) {
+            Some(start) => self.metrics.byte_from(&self.text, column, start),
+            None => column,
+        }
+    }
+
+    /// Extracts visible columns with the same edge handling as [`CellMetrics::clip`].
+    pub fn clip(&self, columns: Range<usize>) -> Cow<'_, str> {
+        if columns.is_empty() || columns.start >= self.width {
+            return Cow::Borrowed("");
+        }
+        let start = self.checkpoint(|&(_, c)| c <= columns.start);
+        self.metrics.clip_from(&self.text, columns, start)
     }
 }
 

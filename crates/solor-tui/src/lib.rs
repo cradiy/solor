@@ -12,7 +12,7 @@ mod text;
 
 use anyhow::{Result, ensure};
 pub use caret::Cursor;
-pub use cells::{CellMetrics, CellSpan, CellViewport};
+pub use cells::{CellMetrics, CellSpan, CellViewport, IndexedLine};
 use crossterm::{cursor, execute, style, terminal};
 pub use crossterm::{event, terminal::WindowSize};
 use futures_core::Stream;

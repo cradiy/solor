@@ -52,3 +52,23 @@ fn configured_tabs_align_deferred_and_selectable_rows() -> anyhow::Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn indexed_scrolling_matches_unindexed_graphemes_and_tab_stops() {
+    let metrics = CellMetrics::new(7);
+    let mixed = "a中\te\u{301}\u{1f469}\u{200d}\u{1f4bb}x".repeat(100);
+    for text in [&mixed, &"ascii ".repeat(300)] {
+        let line = metrics.index(text.as_str());
+        assert_eq!(line.width(), metrics.width(text));
+        for byte in (0..text.len()).step_by(11).chain([text.len(), usize::MAX]) {
+            assert_eq!(line.column_at(byte), metrics.column_at(text, byte));
+        }
+        for left in (0..line.width() + 2).step_by(13) {
+            assert_eq!(line.byte_at(left), metrics.byte_at(text, left));
+            assert_eq!(
+                line.clip(left..left + 43),
+                metrics.clip(text, left..left + 43)
+            );
+        }
+    }
+}
