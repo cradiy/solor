@@ -372,11 +372,16 @@ impl Paragraph {
         &self,
         offset: usize,
     ) -> Option<(usize, f32, &Line, Option<&super::Glyph>)> {
+        // Wrapped rows can share a source offset. Search the whole logical
+        // line in visual order so a wrap boundary keeps its caret affinity.
+        let through = self
+            .lines
+            .partition_point(|line| line.source_start <= offset);
+        let rows = &self.lines[..through];
+        let source_line = rows.last()?.source_line;
+        let first = rows.partition_point(|line| line.source_line < source_line);
         let mut end = None;
-        for (index, line) in self.lines.iter().enumerate() {
-            if offset < line.source_start {
-                break;
-            }
+        for (index, line) in rows.iter().enumerate().skip(first) {
             if line.glyphs.is_empty() && offset == line.source_start {
                 return Some((index, 0., line, None));
             }

@@ -49,40 +49,33 @@ impl PlatformText for CellText {
         let mut lines = Vec::new();
         let mut offset = 0;
         let mut clipped = false;
-        let mut paragraphs = req.text.split('\n');
         let mut index = 0;
-        let mut suffix = &[][..];
-        if let Some(previous) = req.previous
+        let mut end = req.text.len();
+        let left_aligned = matches!(req.alignment, TextAlign::Start | TextAlign::Left);
+        let suffix = if let Some(previous) = req.previous
             && matches!(req.white_space, WhiteSpace::Pre | WhiteSpace::PreWrap)
             && req.overflow == TextOverflow::Clip
             && req.line_clamp.is_none()
-            && matches!(req.alignment, TextAlign::Start | TextAlign::Left)
+            && left_aligned
         {
-            // Wrapping and tab stops restart at each hard break. Keep every
-            // visual row belonging to an unchanged prefix or suffix line.
-            let mut old = previous.text.split('\n');
-            while let (Some(a), Some(b)) = (old.clone().next(), paragraphs.clone().next())
-                && a == b
-            {
-                old.next();
-                paragraphs.next();
-                offset += b.len() + 1;
-                index += 1;
+            let (prefix, suffix) = unchanged_rows(previous, req.text);
+            lines.reserve(prefix.len() + suffix.len() + 1);
+            lines.extend_from_slice(prefix);
+            if let Some(first) = previous.lines.get(prefix.len()) {
+                offset = first.source_start;
+                index = first.source_line;
             }
-            let mut end = previous.lines.last().map_or(0, |line| line.source_line + 1);
-            while let (Some(a), Some(b)) = (old.next_back(), paragraphs.clone().next_back())
-                && a == b
-            {
-                paragraphs.next_back();
-                end -= 1;
+            if let Some(first) = suffix.first() {
+                end -= previous.text.len() - first.source_start;
             }
-            let prefix = previous
-                .lines
-                .partition_point(|line| line.source_line < index);
-            lines.extend_from_slice(&previous.lines[..prefix]);
-            suffix = &previous.lines[previous
-                .lines
-                .partition_point(|line| line.source_line < end)..];
+            suffix
+        } else {
+            &[]
+        };
+        let mut paragraphs = req.text[offset..end].split('\n');
+        if !suffix.is_empty() {
+            // The final empty segment belongs to the first retained line.
+            paragraphs.next_back();
         }
         let mut glyphs: Vec<Glyph> = Vec::new();
         'paragraphs: for paragraph in paragraphs {
@@ -162,7 +155,7 @@ impl PlatformText for CellText {
             offset += paragraph.len() + 1;
         }
         if let Some(first) = suffix.first() {
-            lines.reserve(suffix.len());
+            lines.reserve_exact(suffix.len());
             for mut line in suffix.iter().cloned() {
                 line.source_line = index + (line.source_line - first.source_line);
                 line.source_start = offset + (line.source_start - first.source_start);
@@ -171,21 +164,23 @@ impl PlatformText for CellText {
                 lines.push(line);
             }
         }
-        let count = lines.len();
-        for (i, line) in lines.iter_mut().enumerate() {
-            let clamped = clipped && i + 1 == count && req.overflow == TextOverflow::Ellipsis;
-            if req.overflow != TextOverflow::Clip && (line.width > limit || clamped) {
-                elide(line, req.overflow, limit);
-            }
-            let extra = (width.unwrap_or(line.width) - line.width).max(0.);
-            let shift = match req.alignment {
-                TextAlign::Right | TextAlign::End => extra,
-                TextAlign::Center => (extra / (2. * COL)).floor() * COL,
-                _ => 0.,
-            };
-            if shift > 0. {
-                for glyph in Arc::make_mut(&mut line.glyphs) {
-                    glyph.x += shift;
+        if req.overflow != TextOverflow::Clip || !left_aligned {
+            let count = lines.len();
+            for (i, line) in lines.iter_mut().enumerate() {
+                let clamped = clipped && i + 1 == count && req.overflow == TextOverflow::Ellipsis;
+                if req.overflow != TextOverflow::Clip && (line.width > limit || clamped) {
+                    elide(line, req.overflow, limit);
+                }
+                let extra = (width.unwrap_or(line.width) - line.width).max(0.);
+                let shift = match req.alignment {
+                    TextAlign::Right | TextAlign::End => extra,
+                    TextAlign::Center => (extra / (2. * COL)).floor() * COL,
+                    _ => 0.,
+                };
+                if shift > 0. {
+                    for glyph in Arc::make_mut(&mut line.glyphs) {
+                        glyph.x += shift;
+                    }
                 }
             }
         }
@@ -194,6 +189,45 @@ impl PlatformText for CellText {
             raster: PlatformTextRaster::new(Self),
         })
     }
+}
+
+// Partial matches can end inside a UTF-8 sequence. Only slice the text at
+// hard line breaks, keeping all wrapped rows of a logical line together.
+fn unchanged_rows<'a>(previous: &'a Paragraph, text: &str) -> (&'a [Line], &'a [Line]) {
+    fn matching<T: PartialEq>(a: impl Iterator<Item = T>, b: impl Iterator<Item = T>) -> usize {
+        a.zip(b).take_while(|(x, y)| x == y).count()
+    }
+
+    const BLOCK: usize = 128;
+    let old = previous.text.as_bytes();
+    let new = text.as_bytes();
+    let rows = &previous.lines;
+    let head = matching(
+        old.as_chunks::<BLOCK>().0.iter(),
+        new.as_chunks::<BLOCK>().0.iter(),
+    ) * BLOCK;
+    let head = head + matching(old[head..].iter(), new[head..].iter());
+    let start = rows[..rows.partition_point(|line| line.source_start <= head)]
+        .last()
+        .map_or(0, |line| line.source_start);
+    let prefix = &rows[..rows.partition_point(|line| line.source_start < start)];
+
+    let old = &old[start..];
+    let new = &new[start..];
+    let tail = matching(
+        old.as_rchunks::<BLOCK>().1.iter().rev(),
+        new.as_rchunks::<BLOCK>().1.iter().rev(),
+    ) * BLOCK;
+    let tail = tail
+        + matching(
+            old[..old.len() - tail].iter().rev(),
+            new[..new.len() - tail].iter().rev(),
+        );
+    // A removed newline can leave the first matching row inside a new line.
+    let boundary = new.len() == tail || new[new.len() - tail - 1] == b'\n';
+    let end = previous.text.len() - tail + usize::from(!boundary);
+    let suffix = &rows[rows.partition_point(|line| line.source_start < end)..];
+    (prefix, suffix)
 }
 
 // A display-only row keeps its byte range and advance until it enters the viewport.

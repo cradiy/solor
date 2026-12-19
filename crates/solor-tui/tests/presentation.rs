@@ -219,6 +219,8 @@ fn edited_wrapped_rows_match_fresh_cells_and_selection_geometry() -> Result<()> 
     use solor::{TextSelectionHandle, style::WhiteSpace};
     const SHORT: &str = "heading\n界\tend of line\n";
     const LONG: &str = "heading\n\nmore words to wrap\n界\tend of line\n";
+    const MERGED: &str = "heading\n\nmore words to wrap界\tend of line\n";
+    const EDITED: &str = "heading\n\nmore words to wrap甲\tend of line\n";
     let mount = |initial: &'static str| -> Result<_> {
         let handle = TextSelectionHandle::new();
         let selection = handle.clone();
@@ -230,10 +232,11 @@ fn edited_wrapped_rows_match_fresh_cells_and_selection_geometry() -> Result<()> 
                     .focusable()
                     .auto_focus()
                     .on_key_down(move |key, cx| {
-                        let next = if key.key == solor::keyboard::Key::ArrowDown {
-                            LONG
-                        } else {
-                            SHORT
+                        let next = match key.key {
+                            solor::keyboard::Key::ArrowDown => LONG,
+                            solor::keyboard::Key::ArrowRight => MERGED,
+                            solor::keyboard::Key::ArrowLeft => EDITED,
+                            _ => SHORT,
                         };
                         cx.set(value, SharedString::from(next))
                     })
@@ -250,6 +253,10 @@ fn edited_wrapped_rows_match_fresh_cells_and_selection_geometry() -> Result<()> 
     let (mut view, handle) = mount(SHORT)?;
     view.draw(&mut Vec::new(), 8, 16)?;
     for (code, value, cols) in [
+        (KeyCode::Down, LONG, 8),
+        (KeyCode::Right, MERGED, 8),
+        (KeyCode::Left, EDITED, 8),
+        (KeyCode::Right, MERGED, 8),
         (KeyCode::Down, LONG, 8),
         (KeyCode::Up, SHORT, 8),
         (KeyCode::Down, LONG, 12),
