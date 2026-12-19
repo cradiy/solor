@@ -283,3 +283,67 @@ fn kitty_placements_leave_ime_at_the_input_caret() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn terminal_styles_follow_graphemes_and_reset_between_runs() -> Result<()> {
+    use solor::{Ink, rgb, text::StyledText};
+    let mut label = StyledText::new("A中B", Default::default())?;
+    label.format(1..4, |s| {
+        s.font_weight(700)
+            .italic()
+            .foreground(Ink::from(rgb(0x123456)))
+            .underline(Ink::from(rgb(0xabcdef)))
+            .strikethrough(Ink::from(rgb(0x123456)))
+    })?;
+    let mut view = Tui::default().graphics(GraphicsProtocol::None).mount(
+        Ui::new(),
+        component(move |cx| {
+            let strike = cx.signal(true);
+            div()
+                .on_click(move |cx| cx.set(strike, false))
+                .flex_col()
+                .text_color(rgb(0xffffff))
+                .child(text(label))
+                .child(
+                    text("Note")
+                        .font_weight(600)
+                        .italic()
+                        .underline_wavy()
+                        .text_strikethrough(strike),
+                )
+        }),
+    )?;
+    let mut bytes = Vec::new();
+    view.draw(&mut bytes, 8, 3)?;
+    let out = String::from_utf8(bytes)?;
+    assert!(
+        out.contains("A\x1b[0;1;3;4;9;38;2;18;52;86;58;2;171;205;239m中"),
+        "{out:?}"
+    );
+    assert!(out.contains("\x1b[0;38;2;255;255;255mB"), "{out:?}");
+    assert!(
+        out.contains("\x1b[0;1;3;4:3;9;38;2;255;255;255mNote"),
+        "{out:?}"
+    );
+    use crossterm::event::{
+        MouseButton::Left,
+        MouseEvent,
+        MouseEventKind::{Down, Up},
+    };
+    for kind in [Down(Left), Up(Left)] {
+        view.event(Event::Mouse(MouseEvent {
+            kind,
+            column: 0,
+            row: 1,
+            modifiers: KeyModifiers::NONE,
+        }))?;
+    }
+    let mut update = Vec::new();
+    view.draw(&mut update, 8, 3)?;
+    let update = String::from_utf8(update)?;
+    assert!(
+        update.contains("\x1b[0;1;3;4:3;38;2;255;255;255mNote"),
+        "{update:?}"
+    );
+    Ok(())
+}

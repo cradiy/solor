@@ -64,6 +64,7 @@ fn shader_paint(draw: &Draw) -> Option<(Geometry<'_>, &ShaderFill)> {
             paragraph,
             span,
             color: Ink::Shader(shader),
+            ..
         } => (
             origin,
             clip,

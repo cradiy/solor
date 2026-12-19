@@ -162,6 +162,7 @@ impl FixedDraw {
                     size,
                     paragraph,
                     span: None,
+                    cell_style: None,
                     color,
                 },
             ] => (
@@ -212,6 +213,7 @@ impl FixedDraw {
                     size,
                     paragraph: paragraph.clone(),
                     span: None,
+                    cell_style: None,
                     color: color.clone(),
                 };
             }

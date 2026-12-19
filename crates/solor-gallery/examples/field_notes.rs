@@ -69,9 +69,11 @@ mod desktop {
                                     .min_w(px(0.))
                                     .items_stretch()
                                     .gap(px(8.))
-                                    .child(text("Field notes").text_size(px(24.)))
+                                    .child(text("Field notes").text_size(px(24.)).font_weight(700))
                                     .child(
-                                        text("North ridge  /  Base camp").text_color(rgb(0x9acdbf)),
+                                        text("North ridge  /  Base camp")
+                                            .italic()
+                                            .text_color(rgb(0x9acdbf)),
                                     ),
                             ),
                     )

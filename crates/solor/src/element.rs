@@ -255,6 +255,20 @@ impl Text {
         if let Some(runs) = runs {
             cx.highlight_text_ranges(&paragraph, cx.size, &runs.backgrounds)?;
         }
+        if paragraph.platform_raster.is_some()
+            && let Some(style) = self.cell_style()
+        {
+            cx.commands.push(Draw::Text {
+                clip: cx.clip.clone(),
+                origin: cx.origin,
+                size: cx.size,
+                paragraph,
+                span: None,
+                color,
+                cell_style: Some(style),
+            });
+            return Ok(());
+        }
         if let Some((stroke, kind)) = decorations.and_then(|d| d.underline.as_ref()) {
             if *kind == crate::style::UnderlineStyle::Wavy {
                 cx.wavy_underline(&paragraph, stroke, &color)?;
@@ -734,6 +748,8 @@ pub enum Draw {
         span: Option<crate::text::GlyphSpan>,
         /// Foreground applied to the glyphs.
         color: crate::Ink,
+        /// Character-grid typography, including decorations painted by the host.
+        cell_style: Option<Rc<crate::text::CellTextStyle>>,
     },
 }
 
@@ -827,6 +843,7 @@ impl<'paint> PaintContext<'paint> {
         color: impl Into<crate::Ink>,
     ) {
         self.commands.push(Draw::Text {
+            cell_style: None,
             clip: self.clip.clone(),
             origin: self.origin,
             size,
@@ -856,6 +873,7 @@ impl<'paint> PaintContext<'paint> {
             "invalid visual glyph span"
         );
         self.commands.push(Draw::Text {
+            cell_style: None,
             clip: self.clip.clone(),
             origin: self.origin,
             size: paragraph.content,
@@ -971,6 +989,7 @@ impl<'paint> PaintContext<'paint> {
                     .count();
                 let end = start + len;
                 self.commands.push(Draw::Text {
+                    cell_style: None,
                     clip: self.clip.clone(),
                     origin: self.origin,
                     size,

@@ -10,6 +10,7 @@ mod monospace;
 mod platform;
 mod selection;
 mod surrounding;
+pub use decoration::CellTextStyle;
 use decoration::Decorations;
 pub(crate) use decoration::Stroke;
 pub use edit::{
@@ -626,6 +627,14 @@ fn spacing_em(spacing: Pixels, size: f32) -> Result<f32> {
 }
 
 impl ParagraphStyle {
+    fn font_style(&self) -> FontStyle {
+        match self.slant {
+            fontdb::Style::Normal => FontStyle::Normal,
+            fontdb::Style::Italic => FontStyle::Italic,
+            fontdb::Style::Oblique => FontStyle::Oblique,
+        }
+    }
+
     fn from_attributes(attrs: Option<&TextAttributes>, letter_spacing: Pixels) -> Self {
         Self {
             family: attrs.and_then(|a| a.font_family.clone()),
@@ -1668,11 +1677,7 @@ impl Text {
             family,
             fallbacks: &fallbacks,
             weight: style.weight.0,
-            slant: match style.slant {
-                fontdb::Style::Normal => FontStyle::Normal,
-                fontdb::Style::Italic => FontStyle::Italic,
-                fontdb::Style::Oblique => FontStyle::Oblique,
-            },
+            slant: style.font_style(),
             features: style.features.as_deref().unwrap_or_default(),
             letter_spacing: style.letter_spacing,
             alignment: style.alignment,

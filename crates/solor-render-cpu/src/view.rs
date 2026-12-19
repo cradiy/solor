@@ -1941,6 +1941,7 @@ fn same_draw(a: &Draw, b: &Draw) -> bool {
                 color,
                 paragraph,
                 span,
+                cell_style,
                 clip,
             },
             Draw::Text {
@@ -1949,6 +1950,7 @@ fn same_draw(a: &Draw, b: &Draw) -> bool {
                 color: ink,
                 paragraph: shaped,
                 span: other_span,
+                cell_style: other_style,
                 clip: other_clip,
             },
         ) => {
@@ -1957,6 +1959,7 @@ fn same_draw(a: &Draw, b: &Draw) -> bool {
                 && color == ink
                 && clip == other_clip
                 && span == other_span
+                && cell_style == other_style
                 && Rc::ptr_eq(paragraph, shaped)
         }
         _ => a == b,

@@ -7,6 +7,8 @@ use solor::{
     Draw, Fill, ImageAsset, ImageCache, Ink, Rgba, Transform2D, ViewFrame,
     layout::{Origin, Size},
     raster::{Clip, RasterScale},
+    style::{FontStyle, UnderlineStyle},
+    text::{CellTextStyle, InkRun},
 };
 use std::io::{self, Write};
 
@@ -46,8 +48,103 @@ impl Rect {
     }
 }
 
+#[derive(Default, Clone, Copy, PartialEq)]
+struct Attributes {
+    bold: bool,
+    italic: bool,
+    underline: Option<UnderlineStyle>,
+    underline_color: Option<Rgba>,
+    strike: bool,
+}
+
+impl Attributes {
+    fn write(self, out: &mut impl Write) -> std::io::Result<()> {
+        if self.bold {
+            out.write_all(b";1")?;
+        }
+        if self.italic {
+            out.write_all(b";3")?;
+        }
+        match self.underline {
+            Some(UnderlineStyle::Solid) => out.write_all(b";4")?,
+            Some(UnderlineStyle::Wavy) => out.write_all(b";4:3")?,
+            _ => {}
+        }
+        if self.strike {
+            out.write_all(b";9")?;
+        }
+        Ok(())
+    }
+}
+
+fn ink_at(runs: &[InkRun], byte: usize) -> Option<&Ink> {
+    runs.get(runs.partition_point(|run| run.range.end <= byte))
+        .filter(|run| run.range.start <= byte)
+        .map(|run| &run.ink)
+}
+
+fn glyph_style(
+    style: Option<&CellTextStyle>,
+    byte: usize,
+    color: &Ink,
+    x: f32,
+    y: f32,
+    size: Size,
+) -> anyhow::Result<Option<(Rgba, Attributes)>> {
+    let sample = |ink: &Ink| -> anyhow::Result<Option<Rgba>> {
+        Ok(match ink {
+            Ink::Solid(c) => Some(*c),
+            Ink::Gradient(g) => Some(g.sample_at(x, y, size)?),
+            _ => None,
+        })
+    };
+    let Some(style) = style else {
+        return Ok(sample(color)?.map(|c| (c, Attributes::default())));
+    };
+    let runs = style.runs.as_deref();
+    let font = runs
+        .and_then(|r| {
+            r.fonts
+                .get(r.fonts.partition_point(|run| run.range.end <= byte))
+        })
+        .filter(|run| run.range.start <= byte);
+    let ink = runs
+        .and_then(|r| ink_at(&r.foregrounds, byte))
+        .unwrap_or(color);
+    let Some(fg) = sample(ink)? else {
+        return Ok(None);
+    };
+    let mut attrs = Attributes {
+        bold: font.and_then(|f| f.weight).unwrap_or(style.weight) >= 600,
+        italic: font.and_then(|f| f.style).unwrap_or(style.slant) != FontStyle::Normal,
+        strike: style.strikethrough
+            || runs
+                .and_then(|r| ink_at(&r.strikethroughs, byte))
+                .is_some_and(|ink| !matches!(ink, Ink::Solid(c) if c.alpha == 0)),
+        ..Default::default()
+    };
+    let underline = runs
+        .and_then(|r| ink_at(&r.underlines, byte))
+        .map(|ink| (UnderlineStyle::Solid, Some(ink)))
+        .or_else(|| {
+            style
+                .underline
+                .as_ref()
+                .map(|(kind, ink)| (*kind, ink.as_ref()))
+        });
+    if let Some((kind, ink)) = underline {
+        let color = ink.map(sample).transpose()?.flatten();
+        if color.is_none_or(|c| c.alpha != 0) {
+            attrs.underline = Some(kind);
+            attrs.underline_color = color;
+        }
+    }
+    Ok(Some((fg, attrs)))
+}
+
 #[derive(Default, Clone, PartialEq)]
 struct Cell {
+    attrs: Attributes,
     text: SmolStr,
     fg: Option<Rgba>,
     bg: Option<Rgba>,
@@ -114,15 +211,20 @@ impl Grid {
             if end != Some(i) || i % width == 0 {
                 write!(out, "\x1b[{};{}H", i / width + 1, i % width + 1)?;
             }
-            if style != Some((cell.fg, cell.bg)) {
+            if style != Some((cell.fg, cell.bg, cell.attrs)) {
                 out.write_all(b"\x1b[0")?;
-                for (kind, c) in [(38, cell.fg), (48, cell.bg)] {
+                cell.attrs.write(out)?;
+                for (kind, c) in [
+                    (38, cell.fg),
+                    (48, cell.bg),
+                    (58, cell.attrs.underline_color),
+                ] {
                     if let Some(c) = c {
                         write!(out, ";{kind};2;{};{};{}", c.red, c.green, c.blue)?;
                     }
                 }
                 out.write_all(b"m")?;
-                style = Some((cell.fg, cell.bg));
+                style = Some((cell.fg, cell.bg, cell.attrs));
             }
             out.write_all(if cell.text.is_empty() {
                 b" "
@@ -161,7 +263,7 @@ impl Grid {
         }
     }
 
-    fn put(&mut self, i: usize, width: usize, text: &str, color: Rgba) {
+    fn put(&mut self, i: usize, width: usize, text: &str, color: Rgba, mut attrs: Attributes) {
         if color.alpha == 0 {
             return;
         }
@@ -171,6 +273,8 @@ impl Grid {
         let cell = &mut self.cells[i];
         cell.text = SmolStr::new(text);
         cell.fg = Some(blend(color, cell.bg));
+        attrs.underline_color = attrs.underline_color.map(|c| blend(c, cell.bg));
+        cell.attrs = attrs;
         for tail in &mut self.cells[i + 1..i + width] {
             tail.tail = true;
         }
@@ -264,6 +368,7 @@ impl Grid {
                     paragraph,
                     color,
                     span,
+                    cell_style,
                     size,
                     ..
                 } => {
@@ -302,14 +407,16 @@ impl Grid {
                             } else {
                                 src
                             };
-                            let fg = if let Ink::Solid(c) = color {
-                                *c
-                            } else if let Ink::Gradient(gd) = color {
-                                gd.sample_at(g.x, line.top, *size)?
-                            } else {
-                                continue;
-                            };
-                            self.put(y * self.width + x as usize, w, text, fg);
+                            if let Some((fg, attrs)) = glyph_style(
+                                cell_style.as_deref(),
+                                line.source_start + g.start,
+                                color,
+                                g.x,
+                                line.top,
+                                *size,
+                            )? {
+                                self.put(y * self.width + x as usize, w, text, fg, attrs);
+                            }
                         }
                     }
                 }
@@ -355,7 +462,7 @@ impl Grid {
                                 (true, _, _, _) | (_, true, _, _) => "─",
                                 _ => "│",
                             };
-                            self.put(y * self.width + x, 1, ch, *c);
+                            self.put(y * self.width + x, 1, ch, *c, Attributes::default());
                         }
                     }
                 }
