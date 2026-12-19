@@ -1,6 +1,7 @@
 //! Full-screen terminal presentation of retained Solor views.
 
 mod canvas;
+mod clipboard;
 mod grid;
 mod input;
 /// Kitty graphics commands for applications managing their own terminal stream.
@@ -31,7 +32,7 @@ use std::{
 const COL: f32 = 8.;
 const ROW: f32 = 16.;
 
-/// Runs a Solor view on the alternate screen until Ctrl+C.
+/// Runs a Solor view on the alternate screen. Ctrl+C copies a selection or quits if empty.
 pub fn run_tui(ui: Ui, root: impl Render) -> Result<()> {
     Tui::default().run(ui, root)
 }
@@ -84,6 +85,8 @@ impl Tui {
     }
 
     /// Mounts a view for a caller-owned event loop and output stream.
+    /// Without an application clipboard, copies go to the terminal via OSC 52
+    /// and Ctrl+V pastes the last local copy. Terminal paste uses bracketed paste.
     pub fn mount(self, mut ui: Ui, root: impl Render) -> Result<TuiView> {
         let graphics = self
             .detect
@@ -95,10 +98,15 @@ impl Tui {
             Output::Cells(Box::default(), graphics == GraphicsProtocol::Kitty)
         };
         ui.set_host_draws_caret(true);
+        let clipboard = Rc::new(clipboard::TerminalClipboard::default());
+        if !ui.clipboard().is_available() {
+            ui.set_clipboard(clipboard.clone());
+        }
         let mut window = UiWindow::with_renderer(ui, root, Recorder)?;
         window.event(WindowEvent::KeyboardFocus(true))?;
         Ok(TuiView {
             window,
+            clipboard,
             output,
             cell: [COL, ROW],
             cursor: None,
@@ -167,6 +175,7 @@ enum Output {
 /// A mounted Solor tree and its last successfully submitted terminal frame.
 pub struct TuiView {
     window: UiWindow<Recorder>,
+    clipboard: Rc<clipboard::TerminalClipboard>,
     output: Output,
     cell: [f32; 2],
     cursor: Option<(u16, u16)>,
@@ -183,7 +192,12 @@ impl Wake for MainThread {
 impl TuiView {
     /// Routes a host event using the last presented layout.
     pub fn event(&mut self, event: event::Event) -> Result<()> {
-        input::dispatch(&mut self.window, event, self.cell)
+        input::dispatch(
+            &mut self.window,
+            event,
+            self.cell,
+            matches!(self.output, Output::Cells(..)),
+        )
     }
 
     /// Writes changes since the previous frame. Returns whether animation is active.
@@ -219,6 +233,7 @@ impl TuiView {
             height: px(f32::from(rows) * cell[1]),
         };
         let frame = self.window.frame(size, scale)?;
+        self.clipboard.flush(out)?;
         let animate = frame.requests_animation_frame();
         let reset = std::mem::replace(&mut self.reset, true);
         let cursor = frame.caret_bounds().map(|caret| {
@@ -258,6 +273,7 @@ impl TuiView {
 
     /// Removes the images owned by this view from the terminal.
     pub fn finish(mut self, out: &mut impl Write) -> io::Result<()> {
+        self.clipboard.flush(out)?;
         match &mut self.output {
             Output::Cells(grid, _) => grid.clear_images(out),
             Output::Canvas(canvas) => canvas.clear(out),
@@ -287,6 +303,7 @@ impl TuiView {
         let mut animation = None;
         loop {
             self.window.poll_tasks(&waker)?;
+            self.clipboard.flush(out)?;
             let now = Instant::now();
             if animation.is_some_and(|at| now >= at) {
                 self.window
@@ -319,7 +336,9 @@ impl TuiView {
                     match event {
                         event::Event::Key(k)
                             if k.code == event::KeyCode::Char('c')
-                                && k.modifiers == event::KeyModifiers::CONTROL =>
+                                && k.modifiers == event::KeyModifiers::CONTROL
+                                && k.kind == event::KeyEventKind::Press
+                                && !input::has_selection(&mut self.window)? =>
                         {
                             return Ok(());
                         }

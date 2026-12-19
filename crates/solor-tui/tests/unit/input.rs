@@ -4,15 +4,18 @@ use solor::{component, text::TextInputState};
 use solor_widgets::TextInput;
 use std::{cell::RefCell, collections::VecDeque};
 
-struct Ready(VecDeque<KeyCode>);
+const SIZE: WindowSize = WindowSize {
+    columns: 40,
+    rows: 3,
+    width: 0,
+    height: 0,
+};
+
+struct Ready(VecDeque<Event>);
 impl Stream for Ready {
     type Item = io::Result<Event>;
     fn poll_next(mut self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Option<Self::Item>> {
-        Poll::Ready(
-            self.0
-                .pop_front()
-                .map(|key| Ok(Event::Key(KeyEvent::new(key, KeyModifiers::NONE)))),
-        )
+        Poll::Ready(self.0.pop_front().map(Ok))
     }
 }
 
@@ -37,18 +40,107 @@ fn consecutive_input_reaches_the_editor_once_before_submit() -> Result<()> {
                 })
         }),
     )?;
-    let mut keys: VecDeque<_> = "你好，世界".chars().map(KeyCode::Char).collect();
-    keys.push_back(KeyCode::Enter);
-    view.run_events(
-        &mut Vec::new(),
-        Ready(keys),
-        WindowSize {
-            columns: 40,
-            rows: 3,
-            width: 0,
-            height: 0,
-        },
-    )?;
+    let keys = "你好，世界"
+        .chars()
+        .map(KeyCode::Char)
+        .chain([KeyCode::Enter])
+        .map(|key| Event::Key(KeyEvent::new(key, KeyModifiers::NONE)))
+        .collect();
+    view.run_events(&mut Vec::new(), Ready(keys), SIZE)?;
     assert_eq!(&*edits.borrow(), &["你好，世界", "submit 你好，世界"]);
+    Ok(())
+}
+
+fn ctrl(ch: char) -> Event {
+    Event::Key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::CONTROL))
+}
+
+#[test]
+fn drag_copies_wide_cells_with_the_selected_background() -> Result<()> {
+    use event::{
+        MouseButton::Left,
+        MouseEvent,
+        MouseEventKind::{Down, Drag, Up},
+    };
+    use solor::{Styled, div, rgb, text};
+    for (padding, offset) in [(0., 0u16), (4., 1)] {
+        let mut view = Tui::default().graphics(GraphicsProtocol::Kitty).mount(
+            Ui::new(),
+            component(move |_| {
+                div()
+                    .w_full()
+                    .h_full()
+                    .p(px(padding))
+                    .bg(rgb(0x102030))
+                    .text_color(rgb(0xf0e0d0))
+                    .child(
+                        text("AB中文EF")
+                            .selectable(true)
+                            .selection_color(rgb(0x345678)),
+                    )
+            }),
+        )?;
+        let mouse = |kind, column: u16| {
+            Event::Mouse(MouseEvent {
+                kind,
+                column: column + offset,
+                row: 0,
+                modifiers: KeyModifiers::NONE,
+            })
+        };
+        let events = [
+            mouse(Down(Left), 1),
+            mouse(Drag(Left), 2),
+            mouse(Up(Left), 2),
+            ctrl('c'),
+            mouse(Down(Left), 6),
+            mouse(Drag(Left), 5),
+            mouse(Up(Left), 5),
+            ctrl('c'),
+            ctrl('a'),
+            ctrl('c'),
+        ];
+        let mut bytes = Vec::new();
+        view.run_events(&mut bytes, Ready(events.into()), SIZE)?;
+        let output = String::from_utf8(bytes)?;
+        assert!(
+            output.contains("38;2;240;224;208;48;2;16;32;48mAB中"),
+            "{output:?}"
+        );
+        assert!(
+            output.contains("38;2;240;224;208;48;2;52;86;120mB中"),
+            "{output:?}"
+        );
+        for text in ["B中", "文E", "AB中文EF"] {
+            use base64::{Engine, engine::general_purpose::STANDARD};
+            assert!(
+                output.contains(&format!("\x1b]52;c;{}\x1b\\", STANDARD.encode(text))),
+                "{output:?}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn editor_copies_and_pastes_before_quitting_with_an_empty_selection() -> Result<()> {
+    let mut view = Tui::default().mount(
+        Ui::new(),
+        component(|cx| TextInput::new(cx.signal(TextInputState::new("a中"))).auto_focus(true)),
+    )?;
+    let events = [
+        ctrl('a'),
+        ctrl('c'),
+        Event::Key(KeyEvent::new(KeyCode::End, KeyModifiers::NONE)),
+        ctrl('v'),
+        ctrl('c'),
+        Event::Paste("extra".into()),
+    ];
+    view.run_events(&mut Vec::new(), Ready(events.into()), SIZE)?;
+    let session = view.window.text_input_session().unwrap();
+    assert_eq!(
+        view.window.text_input_state(session)?.unwrap().text(),
+        "a中a中"
+    );
     Ok(())
 }

@@ -2,7 +2,7 @@ use super::Recorder;
 use anyhow::Result;
 use crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind};
 use solor::{
-    keyboard::{Key, KeyEvent, KeyState, Modifiers, NamedKey},
+    keyboard::{Key, KeyEvent, KeyState, Modifiers, NamedKey, with_command_modifier},
     layout::Origin,
     platform::{UiWindow, WindowEvent, WindowHandler},
     pointer::{PointerButton, PointerId, PointerInput, PointerKind, PointerSample, ScrollDelta},
@@ -77,25 +77,49 @@ fn keyboard_event(k: crossterm::event::KeyEvent) -> Option<KeyEvent> {
     Some(event)
 }
 
+pub(super) fn has_selection(window: &mut UiWindow<Recorder>) -> Result<bool> {
+    if let Some(session) = window.text_input_session() {
+        return Ok(window
+            .text_input_state(session)?
+            .is_some_and(|state| !state.selection().range().is_empty()));
+    }
+    Ok(window
+        .readonly_text_selection_session()
+        .and_then(|id| window.readonly_text_selection_state(id))
+        .is_some_and(|state| state.direction != 0))
+}
+
+fn send_key(window: &mut UiWindow<Recorder>, key: KeyEvent) -> Result<()> {
+    with_command_modifier(false, || window.event(WindowEvent::Key(key)))?;
+    Ok(())
+}
+
 pub(super) fn dispatch(
     window: &mut UiWindow<Recorder>,
     event: Event,
     [col, row]: [f32; 2],
+    cells: bool,
 ) -> Result<()> {
     let event = match event {
         Event::Key(k) => {
             let Some(event) = keyboard_event(k) else {
                 return Ok(());
             };
-            WindowEvent::Key(event)
+            return send_key(window, event);
         }
         Event::Mouse(m) => {
+            let center = |index: u16, unit: f32| {
+                let mid = (f32::from(index) + 0.5) * unit;
+                // Grid edges round half cells up, so an edge at the center
+                // belongs to the next cell.
+                px(if cells { mid.next_down() } else { mid })
+            };
             let sample = PointerSample {
                 id: PointerId(1),
                 kind: PointerKind::Mouse,
                 position: Origin {
-                    x: px((f32::from(m.column) + 0.5) * col),
-                    y: px((f32::from(m.row) + 0.5) * row),
+                    x: center(m.column, col),
+                    y: center(m.row, row),
                 },
                 modifiers: modifiers(m.modifiers),
             };
@@ -181,7 +205,7 @@ pub(super) fn press(
     }
     let mut up = down.clone();
     up.state = KeyState::Up;
-    window.event(WindowEvent::Key(down))?;
-    window.event(WindowEvent::Key(up))?;
+    send_key(window, down)?;
+    send_key(window, up)?;
     Ok(queued)
 }

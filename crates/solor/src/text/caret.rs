@@ -243,6 +243,10 @@ impl Paragraph {
     /// Returns the UTF-8 byte offset of the character directly beneath a paragraph-local point,
     /// or `None` when the point lies outside all line/glyph boxes.
     pub fn character_at(&self, point: Origin) -> Option<usize> {
+        self.character_range_at(point).map(|range| range.start)
+    }
+
+    pub(crate) fn character_range_at(&self, point: Origin) -> Option<std::ops::Range<usize>> {
         let x = point.x.get();
         let y = point.y.get();
         let line = self
@@ -268,7 +272,7 @@ impl Paragraph {
                 return slice
                     .grapheme_indices(true)
                     .nth(index)
-                    .map(|(i, _)| bytes.start + i);
+                    .map(|(i, grapheme)| bytes.start + i..bytes.start + i + grapheme.len());
             }
         }
         None

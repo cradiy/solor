@@ -127,6 +127,11 @@ impl Default for ClipboardState {
 }
 
 impl Clipboard {
+    /// Returns whether a clipboard provider is attached to this UI.
+    pub fn is_available(&self) -> bool {
+        self.0.borrow().platform.is_some()
+    }
+
     /// Publishes several representations of one item in a single clipboard write.
     pub fn write_data(&self, item: impl IntoIterator<Item = ClipboardData>) -> ClipboardWrite {
         let state = self.0.borrow().clone();

@@ -378,8 +378,7 @@ impl Delivery<'_> {
         anchor_label: NodeId,
         anchor_range: std::ops::Range<usize>,
         head_label: NodeId,
-        head_byte: usize,
-        granularity: super::frame::SelectionGranularity,
+        head_range: std::ops::Range<usize>,
     ) -> bool {
         let labels: Vec<NodeId> = self
             .instance
@@ -394,26 +393,6 @@ impl Delivery<'_> {
         };
         let Some(head_idx) = labels.iter().position(|&id| id == head_label) else {
             return false;
-        };
-        let head_range = {
-            let Ok(text_body) = self
-                .instance
-                .scene
-                .body::<crate::styled_body::StyledBody<crate::text::Text>>(head_label)
-            else {
-                return false;
-            };
-            let Some(sel) = text_body.content.selection.as_ref() else {
-                return false;
-            };
-            let current = sel.state.borrow();
-            let text = current.text.as_str();
-            let byte = text.floor_char_boundary(head_byte.min(text.len()));
-            match granularity {
-                super::frame::SelectionGranularity::Character => byte..byte,
-                super::frame::SelectionGranularity::Word => crate::text::word_range_at(text, byte),
-                super::frame::SelectionGranularity::Line => crate::text::line_range_at(text, byte),
-            }
         };
         let mut any_changed = false;
         for (idx, label_id) in labels.into_iter().enumerate() {
@@ -439,33 +418,7 @@ impl Delivery<'_> {
                     if idx != anchor_idx {
                         crate::text::TextSelection::caret(0)
                     } else {
-                        match granularity {
-                            super::frame::SelectionGranularity::Character => {
-                                crate::text::TextSelection {
-                                    anchor: a_start,
-                                    head: head_range.start.min(len),
-                                }
-                            }
-                            super::frame::SelectionGranularity::Word
-                            | super::frame::SelectionGranularity::Line => {
-                                if head_range.start < a_start {
-                                    crate::text::TextSelection {
-                                        anchor: a_end,
-                                        head: head_range.start.min(len),
-                                    }
-                                } else if head_range.end > a_end {
-                                    crate::text::TextSelection {
-                                        anchor: a_start,
-                                        head: head_range.end.min(len),
-                                    }
-                                } else {
-                                    crate::text::TextSelection {
-                                        anchor: a_start,
-                                        head: a_end,
-                                    }
-                                }
-                            }
-                        }
+                        super::frame::drag_selection(text, anchor_range.clone(), head_range.clone())
                     }
                 } else if head_idx > anchor_idx {
                     if idx < anchor_idx || idx > head_idx {
@@ -478,7 +431,7 @@ impl Delivery<'_> {
                     } else if idx == head_idx {
                         crate::text::TextSelection {
                             anchor: 0,
-                            head: head_range.end.min(len),
+                            head: text.floor_char_boundary(head_range.end.min(len)),
                         }
                     } else {
                         crate::text::TextSelection {
@@ -491,7 +444,7 @@ impl Delivery<'_> {
                 } else if idx == head_idx {
                     crate::text::TextSelection {
                         anchor: len,
-                        head: head_range.start.min(len),
+                        head: text.floor_char_boundary(head_range.start.min(len)),
                     }
                 } else if idx == anchor_idx {
                     crate::text::TextSelection {
@@ -564,6 +517,7 @@ impl Delivery<'_> {
                         already_focused,
                         click_count,
                         allow_drag,
+                        self.engine.cell_size().is_some(),
                         self.state,
                     )?
                 {
@@ -620,8 +574,7 @@ impl Delivery<'_> {
                                 prev_label,
                                 prev_byte..prev_byte,
                                 leaf,
-                                byte,
-                                super::frame::SelectionGranularity::Character,
+                                byte..byte,
                             );
                             if allow_drag {
                                 self.instance.pointer.text_drags.insert(
@@ -668,8 +621,7 @@ impl Delivery<'_> {
                                 leaf,
                                 anchor_range.clone(),
                                 leaf,
-                                byte,
-                                granularity,
+                                anchor_range.clone(),
                             );
                             if allow_drag {
                                 self.instance.pointer.text_drags.insert(
@@ -705,8 +657,7 @@ impl Delivery<'_> {
                                 prev_label,
                                 prev_byte..prev_byte,
                                 nearest_label,
-                                byte,
-                                super::frame::SelectionGranularity::Character,
+                                byte..byte,
                             );
                             if allow_drag {
                                 self.instance.pointer.text_drags.insert(
@@ -729,8 +680,7 @@ impl Delivery<'_> {
                                 nearest_label,
                                 byte..byte,
                                 nearest_label,
-                                byte,
-                                super::frame::SelectionGranularity::Character,
+                                byte..byte,
                             );
                             if allow_drag {
                                 self.instance.pointer.text_drags.insert(
@@ -853,6 +803,28 @@ impl Delivery<'_> {
                         },
                     );
                 }
+            }
+            // A cell drag includes both endpoint graphemes, but a click still places a caret.
+            if !sample.modifiers.shift
+                && let Some(drag) = self.instance.pointer.text_drags.get_mut(&sample.id)
+                && drag.granularity == super::frame::SelectionGranularity::Character
+                && self.engine.cell_size().is_some()
+                && let Some(frame) = self.instance.pointer.frame.as_ref()
+                && !matches!(drag.kind, TextDragKind::Input)
+            {
+                let label = match drag.kind {
+                    TextDragKind::SelectionScope { anchor_label } => anchor_label,
+                    _ => drag.owner,
+                };
+                drag.granularity = super::frame::SelectionGranularity::Cell;
+                let range = frame.selectable_drag_range(
+                    label,
+                    sample.position,
+                    drag.anchor_start,
+                    drag.granularity,
+                );
+                drag.anchor_start = range.start;
+                drag.anchor_end = range.end;
             }
             self.instance
                 .set_focus(next_focus, false, self.state, self.engine, self.tasks);
@@ -1281,18 +1253,20 @@ impl Delivery<'_> {
             if valid && self.instance.pointer.frame.is_some() {
                 match drag.kind {
                     TextDragKind::SelectionScope { anchor_label } => {
-                        let target =
-                            self.instance.pointer.frame.as_ref().and_then(|frame| {
+                        if let Some(frame) = self.instance.pointer.frame.as_ref()
+                            && let Some((head_label, _, head_byte)) =
                                 frame.scope_position_at(drag.owner, sample.position)
-                            });
-                        if let Some((head_label, _, head_byte)) = target
                             && self.apply_scope_selection(
                                 drag.owner,
                                 anchor_label,
                                 drag.anchor_start..drag.anchor_end,
                                 head_label,
-                                head_byte,
-                                drag.granularity,
+                                frame.selectable_drag_range(
+                                    head_label,
+                                    sample.position,
+                                    head_byte,
+                                    drag.granularity,
+                                ),
                             )
                             && let Some(rc) = self.instance.pointer.range_clicks.get_mut(&sample.id)
                         {
@@ -1314,51 +1288,17 @@ impl Delivery<'_> {
                             let selection = {
                                 let current = sel.state.borrow();
                                 let text = current.text.as_str();
-                                let len = text.len();
-                                let byte = text.floor_char_boundary(byte.min(len));
-                                let anchor_start =
-                                    text.floor_char_boundary(drag.anchor_start.min(len));
-                                let anchor_end = text
-                                    .floor_char_boundary(drag.anchor_end.min(len))
-                                    .max(anchor_start);
-                                match drag.granularity {
-                                    super::frame::SelectionGranularity::Character => {
-                                        crate::text::TextSelection {
-                                            anchor: anchor_start,
-                                            head: byte,
-                                        }
-                                    }
-                                    super::frame::SelectionGranularity::Word
-                                    | super::frame::SelectionGranularity::Line => {
-                                        let target = match drag.granularity {
-                                            super::frame::SelectionGranularity::Word => {
-                                                crate::text::word_range_at(text, byte)
-                                            }
-                                            super::frame::SelectionGranularity::Line => {
-                                                crate::text::line_range_at(text, byte)
-                                            }
-                                            super::frame::SelectionGranularity::Character => {
-                                                unreachable!()
-                                            }
-                                        };
-                                        if target.start < anchor_start {
-                                            crate::text::TextSelection {
-                                                anchor: anchor_end,
-                                                head: target.start,
-                                            }
-                                        } else if target.end > anchor_end {
-                                            crate::text::TextSelection {
-                                                anchor: anchor_start,
-                                                head: target.end,
-                                            }
-                                        } else {
-                                            crate::text::TextSelection {
-                                                anchor: anchor_start,
-                                                head: anchor_end,
-                                            }
-                                        }
-                                    }
-                                }
+                                let target = frame.selectable_drag_range(
+                                    drag.owner,
+                                    sample.position,
+                                    byte,
+                                    drag.granularity,
+                                );
+                                super::frame::drag_selection(
+                                    text,
+                                    drag.anchor_start..drag.anchor_end,
+                                    target,
+                                )
                             };
                             if sel.set_selection(selection, Some(self.state)) {
                                 self.instance.repaints.borrow_mut().invalidate(drag.owner);
@@ -2175,14 +2115,7 @@ impl Ui {
                             return Ok(false);
                         }
                         delivery.instance.pointer.scope_anchor = Some((focus, leaf, range.start));
-                        delivery.apply_scope_selection(
-                            focus,
-                            leaf,
-                            range.clone(),
-                            leaf,
-                            byte,
-                            super::frame::SelectionGranularity::Word,
-                        );
+                        delivery.apply_scope_selection(focus, leaf, range.clone(), leaf, range);
                         return Ok(true);
                     }
                     crate::text::ReadOnlySelectionOp::Anchor
@@ -2251,8 +2184,7 @@ impl Ui {
                             new_anchor.0,
                             new_anchor.1..new_anchor.1,
                             new_head.0,
-                            new_head.1,
-                            super::frame::SelectionGranularity::Character,
+                            new_head.1..new_head.1,
                         ));
                     }
                 }

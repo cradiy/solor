@@ -94,7 +94,7 @@ mod desktop {
                                 .items_center()
                                 .gap(px(8.))
                                 .child(text("•").text_color(rgb(0x91d6b9)))
-                                .child(text(line))
+                                .child(text(line).selectable(true).selection_color(rgb(0x29586a)))
                         })
                         .flex_1()
                         .min_h(px(0.)),

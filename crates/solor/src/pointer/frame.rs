@@ -22,8 +22,26 @@ use crate::{
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum SelectionGranularity {
     Character,
+    Cell,
     Word,
     Line,
+}
+
+pub(super) fn drag_selection(
+    text: &str,
+    anchor: Range<usize>,
+    target: Range<usize>,
+) -> crate::text::TextSelection {
+    let clamp = |byte: usize| text.floor_char_boundary(byte.min(text.len()));
+    let (anchor, head) = if target.start < anchor.start {
+        (anchor.end, target.start)
+    } else {
+        (anchor.start, target.end.max(anchor.end))
+    };
+    crate::text::TextSelection {
+        anchor: clamp(anchor),
+        head: clamp(head),
+    }
 }
 
 #[derive(Clone, Copy, Default)]
@@ -591,6 +609,31 @@ impl PointerFrame {
         hit.paragraph.character_at(local)
     }
 
+    pub(super) fn selectable_drag_range(
+        &self,
+        owner: NodeId,
+        point: Origin,
+        byte: usize,
+        granularity: SelectionGranularity,
+    ) -> Range<usize> {
+        let Some(hit) = self
+            .selectable_hits
+            .as_ref()
+            .and_then(|hits| hits.get(&owner))
+        else {
+            return byte..byte;
+        };
+        match granularity {
+            SelectionGranularity::Character => byte..byte,
+            SelectionGranularity::Cell => self
+                .selectable_local_point(hit, point)
+                .and_then(|local| hit.paragraph.character_range_at(local))
+                .unwrap_or(byte..byte),
+            SelectionGranularity::Word => crate::text::word_range_at(&hit.paragraph.text, byte),
+            SelectionGranularity::Line => crate::text::line_range_at(&hit.paragraph.text, byte),
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(super) fn begin_text_selection(
         &self,
@@ -600,6 +643,7 @@ impl PointerFrame {
         already_focused: bool,
         click_count: u8,
         allow_drag: bool,
+        cells: bool,
         state: &mut crate::state::Runtime<()>,
     ) -> Result<Option<(Range<usize>, SelectionGranularity)>> {
         let Some(field) = self.geometry.fields.get(&owner) else {
@@ -669,6 +713,12 @@ impl PointerFrame {
                 range,
                 SelectionGranularity::Line,
             )
+        } else if cells {
+            (
+                crate::text::TextSelection::caret(byte),
+                self.input_cell(owner, input, point).unwrap_or(byte..byte),
+                SelectionGranularity::Cell,
+            )
         } else {
             (
                 crate::text::TextSelection::caret(byte),
@@ -699,51 +749,20 @@ impl PointerFrame {
         let Some(byte) = self.text_input_offset(owner, input, point) else {
             return Ok(());
         };
-        let len = input.text().len();
-        let anchor_start = input
-            .text()
-            .floor_char_boundary(anchor_range.start.min(len));
-        let anchor_end = input
-            .text()
-            .floor_char_boundary(anchor_range.end.min(len))
-            .max(anchor_start);
-        let selection = match granularity {
-            SelectionGranularity::Character => crate::text::TextSelection {
-                anchor: anchor_start,
-                head: byte,
-            },
-            SelectionGranularity::Word | SelectionGranularity::Line => {
-                if input.is_masked() {
-                    crate::text::TextSelection {
-                        anchor: 0,
-                        head: len,
-                    }
-                } else {
-                    let target = match granularity {
-                        SelectionGranularity::Word => input.word_selection_at(byte),
-                        SelectionGranularity::Line => input.line_selection_at(byte),
-                        SelectionGranularity::Character => unreachable!(),
-                    }
-                    .map_or(byte..byte, crate::text::TextSelection::range);
-                    if target.start < anchor_start {
-                        crate::text::TextSelection {
-                            anchor: anchor_end,
-                            head: target.start,
-                        }
-                    } else if target.end > anchor_end {
-                        crate::text::TextSelection {
-                            anchor: anchor_start,
-                            head: target.end,
-                        }
-                    } else {
-                        crate::text::TextSelection {
-                            anchor: anchor_start,
-                            head: anchor_end,
-                        }
-                    }
-                }
+        let target = match granularity {
+            SelectionGranularity::Character => byte..byte,
+            SelectionGranularity::Cell => {
+                self.input_cell(owner, input, point).unwrap_or(byte..byte)
             }
+            _ if input.is_masked() => 0..input.text().len(),
+            SelectionGranularity::Word => input
+                .word_selection_at(byte)
+                .map_or(byte..byte, crate::text::TextSelection::range),
+            SelectionGranularity::Line => input
+                .line_selection_at(byte)
+                .map_or(byte..byte, crate::text::TextSelection::range),
         };
+        let selection = drag_selection(input.text(), anchor_range, target);
         if input.selection() != selection {
             state.update_in_place(field.source, |s| s.select(selection))??;
         }
@@ -765,16 +784,43 @@ impl PointerFrame {
         input: &crate::text::TextInputState,
         point: Origin,
     ) -> Option<usize> {
+        let (paragraph, local) = self.input_point(owner, input, point)?;
+        paragraph.closest_caret(local)
+    }
+
+    fn input_cell(
+        &self,
+        owner: NodeId,
+        input: &crate::text::TextInputState,
+        point: Origin,
+    ) -> Option<Range<usize>> {
+        let (paragraph, local) = self.input_point(owner, input, point)?;
+        let range = paragraph.character_range_at(local)?;
+        Some(
+            input.display_offset_to_text_offset(range.start)?
+                ..input.display_offset_to_text_offset(range.end)?,
+        )
+    }
+
+    fn input_point(
+        &self,
+        owner: NodeId,
+        input: &crate::text::TextInputState,
+        point: Origin,
+    ) -> Option<(&crate::text::Paragraph, Origin)> {
         let field = self.geometry.fields.get(&owner)?;
         let local = self.map_view_point(self.geometry.entries[field.entry].transform, point)?;
         let hit = self.text_hits.as_ref()?.get(&owner)?;
         if !hit.matches(input) {
             return None;
         }
-        hit.paragraph.closest_caret(Origin {
-            x: local.x - hit.origin.x,
-            y: local.y - hit.origin.y,
-        })
+        Some((
+            &hit.paragraph,
+            Origin {
+                x: local.x - hit.origin.x,
+                y: local.y - hit.origin.y,
+            },
+        ))
     }
 
     pub(crate) fn move_text_input_vertical(
