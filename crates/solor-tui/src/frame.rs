@@ -1,4 +1,4 @@
-use crate::{Cell, Output, Redraw, TuiView, cols, rows};
+use crate::{Cell, Output, TuiView, cols, rows};
 use anyhow::{Result, bail, ensure};
 use solor::{layout::Size, platform::WindowHandler, raster::RasterScale};
 use std::ops::Range;
@@ -52,16 +52,16 @@ impl TuiView {
             width: cols(columns),
             height: rows(lines),
         };
+        let reset = std::mem::replace(&mut self.reset, true) || self.changes.is_none();
+        self.life.redraw.set(false);
         let frame = self.window.frame(size, RasterScale::ONE)?;
         let animate = frame.requests_animation_frame();
         let caret = super::caret_position(&frame, self.cell, columns, lines);
-        let reset = self.redraw == Redraw::Full || self.changes.is_none();
-        self.redraw = Redraw::Full;
         let changes = self.changes.get_or_insert_default();
         let cells = grid.render_cells(frame, columns, lines, reset, changes)?;
         self.window.frame_submitted()?;
         self.area = None;
-        self.redraw = Redraw::Idle;
+        self.reset = false;
         let (clipboard, primary_selection) = self.clipboard.take_pending();
         Ok(CellFrame {
             width: columns,

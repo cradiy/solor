@@ -56,6 +56,37 @@ fn ctrl(ch: char) -> Event {
 }
 
 #[test]
+fn guarded_quit_keeps_the_prompt_active_until_the_app_confirms() -> Result<()> {
+    use solor::div;
+    let mut tui = Tui::default().inline(1).graphics(GraphicsProtocol::None);
+    let output = tui.inline_output(2)?;
+    let mut inline = Inline::new(1, tui.metrics, tui.inline_inbox.take());
+    inline.area = Some(TerminalArea::new(0, 0, SIZE.columns, 1));
+    let mut view = tui.mount_with(Ui::new(), |window| {
+        let prompt = output.clone();
+        window.set_close_guard(move || {
+            prompt.try_send("Save changes?").unwrap();
+            false
+        });
+        component(move |_| {
+            div().focusable().auto_focus().on_key_down(move |_, _| {
+                output.try_send("Saved")?;
+                window.close();
+                Ok(())
+            })
+        })
+    })?;
+    let mut out = Vec::new();
+    let events = Ready([ctrl('c'), ctrl('s'), ctrl('c')].into());
+    view.run_events(&mut out, events, SIZE, Some(&mut inline))?;
+    let rendered = String::from_utf8(out)?;
+    let (before, after) = rendered.split_once("Saved\r\n").unwrap();
+    assert!(before.contains("Save changes?\r\n") && !after.contains("Save changes?"));
+    assert!(!view.is_open());
+    Ok(())
+}
+
+#[test]
 fn inline_messages_wrap_above_the_prompt_and_keep_its_cursor() -> Result<()> {
     use solor::{Styled, div, text};
     let mut tui = Tui::default().inline(2).graphics(GraphicsProtocol::None);

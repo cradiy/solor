@@ -30,11 +30,15 @@ pub use input::KeyboardMode;
 use solor::{
     Instant, Pixels, Render, Ui, ViewFrame,
     layout::Size,
-    platform::{EventResponse, Presentation, UiWindow, ViewRenderer, WindowEvent, WindowHandler},
+    platform::{
+        EventResponse, PlatformWindow, Presentation, UiWindow, ViewRenderer, WindowControl,
+        WindowEvent, WindowHandle, WindowHandler,
+    },
     px,
     raster::RasterScale,
 };
 use std::{
+    cell,
     io::{self, IsTerminal, Write},
     pin::Pin,
     rc::Rc,
@@ -189,7 +193,17 @@ impl Tui {
     /// Mounts a view for a caller-owned event loop and output stream.
     /// Without an application clipboard, copies go to the terminal via OSC 52
     /// and Ctrl+V pastes the last local copy. Terminal paste uses bracketed paste.
-    pub fn mount(self, mut ui: Ui, root: impl Render) -> Result<TuiView> {
+    pub fn mount(self, ui: Ui, root: impl Render) -> Result<TuiView> {
+        self.mount_with(ui, |_| root)
+    }
+
+    /// Builds the root with a window handle. The host checks [`TuiView::is_open`]
+    /// before waiting for more input and calls [`TuiView::finish`] on exit.
+    pub fn mount_with<R: Render>(
+        self,
+        mut ui: Ui,
+        root: impl FnOnce(WindowHandle) -> R,
+    ) -> Result<TuiView> {
         ensure!(
             self.inline_inbox.is_none(),
             "inline output requires Tui::run"
@@ -211,9 +225,13 @@ impl Tui {
         };
         ui.set_host_draws_caret(true);
         let clipboard = clipboard::TerminalClipboards::attach(&mut ui);
-        let mut window = UiWindow::with_renderer(ui, root, Recorder)?;
+        let life = Rc::new(TerminalWindow::default());
+        let target = Rc::downgrade(&life);
+        let handle = WindowHandle::new(target);
+        let mut window = UiWindow::with_renderer(ui, root(handle), Recorder)?;
         window.event(WindowEvent::KeyboardFocus(true))?;
         Ok(TuiView {
+            life,
             window,
             clipboard,
             output,
@@ -224,12 +242,22 @@ impl Tui {
             keyboard: self.keyboard,
             keyboard_active: false,
             quit_key: self.quit_key,
-            redraw: Redraw::Full,
+            reset: true,
         })
     }
 
     /// Uses the controlling terminal for input and standard output for presentation.
-    pub fn run(mut self, ui: Ui, root: impl Render) -> Result<()> {
+    pub fn run(self, ui: Ui, root: impl Render) -> Result<()> {
+        self.run_with(ui, |_| root)
+    }
+
+    /// Runs with a window handle. The quit key and close buttons consult the
+    /// close guard. [`WindowHandle::close`] bypasses the guard.
+    pub fn run_with<R: Render>(
+        mut self,
+        ui: Ui,
+        root: impl FnOnce(WindowHandle) -> R,
+    ) -> Result<()> {
         ensure!(
             io::stdin().is_terminal() && io::stdout().is_terminal(),
             "TUI requires an interactive terminal"
@@ -240,7 +268,7 @@ impl Tui {
             .map(|rows| Inline::new(rows, self.metrics, self.inline_inbox.take()));
         self.native_scroll
             .get_or_insert(cfg!(unix) && inline.is_none());
-        let mut view = self.mount(ui, root)?;
+        let mut view = self.mount_with(ui, root)?;
         view.caret.park_hidden = inline.is_some();
         terminal::enable_raw_mode()?;
         let mut screen = Screen { view, inline };
@@ -316,6 +344,7 @@ enum Output {
 
 /// A mounted Solor tree and its last successfully submitted terminal frame.
 pub struct TuiView {
+    life: Rc<TerminalWindow>,
     window: UiWindow<Recorder>,
     clipboard: clipboard::TerminalClipboards,
     output: Output,
@@ -326,14 +355,32 @@ pub struct TuiView {
     keyboard: KeyboardMode,
     keyboard_active: bool,
     quit_key: QuitKey,
-    redraw: Redraw,
+    reset: bool,
 }
 
-#[derive(PartialEq)]
-enum Redraw {
-    Idle,
-    Pending,
-    Full,
+#[derive(Default)]
+struct TerminalWindow {
+    closed: cell::Cell<bool>,
+    redraw: cell::Cell<bool>,
+    close_guard: cell::RefCell<Option<Rc<dyn Fn() -> bool>>>,
+}
+
+impl PlatformWindow for TerminalWindow {
+    fn is_open(&self) -> bool {
+        !self.closed.get()
+    }
+
+    fn request_redraw(&self) {
+        self.redraw.set(true);
+    }
+
+    fn set_close_guard(&self, handler: Rc<dyn Fn() -> bool>) {
+        self.close_guard.replace(Some(handler));
+    }
+
+    fn close(&self) {
+        self.closed.set(true);
+    }
 }
 
 struct MainThread(thread::Thread);
@@ -360,6 +407,19 @@ fn caret_position(
 }
 
 impl TuiView {
+    /// Whether the view still accepts input and requests frames.
+    pub fn is_open(&self) -> bool {
+        self.life.is_open()
+    }
+
+    /// Submits a user-initiated close request to the application's close guard.
+    pub fn request_close(&self) {
+        let guard = self.life.close_guard.borrow().clone();
+        if self.is_open() && guard.is_none_or(|allow| allow()) {
+            self.life.close();
+        }
+    }
+
     /// Opens application state for updating signals or spawning tasks from host events.
     pub fn context(&mut self) -> solor::Context<'_> {
         self.window.context()
@@ -374,7 +434,9 @@ impl TuiView {
     /// Earliest time the host should draw, including initial output and pending copies.
     /// Recheck after events, task polling and drawing. Animation ticks use the host's clock.
     pub fn next_redraw(&self) -> Option<Instant> {
-        if self.redraw != Redraw::Idle || self.clipboard.pending() {
+        if !self.is_open() {
+            None
+        } else if self.reset || self.life.redraw.get() || self.clipboard.pending() {
             Some(Instant::now())
         } else {
             self.window.next_redraw()
@@ -382,15 +444,13 @@ impl TuiView {
     }
 
     /// Schedules a frame using the retained terminal contents for comparison.
-    pub fn request_redraw(&mut self) {
-        if self.redraw == Redraw::Idle {
-            self.redraw = Redraw::Pending;
-        }
+    pub fn request_redraw(&self) {
+        self.life.request_redraw();
     }
 
     /// Restores the entire view, including Kitty image data, after external output.
     pub fn invalidate(&mut self) {
-        self.redraw = Redraw::Full;
+        self.reset = true;
     }
 
     /// Size of a terminal cell in Solor layout coordinates for custom pointer input.
@@ -405,12 +465,19 @@ impl TuiView {
     /// When drawing requests animation, send [`WindowEvent::FrameReady`] at
     /// the next host tick with elapsed time from a fixed monotonic origin.
     pub fn window_event(&mut self, event: WindowEvent) -> Result<EventResponse> {
-        let response = match event {
+        if !self.is_open() {
+            return Ok(EventResponse::default());
+        }
+        let mut response = match event {
             WindowEvent::Key(_) => {
                 solor::keyboard::with_command_modifier(false, || self.window.event(event))?
             }
             _ => self.window.event(event)?,
         };
+        if response.window_control == Some(WindowControl::Close) {
+            response.window_control = None;
+            self.request_close();
+        }
         if response.redraw {
             self.request_redraw();
         }
@@ -430,7 +497,7 @@ impl TuiView {
     /// The override persists across frames until replaced with [`Cursor::default()`].
     pub fn set_cursor(&mut self, out: &mut impl Write, cursor: Cursor) -> io::Result<()> {
         self.caret.requested = cursor;
-        if self.redraw == Redraw::Full {
+        if self.reset {
             return Ok(());
         }
         if let Some(area) = self.area {
@@ -497,11 +564,11 @@ impl TuiView {
             width: px(f32::from(columns) * cell[0]),
             height: px(f32::from(rows) * cell[1]),
         };
+        let reset = std::mem::replace(&mut self.reset, true) || self.changes.is_some();
+        self.life.redraw.set(false);
         let frame = self.window.frame(size, scale)?;
         self.clipboard.flush(out)?;
         let animate = frame.requests_animation_frame();
-        let reset = std::mem::replace(&mut self.redraw, Redraw::Full) == Redraw::Full
-            || self.changes.is_some();
         self.changes = None;
         let moved = self
             .area
@@ -523,7 +590,7 @@ impl TuiView {
         self.window.frame_submitted()?;
         self.area = Some(area);
         self.cell = cell;
-        self.redraw = Redraw::Idle;
+        self.reset = false;
         Ok(animate)
     }
 
@@ -583,7 +650,7 @@ impl TuiView {
         let mut cx = Context::from_waker(&waker);
 
         let mut animation = None;
-        loop {
+        while self.is_open() {
             self.poll_tasks(&waker)?;
             self.clipboard.flush(out)?;
             if let Some(inline) = &mut inline {
@@ -605,17 +672,20 @@ impl TuiView {
                     animation = None;
                 }
             }
+            if !self.is_open() {
+                break;
+            }
             let mut poll = || Pin::new(&mut events).poll_next(&mut cx);
             #[cfg(unix)]
             let next = queued.take().unwrap_or_else(&mut poll);
             #[cfg(not(unix))]
             let next = poll();
             match next {
-                Poll::Ready(None) => return Ok(()),
+                Poll::Ready(None) => break,
                 Poll::Ready(Some(event)) => {
                     for event in self.keyboard.decode(event?) {
                         match event {
-                            event::Event::Key(k) if self.should_quit(k)? => return Ok(()),
+                            event::Event::Key(k) if self.should_quit(k)? => self.request_close(),
                             event::Event::Resize(cols, rows) => {
                                 size = window_size(cols, rows);
                                 if let Some(inline) = &mut inline {
@@ -632,6 +702,9 @@ impl TuiView {
                             }
                             _ => input::dispatch(self, event)?,
                         }
+                        if !self.is_open() {
+                            break;
+                        }
                     }
                 }
                 Poll::Pending => {
@@ -645,6 +718,10 @@ impl TuiView {
                 }
             }
         }
+        if let Some(inline) = inline {
+            inline.write_pending(out, &size, self)?;
+        }
+        Ok(())
     }
 }
 
