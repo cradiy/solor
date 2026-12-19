@@ -1,4 +1,4 @@
-use crate::{COL, ROW};
+use crate::{COL, ROW, cols, rows};
 use anyhow::Result;
 use smol_str::SmolStr;
 use solor::{
@@ -124,24 +124,23 @@ pub fn cell_canvas(
             (((start + size) / unit).round() - (start / unit).round()) as u16
         };
         let columns = extent(bounds.origin.x.get(), cx.size.width.get(), COL);
-        let rows = extent(bounds.origin.y.get(), cx.size.height.get(), ROW);
         let mut canvas = CellCanvas {
             columns,
-            rows,
+            rows: extent(bounds.origin.y.get(), cx.size.height.get(), ROW),
             lines: Vec::new(),
         };
         draw(&mut canvas, cx)?;
         let ink = Rc::new(cx.text_color()?);
-        for (row, ops) in canvas.lines.into_iter().enumerate() {
+        for (row, ops) in (0..canvas.rows).zip(canvas.lines) {
             if !ops.is_empty() {
                 cx.draw_host(
                     Origin {
                         x: px(0.),
-                        y: px(row as f32 * ROW),
+                        y: rows(row),
                     },
                     Size {
-                        width: px(f32::from(columns) * COL),
-                        height: px(ROW),
+                        width: cols(columns),
+                        height: rows(1),
                     },
                     CellRow {
                         ink: ink.clone(),

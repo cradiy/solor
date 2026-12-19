@@ -5,7 +5,7 @@ use lune_kitty_graphics::{Decoder, ImageChange, ImageStore};
 use solor::{
     ImageAsset, SharedString, Styled, Ui, component, div, image, px, text, text::TextInputState,
 };
-use solor_tui::{GraphicsProtocol, Tui};
+use solor_tui::{GraphicsProtocol, Tui, cols, rows};
 use solor_widgets::{Button, TextInput};
 
 fn key(code: KeyCode) -> Event {
@@ -542,23 +542,23 @@ fn moving_an_overlay_restores_the_underlying_wide_glyph() -> Result<()> {
     let mut view = Tui::default().graphics(GraphicsProtocol::Kitty).mount(
         Ui::new(),
         component(move |cx| {
-            let top = cx.signal(px(16.));
+            let top = cx.signal(rows(1));
             div()
                 .w_full()
                 .h_full()
                 .focusable()
                 .auto_focus()
-                .on_key_down(move |_, cx| cx.set(top, px(48.)))
-                .child(text("中文").absolute().top(px(16.)))
-                .child(text("AB").absolute().top(px(48.)))
-                .child(image(icon).absolute().top(px(32.)).w(px(8.)).h(px(16.)))
+                .on_key_down(move |_, cx| cx.set(top, rows(3)))
+                .child(text("中文").absolute().top(rows(1)))
+                .child(text("AB").absolute().top(rows(3)))
+                .child(image(icon).absolute().top(rows(2)).w(cols(1)).h(rows(1)))
                 .child(
                     div()
                         .absolute()
                         .top(top)
-                        .left(px(8.))
-                        .w(px(8.))
-                        .h(px(16.))
+                        .left(cols(1))
+                        .w(cols(1))
+                        .h(rows(1))
                         .bg(rgb(0xabcdef)),
                 )
         }),
@@ -692,15 +692,15 @@ fn native_scroll_keeps_fixed_rows_and_repositions_the_editor_cursor() -> Result<
                 .w_full()
                 .h_full()
                 .flex_col()
-                .child(text("Header").h(px(16.)))
+                .child(text("Header").h(rows(1)))
                 .child(
-                    div().w_full().h(px(160.)).overflow_y_scroll().child(
+                    div().w_full().h(rows(10)).overflow_y_scroll().child(
                         text(lines)
                             .white_space(solor::style::WhiteSpace::Pre)
                             .flex_shrink(0.),
                     ),
                 )
-                .child(text("Footer").h(px(16.)))
+                .child(text("Footer").h(rows(1)))
         }),
     )?;
     let mut out = Vec::new();
@@ -728,6 +728,57 @@ fn native_scroll_keeps_fixed_rows_and_repositions_the_editor_cursor() -> Result<
             "{update:?}"
         );
         assert!(update.ends_with("\x1b[6;3H"), "{update:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn cell_layout_tracks_sidebar_width_and_terminal_resize() -> Result<()> {
+    use solor_tui::{WindowSize, cell_canvas};
+    use std::{cell::Cell, rc::Rc};
+
+    for protocol in [GraphicsProtocol::None, GraphicsProtocol::Kitty] {
+        let mut ui = Ui::new();
+        let sidebar = ui.context().signal(cols(5));
+        let content = Rc::new(Cell::new((0, 0)));
+        let measured = content.clone();
+        let mut view = Tui::default().graphics(protocol).mount(
+            ui,
+            component(move |_| {
+                div()
+                    .w_full()
+                    .h_full()
+                    .flex_row()
+                    .gap(cols(1))
+                    .child(div().w(sidebar).flex_shrink(0.))
+                    .child(
+                        cell_canvas(move |canvas, _| {
+                            measured.set((canvas.columns(), canvas.rows()));
+                            Ok(())
+                        })
+                        .flex_1()
+                        .h(rows(5))
+                        .px(cols(1))
+                        .py(rows(1)),
+                    )
+            }),
+        )?;
+        let mut out = Vec::new();
+        view.draw(&mut out, 24, 8)?;
+        assert_eq!(content.get(), (16, 3));
+        view.context().set(sidebar, cols(8))?;
+        view.draw(&mut out, 24, 8)?;
+        assert_eq!(content.get(), (13, 3));
+        view.draw_sized(
+            &mut out,
+            &WindowSize {
+                columns: 40,
+                rows: 10,
+                width: 440,
+                height: 190,
+            },
+        )?;
+        assert_eq!(content.get(), (29, 3));
     }
     Ok(())
 }
@@ -763,8 +814,8 @@ fn canvas_uses_content_cells_for_pointer_edits_and_clips_wide_text() -> Result<(
             })
             .w_full()
             .h_full()
-            .px(px(8.))
-            .py(px(16.))
+            .px(cols(1))
+            .py(rows(1))
             .on_pointer_down(move |event, cx| cx.set(mark, pointer_cell(event)))
         }),
     )?;

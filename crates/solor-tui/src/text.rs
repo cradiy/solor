@@ -1,4 +1,4 @@
-use crate::{COL, CellMetrics, ROW};
+use crate::{COL, CellMetrics, ROW, cols, rows};
 use solor::{
     layout::{self, Origin},
     px,
@@ -31,8 +31,8 @@ impl TextMaskSource for CellText {
 impl PlatformText for CellText {
     fn cell_size(&self) -> Option<layout::Size> {
         Some(layout::Size {
-            width: px(COL),
-            height: px(ROW),
+            width: cols(1),
+            height: rows(1),
         })
     }
 

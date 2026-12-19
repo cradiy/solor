@@ -20,7 +20,7 @@ pub use crossterm::{event, terminal::WindowSize};
 use futures_core::Stream;
 pub use input::KeyboardMode;
 use solor::{
-    Instant, Render, Ui, ViewFrame,
+    Instant, Pixels, Render, Ui, ViewFrame,
     layout::Size,
     platform::{EventResponse, Presentation, UiWindow, ViewRenderer, WindowEvent, WindowHandler},
     px,
@@ -38,6 +38,16 @@ use std::{
 
 const COL: f32 = 8.;
 const ROW: f32 = 16.;
+
+/// Logical width of `count` columns in the native terminal grid.
+pub const fn cols(count: u16) -> Pixels {
+    px(count as f32 * COL)
+}
+
+/// Logical height of `count` rows in the native terminal grid.
+pub const fn rows(count: u16) -> Pixels {
+    px(count as f32 * ROW)
+}
 
 /// Runs a Solor view on the alternate screen. Ctrl+C copies a selection or quits if empty.
 pub fn run_tui(ui: Ui, root: impl Render) -> Result<()> {
