@@ -17,6 +17,7 @@ const TILE_COLS: u32 = 24;
 const TILE_ROWS: u32 = 10;
 
 pub(super) struct Canvas {
+    passthrough: crate::Passthrough,
     renderer: CpuRenderer,
     extent: Option<(DeviceSize, u16, u16)>,
     images: Vec<u32>,
@@ -26,8 +27,9 @@ pub(super) struct Canvas {
 }
 
 impl Canvas {
-    pub fn new() -> Self {
+    pub fn new(passthrough: crate::Passthrough) -> Self {
         Self {
+            passthrough,
             renderer: WindowBackground::Transparent.into(),
             extent: None,
             images: Vec::new(),
@@ -39,7 +41,7 @@ impl Canvas {
 
     pub fn clear(&mut self, out: &mut impl Write) -> io::Result<()> {
         for id in &self.images {
-            kitty::delete(out, *id, true)?;
+            kitty::delete(out, *id, None, self.passthrough)?;
         }
         self.images.clear();
         self.extent = None;
@@ -112,6 +114,7 @@ impl Canvas {
                     FlushCompress::Finish,
                 )?;
                 let command = Command::new(Action::Display)
+                    .passthrough(self.passthrough)
                     .set('i', id)
                     .set('C', 1)
                     .set('z', -1)

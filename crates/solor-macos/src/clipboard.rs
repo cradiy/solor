@@ -9,7 +9,8 @@ use solor::clipboard::{
     PlatformClipboard, STYLED_TEXT_MIME, StyledClipboardRead,
 };
 
-pub(crate) struct MacClipboard;
+/// The general pasteboard, also available without an AppKit window.
+pub struct MacClipboard;
 
 fn pasteboard_type(mime: &str) -> Result<Retained<NSString>> {
     match mime {

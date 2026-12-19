@@ -3,6 +3,32 @@ use solor::{Styled, Ui, component, div, style::WhiteSpace, text};
 use solor_tui::{CellMetrics, CellViewport, GraphicsProtocol, Tui};
 
 #[test]
+fn wide_ambiguous_cells_align_indexed_text_and_ellipsis() -> anyhow::Result<()> {
+    let metrics = CellMetrics::default()
+        .wide_ambiguous(true)
+        .width_override(|cluster| (cluster == "·").then_some(1));
+    let line = metrics.index("·★defgh");
+    assert_eq!(line.column_at("·★".len()), Some(3));
+    assert_eq!(line.byte_at(2), "·".len());
+    assert_eq!(line.clip(2..5), " de");
+
+    let mut view = Tui::default().cell_metrics(metrics).mount(
+        Ui::new(),
+        component(|_| {
+            text("·★defgh")
+                .w(solor_tui::cols(5))
+                .whitespace_nowrap()
+                .text_ellipsis()
+        }),
+    )?;
+    let frame = view.draw_cells(5, 1)?;
+    let row = frame.rows().next().unwrap();
+    assert_eq!(row.iter().map(|c| c.text()).collect::<String>(), "·★…");
+    assert!(row[2].is_continuation() && row[4].is_continuation());
+    Ok(())
+}
+
+#[test]
 fn editor_hit_testing_and_clipping_preserve_whole_graphemes() {
     let metrics = CellMetrics::new(8);
     let line = "e\u{301}\t文X界";

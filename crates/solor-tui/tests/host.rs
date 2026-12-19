@@ -9,6 +9,44 @@ use std::{
 };
 
 #[test]
+fn ansi_palette_reduction_preserves_cell_colors_for_custom_hosts() -> Result<()> {
+    use solor::{Styled, rgb};
+    use solor_tui::{CellStyle, ColorMode, cell_canvas};
+
+    let style = CellStyle {
+        fg: Some(rgb(0xff0000)),
+        bg: Some(rgb(0x808080)),
+        bold: true,
+        ..Default::default()
+    };
+    for (mode, expected) in [
+        (ColorMode::Ansi256, "\x1b[0;1;38;5;196;48;5;244mX"),
+        (ColorMode::Ansi16, "\x1b[0;1;91;100mX"),
+        (ColorMode::Monochrome, "\x1b[0;1mX"),
+    ] {
+        let mut view = Tui::default().color_mode(mode).mount(
+            Ui::new(),
+            component(move |_| {
+                cell_canvas(move |canvas, _| {
+                    canvas.put_styled(0, 0, "X", style);
+                    Ok(())
+                })
+                .w_full()
+                .h_full()
+            }),
+        )?;
+        let mut out = Vec::new();
+        view.draw(&mut out, 1, 1)?;
+        assert!(String::from_utf8(out)?.contains(expected));
+        assert_eq!(
+            view.draw_cells(1, 1)?.rows().next().unwrap()[0].style(),
+            style
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn cell_backend_replaces_wide_glyphs_and_refreshes_after_switching_outputs() -> Result<()> {
     use solor::{Styled, rgb};
     use solor_tui::{CellStyle, cell_canvas};
@@ -187,5 +225,44 @@ fn clipboard_and_primary_survive_the_same_output_flush() -> Result<()> {
         };
         assert_eq!(value?.as_deref(), Some(expected));
     }
+    Ok(())
+}
+
+#[test]
+fn hyperlink_diffs_follow_the_target_and_visible_graphemes() -> Result<()> {
+    use solor::Styled;
+    use solor_tui::{CellStyle, cell_canvas};
+
+    let mut ui = Ui::new();
+    let target = ui.context().signal("https://example.org/a");
+    let mut view = Tui::default().mount(
+        ui,
+        component(move |_| {
+            cell_canvas(move |canvas, cx| {
+                assert!(
+                    canvas
+                        .put_link(0, 0, "x", "x\x1b\\injected", CellStyle::default())
+                        .is_err()
+                );
+                canvas.put_link(0, 0, "文A界", cx.read(target)?, CellStyle::default())
+            })
+            .w_full()
+            .h_full()
+        }),
+    )?;
+    let mut out = Vec::new();
+    view.draw(&mut out, 4, 1)?;
+    assert!(std::str::from_utf8(&out)?.contains("文A\x1b]8;;\x1b\\"));
+    out.clear();
+    let url = "https://example.org/b";
+    view.context().set(target, url)?;
+    view.draw(&mut out, 4, 1)?;
+    assert!(
+        std::str::from_utf8(&out)?.contains("\x1b]8;;https://example.org/b\x1b\\文A\x1b]8;;\x1b\\")
+    );
+    let frame = view.draw_cells(4, 1)?;
+    let row = frame.rows().next().unwrap();
+    assert_eq!(row[1].link(), Some(url));
+    assert_eq!(row[3].link(), None);
     Ok(())
 }

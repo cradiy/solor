@@ -57,10 +57,26 @@ impl ClippedLine<'_> {
 }
 
 /// Fixed-grid measurement for a single logical line without its line ending.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug)]
 pub struct CellMetrics {
     tab_width: u16,
+    wide_ambiguous: bool,
+    override_width: Option<fn(&str) -> Option<usize>>,
 }
+
+impl PartialEq for CellMetrics {
+    fn eq(&self, other: &Self) -> bool {
+        self.tab_width == other.tab_width
+            && self.wide_ambiguous == other.wide_ambiguous
+            && match (self.override_width, other.override_width) {
+                (Some(a), Some(b)) => std::ptr::fn_addr_eq(a, b),
+                (None, None) => true,
+                _ => false,
+            }
+    }
+}
+
+impl Eq for CellMetrics {}
 
 impl Default for CellMetrics {
     fn default() -> Self {
@@ -79,7 +95,22 @@ impl CellMetrics {
     pub fn new(tab_width: u16) -> Self {
         Self {
             tab_width: tab_width.max(1),
+            wide_ambiguous: false,
+            override_width: None,
         }
+    }
+
+    /// Matches terminals that display East Asian ambiguous characters in two columns.
+    pub fn wide_ambiguous(mut self, wide: bool) -> Self {
+        self.wide_ambiguous = wide;
+        self
+    }
+
+    /// Overrides non-ASCII grapheme widths. Return one or two columns, or
+    /// `None` for Unicode measurement. Keep results stable for the view's lifetime.
+    pub fn width_override(mut self, measure: fn(&str) -> Option<usize>) -> Self {
+        self.override_width = Some(measure);
+        self
     }
 
     pub(crate) fn advance(self, cluster: &str, column: usize) -> usize {
@@ -88,6 +119,10 @@ impl CellMetrics {
             tab - column % tab
         } else if cluster.len() == 1 {
             1
+        } else if let Some(width @ 1..=2) = self.override_width.and_then(|f| f(cluster)) {
+            width
+        } else if self.wide_ambiguous {
+            cluster.width_cjk().clamp(1, 2)
         } else {
             cluster.width().clamp(1, 2)
         }

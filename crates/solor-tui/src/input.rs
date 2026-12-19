@@ -31,6 +31,21 @@ pub enum KeyboardMode {
 }
 
 impl KeyboardMode {
+    /// Queries the controlling terminal before starting an input reader.
+    /// This can block while waiting for replies. An unsuccessful probe selects
+    /// [`Self::Standard`], leaving Alt shortcuts intact.
+    pub fn detect() -> Self {
+        use std::io::{self, IsTerminal};
+        if io::stdin().is_terminal()
+            && io::stdout().is_terminal()
+            && crossterm::terminal::supports_keyboard_enhancement().unwrap_or(false)
+        {
+            Self::ReportEvents
+        } else {
+            Self::Standard
+        }
+    }
+
     pub(super) fn enhancements(self) -> Option<Flags> {
         match self {
             Self::Standard | Self::EscapePrefix => None,
@@ -242,7 +257,7 @@ fn printable(key: crossterm::event::KeyEvent) -> Option<char> {
 }
 
 #[cfg(unix)]
-type Next = std::task::Poll<Option<std::io::Result<Event>>>;
+pub(super) type Next = std::task::Poll<Option<std::io::Result<Event>>>;
 
 // Legacy terminals report presses without releases. A PTY does not preserve IME
 // transaction boundaries, so join only printable keys already ready for this editor.

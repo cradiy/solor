@@ -31,12 +31,13 @@ impl PlatformClipboard for TerminalClipboard {
 }
 
 pub(super) struct TerminalClipboards {
+    passthrough: crate::Passthrough,
     clipboard: Rc<TerminalClipboard>,
     primary: Rc<TerminalClipboard>,
 }
 
 impl TerminalClipboards {
-    pub fn attach(ui: &mut solor::Ui) -> Self {
+    pub fn attach(ui: &mut solor::Ui, passthrough: crate::Passthrough) -> Self {
         let clipboard = Rc::new(TerminalClipboard::default());
         let primary = Rc::new(TerminalClipboard::default());
         if !ui.clipboard().is_available() {
@@ -45,7 +46,11 @@ impl TerminalClipboards {
         if !ui.primary_selection().is_available() {
             ui.set_primary_selection(primary.clone());
         }
-        Self { clipboard, primary }
+        Self {
+            clipboard,
+            primary,
+            passthrough,
+        }
     }
 
     pub fn pending(&self) -> bool {
@@ -69,7 +74,9 @@ impl TerminalClipboards {
                 && let Some(text) = selection.text.borrow().as_ref()
             {
                 let data = Base64Display::new(text.as_bytes(), &STANDARD);
-                write!(out, "\x1b]52;{target};{data}\x1b\\")?;
+                let mut sequence = self.passthrough.begin(out)?;
+                write!(sequence, "]52;{target};{data}")?;
+                sequence.end()?;
                 out.flush()?;
                 selection.pending.set(false);
             }

@@ -33,14 +33,22 @@ pub(super) struct Picture {
 
 #[derive(Default)]
 pub(super) struct Graphics {
+    passthrough: crate::Passthrough,
     ids: HashMap<ImageAsset, u32>,
     visible: Vec<Picture>,
 }
 
 impl Graphics {
+    pub fn new(passthrough: crate::Passthrough) -> Self {
+        Self {
+            passthrough,
+            ..Self::default()
+        }
+    }
+
     pub fn clear(&mut self, out: &mut impl Write) -> io::Result<()> {
         for id in self.ids.values() {
-            delete(out, *id, true)?;
+            delete(out, *id, None, self.passthrough)?;
         }
         self.ids.clear();
         self.visible.clear();
@@ -57,23 +65,44 @@ impl Graphics {
         if !reset && self.visible == *pictures {
             return Ok(false);
         }
-        // A single transfer can serve multiple cropped placements of the same asset.
-        let mut next = HashMap::with_capacity(self.ids.len());
-        for picture in pictures.iter() {
-            if let Some(id) = self.ids.get(&picture.asset) {
-                next.insert(picture.asset.clone(), *id);
+        // A placement is identified by the image ID and its one-based draw slot.
+        // Moving or cropping a slot replaces it without disturbing sibling placements.
+        let same_assets = self
+            .visible
+            .iter()
+            .map(|p| &p.asset)
+            .eq(pictures.iter().map(|p| &p.asset));
+        if !same_assets {
+            let mut next = HashMap::with_capacity(self.ids.len());
+            for picture in pictures.iter() {
+                if let Some(id) = self.ids.get(&picture.asset) {
+                    next.insert(picture.asset.clone(), *id);
+                }
             }
+            for (asset, id) in &self.ids {
+                if !next.contains_key(asset) {
+                    delete(out, *id, None, self.passthrough)?;
+                }
+            }
+            for (slot, old) in self.visible.iter().enumerate() {
+                if pictures.get(slot).is_none_or(|p| p.asset != old.asset)
+                    && let Some(id) = next.get(&old.asset)
+                {
+                    delete(out, *id, Some(placement_id(slot)?), self.passthrough)?;
+                }
+            }
+            self.ids = next;
         }
-        for (asset, id) in &self.ids {
-            delete(out, *id, !next.contains_key(asset))?;
-        }
-        for picture in pictures.iter() {
-            let id = match next.get(&picture.asset) {
+        for (slot, picture) in pictures.iter().enumerate() {
+            if !reset && self.visible.get(slot) == Some(picture) {
+                continue;
+            }
+            let id = match self.ids.get(&picture.asset) {
                 Some(id) => *id,
                 None => {
                     let id = next_id()?;
-                    upload(out, id, &picture.asset)?;
-                    next.insert(picture.asset.clone(), id);
+                    upload(out, id, &picture.asset, self.passthrough)?;
+                    self.ids.insert(picture.asset.clone(), id);
                     id
                 }
             };
@@ -81,7 +110,9 @@ impl Graphics {
             let s = picture.source;
             area.move_to(out, r.x, r.y)?;
             Command::new(Action::Place)
+                .passthrough(self.passthrough)
                 .set('i', id)
+                .set('p', placement_id(slot)?)
                 .set('q', 2)
                 .set('C', 1)
                 .set('z', -1)
@@ -93,7 +124,6 @@ impl Graphics {
                 .set('h', (s.bottom - s.top) as u32)
                 .write_to(out, &[])?;
         }
-        self.ids = next;
         std::mem::swap(&mut self.visible, pictures);
         pictures.clear();
         Ok(true)
@@ -118,9 +148,15 @@ pub(super) fn straight_alpha(bytes: &mut [u8]) {
     }
 }
 
-fn upload(out: &mut impl Write, id: u32, asset: &ImageAsset) -> io::Result<()> {
+fn upload(
+    out: &mut impl Write,
+    id: u32,
+    asset: &ImageAsset,
+    passthrough: crate::Passthrough,
+) -> io::Result<()> {
     let size = asset.dimensions();
     Command::new(Action::Transmit)
+        .passthrough(passthrough)
         .set('f', 32)
         .set('i', id)
         .set('s', size.width)
@@ -129,10 +165,23 @@ fn upload(out: &mut impl Write, id: u32, asset: &ImageAsset) -> io::Result<()> {
         .encode(out, asset.pixels().as_flattened(), true)
 }
 
-pub(super) fn delete(out: &mut impl Write, id: u32, free: bool) -> io::Result<()> {
-    Command::new(Action::Delete)
-        .set('d', if free { 'I' } else { 'i' })
+fn placement_id(slot: usize) -> io::Result<u32> {
+    u32::try_from(slot + 1).map_err(|_| io::Error::other("Kitty placement IDs exhausted"))
+}
+
+pub(super) fn delete(
+    out: &mut impl Write,
+    id: u32,
+    placement: Option<u32>,
+    passthrough: crate::Passthrough,
+) -> io::Result<()> {
+    let command = Command::new(Action::Delete)
+        .passthrough(passthrough)
         .set('i', id)
-        .set('q', 2)
-        .write_to(out, &[])
+        .set('q', 2);
+    match placement {
+        Some(p) => command.set('d', 'i').set('p', p),
+        None => command.set('d', 'I'),
+    }
+    .write_to(out, &[])
 }

@@ -1,7 +1,7 @@
 mod damage;
 
 use crate::{
-    COL, CellStyle, ROW, TerminalArea,
+    COL, CellStyle, ColorMode, ROW, TerminalArea,
     cell_canvas::{CellRow, Op},
     kitty::{Graphics, Picture},
 };
@@ -17,6 +17,7 @@ use solor::{
 use std::{
     io::{self, Write},
     ops::Range,
+    sync::Arc,
 };
 
 #[derive(Clone, Copy, PartialEq)]
@@ -193,6 +194,7 @@ struct CellWriter<'a, W> {
     area: TerminalArea,
     fullscreen: bool,
     style: Option<CellStyle>,
+    color: ColorMode,
 }
 
 /// One physical terminal column, including the continuation of a wide grapheme.
@@ -200,6 +202,7 @@ struct CellWriter<'a, W> {
 pub struct Cell {
     style: CellStyle,
     text: SmolStr,
+    link: Option<Arc<SmolStr>>,
     tail: bool,
 }
 
@@ -211,6 +214,11 @@ impl Cell {
         } else {
             &self.text
         }
+    }
+
+    /// Hyperlink target of this column, including wide glyph continuations.
+    pub fn link(&self) -> Option<&str> {
+        self.link.as_deref().map(SmolStr::as_str)
     }
 
     /// Whether the grapheme starts in a preceding column.
@@ -244,26 +252,36 @@ impl<W: Write> Target for CellWriter<'_, W> {
     fn span(&mut self, start: usize, width: usize, cells: &[Cell]) -> io::Result<()> {
         let out = &mut *self.out;
         self.area.move_to(out, start % width, start / width)?;
+        let mut active_link = None;
         for cell in cells {
             if cell.tail {
                 continue;
             }
-            if self.style != Some(cell.style) {
+            let mut style = cell.style;
+            if self.color == ColorMode::Monochrome {
+                style.fg = None;
+                style.bg = None;
+                style.underline_color = None;
+            }
+            if self.style != Some(style) {
                 out.write_all(b"\x1b[0")?;
-                cell.style.write(out)?;
-                for (kind, c) in [
-                    (38, cell.style.fg),
-                    (48, cell.style.bg),
-                    (58, cell.style.underline_color),
-                ] {
+                style.write(out)?;
+                for (kind, c) in [(38, style.fg), (48, style.bg), (58, style.underline_color)] {
                     if let Some(c) = c {
-                        write!(out, ";{kind};2;{};{};{}", c.red, c.green, c.blue)?;
+                        self.color.write(out, kind, c)?;
                     }
                 }
                 out.write_all(b"m")?;
-                self.style = Some(cell.style);
+                self.style = Some(style);
+            }
+            if cell.link() != active_link {
+                active_link = cell.link();
+                write!(out, "\x1b]8;;{}\x1b\\", active_link.unwrap_or_default())?;
             }
             out.write_all(cell.text().as_bytes())?;
+        }
+        if active_link.is_some() {
+            out.write_all(b"\x1b]8;;\x1b\\")?;
         }
         Ok(())
     }
@@ -294,6 +312,8 @@ fn blend(top: Rgba, bottom: Option<Rgba>) -> Rgba {
 #[derive(Default)]
 pub(super) struct Grid {
     metrics: crate::CellMetrics,
+    border_glyphs: [&'static str; 6],
+    color: ColorMode,
     native_scroll: bool,
     width: usize,
     first_row: usize,
@@ -306,10 +326,32 @@ pub(super) struct Grid {
 }
 
 impl Grid {
-    pub fn new(native_scroll: bool, metrics: crate::CellMetrics) -> Self {
+    pub fn new(
+        native_scroll: bool,
+        metrics: crate::CellMetrics,
+        color: ColorMode,
+        passthrough: crate::Passthrough,
+    ) -> Self {
         Self {
             metrics,
+            border_glyphs: [
+                ("┌", "+"),
+                ("┐", "+"),
+                ("└", "+"),
+                ("┘", "+"),
+                ("─", "-"),
+                ("│", "|"),
+            ]
+            .map(|(ch, fallback)| {
+                if metrics.advance(ch, 0) == 1 {
+                    ch
+                } else {
+                    fallback
+                }
+            }),
+            color,
             native_scroll,
+            graphics: Graphics::new(passthrough),
             ..Self::default()
         }
     }
@@ -328,6 +370,7 @@ impl Grid {
             area,
             fullscreen,
             style: None,
+            color: self.color,
         };
         let reset = self.render(&mut writer, frame, area.columns, area.rows, kitty, reset)?;
         let text_changed = writer.style.is_some();
@@ -425,6 +468,10 @@ impl Grid {
         let first = exposed.y * width;
         if self.native_scroll
             && repair.shift != 0
+            && !self
+                .pictures
+                .iter()
+                .any(|p| !p.rect.intersect(rows).empty())
             && self.worth_scrolling(repair)
             && writer.scroll(repair, viewport.bottom)?
         {
@@ -533,7 +580,14 @@ impl Grid {
         }
     }
 
-    fn put(&mut self, i: usize, width: usize, text: &str, mut attrs: CellStyle) {
+    fn put(
+        &mut self,
+        i: usize,
+        width: usize,
+        text: &str,
+        mut attrs: CellStyle,
+        link: Option<&Arc<SmolStr>>,
+    ) {
         let Some(color) = attrs.fg.filter(|color| color.alpha != 0) else {
             return;
         };
@@ -550,8 +604,10 @@ impl Grid {
         attrs.fg = Some(blend(color, attrs.bg));
         attrs.underline_color = attrs.underline_color.map(|c| blend(c, cell.style.bg));
         cell.style = attrs;
+        cell.link = link.cloned();
         for tail in &mut self.cells[i + 1..i + width] {
             tail.tail = true;
+            tail.link = link.cloned();
         }
     }
 
@@ -579,7 +635,7 @@ impl Grid {
                 Op::Fill(range, color) => {
                     self.fill(visible(range.start.into(), range.end.into()), |_, _| *color);
                 }
-                Op::Text(column, text, style) => {
+                Op::Text(column, text, style, link) => {
                     for span in self.metrics.spans_from(text, (0, (*column).into())) {
                         let columns = span.columns;
                         if x + columns.start as isize >= clip.right as isize {
@@ -599,10 +655,16 @@ impl Grid {
                         let glyph = &text[span.bytes];
                         if glyph == "\t" || r.right - r.x != columns.len() {
                             for col in r.x..r.right {
-                                self.put(self.index(col, y), 1, " ", attrs);
+                                self.put(self.index(col, y), 1, " ", attrs, None);
                             }
                         } else {
-                            self.put(self.index(r.x, y), columns.len(), glyph, attrs);
+                            self.put(
+                                self.index(r.x, y),
+                                columns.len(),
+                                glyph,
+                                attrs,
+                                link.as_ref(),
+                            );
                         }
                     }
                 }
@@ -760,10 +822,10 @@ impl Grid {
                                     let left = x.max(clip.x as isize) as usize;
                                     let right = ((x + w as isize) as usize).min(clip.right);
                                     for column in left..right {
-                                        self.put(self.index(column, y), 1, " ", attrs);
+                                        self.put(self.index(column, y), 1, " ", attrs, None);
                                     }
                                 } else if x >= clip.x as isize && x as usize + w <= clip.right {
-                                    self.put(self.index(x as usize, y), w, text, attrs);
+                                    self.put(self.index(x as usize, y), w, text, attrs, None);
                                 }
                             }
                         }
@@ -782,6 +844,7 @@ impl Grid {
                     // Leave room for the label in controls only one or two cells tall.
                     let horizontal = b.bottom >= b.y + 3
                         || (paint.widths.left.get() == 0. && paint.widths.right.get() == 0.);
+                    let [tl, tr, bl, br, h, v] = self.border_glyphs;
                     for y in r.y..r.bottom {
                         for x in r.x..r.right {
                             let top = horizontal && y == b.y && paint.widths.top.get() > 0.;
@@ -804,12 +867,12 @@ impl Grid {
                                 continue;
                             };
                             let ch = match (top, bottom, left, right) {
-                                (true, _, true, _) => "┌",
-                                (true, _, _, true) => "┐",
-                                (_, true, true, _) => "└",
-                                (_, true, _, true) => "┘",
-                                (true, _, _, _) | (_, true, _, _) => "─",
-                                _ => "│",
+                                (true, _, true, _) => tl,
+                                (true, _, _, true) => tr,
+                                (_, true, true, _) => bl,
+                                (_, true, _, true) => br,
+                                (true, _, _, _) | (_, true, _, _) => h,
+                                _ => v,
                             };
                             self.put(
                                 self.index(x, y),
@@ -819,6 +882,7 @@ impl Grid {
                                     fg: Some(*c),
                                     ..Default::default()
                                 },
+                                None,
                             );
                         }
                     }

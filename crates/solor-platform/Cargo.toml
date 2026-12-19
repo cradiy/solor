@@ -11,6 +11,7 @@ workspace = true
 
 [features]
 tui = ["dep:solor-tui"]
+system-clipboard = ["solor-linux/wayland-clipboard"]
 audio-routing = ["solor-android/audio-routing"]
 bluetooth-le = ["solor-android/bluetooth-le"]
 gpu = ["dep:solor-render-gpu", "solor-linux/gpu", "solor-macos/gpu", "solor-web/gpu", "solor-android/gpu"]

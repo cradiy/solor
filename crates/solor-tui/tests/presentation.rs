@@ -585,6 +585,14 @@ fn editor_cursor_survives_redraw_resize_and_return_to_text_input() -> Result<()>
     view.set_cursor(&mut out, Cursor::default().bar())?;
     assert_eq!(out, b"\x1b[4 q\x1b[6 q\x1b[1;3H");
     out.clear();
+    view.suspend(&mut out)?;
+    assert_eq!(out, b"\x1b[<1u\x1b[0 q");
+    out.clear();
+    view.draw(&mut out, 20, 5)?;
+    assert!(out.starts_with(b"\x1b[>1u"));
+    assert!(out.windows(2).any(|pair| pair == b"ab"));
+    assert!(out.ends_with(b"\x1b[6 q\x1b[1;3H\x1b[?25h"));
+    out.clear();
     view.finish(&mut out)?;
     assert_eq!(out, b"\x1b[<1u\x1b[0 q");
     Ok(())

@@ -169,7 +169,12 @@ impl PlatformText for CellText {
             for (i, line) in lines.iter_mut().enumerate() {
                 let clamped = clipped && i + 1 == count && req.overflow == TextOverflow::Ellipsis;
                 if req.overflow != TextOverflow::Clip && (line.width > limit || clamped) {
-                    elide(line, req.overflow, limit);
+                    elide(
+                        line,
+                        req.overflow,
+                        limit,
+                        self.0.advance("…", 0) as f32 * COL,
+                    );
                 }
                 let extra = (width.unwrap_or(line.width) - line.width).max(0.);
                 let shift = match req.alignment {
@@ -282,8 +287,8 @@ fn glyph(range: Range<usize>, x: f32, width: f32) -> Glyph {
     }
 }
 
-fn elide(line: &mut Line, mode: TextOverflow, limit: f32) {
-    if limit < COL {
+fn elide(line: &mut Line, mode: TextOverflow, limit: f32, ellipsis: f32) {
+    if limit < ellipsis {
         line.glyphs = Arc::default();
         line.width = 0.;
         return;
@@ -299,7 +304,7 @@ fn elide(line: &mut Line, mode: TextOverflow, limit: f32) {
         } else {
             glyphs[left].width
         };
-        if prefix + suffix + advance + COL > limit {
+        if prefix + suffix + advance + ellipsis > limit {
             break;
         }
         if from_right {
@@ -315,9 +320,9 @@ fn elide(line: &mut Line, mode: TextOverflow, limit: f32) {
         .map_or_else(|| glyphs.first().map_or(0, |g| g.start), |g| g.end);
     let mut visible = Vec::with_capacity(left + 1 + glyphs.len() - right);
     visible.extend_from_slice(&glyphs[..left]);
-    visible.push(glyph(boundary..boundary, prefix, COL));
+    visible.push(glyph(boundary..boundary, prefix, ellipsis));
     visible.extend_from_slice(&glyphs[right..]);
-    line.width = reposition(&mut visible[left + 1..], prefix + COL);
+    line.width = reposition(&mut visible[left + 1..], prefix + ellipsis);
     line.glyphs = visible.into();
 }
 

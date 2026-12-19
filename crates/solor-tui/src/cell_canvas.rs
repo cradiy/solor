@@ -8,7 +8,7 @@ use solor::{
     px,
     style::UnderlineStyle,
 };
-use std::{ops::Range, rc::Rc};
+use std::{ops::Range, rc::Rc, sync::Arc};
 use unicode_segmentation::UnicodeSegmentation;
 
 /// Styling for a run of terminal cells.
@@ -33,7 +33,7 @@ pub struct CellStyle {
 #[derive(PartialEq)]
 pub(super) enum Op {
     Fill(Range<u16>, Rgba),
-    Text(u16, SmolStr, CellStyle),
+    Text(u16, SmolStr, CellStyle, Option<Arc<SmolStr>>),
 }
 
 #[derive(PartialEq)]
@@ -86,6 +86,34 @@ impl CellCanvas {
 
     /// Writes styled text, clipping at the right edge without splitting graphemes.
     pub fn put_styled(&mut self, column: u16, row: u16, text: &str, style: CellStyle) {
+        self.put_run(column, row, text, style, None);
+    }
+
+    /// Associates the visible text with an OSC 8 URI. The terminal handles activation.
+    pub fn put_link(
+        &mut self,
+        column: u16,
+        row: u16,
+        text: &str,
+        uri: &str,
+        style: CellStyle,
+    ) -> Result<()> {
+        anyhow::ensure!(
+            !uri.is_empty() && !uri.chars().any(char::is_control),
+            "invalid terminal hyperlink target"
+        );
+        self.put_run(column, row, text, style, Some(Arc::new(SmolStr::new(uri))));
+        Ok(())
+    }
+
+    fn put_run(
+        &mut self,
+        column: u16,
+        row: u16,
+        text: &str,
+        style: CellStyle,
+        link: Option<Arc<SmolStr>>,
+    ) {
         if column >= self.columns || row >= self.rows || text.is_empty() {
             return;
         }
@@ -101,7 +129,7 @@ impl CellCanvas {
             text
         };
         self.line(row)
-            .push(Op::Text(column, SmolStr::new(text), style));
+            .push(Op::Text(column, SmolStr::new(text), style, link));
     }
 }
 

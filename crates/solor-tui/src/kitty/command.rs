@@ -62,6 +62,7 @@ impl From<Action> for Value {
 #[derive(Clone, Debug)]
 pub struct Command {
     action: Action,
+    passthrough: crate::Passthrough,
     controls: SmallVec<[(char, Value); 10]>,
 }
 
@@ -70,8 +71,15 @@ impl Command {
     pub fn new(action: Action) -> Self {
         Self {
             action,
+            passthrough: crate::Passthrough::Direct,
             controls: SmallVec::new(),
         }
+    }
+
+    /// Wraps each graphics chunk for the selected multiplexer.
+    pub fn passthrough(mut self, mode: crate::Passthrough) -> Self {
+        self.passthrough = mode;
+        self
     }
 
     /// Sets or replaces a control. The encoder supplies `a` and `m`.
@@ -93,7 +101,7 @@ impl Command {
 
     pub(super) fn encode(
         &self,
-        out: &mut impl Write,
+        sink: &mut impl Write,
         data: &[u8],
         premultiplied: bool,
     ) -> io::Result<()> {
@@ -119,7 +127,8 @@ impl Command {
                 indirect = matches!(value, Value::Letter('f' | 't' | 's'));
             }
         }
-        write!(out, "\x1b_Ga={}", self.action as u8 as char)?;
+        let mut out = self.passthrough.begin(sink)?;
+        write!(out, "_Ga={}", self.action as u8 as char)?;
         for &(key, value) in &self.controls {
             match value {
                 Value::Number(n) => write!(out, ",{key}={n}")?,
@@ -131,7 +140,7 @@ impl Command {
             if !data.is_empty() {
                 out.write_all(STANDARD.encode(data).as_bytes())?;
             }
-            return out.write_all(b"\x1b\\");
+            return out.end();
         }
 
         // Direct transfers allow 4096 Base64 bytes per APC.
@@ -154,15 +163,17 @@ impl Command {
             let more = chunks.len() > 0;
             write!(out, "m={};", u8::from(more))?;
             out.write_all(&encoded[..len])?;
-            out.write_all(b"\x1b\\")?;
-            if more {
-                out.write_all(b"\x1b_G")?;
-                if self.action == Action::Frame {
-                    out.write_all(b"a=f,")?;
-                }
-                if let Some(q) = quiet {
-                    write!(out, "q={q},")?;
-                }
+            out.end()?;
+            if !more {
+                break;
+            }
+            out = self.passthrough.begin(sink)?;
+            out.write_all(b"_G")?;
+            if self.action == Action::Frame {
+                out.write_all(b"a=f,")?;
+            }
+            if let Some(q) = quiet {
+                write!(out, "q={q},")?;
             }
         }
         Ok(())

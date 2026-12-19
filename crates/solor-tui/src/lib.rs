@@ -6,12 +6,14 @@ mod caret;
 mod cell_canvas;
 mod cells;
 mod clipboard;
+mod color;
 mod frame;
 mod grid;
 mod inline;
 mod input;
 /// Kitty graphics commands for applications managing their own terminal stream.
 pub mod kitty;
+mod passthrough;
 mod text;
 mod update;
 
@@ -20,6 +22,7 @@ pub use area::TerminalArea;
 pub use caret::Cursor;
 pub use cell_canvas::{CellCanvas, CellStyle, cell_canvas, pointer_cell};
 pub use cells::{CellMetrics, CellSpan, CellViewport, ClippedLine, IndexedLine};
+pub use color::ColorMode;
 use crossterm::{cursor, execute, style, terminal};
 pub use crossterm::{event, terminal::WindowSize};
 pub use frame::CellFrame;
@@ -28,6 +31,7 @@ pub use grid::Cell;
 use inline::Inline;
 pub use inline::InlineOutput;
 pub use input::KeyboardMode;
+pub use passthrough::Passthrough;
 use solor::{
     Instant, Pixels, Render, Ui, ViewFrame,
     layout::Size,
@@ -107,6 +111,8 @@ impl QuitKey {
 #[derive(Default)]
 pub struct Tui {
     metrics: CellMetrics,
+    color: Option<ColorMode>,
+    passthrough: Passthrough,
     pacing: FramePacing,
     canvas: bool,
     native_scroll: Option<bool>,
@@ -157,6 +163,13 @@ impl Tui {
         self
     }
 
+    /// Sets the ANSI color encoding. The built-in runner detects it from the environment.
+    /// Mounted views default to true color. Borrowed cell frames always retain RGB values.
+    pub fn color_mode(mut self, mode: ColorMode) -> Self {
+        self.color = Some(mode);
+        self
+    }
+
     /// Selects keyboard event reporting and Escape handling.
     pub fn keyboard_mode(mut self, mode: KeyboardMode) -> Self {
         self.keyboard = mode;
@@ -197,6 +210,13 @@ impl Tui {
         self
     }
 
+    /// Routes OSC 52 and Kitty commands through a multiplexer. Graphics selection
+    /// and pane-relative placement remain under application control.
+    pub fn passthrough(mut self, mode: Passthrough) -> Self {
+        self.passthrough = mode;
+        self
+    }
+
     /// Selects the graphics protocol explicitly, bypassing detection.
     pub fn graphics(self, protocol: GraphicsProtocol) -> Self {
         self.detect_graphics(move || protocol)
@@ -219,8 +239,17 @@ impl Tui {
     /// before waiting for more input and calls [`TuiView::finish`] on exit.
     pub fn mount_with<R: Render>(
         self,
+        ui: Ui,
+        root: impl FnOnce(WindowHandle) -> R,
+    ) -> Result<TuiView> {
+        self.mount_inner(ui, root, false)
+    }
+
+    fn mount_inner<R: Render>(
+        self,
         mut ui: Ui,
         root: impl FnOnce(WindowHandle) -> R,
+        managed: bool,
     ) -> Result<TuiView> {
         ensure!(
             self.inline_inbox.is_none(),
@@ -230,20 +259,25 @@ impl Tui {
             .detect
             .map_or_else(GraphicsProtocol::detect, |detect| detect());
         let output = if graphics == GraphicsProtocol::Kitty && self.canvas {
-            Output::Canvas(Box::new(canvas::Canvas::new()))
+            Output::Canvas(Box::new(canvas::Canvas::new(self.passthrough)))
         } else {
             ui.set_default_platform_text(Rc::new(text::CellText(self.metrics)));
             Output::Cells(
                 Box::new(grid::Grid::new(
                     self.native_scroll.unwrap_or(false),
                     self.metrics,
+                    self.color.unwrap_or_default(),
+                    self.passthrough,
                 )),
                 graphics == GraphicsProtocol::Kitty,
             )
         };
         ui.set_host_draws_caret(true);
-        let clipboard = clipboard::TerminalClipboards::attach(&mut ui);
-        let life = Rc::new(TerminalWindow::default());
+        let clipboard = clipboard::TerminalClipboards::attach(&mut ui, self.passthrough);
+        let life = Rc::new(TerminalWindow {
+            managed,
+            ..Default::default()
+        });
         life.schedule.set(self.pacing);
         let target = Rc::downgrade(&life);
         let handle = WindowHandle::new(target);
@@ -290,12 +324,105 @@ impl Tui {
         self.native_scroll
             .get_or_insert(cfg!(unix) && inline.is_none());
         self.synchronized_updates.get_or_insert(cfg!(unix));
-        let mut view = self.mount_with(ui, root)?;
+        self.color.get_or_insert_with(ColorMode::detect);
+        let mut view = self.mount_inner(ui, root, true)?;
         view.caret.park_hidden = inline.is_some();
-        terminal::enable_raw_mode()?;
-        let mut screen = Screen { view, inline };
+        let mut screen = Screen {
+            view,
+            inline,
+            active: false,
+        };
         let mut out = io::BufWriter::new(io::stdout());
-        if screen.inline.is_none() {
+        let mut state = RunState::new();
+        loop {
+            let size = screen.enter(&mut out)?;
+            let result = screen.view.run_events(
+                &mut out,
+                event::EventStream::new(),
+                size,
+                screen.inline.as_mut(),
+                &mut state,
+            );
+            let callback = screen.view.life.handoff.take();
+            let result = result.and_then(|()| {
+                if callback.is_some() && screen.view.is_open() {
+                    state.drain_ready()?;
+                }
+                Ok(())
+            });
+            let leave = screen.leave(&mut out);
+            result?;
+            leave?;
+            let Some(callback) = callback.filter(|_| screen.view.is_open()) else {
+                return Ok(());
+            };
+            callback();
+            if !screen.view.is_open() {
+                return Ok(());
+            }
+            screen.view.event(event::Event::FocusGained)?;
+        }
+    }
+}
+
+/// Terminal operations for windows created by [`Tui::run_with`].
+pub trait TuiWindowExt {
+    /// Runs a callback on the UI thread with the terminal restored, then redraws the view.
+    /// Wait for any interactive child process to exit before returning.
+    fn suspend_tui(&self, callback: impl FnOnce() + 'static) -> Result<()>;
+}
+
+impl TuiWindowExt for WindowHandle {
+    fn suspend_tui(&self, callback: impl FnOnce() + 'static) -> Result<()> {
+        self.with_platform_window(|window: &TerminalWindow| {
+            ensure!(window.managed, "the caller owns this terminal session");
+            let mut pending = window.handoff.borrow_mut();
+            ensure!(pending.is_none(), "a terminal handoff is already pending");
+            *pending = Some(Box::new(callback));
+            Ok(())
+        })
+        .unwrap_or_else(|| anyhow::bail!("no open terminal window"))
+    }
+}
+
+struct RunState {
+    start: Instant,
+    queued: std::collections::VecDeque<event::Event>,
+    #[cfg(unix)]
+    lookahead: Option<input::Next>,
+}
+
+impl RunState {
+    fn new() -> Self {
+        Self {
+            start: Instant::now(),
+            queued: Default::default(),
+            #[cfg(unix)]
+            lookahead: None,
+        }
+    }
+
+    // Dropping EventStream wakes the shared reader. Drain up to that wake so
+    // it cannot interrupt the next cursor query or the resumed event stream.
+    fn drain_ready(&mut self) -> io::Result<()> {
+        while event::poll(Duration::ZERO)? {
+            self.queued.push_back(event::read()?);
+        }
+        Ok(())
+    }
+}
+
+struct Screen {
+    view: TuiView,
+    inline: Option<Inline>,
+    active: bool,
+}
+
+impl Screen {
+    fn enter(&mut self, out: &mut impl Write) -> io::Result<WindowSize> {
+        terminal::enable_raw_mode()?;
+        self.active = true;
+        if self.inline.is_none() {
             crossterm::queue!(out, terminal::EnterAlternateScreen)?;
         }
         execute!(
@@ -307,44 +434,42 @@ impl Tui {
         )?;
         let (cols, rows) = terminal::size()?;
         let size = window_size(cols, rows);
-        if let Some(inline) = &mut screen.inline {
-            inline.reserve(&mut out, &size, 0)?;
+        if let Some(inline) = &mut self.inline {
+            inline.area = None;
+            inline.reserve(out, &size, 0)?;
         }
-        let result = screen.view.run_events(
-            &mut out,
-            event::EventStream::new(),
-            size,
-            screen.inline.as_mut(),
-        );
-        let cleanup = screen.view.cleanup(&mut out);
-        result?;
-        Ok(cleanup?)
+        Ok(size)
     }
-}
 
-struct Screen {
-    view: TuiView,
-    inline: Option<Inline>,
-}
-
-impl Drop for Screen {
-    fn drop(&mut self) {
-        let mut out = io::stdout();
-        let _ = self.view.restore_modes(&mut out);
-        let _ = crossterm::queue!(
+    fn leave(&mut self, out: &mut impl Write) -> io::Result<()> {
+        let cleanup = self.view.suspend(out);
+        crossterm::queue!(
             out,
             style::ResetColor,
             event::DisableBracketedPaste,
             event::DisableFocusChange,
             event::DisableMouseCapture
-        );
+        )?;
         if let Some(inline) = &self.inline {
-            let _ = inline.clear(&mut out);
+            inline.clear(out)?;
         } else {
-            let _ = crossterm::queue!(out, terminal::LeaveAlternateScreen);
+            crossterm::queue!(out, terminal::LeaveAlternateScreen)?;
         }
-        let _ = execute!(out, cursor::Show);
-        let _ = terminal::disable_raw_mode();
+        execute!(out, cursor::Show)?;
+        terminal::disable_raw_mode()?;
+        self.active = false;
+        cleanup
+    }
+}
+
+impl Drop for Screen {
+    fn drop(&mut self) {
+        if self.active {
+            let mut out = io::stdout();
+            if self.leave(&mut out).is_err() {
+                let _ = terminal::disable_raw_mode();
+            }
+        }
     }
 }
 
@@ -402,6 +527,8 @@ impl FrameClock {
 
 #[derive(Default)]
 struct TerminalWindow {
+    managed: bool,
+    handoff: cell::RefCell<Option<Box<dyn FnOnce()>>>,
     schedule: FrameSchedule,
     closed: cell::Cell<bool>,
     redraw: cell::Cell<bool>,
@@ -688,16 +815,21 @@ impl TuiView {
         self.caret.restore(out)
     }
 
-    /// Restores terminal keyboard and cursor shape settings and removes the view's images.
-    pub fn finish(mut self, out: &mut impl Write) -> io::Result<()> {
-        self.cleanup(out)
-    }
-
-    fn cleanup(&mut self, out: &mut impl Write) -> io::Result<()> {
+    /// Releases view-owned modes and images while retaining the mounted tree.
+    /// The host owns raw mode and the screen buffer. The next draw restores the view.
+    pub fn suspend(&mut self, out: &mut impl Write) -> io::Result<()> {
+        self.invalidate();
+        self.area = None;
+        self.clock = FrameClock::default();
         self.restore_modes(out)?;
         self.clipboard.flush(out)?;
         self.clear_images(out)?;
         out.flush()
+    }
+
+    /// Restores terminal keyboard and cursor shape settings and removes the view's images.
+    pub fn finish(mut self, out: &mut impl Write) -> io::Result<()> {
+        self.suspend(out)
     }
 
     fn clear_images(&mut self, out: &mut impl Write) -> io::Result<()> {
@@ -728,15 +860,17 @@ impl TuiView {
         mut events: impl Stream<Item = io::Result<event::Event>> + Unpin,
         mut size: WindowSize,
         mut inline: Option<&mut Inline>,
+        state: &mut RunState,
     ) -> Result<()> {
-        let start = Instant::now();
-        #[cfg(unix)]
-        let mut queued = None;
         let waker = Waker::from(Arc::new(MainThread(thread::current())));
         let mut cx = Context::from_waker(&waker);
 
         while self.is_open() {
             self.poll_tasks(&waker)?;
+            if self.life.handoff.borrow().is_some() {
+                self.event(event::Event::FocusLost)?;
+                break;
+            }
             self.clipboard.flush(out)?;
             if inline.as_deref_mut().is_some_and(Inline::has_pending) {
                 self.request_redraw();
@@ -746,7 +880,7 @@ impl TuiView {
             let now = Instant::now();
             let tick = self.next_animation_frame().is_some_and(|at| at <= now);
             if visible && tick {
-                self.window_event(WindowEvent::FrameReady(now.duration_since(start)))?;
+                self.window_event(WindowEvent::FrameReady(now.duration_since(state.start)))?;
             }
             if visible && self.is_open() && (tick || redraw.is_some_and(|at| at <= now)) {
                 let area = inline
@@ -758,9 +892,15 @@ impl TuiView {
             if !self.is_open() {
                 break;
             }
-            let mut poll = || Pin::new(&mut events).poll_next(&mut cx);
+            if self.life.handoff.borrow().is_some() {
+                continue;
+            }
+            let mut poll = || match state.queued.pop_front() {
+                Some(event) => Poll::Ready(Some(Ok(event))),
+                None => Pin::new(&mut events).poll_next(&mut cx),
+            };
             #[cfg(unix)]
-            let next = queued.take().unwrap_or_else(&mut poll);
+            let next = state.lookahead.take().unwrap_or_else(&mut poll);
             #[cfg(not(unix))]
             let next = poll();
             match next {
@@ -784,7 +924,7 @@ impl TuiView {
                                 if k.kind == event::KeyEventKind::Press
                                     && self.keyboard != KeyboardMode::ReportEvents =>
                             {
-                                queued = input::press(self, k, &mut poll)?;
+                                state.lookahead = input::press(self, k, &mut poll)?;
                             }
                             _ => input::dispatch(self, event)?,
                         }

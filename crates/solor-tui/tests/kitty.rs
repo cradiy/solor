@@ -47,6 +47,60 @@ fn receive(store: &mut ImageStore, output: &[u8]) -> Vec<Placement> {
     placed
 }
 
+#[test]
+fn moving_and_removing_a_second_placement_preserves_the_first() -> Result<()> {
+    use solor::{ImageAsset, image};
+    use solor_tui::{cols, rows};
+    let icon = ImageAsset::from_rgba8(1, 1, vec![32, 64, 128, 255])?;
+    let mut ui = Ui::new();
+    let x = ui.context().signal(cols(2));
+    let mut view = Tui::default().graphics(GraphicsProtocol::Kitty).mount(
+        ui,
+        component(move |_| {
+            let sprite = || image(icon.clone()).absolute().w(cols(2)).h(rows(1));
+            div()
+                .w_full()
+                .h_full()
+                .child(sprite())
+                .child(sprite().left(x))
+        }),
+    )?;
+    let mut store = ImageStore::new(1024, 2);
+    let mut out = Vec::new();
+    view.draw(&mut out, 10, 2)?;
+    let initial = receive(&mut store, &out);
+    assert_eq!(initial.len(), 2);
+    assert_eq!(initial[0].image, initial[1].image);
+    assert_ne!(initial[0].id, initial[1].id);
+    view.context().set(x, cols(4))?;
+    out.clear();
+    view.draw(&mut out, 10, 2)?;
+    let moved = receive(&mut store, &out);
+    assert_eq!(moved.len(), 1);
+    assert_eq!(moved[0].id, initial[1].id);
+    assert_eq!(moved[0].image, initial[1].image);
+    assert_eq!(std::str::from_utf8(&out)?.matches("\x1b_G").count(), 1);
+
+    view.context().set(x, cols(12))?;
+    out.clear();
+    view.draw(&mut out, 10, 2)?;
+    let mut decoder = Decoder::default();
+    decoder.start();
+    let (_, apc) = std::str::from_utf8(&out)?.split_once("\x1b_").unwrap();
+    decoder.push(apc.split_once("\x1b\\").unwrap().0.as_bytes());
+    let command = decoder.finish().unwrap().unwrap();
+    let delete = command.decode_delete().unwrap().unwrap();
+    assert_eq!(
+        delete.target,
+        DeleteTarget::Image {
+            id: initial[1].image.id(),
+            placement_id: initial[1].id
+        }
+    );
+    assert!(!delete.free_data);
+    Ok(())
+}
+
 fn scene() -> impl Render {
     component(|_| {
         div().w_full().h_full().bg(rgb(0x122331)).child(
@@ -255,5 +309,50 @@ fn probe_virtual_placement_support_before_uploading() -> Result<()> {
     let reply = Reply::parse(b"\x1b_GU=1,e=T,i=31;OK\x1b\\").unwrap();
     assert_eq!(reply.get('i'), Some("31"));
     assert_eq!(reply.get('U'), Some("1"));
+    Ok(())
+}
+
+#[test]
+fn multiplexers_preserve_chunked_graphics_commands() -> Result<()> {
+    use solor_tui::{
+        Passthrough,
+        kitty::{Action, Command},
+    };
+    let command = Command::new(Action::Transmit)
+        .set('i', 7)
+        .set('s', 32)
+        .set('v', 32)
+        .set('f', 32);
+    let pixels = [123; 4096];
+    let mut direct = Vec::new();
+    command.write_to(&mut direct, &pixels)?;
+    for mode in [Passthrough::Tmux, Passthrough::Screen] {
+        let mut wire = Vec::new();
+        command
+            .clone()
+            .passthrough(mode)
+            .write_to(&mut wire, &pixels)?;
+        let mut decoded = Vec::new();
+        let mut rest = std::str::from_utf8(&wire)?;
+        while !rest.is_empty() {
+            rest = rest.strip_prefix("\x1bP").unwrap();
+            if mode == Passthrough::Tmux {
+                rest = rest.strip_prefix("tmux;").unwrap();
+            }
+            loop {
+                if let Some(tail) = rest.strip_prefix("\x1b\\") {
+                    rest = tail;
+                    break;
+                }
+                if mode == Passthrough::Tmux && rest.starts_with('\x1b') {
+                    rest = rest.strip_prefix('\x1b').unwrap();
+                    assert!(rest.starts_with('\x1b'));
+                }
+                decoded.push(rest.as_bytes()[0]);
+                rest = &rest[1..];
+            }
+        }
+        assert_eq!(decoded, direct);
+    }
     Ok(())
 }
