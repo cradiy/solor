@@ -47,6 +47,35 @@ For Android, use `solor doctor android` to inspect the SDK, NDK and managed buil
 
 [Desktop application API](https://github.com/cradiy/solor/blob/main/crates/solor-platform/src/lib.rs) · [Window options](https://github.com/cradiy/solor/blob/main/crates/solor/src/platform.rs) · [Layer panel](https://github.com/cradiy/solor/blob/main/crates/solor-platform/examples/layer_panel.rs)
 
+## Diagnose window frame rates
+
+When a continuously animated window runs slower than a headless benchmark, check `WindowOptions::frame_pacing` first. Keep the default `Vsync` for ordinary UI. For a game or interactive viewport, try a finite cap and compare it with `Uncapped`. Pacing only schedules requested frames. An idle view still needs a redraw request.
+
+Pass these options to `run_window` or `run_window_with` with `solor-platform/gpu` enabled.
+
+```rust
+use solor_platform::{FramePacing, Renderer, WindowOptions};
+
+fn game_window() -> WindowOptions<'static> {
+    WindowOptions::new("Game")
+        .renderer(Renderer::Gpu)
+        .frame_pacing(FramePacing::Limit(144))
+}
+```
+
+| Policy | Wayland scheduling | Wayland GPU present mode |
+| --- | --- | --- |
+| `Vsync` (default) or `Limit(0)` | Wait for the compositor's `wl_surface.frame` callback before starting the next frame. | `Fifo` |
+| `Limit(n)` for positive `n` | Skip the callback wait. Space frame starts at least `1 / n` seconds apart. | `Mailbox` if supported, otherwise `Fifo` |
+| `Uncapped` | Skip the callback wait. Start the next requested frame as soon as buffers permit. | `Mailbox` if supported, otherwise `Fifo` |
+
+At 120 Hz one refresh takes 8.33 ms. Repeatedly missing a refresh can produce a cadence near 60 FPS. A headless timing alone cannot identify the cause. `Mailbox` can replace a queued frame with a newer one, so higher submission rates can cost more power without increasing visible FPS. Other hosts may stay display-paced.
+
+1. Compare the same release build, scene, GPU, device-pixel size and display. With the handle from `run_window_with`, switch via `window.set_frame_pacing(FramePacing::Uncapped)`, then try `Limit(144)` and `Vsync`. Allow the surface to settle after each change.
+2. Take two `window.frame_stats()` samples from that window a second apart. When both are available, use `later.rates_since(earlier)`. Compare `rendered` (renderer output), `submitted` (new buffers) and `presented` (compositor-confirmed frames). If `presented` is `None`, report visible FPS as unknown.
+
+[Wayland scheduling](https://github.com/cradiy/solor/blob/main/crates/solor-linux/src/wayland/presentation.rs) · [Callback wait](https://github.com/cradiy/solor/blob/main/crates/solor-linux/src/wayland/application.rs) · [GPU present mode](https://github.com/cradiy/solor/blob/main/crates/solor-linux/src/wayland/gpu.rs) · [Beacon FPS sampling](https://github.com/cradiy/solor/blob/main/crates/solor-gallery/examples/beacon/main.rs)
+
 ## Configure an Android application
 
 For the default managed project, declare the application ID in the selected Cargo package's manifest. Use the shared key for desktop and Android, or override it under `[package.metadata.solor.android]` when Android needs a different identity. `--application-id` can override either for an Android command.

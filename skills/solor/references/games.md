@@ -58,7 +58,8 @@ fn marker() -> impl IntoElement {
 }
 ```
 
-- `tick_rate` controls fixed updates per simulation second. The default is 60. Interpolate physics poses for drawing and reset both poses after teleports. For an orbit viewer use `GameClock::variable(max_delta)` to step once per nonzero interval. Window frame pacing, submitted frames and actual presentation are separate measurements.
+- `tick_rate` controls fixed updates per simulation second. The default is 60. Interpolate physics poses for drawing and reset both poses after teleports. For an orbit viewer use `GameClock::variable(max_delta)` to step once per nonzero interval.
+- If a 120 Hz simulation draws at roughly 60 FPS in a window, check [window frame pacing and presentation](platforms.md#diagnose-window-frame-rates) before changing the simulation step.
 - Use `pressed` and `released` for edges, `held` for continuous actions and `vector` for motion. `bindings::PHYSICAL_WASD` follows key positions on hosts with physical keys. `bindings::WASD` follows logical characters. Focus the viewport before testing keys. Use `.running(signal)` to gate updates.
 - With `gamepad` enabled, bind a stick with `.bind_stick(GamepadStick::Left, Action::Move)`. Inspect `cx.input.gamepads()` for per-device input. For touch use `.drag_stick(...)` or `.bind_touches(...)`. Keep platform-specific pointer locks at the window boundary. On Wayland distinguish requested lock from `is_pointer_locked()` and observe changes when driving relative motion.
 

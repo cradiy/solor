@@ -68,6 +68,7 @@ Read only the relevant references. Use the application's target and feature flag
 | Use controls, charts, themes, responsive layouts and overlays | [Widgets and themes](references/widgets.md) |
 | Share GUI and TUI code, choose Kitty output, handle terminal keys, cursor or cell coordinates | [Terminal applications](references/tui.md) |
 | Integrate simulation, gamepads, 3D scenes or custom GPU passes | [Games and 3D](references/games.md) |
+| Diagnose low window FPS compared with headless rendering | [Frame pacing and presentation](references/platforms.md#diagnose-window-frame-rates) |
 | Pick, share or save files, load images, play audio or video | [Application recipes](references/recipes.md) |
 | Launch, diagnose or package a target with `solor` or `cargo solor`, open windows or integrate system services | [CLI and platform integration](references/platforms.md) |
 | Investigate focus, layout, stale state or unexpected redraws | [Inspector and verification](references/components.md#choose-the-verification-boundary) |
