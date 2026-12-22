@@ -460,3 +460,70 @@ fn on_focus_visible_distinguishes_keyboard_semantic_pointer_and_window_focus() -
 
     Ok(())
 }
+
+#[test]
+fn unmounting_focused_component_runs_blur_before_releasing_scope_signals() -> Result<()> {
+    let mut ui = Ui::new();
+    let mounted = ui.context().signal(true);
+    let focus_within_events = Rc::new(std::cell::RefCell::new(Vec::<bool>::new()));
+    let blur_results = Rc::new(std::cell::RefCell::new(Vec::<Result<(), String>>::new()));
+    let blur_redirect_target = solor::FocusHandle::new();
+
+    let fw = Rc::clone(&focus_within_events);
+    let br = Rc::clone(&blur_results);
+
+    let view = ui.mount(component(move |_| {
+        let fw = Rc::clone(&fw);
+        let br = Rc::clone(&br);
+        div()
+            .size(px(120.0))
+            .on_focus_within(move |inside, _| {
+                fw.borrow_mut().push(inside);
+                Ok(())
+            })
+            .child_when(mounted, move || {
+                let br = Rc::clone(&br);
+                component(move |cx| {
+                    let focus_visible = cx.signal(false);
+                    let br = Rc::clone(&br);
+                    div()
+                        .flex_col()
+                        .child(
+                            div()
+                                .focusable()
+                                .size(px(40.0))
+                                .on_focus_visible(move |v, cx| cx.set(focus_visible, v))
+                                .on_blur(move |cx| {
+                                    // Writing to the component-scoped signal must succeed during
+                                    // subtree unmount; redirecting to a dying sibling must not
+                                    // leave focus dangling on a retired node.
+                                    let res = cx.set(focus_visible, false);
+                                    br.borrow_mut().push(res.map_err(|e| format!("{e:#}")));
+                                    let _ = cx.focus(blur_redirect_target);
+                                    Ok(())
+                                })
+                                .on_click(move |cx| cx.set(mounted, false)),
+                        )
+                        .child(div().track_focus(blur_redirect_target).size(px(40.0)))
+                })
+            })
+    }))?;
+
+    accept_layout(&mut ui, view, 120.0, 120.0)?;
+
+    // Tab focuses the inner button and triggers focus_within(true) on the surviving parent.
+    assert!(ui.dispatch_key(view, &tab_down())?);
+    assert!(ui.focused(view)?.is_some());
+    assert_eq!(*focus_within_events.borrow(), vec![true]);
+
+    // Clicking the focused button triggers its own conditional unmount.
+    let click = pointer_sample(1, 20.0, 20.0);
+    ui.dispatch_pointer(view, Down(click, Primary))?;
+    ui.dispatch_pointer(view, Up(click, Primary))?;
+    ui.flush()?;
+
+    assert_eq!(ui.focused(view)?, None);
+    assert_eq!(*blur_results.borrow(), vec![Ok(())]);
+    assert_eq!(*focus_within_events.borrow(), vec![true, false]);
+    Ok(())
+}
