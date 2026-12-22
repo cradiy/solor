@@ -717,3 +717,71 @@ fn tabs_sliding_indicator_works_without_list_backdrop() -> Result<()> {
 
     Ok(())
 }
+
+#[test]
+fn segmented_labels_update_reactively_in_place() -> Result<()> {
+    let mut ui = Ui::new();
+    let lang = ui.context().signal("en");
+    let selected = ui.context().signal(SharedString::from("light"));
+
+    let view = ui.mount(component(move |_| {
+        let light_label = solor::style::Property::from_signal(lang, |&l| {
+            SharedString::from(if l == "zh" { "浅色" } else { "Light" })
+        });
+        let dark_label = solor::style::Property::from_signal(lang, |&l| {
+            SharedString::from(if l == "zh" { "深色" } else { "Dark" })
+        });
+        div().w(px(260.0)).h(px(80.0)).child(Segmented::new(
+            [
+                Segment::new("light", light_label),
+                Segment::new("dark", dark_label),
+            ],
+            selected,
+        ))
+    }))?;
+
+    accept(&mut ui, view, 260.0, 80.0)?;
+    let radios_before = find_nodes_by_role(&ui, view, Role::Radio)?;
+    assert_eq!(radios_before.len(), 2);
+    let sem_en = ui.semantic_tree(view)?;
+    let labels_en: Vec<Option<&str>> = radios_before
+        .iter()
+        .map(|id| sem_en.get(*id).and_then(|n| n.label.as_deref()))
+        .collect();
+    assert_eq!(labels_en, vec![Some("Light"), Some("Dark")]);
+
+    {
+        let mut cx = ui.context();
+        cx.set(lang, "zh")?;
+    }
+    accept(&mut ui, view, 260.0, 80.0)?;
+    let radios_after = find_nodes_by_role(&ui, view, Role::Radio)?;
+    assert_eq!(radios_before, radios_after);
+
+    let sem_zh = ui.semantic_tree(view)?;
+    let labels_zh: Vec<Option<&str>> = radios_after
+        .iter()
+        .map(|id| sem_zh.get(*id).and_then(|n| n.label.as_deref()))
+        .collect();
+    assert_eq!(labels_zh, vec![Some("浅色"), Some("深色")]);
+
+    let frame_zh = ui.record_frame(view)?;
+    let mut rendered = Vec::new();
+    fn collect_text(draws: &[Draw], out: &mut Vec<String>) {
+        for d in draws {
+            match d {
+                Draw::Text { paragraph, .. } => out.push(paragraph.text.to_string()),
+                Draw::Group { draws, .. } => collect_text(draws, out),
+                Draw::LayerPair { inputs, .. } => {
+                    collect_text(&inputs[0], out);
+                    collect_text(&inputs[1], out);
+                }
+                _ => {}
+            }
+        }
+    }
+    collect_text(frame_zh.draws(), &mut rendered);
+    assert!(rendered.iter().any(|t| t == "浅色"));
+    assert!(rendered.iter().any(|t| t == "深色"));
+    Ok(())
+}

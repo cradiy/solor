@@ -88,9 +88,9 @@ pub struct SelectOption {
     /// Unique string value emitted when this option is chosen.
     pub value: SharedString,
     /// Primary display label shown in the trigger and option row.
-    pub label: SharedString,
+    pub label: Property<SharedString>,
     /// Optional secondary description line shown below [`Self::label`] inside the popup.
-    pub description: Option<SharedString>,
+    pub description: Option<Property<SharedString>>,
     /// Optional leading icon rendered in the option row and selected trigger.
     pub icon: Option<IconSource>,
     /// Disables selection and keyboard highlighting for this individual option.
@@ -99,7 +99,7 @@ pub struct SelectOption {
 
 impl SelectOption {
     /// Creates an enabled option with `value` and display `label`.
-    pub fn new(value: impl Into<SharedString>, label: impl Into<SharedString>) -> Self {
+    pub fn new(value: impl Into<SharedString>, label: impl Into<Property<SharedString>>) -> Self {
         Self {
             value: value.into(),
             label: label.into(),
@@ -110,7 +110,7 @@ impl SelectOption {
     }
 
     /// Sets an optional secondary description displayed below [`Self::label`] in the popup.
-    pub fn description(mut self, description: impl Into<SharedString>) -> Self {
+    pub fn description(mut self, description: impl Into<Property<SharedString>>) -> Self {
         self.description = Some(description.into());
         self
     }
@@ -363,9 +363,10 @@ impl TypeaheadState {
         ch: char,
         options: &[SelectOption],
         current: Option<usize>,
-    ) -> Option<usize> {
+        cx: &Context<'_>,
+    ) -> Result<Option<usize>> {
         if options.is_empty() {
-            return None;
+            return Ok(None);
         }
         let now = Instant::now();
         if let Some(previous) = self.last_key.replace(now)
@@ -378,15 +379,19 @@ impl TypeaheadState {
         }
 
         let start = current.map_or(0, |idx| (idx + 1) % options.len());
-        let matches_query = |opt: &SelectOption, needle: &str| -> bool {
-            !opt.disabled && opt.label.to_lowercase().starts_with(needle)
+        let matches_query = |opt: &SelectOption, needle: &str| -> Result<bool> {
+            if opt.disabled {
+                return Ok(false);
+            }
+            let label = opt.label.read_in(cx)?;
+            Ok(label.to_lowercase().starts_with(needle))
         };
 
-        if let Some(found) = (0..options.len())
-            .map(|offset| (start + offset) % options.len())
-            .find(|&i| matches_query(&options[i], &self.query))
-        {
-            return Some(found);
+        for offset in 0..options.len() {
+            let i = (start + offset) % options.len();
+            if matches_query(&options[i], &self.query)? {
+                return Ok(Some(i));
+            }
         }
 
         // Repeating the same single letter cycles through matching options.
@@ -398,11 +403,14 @@ impl TypeaheadState {
         {
             let single: String = ch.to_lowercase().collect();
             self.query = single;
-            return (0..options.len())
-                .map(|offset| (start + offset) % options.len())
-                .find(|&i| matches_query(&options[i], &self.query));
+            for offset in 0..options.len() {
+                let i = (start + offset) % options.len();
+                if matches_query(&options[i], &self.query)? {
+                    return Ok(Some(i));
+                }
+            }
         }
-        None
+        Ok(None)
     }
 }
 
@@ -441,10 +449,13 @@ pub struct Select {
 
 impl Select {
     /// Creates a dropdown selector bound to `value` and populated with `options`.
-    pub fn new(value: impl IntoSelectionValue, options: Vec<SelectOption>) -> Self {
+    pub fn new(
+        value: impl IntoSelectionValue,
+        options: impl IntoIterator<Item = SelectOption>,
+    ) -> Self {
         Self {
             value: value.into_selection_value(),
-            options,
+            options: options.into_iter().collect(),
             placeholder: Property::from(SharedString::from("Select an option")),
             empty_label: Property::from(SharedString::from("No options")),
             disabled: Property::from(false),
@@ -768,7 +779,7 @@ impl Render for Select {
                 let options = Rc::clone(&options);
                 let placeholder_prop = placeholder_prop.clone();
                 move |r| match *r.read(selected_option)? {
-                    Some(idx) => Ok(options[idx].label.clone()),
+                    Some(idx) => Ok(r.read_prop(&options[idx].label)?),
                     None => Ok(r.read_prop(&placeholder_prop)?),
                 }
             })
@@ -777,7 +788,7 @@ impl Render for Select {
             .derived({
                 let options = Rc::clone(&options);
                 move |r| match *r.read(selected_option)? {
-                    Some(idx) => Ok(options[idx].label.clone()),
+                    Some(idx) => Ok(r.read_prop(&options[idx].label)?),
                     None => Ok(SharedString::from("")),
                 }
             })
@@ -1598,7 +1609,10 @@ impl Render for Select {
                     && !ch.is_control()
                 {
                     let cur = *cx.read(highlighted)?;
-                    if let Some(next) = typeahead.borrow_mut().push_and_find(ch, &options, cur) {
+                    if let Some(next) = typeahead
+                        .borrow_mut()
+                        .push_and_find(ch, &options, cur, cx)?
+                    {
                         cx.set(highlighted, Some(next))?;
                         reveal_index(next, cx)?;
                     }

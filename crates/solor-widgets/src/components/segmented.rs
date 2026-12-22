@@ -43,7 +43,7 @@ type SegmentedDecoratorFn = Box<dyn FnOnce(Div, &mut Context<'_>) -> Div>;
 
 #[derive(Clone)]
 struct SegHighlightEntry {
-    label: SharedString,
+    label: Property<SharedString>,
     icon: Option<IconSource>,
     show_label: bool,
     disabled: bool,
@@ -74,7 +74,7 @@ pub struct Segment {
     /// Unique value emitted when this segment becomes active.
     pub value: SharedString,
     /// Display and accessible label for this segment.
-    pub label: SharedString,
+    pub label: Property<SharedString>,
     /// Optional icon rendered before (or instead of) the text label.
     pub icon: Option<IconSource>,
     /// Whether the visible text label is rendered (`false` keeps `label` for accessibility).
@@ -85,7 +85,7 @@ pub struct Segment {
 
 impl Segment {
     /// Creates an enabled segment with `value` and display `label`.
-    pub fn new(value: impl Into<SharedString>, label: impl Into<SharedString>) -> Self {
+    pub fn new(value: impl Into<SharedString>, label: impl Into<Property<SharedString>>) -> Self {
         Self {
             value: value.into(),
             label: label.into(),
