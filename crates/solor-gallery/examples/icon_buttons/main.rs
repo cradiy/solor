@@ -145,11 +145,9 @@ fn main() -> Result<()> {
                 })
             }))
             .child(
-                text(Property::from_signal(saved, |v| {
-                    if *v { "Saved".into() } else { "Save".into() }
-                }))
-                .text_size(px(19.))
-                .text_color(INK),
+                text(saved.map(|v| if *v { "Saved" } else { "Save" }))
+                    .text_size(px(19.))
+                    .text_color(INK),
             );
         let list = toggle(cx, list, open, list_t);
         let save = toggle(cx, save, saved, save_t);
@@ -193,11 +191,11 @@ fn main() -> Result<()> {
                             .text_color(rgb(0xc9b4dc)),
                     )
                     .child(
-                        text(Property::from_signal(saved, |v| {
+                        text(saved.map(|v| {
                             if *v {
-                                "Walking the estuary".into()
+                                "Walking the estuary"
                             } else {
-                                "No saved notes".into()
+                                "No saved notes"
                             }
                         }))
                         .text_size(px(16.))

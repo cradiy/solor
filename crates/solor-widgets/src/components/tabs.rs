@@ -41,7 +41,7 @@ type TabItemStyleCxFn = Rc<dyn Fn(&mut TabItemStyle, TabItemState, &ReadContext<
 type TabsDecoratorFn = Box<dyn FnOnce(Div, &mut Context<'_>) -> Div>;
 
 struct TabHighlightEntry {
-    label: SharedString,
+    label: Property<SharedString>,
     icon: Option<IconSource>,
     disabled: bool,
 }
@@ -96,7 +96,7 @@ pub struct Tab {
     /// Unique identifier emitted when this tab is selected.
     pub value: SharedString,
     /// Visible and accessible label for the tab trigger.
-    pub label: SharedString,
+    pub label: Property<SharedString>,
     /// Optional leading icon displayed before the tab label.
     pub icon: Option<IconSource>,
     /// Disables interaction and navigation for this tab.
@@ -106,7 +106,7 @@ pub struct Tab {
 
 impl Tab {
     /// Creates an enabled tab entry with `value` and display `label`.
-    pub fn new(value: impl Into<SharedString>, label: impl Into<SharedString>) -> Self {
+    pub fn new(value: impl Into<SharedString>, label: impl Into<Property<SharedString>>) -> Self {
         Self {
             value: value.into(),
             label: label.into(),

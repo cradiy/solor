@@ -460,3 +460,206 @@ fn on_focus_visible_distinguishes_keyboard_semantic_pointer_and_window_focus() -
 
     Ok(())
 }
+
+#[test]
+fn unmounting_focused_component_runs_blur_before_releasing_scope_signals() -> Result<()> {
+    let mut ui = Ui::new();
+    let mounted = ui.context().signal(true);
+    let focus_within_events = Rc::new(std::cell::RefCell::new(Vec::<bool>::new()));
+    let blur_results = Rc::new(std::cell::RefCell::new(Vec::<Result<(), String>>::new()));
+    let blur_redirect_target = solor::FocusHandle::new();
+
+    let fw = Rc::clone(&focus_within_events);
+    let br = Rc::clone(&blur_results);
+
+    let view = ui.mount(component(move |_| {
+        let fw = Rc::clone(&fw);
+        let br = Rc::clone(&br);
+        div()
+            .size(px(120.0))
+            .on_focus_within(move |inside, _| {
+                fw.borrow_mut().push(inside);
+                Ok(())
+            })
+            .child_when(mounted, move || {
+                let br = Rc::clone(&br);
+                component(move |cx| {
+                    let focus_visible = cx.signal(false);
+                    let br = Rc::clone(&br);
+                    div()
+                        .flex_col()
+                        .child(
+                            div()
+                                .focusable()
+                                .size(px(40.0))
+                                .on_focus_visible(move |v, cx| cx.set(focus_visible, v))
+                                .on_blur(move |cx| {
+                                    // Writing to the component-scoped signal must succeed during
+                                    // subtree unmount; redirecting to a dying sibling must not
+                                    // leave focus dangling on a retired node.
+                                    let res = cx.set(focus_visible, false);
+                                    br.borrow_mut().push(res.map_err(|e| format!("{e:#}")));
+                                    let _ = cx.focus(blur_redirect_target);
+                                    Ok(())
+                                })
+                                .on_click(move |cx| cx.set(mounted, false)),
+                        )
+                        .child(div().track_focus(blur_redirect_target).size(px(40.0)))
+                })
+            })
+    }))?;
+
+    accept_layout(&mut ui, view, 120.0, 120.0)?;
+
+    // Tab focuses the inner button and triggers focus_within(true) on the surviving parent.
+    assert!(ui.dispatch_key(view, &tab_down())?);
+    assert!(ui.focused(view)?.is_some());
+    assert_eq!(*focus_within_events.borrow(), vec![true]);
+
+    // Clicking the focused button triggers its own conditional unmount.
+    let click = pointer_sample(1, 20.0, 20.0);
+    ui.dispatch_pointer(view, Down(click, Primary))?;
+    ui.dispatch_pointer(view, Up(click, Primary))?;
+    ui.flush()?;
+
+    assert_eq!(ui.focused(view)?, None);
+    assert_eq!(*blur_results.borrow(), vec![Ok(())]);
+    assert_eq!(*focus_within_events.borrow(), vec![true, false]);
+    Ok(())
+}
+
+#[test]
+fn signal_map_projects_by_reference_and_drives_text_style_child_when_and_frame_gate() -> Result<()>
+{
+    struct NonCloneState {
+        zh: bool,
+        count: i64,
+    }
+
+    let mut ui = Ui::new();
+    let state = ui.context().signal(NonCloneState {
+        zh: false,
+        count: 1,
+    });
+    let open = ui.context().signal(false);
+    let ticks = Rc::new(Cell::new(0usize));
+    let ticks_cb = Rc::clone(&ticks);
+
+    let view = ui.mount(component(move |_| {
+        let ticks_cb = Rc::clone(&ticks_cb);
+        div()
+            .w(px(240.0))
+            .h(px(120.0))
+            .flex_col()
+            .child(
+                div()
+                    .w(state.map(|s| if s.zh { px(160.0) } else { px(80.0) }))
+                    .h(px(24.0))
+                    .child(solor::text(
+                        state.map(|s| if s.zh { "浅色" } else { "Light" }),
+                    )),
+            )
+            .child(solor::text(state.map(|s| format!("Count: {}", s.count))))
+            .child_when(open.map(|v| !*v), || solor::text("Fallback"))
+            .on_frame_when(open.map(|v| !*v), move |_, _| {
+                ticks_cb.set(ticks_cb.get() + 1);
+                Ok(())
+            })
+    }))?;
+
+    accept_layout(&mut ui, view, 240.0, 120.0)?;
+    let frame_initial = ui.record_frame(view)?;
+    assert!(frame_initial.requests_animation_frame());
+    let texts_initial: Vec<String> = frame_initial
+        .draws()
+        .iter()
+        .filter_map(|d| match d {
+            solor::Draw::Text { paragraph, .. } => Some(paragraph.text.to_string()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(texts_initial, vec!["Light", "Count: 1", "Fallback"]);
+    let root = ui.root(view)?;
+    let first_child = ui.children(view, root)?.next().expect("first child");
+    assert_eq!(
+        ui.geometry(view, first_child).unwrap().metrics.size.width,
+        px(80.0)
+    );
+
+    ui.dispatch_frame(view, std::time::Duration::from_millis(16))?;
+    assert_eq!(ticks.get(), 1);
+
+    // Mutate non-Clone state in place & flip `open` -> true (unmounts `child_when` & disables frame gate).
+    {
+        let mut cx = ui.context();
+        cx.update_in_place(state, |s| {
+            s.zh = true;
+            s.count = 42;
+        })?;
+        cx.set(open, true)?;
+    }
+    accept_layout(&mut ui, view, 240.0, 120.0)?;
+    let frame_updated = ui.record_frame(view)?;
+    assert!(!frame_updated.requests_animation_frame());
+    let texts_updated: Vec<String> = frame_updated
+        .draws()
+        .iter()
+        .filter_map(|d| match d {
+            solor::Draw::Text { paragraph, .. } => Some(paragraph.text.to_string()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(texts_updated, vec!["浅色", "Count: 42"]);
+    assert_eq!(
+        ui.geometry(view, first_child).unwrap().metrics.size.width,
+        px(160.0)
+    );
+
+    ui.dispatch_frame(view, std::time::Duration::from_millis(32))?;
+    assert_eq!(ticks.get(), 1);
+    Ok(())
+}
+
+#[test]
+fn signal_derived_memoizes_and_deduplicates_updates() -> Result<()> {
+    let mut ui = Ui::new();
+    let count = ui.context().signal(0_i64);
+    let runs = Rc::new(Cell::new(0usize));
+    let runs_cb = Rc::clone(&runs);
+
+    let view = ui.mount(component(move |cx| {
+        let is_even = count.derived(cx, |n| n % 2 == 0).expect("derived signal");
+        let runs_cb = Rc::clone(&runs_cb);
+        let label = cx
+            .derived(move |r| {
+                runs_cb.set(runs_cb.get() + 1);
+                Ok(solor::SharedString::from(if *r.read(is_even)? {
+                    "even"
+                } else {
+                    "odd"
+                }))
+            })
+            .expect("label derived");
+        div().size(px(80.0)).child(solor::text(label))
+    }))?;
+
+    accept_layout(&mut ui, view, 80.0, 80.0)?;
+    let initial_runs = runs.get();
+
+    // 0 -> 2 keeps `is_even == true`: downstream derived must NOT rerun.
+    {
+        let mut cx = ui.context();
+        cx.set(count, 2)?;
+    }
+    ui.flush()?;
+    assert_eq!(runs.get(), initial_runs);
+
+    // 2 -> 3 flips `is_even` to `false`: downstream derived runs once.
+    {
+        let mut cx = ui.context();
+        cx.set(count, 3)?;
+    }
+    ui.flush()?;
+    assert_eq!(runs.get(), initial_runs + 1);
+    Ok(())
+}

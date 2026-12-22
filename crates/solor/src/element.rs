@@ -2702,7 +2702,7 @@ type FrameCallback = Box<dyn FnMut(std::time::Duration, &mut Context<'_>) -> Res
 
 enum FrameTiming {
     Window,
-    While(Signal<bool>),
+    While(crate::style::Property<bool>),
     Active(Rc<ActiveFrames>),
 }
 
@@ -2728,7 +2728,7 @@ impl FrameHandler {
     pub fn is_enabled(&self, state: &Runtime<()>, focused: bool) -> Result<bool> {
         match &self.timing {
             FrameTiming::Window => Ok(true),
-            FrameTiming::While(signal) => Ok(*state.read(*signal)?),
+            FrameTiming::While(enabled) => enabled.read(state),
             FrameTiming::Active(active) => {
                 let enabled = focused && active.enabled.read(state)?;
                 if !enabled {
@@ -2749,8 +2749,8 @@ impl FrameHandler {
 
     fn watch(&self) -> Option<Watch> {
         match &self.timing {
-            FrameTiming::While(signal) => {
-                let source = signal.id();
+            FrameTiming::While(enabled) => {
+                let source = enabled.source_id()?;
                 Some(Box::new(move |cx, target, _, _, _| {
                     // Wake an idle host. Frame scheduling reads the live gate directly.
                     cx.state.observe(source, target, || {})?;
@@ -3079,7 +3079,7 @@ pub(super) type Factory = Box<dyn Fn() -> AnyElement>;
 pub(super) enum Child {
     List(crate::uniform_list::UpdateList),
     Fixed(AnyElement),
-    When(Signal<bool>, Factory),
+    When(crate::style::Property<bool>, Factory),
     Overlay(crate::overlay::Overlay),
 }
 
@@ -3123,15 +3123,16 @@ pub trait ParentElement: Sized {
         self
     }
 
-    /// Mounts a fresh child each time the signal becomes true.
+    /// Mounts a fresh child each time `open` becomes true.
     fn child_when<T: IntoElement>(
         mut self,
-        open: Signal<bool>,
+        open: impl Into<crate::style::Property<bool>>,
         make: impl Fn() -> T + 'static,
     ) -> Self {
-        self.children_mut()
-            .0
-            .push(Child::When(open, Box::new(move || make().into_element())));
+        self.children_mut().0.push(Child::When(
+            open.into(),
+            Box::new(move || make().into_element()),
+        ));
         self
     }
 
@@ -3482,14 +3483,14 @@ impl<E: Element> Node<E> {
     }
 
     /// Requests host frames while this node is visible and `enabled` is true.
-    /// Disabling the signal skips pending callbacks and retains the handler's state.
+    /// Disabling the condition skips pending callbacks and retains the handler's state.
     pub fn on_frame_when(
         mut self,
-        enabled: Signal<bool>,
+        enabled: impl Into<crate::style::Property<bool>>,
         handler: impl FnMut(std::time::Duration, &mut Context<'_>) -> Result<()> + 'static,
     ) -> Self {
         self.on_frame = Some(FrameHandler {
-            timing: FrameTiming::While(enabled),
+            timing: FrameTiming::While(enabled.into()),
             callback: Box::new(handler),
         });
         self
@@ -3536,10 +3537,10 @@ impl<E: Element> Node<E> {
         self
     }
 
-    /// Mounts the generated child while its boolean signal is true.
+    /// Mounts the generated child while its boolean condition is true.
     pub fn child_when<T: IntoElement>(
         self,
-        open: Signal<bool>,
+        open: impl Into<crate::style::Property<bool>>,
         make: impl Fn() -> T + 'static,
     ) -> Self {
         ParentElement::child_when(self, open, make)
@@ -3595,6 +3596,18 @@ impl From<Signal<SharedString>> for TextContent {
 impl From<crate::style::Property<SharedString>> for TextContent {
     fn from(value: crate::style::Property<SharedString>) -> Self {
         Self::Property(value)
+    }
+}
+
+impl From<crate::style::Property<&'static str>> for TextContent {
+    fn from(value: crate::style::Property<&'static str>) -> Self {
+        Self::Property(value.into())
+    }
+}
+
+impl From<crate::style::Property<String>> for TextContent {
+    fn from(value: crate::style::Property<String>) -> Self {
+        Self::Property(value.into())
     }
 }
 

@@ -31,14 +31,14 @@ type NavRailDecoratorFn = Box<dyn FnOnce(Div, &mut Context<'_>) -> Div>;
 #[derive(Clone)]
 pub struct NavigationRailItem<T> {
     value: T,
-    label: SharedString,
+    label: Property<SharedString>,
     icon: Option<IconSource>,
     disabled: bool,
 }
 
 impl<T> NavigationRailItem<T> {
     /// Creates a navigation rail destination with its selection `value` and visible `label`.
-    pub fn new(value: T, label: impl Into<SharedString>) -> Self {
+    pub fn new(value: T, label: impl Into<Property<SharedString>>) -> Self {
         Self {
             value,
             label: label.into(),

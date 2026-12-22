@@ -703,3 +703,120 @@ fn select_popup_adapts_to_long_options_and_clamps_to_viewport() -> Result<()> {
 
     Ok(())
 }
+
+#[test]
+fn select_option_labels_and_descriptions_update_reactively_in_place() -> Result<()> {
+    let mut ui = Ui::new();
+    let lang = ui.context().signal("en");
+    let value = ui.context().signal(Some(SharedString::from("light")));
+    let open = ui.context().signal(true);
+
+    let view = ui.mount(component(move |_| {
+        let light_label = solor::style::Property::from_signal(lang, |&l| {
+            SharedString::from(if l == "zh" { "浅色" } else { "Light" })
+        });
+        let light_desc = solor::style::Property::from_signal(lang, |&l| {
+            SharedString::from(if l == "zh" {
+                "明亮界面"
+            } else {
+                "Bright UI"
+            })
+        });
+        let dark_label = solor::style::Property::from_signal(lang, |&l| {
+            SharedString::from(if l == "zh" { "深色" } else { "Dark" })
+        });
+        let zen_label = solor::style::Property::from_signal(lang, |&l| {
+            SharedString::from(if l == "zh" { "Z-禅意" } else { "Auto" })
+        });
+        div().w(px(360.0)).h(px(320.0)).p(px(16.0)).child(
+            Select::new(
+                value,
+                [
+                    SelectOption::new("light", light_label).description(light_desc),
+                    SelectOption::new("dark", dark_label),
+                    SelectOption::new("zen", zen_label),
+                ],
+            )
+            .open(open),
+        )
+    }))?;
+
+    fn collect_text(draws: &[solor::Draw], out: &mut Vec<String>) {
+        for draw in draws {
+            match draw {
+                solor::Draw::Text { paragraph, .. } => out.push(paragraph.text.to_string()),
+                solor::Draw::Group { draws, .. } => collect_text(draws, out),
+                solor::Draw::LayerPair { inputs, .. } => {
+                    collect_text(&inputs[0], out);
+                    collect_text(&inputs[1], out);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    accept(&mut ui, view, 360.0, 320.0)?;
+    let trigger_id_before = find_nodes_by_role(&ui, view, Role::ComboBox)?[0];
+    let sem_en = ui.semantic_tree(view)?;
+    assert_eq!(
+        sem_en
+            .get(trigger_id_before)
+            .and_then(|n| n.value.as_deref()),
+        Some("Light")
+    );
+    let option_labels_en: Vec<&str> = sem_en
+        .nodes
+        .values()
+        .filter(|n| n.role == Role::ListBoxOption)
+        .filter_map(|n| n.label.as_deref())
+        .collect();
+    assert!(option_labels_en.contains(&"Light"));
+    assert!(option_labels_en.contains(&"Dark"));
+    assert!(option_labels_en.contains(&"Auto"));
+
+    let frame_en = ui.record_frame(view)?;
+    let mut texts_en = Vec::new();
+    collect_text(frame_en.draws(), &mut texts_en);
+    assert!(texts_en.iter().any(|t| t == "Bright UI"));
+
+    // Switch language signal in place — Select node identity must stay unchanged while
+    // trigger text, popup option labels/descriptions, semantics, and typeahead update live.
+    {
+        let mut cx = ui.context();
+        cx.set(lang, "zh")?;
+    }
+    accept(&mut ui, view, 360.0, 320.0)?;
+    let trigger_id_after = find_nodes_by_role(&ui, view, Role::ComboBox)?[0];
+    assert_eq!(trigger_id_before, trigger_id_after);
+
+    let sem_zh = ui.semantic_tree(view)?;
+    assert_eq!(
+        sem_zh
+            .get(trigger_id_after)
+            .and_then(|n| n.value.as_deref()),
+        Some("浅色")
+    );
+    let option_labels_zh: Vec<&str> = sem_zh
+        .nodes
+        .values()
+        .filter(|n| n.role == Role::ListBoxOption)
+        .filter_map(|n| n.label.as_deref())
+        .collect();
+    assert!(option_labels_zh.contains(&"浅色"));
+    assert!(option_labels_zh.contains(&"深色"));
+    assert!(option_labels_zh.contains(&"Z-禅意"));
+
+    let frame_zh = ui.record_frame(view)?;
+    let mut texts_zh = Vec::new();
+    collect_text(frame_zh.draws(), &mut texts_zh);
+    assert!(texts_zh.iter().any(|t| t == "明亮界面"));
+
+    // Typeahead matches the updated label ("Z-禅意") and Enter commits "zen".
+    ui.dispatch_semantic_action(view, trigger_id_after, SemanticAction::Focus)?;
+    ui.dispatch_key(view, &KeyEvent::new(Key::Character('z'), KeyState::Down))?;
+    ui.dispatch_key(view, &KeyEvent::new(Key::Enter, KeyState::Down))?;
+    ui.flush()?;
+    assert_eq!(*ui.context().read(value)?, Some(SharedString::from("zen")));
+
+    Ok(())
+}

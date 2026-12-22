@@ -1650,20 +1650,28 @@ impl Instance {
                     self.insert(parent, index, &position, element, cx)?;
                     index += 1;
                 }
-                Child::When(signal, make) => {
+                Child::When(open, make) => {
                     let target = cx.state.append(cx.scope, ())?;
                     let pending = cx.pending.clone();
                     let key = position.clone();
                     let scope = cx.scope;
-                    if let Err(error) = cx.state.bind(signal, target, move |value, _| {
+                    if open.is_signal() {
+                        if let Err(error) = open.observe_value(cx.state, target, move |value| {
+                            pending
+                                .borrow_mut()
+                                .entry(scope)
+                                .or_default()
+                                .insert(key.clone(), value);
+                        }) {
+                            cx.state.remove_subtree(target)?;
+                            return Err(error);
+                        }
+                    } else if open.read(cx.state)? {
                         pending
                             .borrow_mut()
                             .entry(scope)
                             .or_default()
-                            .insert(key.clone(), *value);
-                    }) {
-                        cx.state.remove_subtree(target)?;
-                        return Err(error.into());
+                            .insert(key, true);
                     }
                     self.branches.insert(position, Branch { target, make });
                 }
@@ -1816,10 +1824,32 @@ impl Instance {
     }
 
     fn remove(&mut self, path: &[usize], cx: &mut Attachment<'_>) -> Result<()> {
-        let Some(node) = self.nodes.get(path) else {
+        let Some(&root_node) = self.nodes.get(path) else {
             return Ok(());
         };
-        self.scene.unmount_subtree(*node)?;
+        let keys = subtree_keys(&self.nodes, path);
+        let focus_in_subtree = self
+            .focused
+            .is_some_and(|focused| keys.iter().any(|k| self.nodes.get(k) == Some(&focused)));
+        if focus_in_subtree {
+            // Unregister focus handles inside the removing subtree before firing blur so
+            // blur/focus_within handlers cannot redirect focus back into a dying node, while
+            // keeping the scene hierarchy and component-owned signals alive for those handlers.
+            for key in &keys {
+                if let Some(&id) = self.nodes.get(key)
+                    && let Some(handle) = self
+                        .bodies
+                        .get(&id)
+                        .and_then(|body| body.handlers.as_deref())
+                        .and_then(|h| h.focus_handle)
+                    && self.focus_targets.get(&handle) == Some(&id)
+                {
+                    self.focus_targets.remove(&handle);
+                }
+            }
+            self.set_focus(None, false, cx.state, cx.engine, cx.tasks);
+        }
+        self.scene.unmount_subtree(root_node)?;
         self.tab_order = None;
         self.invalidate_geometry();
         self.semantic_state.mark_structure_dirty();
@@ -1842,7 +1872,6 @@ impl Instance {
                 cx.state.remove_subtree(reg.target)?;
             }
         }
-        let keys = subtree_keys(&self.nodes, path);
         let restore_candidates: Vec<_> = keys
             .iter()
             .filter_map(|key| self.nodes.get(key))
@@ -1850,7 +1879,9 @@ impl Instance {
             .filter(|body| body.restore_focus)
             .filter_map(|body| body.saved_focus)
             .collect();
-        for key in keys {
+        // Retire children before parents so descendant cleanup runs before an enclosing
+        // component scope releases its owned signals.
+        for key in keys.into_iter().rev() {
             let node = self.nodes.remove(&key).expect("mounted node");
             self.retire_node(node, cx)?;
         }

@@ -122,6 +122,7 @@ exact!(
     f32,
     f64,
     i32,
+    i64,
     crate::layout::Origin,
     FlexDirection,
     FlexWrap,
@@ -191,6 +192,30 @@ impl From<Property<Rgba>> for Property<crate::Ink> {
 impl From<Property<AbsoluteLength>> for Property<Length> {
     fn from(length: Property<AbsoluteLength>) -> Self {
         length.map(Length::Absolute)
+    }
+}
+
+impl From<Property<crate::Pixels>> for Property<AbsoluteLength> {
+    fn from(px: Property<crate::Pixels>) -> Self {
+        px.map(AbsoluteLength::Pixels)
+    }
+}
+
+impl From<Property<crate::Pixels>> for Property<Length> {
+    fn from(px: Property<crate::Pixels>) -> Self {
+        px.map(Length::from)
+    }
+}
+
+impl From<Property<&'static str>> for Property<crate::SharedString> {
+    fn from(text: Property<&'static str>) -> Self {
+        text.map(crate::SharedString::from_static)
+    }
+}
+
+impl From<Property<String>> for Property<crate::SharedString> {
+    fn from(text: Property<String>) -> Self {
+        text.map(crate::SharedString::from)
     }
 }
 
@@ -284,6 +309,25 @@ impl<T: 'static> Property<T> {
                 Reader::Map(Rc::new(move |value| convert(read.get(value)))),
             ),
         })
+    }
+}
+
+impl<S: 'static> Signal<S> {
+    /// Derives a lightweight reactive [`Property`] by projecting a borrowed reference `&S`
+    /// whenever this signal updates, without needing a [`crate::Context`] or allocating a runtime
+    /// slot.
+    pub fn map<U: 'static>(self, project: impl Fn(&S) -> U + 'static) -> Property<U> {
+        Property::from_signal(self, project)
+    }
+
+    /// Creates a scope-owned, memoized derived [`Signal`] from a borrowed reference `&S`.
+    /// Downstream observers only run when the projected `U` changes according to [`PartialEq`].
+    pub fn derived<U: PartialEq + 'static>(
+        self,
+        cx: &mut crate::Context<'_>,
+        project: impl Fn(&S) -> U + 'static,
+    ) -> Result<Signal<U>> {
+        cx.derived(move |r| Ok(project(r.read(self)?)))
     }
 }
 

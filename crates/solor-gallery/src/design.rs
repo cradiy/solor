@@ -1676,9 +1676,10 @@ fn data_workbench(cx: &mut Context<'_>, theme: WidgetThemeRuntime, compact: bool
             ])
             .variant("compact")
             .on_invoke(move |item, cx| {
+                let label = item.label.read_in(cx)?;
                 cx.set(
                     last_command,
-                    SharedString::from(format!("Ran command: {}", item.label)),
+                    SharedString::from(format!("Ran command: {label}")),
                 )
             })
             .w_full(),

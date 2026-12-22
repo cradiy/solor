@@ -49,7 +49,7 @@ pub struct BreadcrumbItem {
     /// Stable identifier passed to [`Breadcrumb::on_navigate`].
     pub id: SharedString,
     /// Visible label text for this crumb.
-    pub label: SharedString,
+    pub label: Property<SharedString>,
     /// Optional leading icon.
     pub icon: Option<IconSource>,
     /// Disables navigation for this specific crumb.
@@ -60,7 +60,7 @@ pub struct BreadcrumbItem {
 
 impl BreadcrumbItem {
     /// Creates a breadcrumb item with `id` and display `label`.
-    pub fn new(id: impl Into<SharedString>, label: impl Into<SharedString>) -> Self {
+    pub fn new(id: impl Into<SharedString>, label: impl Into<Property<SharedString>>) -> Self {
         Self {
             id: id.into(),
             label: label.into(),
@@ -523,34 +523,40 @@ impl Render for Breadcrumb {
                         after_collapse,
                     );
                     let mut keys = Vec::new();
-                    let push_item = |out: &mut Vec<SegmentKey>, idx: usize| {
+                    let push_item = |out: &mut Vec<SegmentKey>, idx: usize| -> Result<()> {
                         let item = &items[idx];
                         let is_current = if explicit_current {
                             item.current
                         } else {
                             idx + 1 == items.len()
                         };
+                        let label = r.read_prop(&item.label)?;
                         out.push(SegmentKey::Item {
                             id: item.id.clone(),
-                            label: item.label.clone(),
+                            label,
                             index: idx,
                             is_first: out.is_empty(),
                             is_current,
                             disabled: item.disabled,
                             has_icon: item.icon.is_some(),
                         });
+                        Ok(())
                     };
 
                     for idx in ranges.leading {
-                        push_item(&mut keys, idx);
+                        push_item(&mut keys, idx)?;
                     }
                     if !ranges.collapsed.is_empty() {
                         let start = ranges.collapsed.start;
                         let end = ranges.collapsed.end;
-                        let collapsed = items[start..end]
-                            .iter()
-                            .map(|item| (item.id.clone(), item.label.clone(), item.disabled))
-                            .collect();
+                        let mut collapsed = Vec::with_capacity(end - start);
+                        for item in &items[start..end] {
+                            collapsed.push((
+                                item.id.clone(),
+                                r.read_prop(&item.label)?,
+                                item.disabled,
+                            ));
+                        }
                         keys.push(SegmentKey::Ellipsis {
                             is_first: keys.is_empty(),
                             range_start: start,
@@ -559,7 +565,7 @@ impl Render for Breadcrumb {
                         });
                     }
                     for idx in ranges.trailing {
-                        push_item(&mut keys, idx);
+                        push_item(&mut keys, idx)?;
                     }
                     Ok(keys)
                 }

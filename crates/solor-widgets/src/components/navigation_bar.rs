@@ -47,7 +47,7 @@ type NavBarDecoratorFn = Box<dyn FnOnce(Div, &mut Context<'_>) -> Div>;
 
 #[derive(Clone)]
 struct NavHighlightEntry {
-    label: SharedString,
+    label: Property<SharedString>,
     glyph: Option<SharedString>,
     icon: Option<IconSource>,
     disabled: bool,
@@ -76,7 +76,7 @@ impl NavBarDrag {
 #[derive(Clone)]
 pub struct NavigationBarItem<T> {
     value: T,
-    label: SharedString,
+    label: Property<SharedString>,
     glyph: Option<SharedString>,
     icon: Option<IconSource>,
     disabled: bool,
@@ -84,7 +84,7 @@ pub struct NavigationBarItem<T> {
 
 impl<T> NavigationBarItem<T> {
     /// Creates a navigation bar destination with its selection `value` and visible `label`.
-    pub fn new(value: T, label: impl Into<SharedString>) -> Self {
+    pub fn new(value: T, label: impl Into<Property<SharedString>>) -> Self {
         Self {
             value,
             label: label.into(),

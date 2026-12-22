@@ -540,8 +540,7 @@ pub(super) fn market(compact: bool) -> impl IntoElement {
         let body = if compact {
             let options = SYMBOLS
                 .iter()
-                .map(|&(symbol, name, _)| solor_widgets::SelectOption::new(symbol, name))
-                .collect();
+                .map(|&(symbol, name, _)| solor_widgets::SelectOption::new(symbol, name));
             div()
                 .flex_1()
                 .items_stretch()

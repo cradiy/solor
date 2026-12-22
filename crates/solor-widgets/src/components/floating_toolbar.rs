@@ -31,14 +31,14 @@ type ToolbarDecoratorFn = Box<dyn FnOnce(Div, &mut Context<'_>) -> Div>;
 #[derive(Clone)]
 pub struct ToolbarItem<T> {
     value: T,
-    label: SharedString,
+    label: Property<SharedString>,
     icon: Option<IconSource>,
     disabled: bool,
 }
 
 impl<T> ToolbarItem<T> {
     /// Creates a toolbar action with its selection `value` and accessible/visible `label`.
-    pub fn new(value: T, label: impl Into<SharedString>) -> Self {
+    pub fn new(value: T, label: impl Into<Property<SharedString>>) -> Self {
         Self {
             value,
             label: label.into(),

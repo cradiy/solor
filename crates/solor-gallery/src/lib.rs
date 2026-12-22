@@ -545,8 +545,7 @@ fn page_navigation(
     let buttons = if compact {
         let choices = PAGES
             .iter()
-            .map(|&(id, label)| SelectOption::new(id, label))
-            .collect();
+            .map(|&(id, label)| SelectOption::new(id, label));
         div().w(px(184.)).child(
             Select::new(current, choices)
                 .full_width()

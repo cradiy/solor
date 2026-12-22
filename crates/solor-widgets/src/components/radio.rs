@@ -25,19 +25,19 @@ type RadioStyleCxFn = Rc<dyn Fn(&mut RadioStyle, RadioState, &ReadContext<'_>) -
 type RadioDecoratorFn = Box<dyn FnOnce(Div, &mut Context<'_>) -> Div>;
 
 /// Option entry displayed within a [`RadioGroup`].
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct RadioOption {
     /// Value emitted by `on_change` and matched against the active selection.
     pub value: SharedString,
     /// Visible and accessible label for this choice.
-    pub label: SharedString,
+    pub label: Property<SharedString>,
     /// Disables interaction and navigation for this individual option.
     pub disabled: bool,
 }
 
 impl RadioOption {
     /// Creates an enabled radio option with `value` and display `label`.
-    pub fn new(value: impl Into<SharedString>, label: impl Into<SharedString>) -> Self {
+    pub fn new(value: impl Into<SharedString>, label: impl Into<Property<SharedString>>) -> Self {
         Self {
             value: value.into(),
             label: label.into(),

@@ -40,14 +40,14 @@ type SwitchDecorator =
 #[derive(Clone, Debug)]
 pub enum SwitchContent {
     /// Short text label rendered inside the thumb (such as `"ON"` or `"OFF"`).
-    Text(SharedString),
+    Text(Property<SharedString>),
     /// Vector or custom icon rendered inside the thumb.
     Icon(IconSource),
 }
 
 impl SwitchContent {
     /// Creates text content rendered inside the switch thumb.
-    pub fn text(text: impl Into<SharedString>) -> Self {
+    pub fn text(text: impl Into<Property<SharedString>>) -> Self {
         Self::Text(text.into())
     }
 
@@ -57,9 +57,21 @@ impl SwitchContent {
     }
 }
 
+impl From<Property<SharedString>> for SwitchContent {
+    fn from(value: Property<SharedString>) -> Self {
+        Self::Text(value)
+    }
+}
+
+impl From<Signal<SharedString>> for SwitchContent {
+    fn from(value: Signal<SharedString>) -> Self {
+        Self::Text(value.into())
+    }
+}
+
 impl From<SharedString> for SwitchContent {
     fn from(value: SharedString) -> Self {
-        Self::Text(value)
+        Self::Text(value.into())
     }
 }
 

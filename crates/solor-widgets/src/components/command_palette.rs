@@ -51,9 +51,9 @@ pub struct CommandItem {
     /// Unique identifier returned to [`CommandPalette::on_invoke`].
     pub id: SharedString,
     /// Primary display label shown in the palette row.
-    pub label: SharedString,
+    pub label: Property<SharedString>,
     /// Optional secondary description line shown below [`Self::label`].
-    pub description: Option<SharedString>,
+    pub description: Option<Property<SharedString>>,
     /// Extra whitespace-separated search terms matched alongside `label` and `description`.
     pub keywords: SharedString,
     /// Optional section heading used to group related commands.
@@ -68,7 +68,7 @@ pub struct CommandItem {
 
 impl CommandItem {
     /// Creates an enabled command with identifier `id` and display `label`.
-    pub fn new(id: impl Into<SharedString>, label: impl Into<SharedString>) -> Self {
+    pub fn new(id: impl Into<SharedString>, label: impl Into<Property<SharedString>>) -> Self {
         Self {
             id: id.into(),
             label: label.into(),
@@ -82,7 +82,7 @@ impl CommandItem {
     }
 
     /// Sets an optional secondary description displayed below [`Self::label`].
-    pub fn description(mut self, description: impl Into<SharedString>) -> Self {
+    pub fn description(mut self, description: impl Into<Property<SharedString>>) -> Self {
         self.description = Some(description.into());
         self
     }
@@ -148,19 +148,32 @@ fn filter_command_items(
     query: &str,
     filtering: bool,
     loading: bool,
-) -> FilteredPicker {
-    filter_and_group(
-        items.iter().map(|item| PickerCandidate {
-            label: item.label.as_str(),
-            description: item.description.as_deref(),
-            keywords: item.keywords.as_str(),
-            group: item.group.as_ref(),
-            disabled: item.disabled,
-        }),
+    mut read_prop: impl FnMut(&Property<SharedString>) -> Result<SharedString>,
+) -> Result<FilteredPicker> {
+    let mut resolved = Vec::with_capacity(items.len());
+    for item in items {
+        let label = read_prop(&item.label)?;
+        let description = match &item.description {
+            Some(desc) => Some(read_prop(desc)?),
+            None => None,
+        };
+        resolved.push((label, description));
+    }
+    Ok(filter_and_group(
+        items
+            .iter()
+            .zip(&resolved)
+            .map(|(item, (label, description))| PickerCandidate {
+                label: label.as_str(),
+                description: description.as_deref(),
+                keywords: item.keywords.as_str(),
+                group: item.group.as_ref(),
+                disabled: item.disabled,
+            }),
         query,
         filtering,
         loading,
-    )
+    ))
 }
 
 fn resolve_effective_active(
@@ -709,7 +722,9 @@ fn build_palette_surface(
             } = *r.read(items_snapshot)?;
             let query = r.read(query_sig)?;
             let loading = r.read_prop(&loading_prop)?;
-            let filtered = filter_command_items(items, query.as_str(), filtering, loading);
+            let filtered = filter_command_items(items, query.as_str(), filtering, loading, |p| {
+                Ok(r.read_prop(p)?)
+            })?;
             let row_keys = filtered
                 .rows
                 .iter()
@@ -1276,7 +1291,9 @@ fn build_palette_surface(
         let loading_now = loading_prop_key.read_in(cx)?;
         let filtered_now = {
             let query_now = cx.read(input_state)?.text().to_owned();
-            filter_command_items(&items_now, &query_now, filtering, loading_now)
+            filter_command_items(&items_now, &query_now, filtering, loading_now, |p| {
+                p.read_in(cx)
+            })?
         };
         let desired_now = cx.read(active_id)?.clone();
         let cur = resolve_effective_active(desired_now.as_ref(), &filtered_now, &items_now);
