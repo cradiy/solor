@@ -477,3 +477,40 @@ fn interactive_scrub_finish_and_revert_with_rollback() -> Result<()> {
     assert_eq!(*ui.context().read(color_sig)?, rgb(0x00ff00));
     Ok(())
 }
+
+#[test]
+fn snapshot_transition_prewarm_deduplicates_and_publishes_on_mounted_frame() -> Result<()> {
+    let mut ui = Ui::new();
+    let mounted = ui.context().signal(true);
+    let ctrl = SnapshotTransition::new(&mut ui.context());
+    let shader = LayerShader::new(DUMMY_WGSL);
+    ctrl.prewarm(shader.clone());
+    ctrl.prewarm(shader.clone());
+
+    let ctrl_for_view = ctrl.clone();
+    let view = ui.mount(component(move |_| {
+        let ctrl = ctrl_for_view.clone();
+        div().w_full().h_full().child_when(mounted, move || {
+            snapshot_transition(ctrl.clone(), div().w_full().h_full().bg(rgb(0x112233)))
+        })
+    }))?;
+
+    let size = Size {
+        width: px(120.0),
+        height: px(80.0),
+    };
+    ui.flush()?;
+    ui.layout(view, size)?;
+    let frame = ui.record_frame(view)?;
+    assert_eq!(frame.warm_layer_shaders(), &[shader]);
+
+    {
+        let mut cx = ui.context();
+        cx.set(mounted, false)?;
+    }
+    ui.flush()?;
+    ui.layout(view, size)?;
+    let unmounted = ui.record_frame(view)?;
+    assert!(unmounted.warm_layer_shaders().is_empty());
+    Ok(())
+}

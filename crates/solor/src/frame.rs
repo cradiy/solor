@@ -237,6 +237,7 @@ pub struct ViewFrame {
     next_frame: bool,
     fixed_edges: Option<Rc<FixedEdges>>,
     text_selection: Option<crate::text::TextSelectionBounds>,
+    warm_layer_shaders: Vec<crate::LayerShader>,
 }
 
 impl ViewFrame {
@@ -283,6 +284,12 @@ impl ViewFrame {
         self.next_frame
     }
 
+    /// Layer-pair shaders requested by mounted hosts (such as [`crate::SnapshotTransition`]) for
+    /// eager GPU pipeline compilation.
+    pub fn warm_layer_shaders(&self) -> &[crate::LayerShader] {
+        &self.warm_layer_shaders
+    }
+
     /// Separates the recorded commands for retention from the hit geometry for submission.
     pub fn into_parts(self) -> (Vec<Draw>, PointerFrame) {
         (self.draws, self.pointer)
@@ -307,6 +314,7 @@ struct PaintGroups<'a> {
     events: &'a [(usize, GroupEvent)],
     stack: Vec<OpenGroup>,
     peak: usize,
+    warm_layer_shaders: Vec<crate::LayerShader>,
 }
 
 impl PaintGroups<'_> {
@@ -323,13 +331,22 @@ impl PaintGroups<'_> {
                     node,
                     clip,
                     transform,
-                } => self.stack.push(OpenGroup {
-                    pair_inputs: None,
-                    start: draws.len(),
-                    owner: *node,
-                    clip: clip.clone(),
-                    transform: *transform,
-                }),
+                } => {
+                    if let Some(host) = instance
+                        .bodies
+                        .get(node)
+                        .and_then(|body| body.snapshot_host.as_ref())
+                    {
+                        host.append_warm_shaders(&mut self.warm_layer_shaders);
+                    }
+                    self.stack.push(OpenGroup {
+                        pair_inputs: None,
+                        start: draws.len(),
+                        owner: *node,
+                        clip: clip.clone(),
+                        transform: *transform,
+                    });
+                }
                 GroupEvent::PairInputs => {
                     self.stack.last_mut().expect("open layer pair").pair_inputs =
                         Some((draws.len(), None));
@@ -1095,6 +1112,7 @@ impl Ui {
             events: pointer.group_events(),
             stack: Vec::new(),
             peak: 0,
+            warm_layer_shaders: Vec::new(),
         };
         if let Some(commands) = cache.commands.get() {
             let mut index = 0;
@@ -1209,6 +1227,7 @@ impl Ui {
             }
         }
         groups.advance(usize::MAX, instance, &mut draws);
+        let warm_layer_shaders = groups.warm_layer_shaders;
         cache.previous_peak.set(Some(groups.peak.max(draws.len())));
         if let Some(reg) = instance.inspector.as_ref()
             && reg.binding.enabled.read(&state).unwrap_or(false)
@@ -1250,6 +1269,7 @@ impl Ui {
             draws,
             pointer,
             next_frame,
+            warm_layer_shaders,
         })
     }
 
@@ -1297,6 +1317,7 @@ impl Ui {
             events: inner_events,
             stack: Vec::new(),
             peak: 0,
+            warm_layer_shaders: Vec::new(),
         };
         for (index, entry) in pointer
             .paint_order()

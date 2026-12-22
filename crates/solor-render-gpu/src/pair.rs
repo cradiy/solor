@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 #[derive(PartialEq)]
 pub(super) enum CaptureSource {
-    Draws(Box<[Draw]>),
+    Draws(Arc<[Draw]>),
     Snapshot(u64),
 }
 
@@ -12,35 +12,65 @@ pub(super) struct Capture {
     pub source: CaptureSource,
     pub canvas: DeviceSize,
     pub scale: RasterScale,
+    pub domain: Clip,
     pub region: Option<Clip>,
 }
 
+pub(super) struct CaptureTag {
+    pub source: CaptureSource,
+    pub domain: Clip,
+    /// First pass index in `FrameData::passes` belonging to this capture group
+    /// (equal to the pass's own index for a cached reuse pass).
+    pub group_start: usize,
+}
+
 fn reusable_ink(ink: &solor::Ink) -> bool {
-    matches!(ink, solor::Ink::Solid(_) | solor::Ink::Gradient(_))
+    matches!(
+        ink,
+        solor::Ink::Solid(_) | solor::Ink::Gradient(_) | solor::Ink::Shader(_)
+    )
+}
+
+fn reusable_fill(fill: &Fill) -> bool {
+    match fill {
+        Fill::Solid(_)
+        | Fill::Gradient(_)
+        | Fill::PointGradient(_)
+        | Fill::Checkerboard(_)
+        | Fill::DiagonalStripes(_)
+        | Fill::Shader(_) => true,
+        Fill::Image(image) => matches!(image.asset(), solor::DisplayImage::Bitmap(_)),
+        _ => false,
+    }
 }
 
 fn reusable_input(draw: &Draw) -> bool {
     match draw {
-        Draw::Shadow { .. } | Draw::ImageBatch { .. } => true,
-        Draw::Border { paint, .. } => paint.visible_fills().into_iter().flatten().all(|fill| {
-            matches!(
-                fill,
-                Fill::Solid(_) | Fill::Gradient(_) | Fill::PointGradient(_)
-            )
-        }),
+        Draw::Shadow { .. }
+        | Draw::ImageBatch { .. }
+        | Draw::BackdropBlur { .. }
+        | Draw::BackdropEffect { .. } => true,
+        Draw::WavyUnderline { color, .. } => reusable_ink(color),
+        Draw::Border { paint, .. } => paint
+            .visible_fills()
+            .into_iter()
+            .flatten()
+            .all(reusable_fill),
         Draw::Polyline { ink, .. } => reusable_ink(ink),
         Draw::Svg { tint, .. } => tint.as_ref().is_none_or(reusable_ink),
         Draw::Text { color, .. } => reusable_ink(color),
-        Draw::Fill { fill, .. } | Draw::Polygon { fill, .. } => match fill {
-            Fill::Solid(_)
-            | Fill::Gradient(_)
-            | Fill::PointGradient(_)
-            | Fill::Checkerboard(_)
-            | Fill::DiagonalStripes(_) => true,
-            Fill::Image(image) => matches!(image.asset(), solor::DisplayImage::Bitmap(_)),
-            _ => false,
-        },
-        _ => false,
+        Draw::Fill { fill, .. } | Draw::Polygon { fill, .. } => reusable_fill(fill),
+        Draw::Group { draws, .. } => draws.iter().all(reusable_input),
+        Draw::Bloom { content, .. }
+        | Draw::ProgressiveBlur { content, .. }
+        | Draw::Pixelate { content, .. } => content.iter().all(reusable_input),
+        Draw::Masked { mask, content, .. } => {
+            mask.iter().all(reusable_input) && content.iter().all(reusable_input)
+        }
+        Draw::LayerPair { inputs, .. } => {
+            inputs[0].iter().all(reusable_input) && inputs[1].iter().all(reusable_input)
+        }
+        Draw::Host { .. } => false,
     }
 }
 
@@ -103,7 +133,11 @@ impl Renderer {
         }
     }
 
-    fn composition_pipeline(&mut self, source: &Arc<str>, backdrop: bool) -> Result<usize> {
+    pub(super) fn composition_pipeline(
+        &mut self,
+        source: &Arc<str>,
+        backdrop: bool,
+    ) -> Result<usize> {
         if let Some(i) = self.pairs.iter().position(|p| {
             p.backdrop == backdrop && (Arc::ptr_eq(&p.source, source) || p.source == *source)
         }) {
@@ -272,25 +306,43 @@ impl Renderer {
                 continue;
             }
             let target = depth + i + 1;
-            if i == 0
-                && let Some(key) = snapshot_key
-                && !frame.passes.iter().any(|p| p.depth == target)
+            if !frame.passes.iter().any(|p| p.depth == target)
                 && let Some(cached) = self
                     .layers
                     .get(target - 1)
                     .and_then(|layer| layer.capture.as_ref())
-                && cached.source == CaptureSource::Snapshot(key)
                 && cached.canvas == canvas
                 && cached.scale == scale
-                && let Some(region) = cached.region
+                && cached.domain == domain
             {
-                let mut reuse = layers::Pass::new(target, wgpu::LoadOp::Load);
-                reuse.region = Some(region);
-                reuse.pair_input = Some(CaptureSource::Snapshot(key));
-                frame.passes.push(reuse);
-                regions[0] =
-                    [region.left, region.top, region.right, region.bottom].map(|x| x as f32);
-                continue;
+                let reused_source = match (&cached.source, i == 0, snapshot_key) {
+                    (CaptureSource::Snapshot(cached_key), true, Some(key))
+                        if *cached_key == key =>
+                    {
+                        Some(CaptureSource::Snapshot(key))
+                    }
+                    (CaptureSource::Draws(cached_draws), _, _)
+                        if cached_draws.as_ref() == input =>
+                    {
+                        Some(CaptureSource::Draws(Arc::clone(cached_draws)))
+                    }
+                    _ => None,
+                };
+                if let Some(source) = reused_source {
+                    let region = cached.region.unwrap_or(Clip::canvas(canvas));
+                    let group_start = frame.passes.len();
+                    let mut reuse = layers::Pass::new(target, wgpu::LoadOp::Load);
+                    reuse.region = cached.region;
+                    reuse.pair_input = Some(CaptureTag {
+                        source,
+                        domain,
+                        group_start,
+                    });
+                    frame.passes.push(reuse);
+                    regions[i] =
+                        [region.left, region.top, region.right, region.bottom].map(|x| x as f32);
+                    continue;
+                }
             }
             let start = frame.passes.len();
             let first = frame.quads.len();
@@ -303,20 +355,29 @@ impl Renderer {
                         bounds,
                         visible,
                     );
-                    if i == 0
-                        && let Some(key) = snapshot_key
+                    let group_complete = !frame.passes[start..].iter().any(|p| p.incomplete);
+                    if group_complete
                         && let Some(last_target) = frame.passes[start..]
                             .iter_mut()
                             .rev()
                             .find(|p| p.depth == target)
-                        && !last_target.incomplete
                     {
-                        last_target.pair_input = Some(CaptureSource::Snapshot(key));
-                    } else if let [pass] = &mut frame.passes[start..]
-                        && !pass.incomplete
-                        && input.iter().all(reusable_input)
-                    {
-                        pass.pair_input = Some(CaptureSource::Draws(input.into()));
+                        let source = if i == 0
+                            && let Some(key) = snapshot_key
+                        {
+                            Some(CaptureSource::Snapshot(key))
+                        } else if input.iter().all(reusable_input) {
+                            Some(CaptureSource::Draws(Arc::from(input)))
+                        } else {
+                            None
+                        };
+                        if let Some(source) = source {
+                            last_target.pair_input = Some(CaptureTag {
+                                source,
+                                domain,
+                                group_start: start,
+                            });
+                        }
                     }
                     regions[i] =
                         [region.left, region.top, region.right, region.bottom].map(|x| x as f32);

@@ -119,7 +119,7 @@ impl Composite {
 
 pub(super) struct Pass {
     pub incomplete: bool,
-    pub pair_input: Option<super::pair::CaptureSource>,
+    pub pair_input: Option<super::pair::CaptureTag>,
     pub depth: usize,
     pub downsample: u32,
     pub region: Option<Clip>,
@@ -224,6 +224,10 @@ pub(super) fn paint_bounds<'a>(
         .reduce(Clip::union)
 }
 
+/// Number of consecutive frames an unused or oversized offscreen layer is kept in the pool
+/// before being shrunk or released, avoiding GPU texture thrash across repeated transitions.
+pub(super) const LAYER_RETENTION_FRAMES: u32 = 120;
+
 // Leave room for small movements in either direction, but release the
 // larger attachment when the capture or canvas substantially shrinks.
 pub(super) fn attachment_axis(required: u32, canvas: u32, previous: Option<u32>) -> u32 {
@@ -238,9 +242,45 @@ pub(super) fn attachment_axis(required: u32, canvas: u32, previous: Option<u32>)
     required.saturating_add(8).min(canvas)
 }
 
+/// Chooses the attachment extent for an offscreen layer with bounded shrink hysteresis.
+/// Shrinks immediately when `canvas` shrinks below `previous`, never shrinks while
+/// `keep_oversized` is set (e.g. a live cached capture), and otherwise keeps an oversized
+/// attachment for up to [`LAYER_RETENTION_FRAMES`] frames.
+pub(super) fn retained_extent(
+    required: DeviceSize,
+    canvas: DeviceSize,
+    previous: Option<DeviceSize>,
+    keep_oversized: bool,
+    oversized_frames: &mut u32,
+) -> DeviceSize {
+    let target = DeviceSize {
+        width: attachment_axis(required.width, canvas.width, previous.map(|s| s.width)),
+        height: attachment_axis(required.height, canvas.height, previous.map(|s| s.height)),
+    };
+    if let Some(prev) = previous
+        && prev.width >= required.width
+        && prev.height >= required.height
+        && prev.width <= canvas.width
+        && prev.height <= canvas.height
+    {
+        if prev == target || keep_oversized {
+            *oversized_frames = 0;
+            return prev;
+        }
+        if *oversized_frames < LAYER_RETENTION_FRAMES {
+            *oversized_frames += 1;
+            return prev;
+        }
+    }
+    *oversized_frames = 0;
+    target
+}
+
 pub(super) struct Layer {
     pub capture: Option<super::pair::Capture>,
     pub size: DeviceSize,
+    pub unused_frames: u32,
+    pub oversized_frames: u32,
     pub texture: wgpu::Texture,
     pub view: wgpu::TextureView,
     pub binding: wgpu::BindGroup,
@@ -273,6 +313,8 @@ impl Layer {
         Self {
             size,
             capture: None,
+            unused_frames: 0,
+            oversized_frames: 0,
             view: texture.create_view(&Default::default()),
             binding: images.bind(&texture),
             texture,

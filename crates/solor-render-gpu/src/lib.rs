@@ -1279,31 +1279,66 @@ impl Renderer {
         }
     }
 
-    fn encode_frame(
+    fn root_needs_backdrop(draws: &[Draw], size: DeviceSize, scale: RasterScale) -> bool {
+        let canvas = Clip::canvas(size);
+        draws.iter().any(|draw| match draw {
+            Draw::BackdropEffect {
+                clip, origin, size: extent, ..
+            } => {
+                let domain = scale.bounds(*origin, *extent).intersect(canvas);
+                !clipped_pixels(domain, clip.as_deref(), size, scale).empty()
+            }
+            Draw::BackdropBlur {
+                clip, origin, size: extent, ..
+            } => {
+                let physical = |v: solor::Pixels| f64::from(v) * scale.0;
+                let (x, y) = (physical(origin.x), physical(origin.y));
+                let bounds = Clip {
+                    left: x.floor() as i64,
+                    top: y.floor() as i64,
+                    right: (x + physical(extent.width)).ceil() as i64,
+                    bottom: (y + physical(extent.height)).ceil() as i64,
+                };
+                !clipped_pixels(bounds, clip.as_deref(), size, scale).empty()
+            }
+            Draw::Group {
+                blend_mode:
+                    solor::BlendMode::Overlay | solor::BlendMode::Darken | solor::BlendMode::Lighten,
+                alpha,
+                draws: children,
+                ..
+            } => *alpha > 0 && !children.is_empty(),
+            _ => false,
+        })
+    }
+
+    fn build_frame_data(
         &mut self,
-        mut recording: Recording<'_>,
         frame: &ViewFrame,
-        target: &wgpu::TextureView,
         size: DeviceSize,
         scale: RasterScale,
         load: wgpu::LoadOp<wgpu::Color>,
-    ) -> Result<()> {
+        window_recording: bool,
+        backdrop: bool,
+    ) -> FrameData {
+        let base_depth = usize::from(backdrop);
+        let (base_load, present_load) =
+            if backdrop && load == wgpu::LoadOp::Load && !window_recording {
+                (
+                    wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                    wgpu::LoadOp::Load,
+                )
+            } else {
+                (load, wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT))
+            };
         let mut frame_data = FrameData {
             quads: Vec::new(),
             stops: vec![[[0.; 4]; 2]],
             images: FrameImages::default(),
-            passes: vec![layers::Pass::new(0, load)],
+            passes: vec![layers::Pass::new(base_depth, base_load)],
         };
-        self.record_draws(frame.draws(), size, scale, 0, &mut frame_data);
-        // Presentation views may be render-only. Backdrop reads need an intermediate target.
-        let backdrop = frame_data
-            .passes
-            .iter()
-            .any(|p| p.depth == 0 && (p.blur.is_some() || p.snapshot_bounds.is_some()));
+        self.record_draws(frame.draws(), size, scale, base_depth, &mut frame_data);
         if backdrop {
-            for p in &mut frame_data.passes {
-                p.depth += 1;
-            }
             let vw = size.width as f32 / scale.0 as f32;
             let vh = size.height as f32 / scale.0 as f32;
             let index = frame_data.quads.len() as u32;
@@ -1318,10 +1353,7 @@ impl Renderer {
                 None,
                 &mut frame_data.stops,
             ));
-            let mut present = layers::Pass::new(0, wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT));
-            if load == wgpu::LoadOp::Load && !matches!(recording, Recording::Window(..)) {
-                std::mem::swap(&mut frame_data.passes[0].load, &mut present.load);
-            }
+            let mut present = layers::Pass::new(0, present_load);
             batch(
                 &mut present.batches,
                 Material::Composite(layers::Composite::Normal),
@@ -1329,6 +1361,70 @@ impl Renderer {
                 index..index + 1,
             );
             frame_data.passes.push(present);
+        }
+        frame_data
+    }
+
+    fn encode_frame(
+        &mut self,
+        mut recording: Recording<'_>,
+        frame: &ViewFrame,
+        target: &wgpu::TextureView,
+        size: DeviceSize,
+        scale: RasterScale,
+        load: wgpu::LoadOp<wgpu::Color>,
+    ) -> Result<()> {
+        for shader in frame.warm_layer_shaders() {
+            for (source, _, _) in shader.passes([0.0; 4]) {
+                if let Err(error) = self.composition_pipeline(source, false) {
+                    log::warn!("failed to prewarm layer shader: {error:#}");
+                }
+            }
+        }
+        // Presentation views may be render-only. Backdrop reads need an intermediate target.
+        let backdrop = Self::root_needs_backdrop(frame.draws(), size, scale);
+        let window_recording = matches!(recording, Recording::Window(..));
+        let mut frame_data =
+            self.build_frame_data(frame, size, scale, load, window_recording, backdrop);
+        let compute_sizes = |passes: &[layers::Pass]| -> Vec<DeviceSize> {
+            let mut sizes: Vec<DeviceSize> = Vec::new();
+            for pass in passes.iter().filter(|pass| pass.depth > 0) {
+                let extent = pass.size(size);
+                sizes.resize(
+                    sizes.len().max(pass.depth),
+                    DeviceSize {
+                        width: 0,
+                        height: 0,
+                    },
+                );
+                let slot = &mut sizes[pass.depth - 1];
+                slot.width = slot.width.max(extent.width);
+                slot.height = slot.height.max(extent.height);
+            }
+            sizes
+        };
+        let mut sizes = compute_sizes(&frame_data.passes);
+        // Guard against a rare same-depth later pass growing an attachment that an earlier pass
+        // in this frame assumed it could reuse from cache.
+        let reallocated_reused_layer = frame_data.passes.iter().enumerate().any(|(idx, pass)| {
+            pass.pair_input
+                .as_ref()
+                .is_some_and(|tag| tag.group_start == idx && pass.batches.is_empty())
+                && pass.depth.checked_sub(1).is_some_and(|index| {
+                    let required = sizes[index];
+                    self.layers.get(index).is_none_or(|layer| {
+                        layer.size.width < required.width
+                            || layer.size.height < required.height
+                            || layer.size.width > size.width
+                            || layer.size.height > size.height
+                    })
+                })
+        });
+        if reallocated_reused_layer {
+            self.clear_captures();
+            frame_data =
+                self.build_frame_data(frame, size, scale, load, window_recording, backdrop);
+            sizes = compute_sizes(&frame_data.passes);
         }
         let FrameData {
             quads,
@@ -1338,20 +1434,6 @@ impl Renderer {
         } = frame_data;
         for pass in &mut passes {
             pass.prepare_region(&mut stops);
-        }
-        let mut sizes: Vec<DeviceSize> = Vec::new();
-        for pass in passes.iter().filter(|pass| pass.depth > 0) {
-            let extent = pass.size(size);
-            sizes.resize(
-                sizes.len().max(pass.depth),
-                DeviceSize {
-                    width: 0,
-                    height: 0,
-                },
-            );
-            let slot = &mut sizes[pass.depth - 1];
-            slot.width = slot.width.max(extent.width);
-            slot.height = slot.height.max(extent.height);
         }
         let mut snapshot_size = DeviceSize {
             width: 0,
@@ -1370,21 +1452,23 @@ impl Renderer {
             }
         }
         if snapshot_size.width == 0 {
-            self.backdrop_snapshot = None;
+            if let Some(bs) = &mut self.backdrop_snapshot {
+                bs.unused_frames += 1;
+                if bs.unused_frames >= layers::LAYER_RETENTION_FRAMES
+                    || bs.size.width > size.width
+                    || bs.size.height > size.height
+                {
+                    self.backdrop_snapshot = None;
+                }
+            }
         } else {
             let previous = self.backdrop_snapshot.as_ref().map(|layer| layer.size);
-            let extent = DeviceSize {
-                width: layers::attachment_axis(
-                    snapshot_size.width,
-                    size.width,
-                    previous.map(|s| s.width),
-                ),
-                height: layers::attachment_axis(
-                    snapshot_size.height,
-                    size.height,
-                    previous.map(|s| s.height),
-                ),
-            };
+            let mut oversized = self
+                .backdrop_snapshot
+                .as_ref()
+                .map_or(0, |layer| layer.oversized_frames);
+            let extent =
+                layers::retained_extent(snapshot_size, size, previous, false, &mut oversized);
             if previous != Some(extent) {
                 self.backdrop_snapshot = Some(layers::Layer::new(
                     &self.device,
@@ -1392,20 +1476,39 @@ impl Renderer {
                     extent,
                     self.format,
                 ));
+            } else if let Some(bs) = &mut self.backdrop_snapshot {
+                bs.unused_frames = 0;
+                bs.oversized_frames = oversized;
             }
         }
-        self.layers.truncate(sizes.len());
+        for layer in self.layers.iter_mut().skip(sizes.len()) {
+            layer.capture = None;
+            layer.unused_frames += 1;
+        }
+        while self.layers.len() > sizes.len()
+            && self.layers.last().is_some_and(|layer| {
+                layer.unused_frames >= layers::LAYER_RETENTION_FRAMES
+                    || layer.size.width > size.width
+                    || layer.size.height > size.height
+            })
+        {
+            self.layers.pop();
+        }
         for (index, extent) in sizes.into_iter().enumerate() {
-            let previous = self.layers.get(index).map(|layer| layer.size);
-            let extent = DeviceSize {
-                width: layers::attachment_axis(extent.width, size.width, previous.map(|s| s.width)),
-                height: layers::attachment_axis(
-                    extent.height,
-                    size.height,
-                    previous.map(|s| s.height),
+            let (previous, keep_oversized, mut oversized) = match self.layers.get(index) {
+                Some(layer) => (
+                    Some(layer.size),
+                    layer.capture.is_some(),
+                    layer.oversized_frames,
                 ),
+                None => (None, false, 0),
             };
+            let extent =
+                layers::retained_extent(extent, size, previous, keep_oversized, &mut oversized);
             if previous == Some(extent) {
+                let layer = &mut self.layers[index];
+                layer.unused_frames = 0;
+                layer.oversized_frames = oversized;
                 continue;
             }
             let layer = layers::Layer::new(&self.device, &self.images, extent, self.format);
@@ -1432,10 +1535,22 @@ impl Renderer {
             .images
             .prepare(frame_images, matches!(recording, Recording::External(_)));
         if image_groups.iter().any(Option::is_none) {
-            for pass in &mut passes {
-                if pass.pair_input.is_some() && pass.batches.iter().any(|batch| {
-                    matches!(batch.material, Material::Image(i) | Material::ImagePath(i) if image_groups[i].is_none())
-                }) {
+            let has_missing_image: Vec<bool> = passes
+                .iter()
+                .map(|pass| {
+                    pass.batches.iter().any(|batch| {
+                        matches!(
+                            batch.material,
+                            Material::Image(i) | Material::ImagePath(i)
+                                if image_groups[i].is_none()
+                        )
+                    })
+                })
+                .collect();
+            for (idx, pass) in passes.iter_mut().enumerate() {
+                if let Some(tag) = &pass.pair_input
+                    && has_missing_image[tag.group_start..=idx].iter().any(|&m| m)
+                {
                     pass.pair_input = None;
                 }
             }
@@ -1527,10 +1642,11 @@ impl Renderer {
         for mut layer_pass in passes {
             if let Some(index) = layer_pass.depth.checked_sub(1) {
                 let layer = &mut self.layers[index];
-                let capture = layer_pass.pair_input.take().map(|source| pair::Capture {
-                    source,
+                let capture = layer_pass.pair_input.take().map(|tag| pair::Capture {
+                    source: tag.source,
                     canvas: size,
                     scale,
+                    domain: tag.domain,
                     region: layer_pass.region,
                 });
                 if capture.is_some() && capture == layer.capture {

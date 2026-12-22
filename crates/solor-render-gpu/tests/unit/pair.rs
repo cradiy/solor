@@ -93,3 +93,125 @@ fn image_drift_shaders_validate_against_pair_wgsl() {
     }
     assert_eq!(count, 10, "expected compose + 8 blur passes + color pass");
 }
+
+#[test]
+fn retained_extent_hysteresis_bounds_growth_and_reclamation() {
+    use crate::layers::{LAYER_RETENTION_FRAMES, retained_extent};
+    use solor::raster::DeviceSize;
+
+    let canvas = DeviceSize {
+        width: 1100,
+        height: 820,
+    };
+    let card = DeviceSize {
+        width: 300,
+        height: 160,
+    };
+    let mut oversized = 0;
+
+    // Retains full-canvas attachment across transient idle frames.
+    for _ in 0..LAYER_RETENTION_FRAMES {
+        let got = retained_extent(card, canvas, Some(canvas), false, &mut oversized);
+        assert_eq!(got, canvas);
+    }
+    assert_eq!(oversized, LAYER_RETENTION_FRAMES);
+
+    // Reclaims once retention budget is exhausted.
+    let reclaimed = retained_extent(card, canvas, Some(canvas), false, &mut oversized);
+    assert!(reclaimed.width < canvas.width && reclaimed.height < canvas.height);
+    assert_eq!(oversized, 0);
+
+    // Never shrinks while keep_oversized (live cached capture) is true.
+    oversized = LAYER_RETENTION_FRAMES;
+    let kept = retained_extent(card, canvas, Some(canvas), true, &mut oversized);
+    assert_eq!(kept, canvas);
+    assert_eq!(oversized, 0);
+
+    // Shrinks immediately if the canvas itself shrinks below the retained texture.
+    let smaller_canvas = DeviceSize {
+        width: 800,
+        height: 600,
+    };
+    let shrunk = retained_extent(card, smaller_canvas, Some(canvas), true, &mut oversized);
+    assert!(shrunk.width <= smaller_canvas.width && shrunk.height <= smaller_canvas.height);
+}
+
+#[test]
+fn reusable_input_accepts_backdrop_effects_and_rejects_host_primitives() {
+    use super::reusable_input;
+    use solor::{
+        BlendMode, Draw, Fill, LayerShader, Styled, Ui, component, div,
+        layout::{Origin, Size},
+        px, rgb,
+        style::Corners,
+    };
+
+    let backdrop = Draw::BackdropEffect {
+        clip: None,
+        origin: Origin::default(),
+        size: Size {
+            width: px(100.0),
+            height: px(40.0),
+        },
+        shader: LayerShader::new(
+            "fn compose(uv: vec2f, params: vec4f, size: vec2f) -> vec4f { return sample_backdrop(uv); }",
+        ),
+        params: [0.0; 4],
+        cpu: None,
+    };
+    let fill = Draw::Fill {
+        clip: None,
+        origin: Origin::default(),
+        size: Size {
+            width: px(100.0),
+            height: px(40.0),
+        },
+        fill: Fill::Solid(rgb(0x112233)),
+        corner_radii: Corners::default(),
+    };
+    let pure_group = Draw::Group {
+        clip: None,
+        transform: None,
+        gradient_map: None,
+        blend_mode: BlendMode::Normal,
+        alpha: 255,
+        draws: vec![fill, backdrop.clone()],
+    };
+    assert!(reusable_input(&backdrop));
+    assert!(reusable_input(&pure_group));
+
+    let mut ui = Ui::new();
+    let view = ui
+        .mount(component(|_| {
+            div().size(px(64.0)).paint(|cx| {
+                cx.draw_host(Origin::default(), cx.size, 1_u32)?;
+                Ok(())
+            })
+        }))
+        .expect("mount host");
+    ui.layout(
+        view,
+        Size {
+            width: px(64.0),
+            height: px(64.0),
+        },
+    )
+    .expect("layout host");
+    let frame = ui.record_frame(view).expect("record host");
+    let host_draw = frame
+        .draws()
+        .iter()
+        .find(|d| matches!(d, Draw::Host { .. }))
+        .expect("recorded Draw::Host")
+        .clone();
+    let impure_group = Draw::Group {
+        clip: None,
+        transform: None,
+        gradient_map: None,
+        blend_mode: BlendMode::Normal,
+        alpha: 255,
+        draws: vec![backdrop, host_draw.clone()],
+    };
+    assert!(!reusable_input(&host_draw));
+    assert!(!reusable_input(&impure_group));
+}

@@ -171,6 +171,7 @@ pub(crate) struct SnapshotInner {
     pub capturing: Cell<bool>,
     pub pending: RefCell<Option<PendingAction>>,
     pub active: RefCell<Option<ActiveSnapshot>>,
+    pub warm_shaders: RefCell<Vec<LayerShader>>,
     pub trigger: Signal<u64>,
     pub active_sig: Signal<bool>,
     pub animating_sig: Signal<bool>,
@@ -200,6 +201,7 @@ impl SnapshotTransition {
                 capturing: Cell::new(false),
                 pending: RefCell::new(None),
                 active: RefCell::new(None),
+                warm_shaders: RefCell::new(Vec::new()),
                 trigger: cx.signal(0_u64),
                 active_sig: cx.signal(false),
                 animating_sig: cx.signal(false),
@@ -380,6 +382,16 @@ impl SnapshotTransition {
     pub fn progress_signal(&self) -> Signal<f32> {
         self.inner.progress_sig
     }
+
+    /// Registers `shader` for eager GPU pipeline compilation on mount so the first transition
+    /// starts without a shader-compilation hitch.
+    pub fn prewarm(&self, shader: impl Into<LayerShader>) {
+        let shader = shader.into();
+        let mut list = self.inner.warm_shaders.borrow_mut();
+        if !list.contains(&shader) {
+            list.push(shader);
+        }
+    }
 }
 
 pub(crate) struct SnapshotHost {
@@ -391,6 +403,15 @@ impl SnapshotHost {
         let active = self.inner.active.borrow();
         let active = active.as_ref()?;
         (active.key == key).then(|| active.old_draws.clone())
+    }
+
+    pub(crate) fn append_warm_shaders(&self, out: &mut Vec<LayerShader>) {
+        let list = self.inner.warm_shaders.borrow();
+        for shader in list.iter() {
+            if !out.contains(shader) {
+                out.push(shader.clone());
+            }
+        }
     }
 }
 

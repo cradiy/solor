@@ -1,15 +1,16 @@
 //! Dedicated cross-platform showcase for every Liquid Glass widget in `solor-liquid-glass`.
 use anyhow::Result;
 use solor::{
-    Context, IntoElement, Length, Rgba, SharedString, Signal, Styled, Ui, color_stop, component,
-    div,
+    Context, IntoElement, Length, Rgba, SharedString, Signal, SnapshotTransition, Styled, Ui,
+    color_stop, component, div,
     layout::Origin,
-    linear_gradient, px, rgb, rgba,
+    linear_gradient, px, rgb, rgba, snapshot_transition,
     style::{BoxShadow, Property},
     text,
     text::TextInputState,
 };
-use solor_liquid_glass::LiquidGlassTheme;
+use solor_effects::{CrossFade, WaveReveal};
+use solor_liquid_glass::{LiquidGlassTheme, dark_palette, light_palette};
 use solor_platform::{WindowOptions, run_window};
 use solor_widgets::{
     Accordion, AccordionItem, ActionButton, ActionButtonPhase, AppBar, Badge, BadgeContent,
@@ -130,13 +131,38 @@ impl ShowcaseState {
         let is_dark = cx.read(self.mode)?.as_str() == "dark";
         let accent = *cx.read(self.accent)?;
         cx.set(self.dark, is_dark)?;
-        let polarity = if is_dark {
-            ThemeMode::Dark
+        let (polarity, palette) = if is_dark {
+            (ThemeMode::Dark, dark_palette(accent))
         } else {
-            ThemeMode::Light
+            (ThemeMode::Light, light_palette(accent))
         };
         self.runtime
-            .set(cx, LiquidGlassTheme::new(polarity).with_accent(accent))
+            .set(cx, LiquidGlassTheme::with_palette(polarity, palette))
+    }
+
+    fn start_theme_transition(
+        self,
+        transition: &SnapshotTransition,
+        origin: [f32; 2],
+        next_accent: Option<Rgba>,
+        cx: &mut Context<'_>,
+    ) -> Result<()> {
+        let reduced = cx.read(self.runtime.state_signal())?.reduced_motion;
+        let spec = if reduced {
+            CrossFade::new().duration(Duration::ZERO).into_spec()
+        } else {
+            WaveReveal::new()
+                .origin(origin[0], origin[1])
+                .amplitude(10.0)
+                .duration(Duration::from_millis(500))
+                .into_spec()
+        };
+        transition.start(cx, spec, move |cx| {
+            if let Some(accent) = next_accent {
+                cx.set(self.accent, accent)?;
+            }
+            self.sync_theme(cx)
+        })
     }
 
     fn record_press(self, label: &'static str, cx: &mut Context<'_>) -> Result<()> {
@@ -268,13 +294,19 @@ fn atmospheric_backdrop(state: ShowcaseState) -> impl IntoElement {
         )
 }
 
-fn header_bar(state: ShowcaseState) -> impl IntoElement {
+fn header_bar(
+    state: ShowcaseState,
+    transition: SnapshotTransition,
+    origin: Rc<Cell<[f32; 2]>>,
+) -> impl IntoElement {
     let swatch_row = div()
         .flex_row()
         .items_center()
         .gap(px(8.0))
         .children(ACCENTS.map(|(_name, hex)| {
             let color = rgb(hex);
+            let transition = transition.clone();
+            let origin = Rc::clone(&origin);
             div()
                 .size(px(20.0))
                 .rounded(px(999.0))
@@ -283,8 +315,7 @@ fn header_bar(state: ShowcaseState) -> impl IntoElement {
                 .border_color(rgba(0xffffffaa))
                 .cursor_pointer()
                 .on_click(move |cx| {
-                    cx.set(state.accent, color)?;
-                    state.sync_theme(cx)
+                    state.start_theme_transition(&transition, origin.get(), Some(color), cx)
                 })
         }));
 
@@ -293,7 +324,7 @@ fn header_bar(state: ShowcaseState) -> impl IntoElement {
         state.mode,
     )
     .w(px(148.0))
-    .on_change(move |_, cx| state.sync_theme(cx));
+    .on_change(move |_, cx| state.start_theme_transition(&transition, origin.get(), None, cx));
 
     AppBar::new("Solor · Liquid Glass")
         .safe_area(false)
@@ -1072,6 +1103,10 @@ fn main() -> Result<()> {
     let app = component(|cx| {
         let state = ShowcaseState::new(cx).expect("showcase state");
         let toast_handle = ToastHandle::new(cx);
+        let theme_transition = SnapshotTransition::new(cx);
+        theme_transition.prewarm(WaveReveal::new().into_spec().shader);
+        let transition_origin = Rc::new(Cell::new([0.38_f32, 0.05_f32]));
+        let hover_origin = Rc::clone(&transition_origin);
 
         let dialog =
             Dialog::new(state.dialog_open)
@@ -1109,82 +1144,101 @@ fn main() -> Result<()> {
 
         provide_widget_theme(
             state.runtime,
-            div()
-                .w_full()
-                .h_full()
-                .relative()
-                .overflow_hidden()
-                .child(atmospheric_backdrop(state))
-                .child(
-                    div()
-                        .w_full()
-                        .h_full()
-                        .flex_col()
-                        .justify_between()
-                        .p(px(20.0))
-                        .gap(px(16.0))
-                        .child(div().w_full().flex_shrink(0.0).child(header_bar(state)))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_h(px(0.0))
-                                .w_full()
-                                .overflow_y_scroll()
-                                .child(
-                                    div()
-                                        .w_full()
-                                        .flex_col()
-                                        .gap(px(16.0))
-                                        .py(px(4.0))
-                                        .child(
-                                            div()
-                                                .w_full()
-                                                .flex_shrink(0.0)
-                                                .flex_row()
-                                                .gap(px(16.0))
-                                                .items_stretch()
-                                                .child(buttons_card(state))
-                                                .child(sliding_controls_card(state)),
-                                        )
-                                        .child(
-                                            div()
-                                                .w_full()
-                                                .flex_shrink(0.0)
-                                                .flex_row()
-                                                .gap(px(16.0))
-                                                .items_stretch()
-                                                .child(overlays_and_toolbar_card(
-                                                    state,
-                                                    toast_handle.clone(),
-                                                ))
-                                                .child(hierarchy_card(state)),
-                                        )
-                                        .child(
-                                            div()
-                                                .w_full()
-                                                .flex_shrink(0.0)
-                                                .flex_row()
-                                                .gap(px(16.0))
-                                                .items_stretch()
-                                                .child(inputs_and_selection_card(state))
-                                                .child(badges_tags_disclosure_card(state)),
-                                        )
-                                        .child(
-                                            div()
-                                                .w_full()
-                                                .flex_shrink(0.0)
-                                                .flex_row()
-                                                .gap(px(16.0))
-                                                .items_stretch()
-                                                .child(action_slide_counter_card(state, cx))
-                                                .child(date_reel_card(state, cx)),
-                                        ),
-                                ),
-                        )
-                        .child(bottom_nav(state)),
-                )
-                .child(dialog)
-                .child(ToastHost::new(toast_handle)),
+            snapshot_transition(
+                theme_transition.clone(),
+                div()
+                    .w_full()
+                    .h_full()
+                    .relative()
+                    .overflow_hidden()
+                    .child(atmospheric_backdrop(state))
+                    .child(
+                        div()
+                            .w_full()
+                            .h_full()
+                            .flex_col()
+                            .justify_between()
+                            .p(px(20.0))
+                            .gap(px(16.0))
+                            .child(div().w_full().flex_shrink(0.0).child(header_bar(
+                                state,
+                                theme_transition.clone(),
+                                Rc::clone(&transition_origin),
+                            )))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_h(px(0.0))
+                                    .w_full()
+                                    .overflow_y_scroll()
+                                    .child(
+                                        div()
+                                            .w_full()
+                                            .flex_col()
+                                            .gap(px(16.0))
+                                            .py(px(4.0))
+                                            .child(
+                                                div()
+                                                    .w_full()
+                                                    .flex_shrink(0.0)
+                                                    .flex_row()
+                                                    .gap(px(16.0))
+                                                    .items_stretch()
+                                                    .child(buttons_card(state))
+                                                    .child(sliding_controls_card(state)),
+                                            )
+                                            .child(
+                                                div()
+                                                    .w_full()
+                                                    .flex_shrink(0.0)
+                                                    .flex_row()
+                                                    .gap(px(16.0))
+                                                    .items_stretch()
+                                                    .child(overlays_and_toolbar_card(
+                                                        state,
+                                                        toast_handle.clone(),
+                                                    ))
+                                                    .child(hierarchy_card(state)),
+                                            )
+                                            .child(
+                                                div()
+                                                    .w_full()
+                                                    .flex_shrink(0.0)
+                                                    .flex_row()
+                                                    .gap(px(16.0))
+                                                    .items_stretch()
+                                                    .child(inputs_and_selection_card(state))
+                                                    .child(badges_tags_disclosure_card(state)),
+                                            )
+                                            .child(
+                                                div()
+                                                    .w_full()
+                                                    .flex_shrink(0.0)
+                                                    .flex_row()
+                                                    .gap(px(16.0))
+                                                    .items_stretch()
+                                                    .child(action_slide_counter_card(state, cx))
+                                                    .child(date_reel_card(state, cx)),
+                                            ),
+                                    ),
+                            )
+                            .child(bottom_nav(state)),
+                    )
+                    .child(dialog)
+                    .child(ToastHost::new(toast_handle)),
+            )
+            .on_hover_position(move |pos, _| {
+                if let Some(pos) = pos
+                    && pos.size.width.get() > 0.0
+                    && pos.size.height.get() > 0.0
+                {
+                    hover_origin.set([
+                        (pos.position.x.get() / pos.size.width.get()).clamp(0.0, 1.0),
+                        (pos.position.y.get() / pos.size.height.get()).clamp(0.0, 1.0),
+                    ]);
+                }
+                Ok(())
+            }),
         )
     });
 
