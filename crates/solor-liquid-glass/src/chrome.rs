@@ -48,18 +48,13 @@ impl LiquidGlassTheme {
         style.list_bg = Fill::Solid(TRANSPARENT);
         style.list_divider = TRANSPARENT;
         style.list_shadows = Rc::clone(&self.control_shadows);
-        style.list_backdrop = Some(self.pill_track_backdrop(0.50, px(14.0), px(7.0), 0.26));
+        style.list_backdrop = Some(self.pill_track_backdrop(0.50, px(14.0), px(7.5), 0.28));
         style.sliding_indicator = true;
         style.indicator_radius = px(999.0);
         style.indicator_bg = Fill::Solid(pill_indicator_fill(is_dark));
         style.indicator_shadows = Rc::clone(&self.pill_indicator_shadows);
-        style.indicator_lens_backdrop = Some(self.pill_lens_backdrop(
-            px(8.0),
-            px(2.5),
-            0.32,
-            0.02,
-            if is_dark { 0.85 } else { 0.90 },
-        ));
+        style.indicator_lens_backdrop =
+            Some(self.thumb_lens_backdrop(px(14.0), px(9.0), 0.58, 0.05));
 
         style.panel_padding = px(0.0);
         style.panel_radius = px(0.0);
@@ -89,7 +84,7 @@ impl LiquidGlassTheme {
             let fg = if state.selected || state.hovered {
                 p.foreground
             } else {
-                color_with_alpha(p.foreground, 0.50)
+                p.foreground_secondary
             };
             style.fg = fg;
             style.icon_color = fg;
@@ -109,7 +104,7 @@ impl LiquidGlassTheme {
         style.padding_y = px(4.0);
         style.radius = px(999.0);
         style.bg = Fill::Solid(TRANSPARENT);
-        style.backdrop = Some(self.pill_track_backdrop(0.50, px(14.0), px(7.0), 0.26));
+        style.backdrop = Some(self.pill_track_backdrop(0.50, px(14.0), px(7.5), 0.28));
         style.border_width = px(0.0);
         style.border_style = BorderStyle::None;
         style.border_color = TRANSPARENT;
@@ -121,13 +116,8 @@ impl LiquidGlassTheme {
             style.indicator_bg = Fill::Solid(pill_indicator_fill(is_dark));
             style.indicator_shadows = Rc::clone(&self.pill_indicator_shadows);
             style.indicator_backdrop = None;
-            style.indicator_lens_backdrop = Some(self.pill_lens_backdrop(
-                px(8.0),
-                px(2.5),
-                0.32,
-                0.02,
-                if is_dark { 0.85 } else { 0.90 },
-            ));
+            style.indicator_lens_backdrop =
+                Some(self.thumb_lens_backdrop(px(14.0), px(9.0), 0.58, 0.05));
         }
         style
     }
@@ -145,18 +135,13 @@ impl LiquidGlassTheme {
         style.feedback.ripple = None;
         if !state.disabled {
             style.bg = TRANSPARENT;
-            if state.selected {
-                style.fg = p.foreground;
-                style.icon_color = p.foreground;
+            let fg = if state.selected || state.hovered {
+                p.foreground
             } else {
-                let fg = if state.hovered {
-                    p.foreground
-                } else {
-                    color_with_alpha(p.foreground, 0.50)
-                };
-                style.fg = fg;
-                style.icon_color = fg;
-            }
+                p.foreground_secondary
+            };
+            style.fg = fg;
+            style.icon_color = fg;
         }
         style
     }
@@ -173,7 +158,7 @@ impl LiquidGlassTheme {
         chrome.separator_height = px(16.0);
         chrome.separator_color = color_with_alpha(p.foreground, 0.18);
         chrome.backdrop = Some(
-            self.interactive_backdrop(self.pill_surface_glass(), GlassLight::studio(), 1.0)
+            self.backdrop(self.pill_surface_glass(), GlassLight::studio(), 1.0)
                 .with_motion(BackdropMotion::jelly()),
         );
         chrome
@@ -211,8 +196,8 @@ impl LiquidGlassTheme {
         if state.disabled {
             style.bg = Fill::Solid(TRANSPARENT);
         } else if state.selected {
-            style.bg = Fill::Solid(rgba(if is_dark { 0xffffff28 } else { 0xffffff80 }));
-            style.fg = self.accent;
+            style.bg = Fill::Solid(rgba(if is_dark { 0xffffff2e } else { 0xffffffb8 }));
+            style.fg = p.foreground;
         } else if state.pressed {
             style.bg = Fill::Solid(color_with_alpha(p.foreground, 0.10));
             style.fg = p.foreground;
@@ -221,7 +206,7 @@ impl LiquidGlassTheme {
             style.fg = p.foreground;
         } else {
             style.bg = Fill::Solid(TRANSPARENT);
-            style.fg = p.foreground;
+            style.fg = p.foreground_secondary;
         }
         style
     }
@@ -242,11 +227,8 @@ impl LiquidGlassTheme {
         } else {
             Rc::clone(&self.control_shadows)
         };
-        style.backdrop = Some(self.interactive_backdrop(
-            self.regular_glass(px(18.0)),
-            GlassLight::studio(),
-            1.0,
-        ));
+        style.backdrop =
+            Some(self.backdrop(self.regular_glass(px(18.0)), GlassLight::studio(), 1.0));
         style
     }
 
@@ -266,14 +248,9 @@ impl LiquidGlassTheme {
         style.indicator_radius = px(999.0);
         style.indicator_bg = Fill::Solid(pill_indicator_fill(is_dark));
         style.indicator_shadows = Rc::clone(&self.pill_indicator_shadows);
-        style.backdrop = Some(self.pill_track_backdrop(0.52, px(18.0), px(8.5), 0.28));
-        style.indicator_lens_backdrop = Some(self.pill_lens_backdrop(
-            px(12.0),
-            px(4.0),
-            0.35,
-            0.03,
-            if is_dark { 0.88 } else { 0.92 },
-        ));
+        style.backdrop = Some(self.pill_track_backdrop(0.52, px(18.0), px(8.5), 0.32));
+        style.indicator_lens_backdrop =
+            Some(self.pill_lens_backdrop(px(14.0), px(5.5), 0.48, 0.04));
         style
     }
 
@@ -300,8 +277,8 @@ impl LiquidGlassTheme {
         if !state.disabled {
             style.bg = Fill::Solid(TRANSPARENT);
             if state.selected {
-                style.fg = self.accent;
-                style.icon_color = self.accent;
+                style.fg = p.primary_foreground;
+                style.icon_color = p.primary_foreground;
             } else {
                 let fg = if state.hovered {
                     p.foreground
@@ -323,11 +300,8 @@ impl LiquidGlassTheme {
         style.border_width = px(0.0);
         style.border_color = TRANSPARENT;
         style.shadows = Rc::clone(&self.elevation_shadows);
-        style.backdrop = Some(self.interactive_backdrop(
-            self.regular_glass(px(999.0)),
-            GlassLight::studio(),
-            1.0,
-        ));
+        style.backdrop =
+            Some(self.backdrop(self.regular_glass(px(999.0)), GlassLight::studio(), 1.0));
         style
     }
 
@@ -337,11 +311,15 @@ impl LiquidGlassTheme {
     ) -> FloatingToolbarItemStyle {
         let mut style = self.base.floating_toolbar_item_style(state);
         let p = self.base.neutral_palette();
+        let is_dark = self.mode.is_dark();
         style.radius = px(999.0);
         if !state.disabled {
             if state.selected {
-                style.bg = Fill::Solid(color_with_alpha(self.accent, 0.16));
-                style.fg = self.accent;
+                style.bg = Fill::Solid(color_with_alpha(
+                    self.accent,
+                    if is_dark { 0.24 } else { 0.16 },
+                ));
+                style.fg = p.primary_foreground;
             } else if state.pressed {
                 style.bg = Fill::Solid(color_with_alpha(p.foreground, 0.12));
             } else if state.hovered {
@@ -365,12 +343,9 @@ impl LiquidGlassTheme {
         style.shadows = Rc::clone(&self.control_shadows);
         style.text_color = p.foreground;
         style.font_weight = 500;
-        style.shortcut_color = color_with_alpha(p.foreground, 0.62);
-        style.backdrop = Some(self.interactive_backdrop(
-            self.surface_glass(px(10.0)),
-            GlassLight::studio(),
-            1.0,
-        ));
+        style.shortcut_color = color_with_alpha(p.foreground, 0.68);
+        style.backdrop =
+            Some(self.backdrop(self.surface_glass(px(10.0)), GlassLight::studio(), 1.0));
         style
     }
 
@@ -468,17 +443,14 @@ impl LiquidGlassTheme {
         }
 
         style.bg = Fill::Solid(TRANSPARENT);
-        let mut glass = self.pill_surface_glass().rim_light(1.10);
-        if state.hovered || state.open || state.focused {
-            glass = glass.rim_light(1.22);
-        }
+        let glass = self.pill_surface_glass();
         let light = GlassLight::studio();
         let light = if state.pressed {
             light.press_glow(0.10)
         } else {
             light
         };
-        style.backdrop = Some(self.interactive_backdrop(glass, light, 1.0));
+        style.backdrop = Some(self.backdrop(glass, light, 1.0));
         style.shadows = Rc::clone(&self.control_shadows);
         if state.invalid {
             style.border_width = px(1.0);
@@ -509,7 +481,7 @@ impl LiquidGlassTheme {
 
         style.radius = px(10.0);
         if !state.disabled {
-            style.check_fg = self.accent;
+            style.check_fg = p.primary_foreground;
             if state.highlighted || state.hovered {
                 style.bg = Fill::Solid(color_with_alpha(self.accent, 0.16));
                 style.fg = p.foreground;

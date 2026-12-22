@@ -93,7 +93,9 @@ impl GlassRasterParams {
         let has_fast_interior = inner_hx > 1.0 && inner_hy > 1.0;
         let has_mag = cfg.magnification >= 1e-4;
         let inv_mag_interior = 1.0 / (1.0 + cfg.magnification);
-        let presence = ((cfg.tint_alpha + cfg.frost + cfg.rim_light) * 2.5).clamp(0.0, 1.0);
+        let presence =
+            ((cfg.tint_alpha + cfg.frost + cfg.rim_light + (cfg.refraction * 0.16).min(0.4)) * 2.5)
+                .clamp(0.0, 1.0);
         let sheen_amp = if cfg.convex_lens {
             if cfg.dark { 0.010 } else { 0.012 }
         } else if cfg.dark {
@@ -113,7 +115,7 @@ impl GlassRasterParams {
         } else {
             0.045
         } * presence;
-        let disp_scale = if cfg.convex_lens { 0.45 } else { 0.28 };
+        let disp_scale = if cfg.convex_lens { 0.40 } else { 0.28 };
         let eff_disp = cfg.dispersion * (1.0 - cfg.frost * 0.80);
         let lens_band = eff_bevel.max(4.0);
         let lens_max_refract = cfg.refraction.min(max_r * 0.45);
@@ -679,6 +681,9 @@ fn sample_refracted_rgb(
 #[inline(always)]
 fn rim_and_fresnel(p: &GlassRasterParams, dir: [f32; 2], dist: f32, dome: f32) -> (f32, f32) {
     let cfg = p.cfg;
+    if cfg.rim_light <= 0.0001 {
+        return (0.0, 0.0);
+    }
     const STUDIO_DIR: [f32; 2] = [
         -std::f32::consts::FRAC_1_SQRT_2,
         -std::f32::consts::FRAC_1_SQRT_2,
@@ -793,12 +798,13 @@ fn bevel_at(p: &GlassRasterParams, pos_x: f32, pos_y: f32) -> Option<Bevel> {
     let key_reach = if cfg.convex_lens { 1.0 } else { 0.95 };
     let (key_val, key_alpha) = if -dist < key_reach && p.presence > 0.005 {
         let keyline = 1.0 - smoothstep(0.0, key_reach, -dist);
-        let (key_val, key_amp) = if cfg.convex_lens {
-            (0.0, if cfg.dark { 0.34 } else { 0.14 })
+        let key_val = if cfg.dark { 1.0 } else { 0.0 };
+        let key_amp = if cfg.convex_lens {
+            if cfg.dark { 0.28 } else { 0.16 }
         } else if cfg.dark {
-            (1.0, 0.24)
+            0.24
         } else {
-            (0.0, 0.08)
+            0.12
         };
         let key_alpha = keyline * key_amp * p.presence;
         (key_val, key_alpha)

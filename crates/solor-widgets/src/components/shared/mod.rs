@@ -20,7 +20,7 @@ pub(crate) use popup::{
 };
 pub(crate) use tactile::{
     ActiveIndicatorMotion, ButtonPullState, PILL_TRACK_SWELL_X, PILL_TRACK_SWELL_Y, PillLensSpring,
-    attach_glass_cap, pill_lens_crossfade, pill_lens_scale,
+    attach_glass_cap, pill_lens_crossfade, pill_lens_scale, pill_thumb_lens_scale,
 };
 
 pub(crate) fn fit_control_to_row(

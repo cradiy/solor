@@ -21,8 +21,8 @@ use solor::{
 use super::{
     interaction::LazyFeedback,
     shared::{
-        IntoSelectionValue, PILL_TRACK_SWELL_X, PILL_TRACK_SWELL_Y, PillLensSpring, SelectionValue,
-        ValueTransition, pill_lens_crossfade, pill_lens_scale, scale_fill_alpha,
+        IntoSelectionValue, PillLensSpring, SelectionValue, ValueTransition, pill_lens_crossfade,
+        pill_thumb_lens_scale, scale_fill_alpha,
     },
 };
 use crate::{
@@ -389,18 +389,11 @@ impl Render for Segmented {
                 if seg_count == 0 || inner_w <= 0.0 || inner_h <= 0.0 {
                     return Ok((0.0, 0.0, 0.0, 0.0, pad_x, pad_y, inner_w, inner_h));
                 }
-                let outer_w = inner_w + 2.0 * pad_x;
                 let outer_h = inner_h + 2.0 * pad_y;
                 let slot_w = inner_w / (seg_count as f32);
                 let pos = *r.read(anim_index)?;
-                let (sx, sy) = pill_lens_scale(
-                    outer_w,
-                    outer_h,
-                    inner_h,
-                    slot_w,
-                    pad_x,
-                    *r.read(travel_val)?,
-                );
+                let (sx, sy) =
+                    pill_thumb_lens_scale(outer_h, inner_h, slot_w, pad_x, *r.read(travel_val)?);
                 let clip_w = slot_w * sx;
                 let clip_h = inner_h * sy;
                 let clip_left = pad_x + slot_w * pos - (clip_w - slot_w) * 0.5;
@@ -624,19 +617,7 @@ impl Render for Segmented {
                         width: px(w + 2.0 * pad_x),
                         height: px(h + 2.0 * pad_y),
                     };
-                    if travel > 0.001 {
-                        let track_sx = (1.0 + PILL_TRACK_SWELL_X * travel).clamp(1.0, 1.08);
-                        let track_sy = (1.0 + PILL_TRACK_SWELL_Y * travel).clamp(1.0, 1.15);
-                        backdrop.paint_in_scaled(
-                            paint_cx,
-                            track_origin,
-                            track_size,
-                            track_sx,
-                            track_sy,
-                        )?;
-                    } else {
-                        backdrop.paint_in(paint_cx, track_origin, track_size)?;
-                    }
+                    backdrop.paint_in(paint_cx, track_origin, track_size)?;
                 }
                 let slot_w = w / (count as f32);
                 let div_w = rv.divider_width.get().max(0.0);
@@ -683,14 +664,8 @@ impl Render for Segmented {
                         if has_above_lens && travel > 0.005 && rest_cross > 0.005 {
                             let pad_x = rv.padding_x.get().max(0.0);
                             let pad_y = rv.padding_y.get().max(0.0);
-                            let (lsx, lsy) = pill_lens_scale(
-                                w + 2.0 * pad_x,
-                                h + 2.0 * pad_y,
-                                h,
-                                slot_w,
-                                pad_x,
-                                travel,
-                            );
+                            let (lsx, lsy) =
+                                pill_thumb_lens_scale(h + 2.0 * pad_y, h, slot_w, pad_x, travel);
                             let rsx = 1.0 + (lsx - 1.0) * 0.45;
                             let rsy = 1.0 + (lsy - 1.0) * 0.45;
                             let rw = slot_w * rsx;
@@ -723,7 +698,34 @@ impl Render for Segmented {
                         } else {
                             (ind_origin, ind_size, ind_radii)
                         };
-                    if shadow_fade > 0.005 {
+                    if has_above_lens && travel > 0.005 {
+                        let pad_x = rv.padding_x.get().max(0.0);
+                        let pad_y = rv.padding_y.get().max(0.0);
+                        let (lsx, lsy) =
+                            pill_thumb_lens_scale(h + 2.0 * pad_y, h, slot_w, pad_x, travel);
+                        let sw = slot_w * lsx;
+                        let sh = h * lsy;
+                        let shadow_origin = Origin {
+                            x: px(slot_w * pos - (sw - slot_w) * 0.5),
+                            y: px(-(sh - h) * 0.5),
+                        };
+                        let shadow_size = Size {
+                            width: px(sw),
+                            height: px(sh),
+                        };
+                        let shadow_radii =
+                            Corners::all(px(rv.indicator_radius.get().max(0.0).min(sh * 0.5)));
+                        for shadow in rv.indicator_shadows.iter().filter(|s| !s.inset) {
+                            if shadow.color.alpha > 0 {
+                                paint_cx.paint_shadow(
+                                    shadow_origin,
+                                    shadow_size,
+                                    shadow_radii,
+                                    *shadow,
+                                )?;
+                            }
+                        }
+                    } else if shadow_fade > 0.005 {
                         for shadow in rv.indicator_shadows.iter().filter(|s| !s.inset) {
                             let mut s = *shadow;
                             s.color.alpha = (f32::from(s.color.alpha) * shadow_fade).round() as u8;
@@ -1321,8 +1323,7 @@ impl Render for Segmented {
                     }
                     let slot_w = inner_w / (count as f32);
                     let glow = *paint_cx.read(settle_glow)?;
-                    let (sx, sy) =
-                        pill_lens_scale(outer_w, outer_h, inner_h, slot_w, pad_x, travel);
+                    let (sx, sy) = pill_thumb_lens_scale(outer_h, inner_h, slot_w, pad_x, travel);
                     lens.paint_in_transformed(
                         paint_cx,
                         Origin {

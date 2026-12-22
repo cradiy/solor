@@ -15,8 +15,8 @@ pub fn light_palette(accent: Rgba) -> NeutralPalette {
         muted_surface: rgb(0xeaeef5),
         surface_sunken: rgb(0xe4e9f2),
         foreground: rgb(0x0f172a),
-        foreground_secondary: rgb(0x475569),
-        foreground_muted: rgb(0x64748b),
+        foreground_secondary: rgb(0x334155),
+        foreground_muted: rgb(0x475569),
         edge: rgb(0xd7deea),
         edge_subtle: rgb(0xe5eaf2),
         edge_strong: rgb(0x94a3b8),
@@ -24,7 +24,7 @@ pub fn light_palette(accent: Rgba) -> NeutralPalette {
         primary_hover: color_mix(accent, rgb(0xffffff), 0.14),
         primary_pressed: color_mix(accent, rgb(0x000000), 0.16),
         primary_subtle: color_mix(rgb(0xffffff), accent, 0.12),
-        primary_foreground: color_mix(accent, rgb(0x000000), 0.12),
+        primary_foreground: color_mix(accent, rgb(0x000000), 0.22),
         primary_edge: color_mix(rgb(0xffffff), accent, 0.42),
         accent,
         focus: accent,
@@ -42,8 +42,8 @@ pub fn dark_palette(accent: Rgba) -> NeutralPalette {
         muted_surface: rgb(0x212c3f),
         surface_sunken: rgb(0x090d16),
         foreground: rgb(0xf8fafc),
-        foreground_secondary: rgb(0xb8c4d6),
-        foreground_muted: rgb(0x8c9bb0),
+        foreground_secondary: rgb(0xcbd5e1),
+        foreground_muted: rgb(0x9fb0c7),
         edge: rgb(0x2d3a4f),
         edge_subtle: rgb(0x232d3f),
         edge_strong: rgb(0x566885),
@@ -51,7 +51,7 @@ pub fn dark_palette(accent: Rgba) -> NeutralPalette {
         primary_hover: color_mix(accent, rgb(0xffffff), 0.16),
         primary_pressed: color_mix(accent, rgb(0x000000), 0.16),
         primary_subtle: color_mix(rgb(0x141b28), accent, 0.24),
-        primary_foreground: color_mix(accent, rgb(0xffffff), 0.36),
+        primary_foreground: color_mix(accent, rgb(0xffffff), 0.52),
         primary_edge: color_mix(rgb(0x141b28), accent, 0.55),
         accent,
         focus: accent,
@@ -62,12 +62,12 @@ pub fn dark_palette(accent: Rgba) -> NeutralPalette {
 
 pub(crate) const fn pill_surface_tint(is_dark: bool) -> Rgba {
     if is_dark {
-        Rgba::new(66, 76, 94, 178)
+        Rgba::new(36, 44, 58, 214)
     } else {
-        Rgba::new(255, 255, 255, 198)
+        Rgba::new(255, 255, 255, 218)
     }
 }
 
 pub(crate) const fn pill_indicator_fill(is_dark: bool) -> Rgba {
-    rgba(if is_dark { 0xffffff24 } else { 0xffffff72 })
+    rgba(if is_dark { 0xffffff2c } else { 0xffffff7a })
 }

@@ -56,6 +56,27 @@ pub(crate) fn pill_lens_scale(
     (sx, sy)
 }
 
+/// Computes the travelling `(scale_x, scale_y)` for an inner glass thumb lens inside a
+/// static outer glass track (such as [`crate::Segmented`] or [`crate::Tabs`]): the outer
+/// track stays fixed while only the inner glass pill swells slightly past top/bottom edges.
+pub(crate) fn pill_thumb_lens_scale(
+    outer_h: f32,
+    inner_h: f32,
+    slot_w: f32,
+    pad_x: f32,
+    travel: f32,
+) -> (f32, f32) {
+    let t = travel.clamp(0.0, 1.25);
+    let needed_grow_x = 2.0 * (pad_x + outer_h * 0.04);
+    let max_sx = ((slot_w + needed_grow_x) / slot_w.max(1.0)).clamp(1.08, 1.32);
+    let sx = (1.0 + (max_sx - 1.0) * t).clamp(1.0, 1.38);
+
+    let target_h = outer_h * 1.14;
+    let max_sy = (target_h / inner_h.max(1.0)).max(1.22);
+    let sy = (1.0 + (max_sy - 1.0) * t).clamp(1.0, 1.55);
+    (sx, sy)
+}
+
 /// Analytical damped harmonic oscillator for spring-driven widget transitions.
 /// Rubber-band pull displacement, equal-area gel stretch, and localized press light (`PULL` + `LIGHT`).
 #[derive(Clone, Debug)]

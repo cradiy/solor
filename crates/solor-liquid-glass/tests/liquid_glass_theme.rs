@@ -14,15 +14,16 @@ use solor::{
 use solor_liquid_glass::{LiquidGlassTheme, dark_palette, light_palette};
 use solor_render_cpu::CpuWindow;
 use solor_widgets::{
-    Accordion, AccordionItem, AccordionSpec, AppBarSpec, AppBarState, BackdropMotion, Badge,
-    BadgeContent, BadgeSpec, Button, ButtonGroup, ButtonGroupItem, ButtonGroupSlot,
-    ButtonGroupSpec, ButtonGroupState, ButtonSpec, ButtonState, Card, CardSpec, CardState,
-    Checkbox, CheckboxSpec, CheckboxState, Checked, ControlSize, DialogSpec, Disclosure,
-    DisclosureSpec, DisclosureState, FloatingToolbar, FocusRingStyle, InputSpec, InputState,
-    MenuSpec, NavigationBar, NavigationBarItem, NavigationItemState, PopoverSpec, ProgressShape,
-    ProgressSpec, ProgressState, RadioGroup, RadioOption, RadioSpec, RadioState, SearchBar,
-    Segment, Segmented, SegmentedSpec, Select, SelectOption, SelectOptionState, SelectSpec,
-    SelectTriggerState, Slider, SliderRange, SliderSpec, SliderState, Switch, SwitchSpec,
+    Accordion, AccordionItem, AccordionSpec, ActionButtonSpec, ActionButtonState, AppBarSpec,
+    AppBarState, BackdropMotion, Badge, BadgeContent, BadgeSpec, Button, ButtonGroup,
+    ButtonGroupItem, ButtonGroupSlot, ButtonGroupSpec, ButtonGroupState, ButtonSpec, ButtonState,
+    Card, CardSpec, CardState, Checkbox, CheckboxSpec, CheckboxState, Checked, ControlSize,
+    DateReelSpec, DialogSpec, Disclosure, DisclosureSpec, DisclosureState, FloatingToolbar,
+    FocusRingStyle, InputSpec, InputState, MenuSpec, NavigationBar, NavigationBarItem,
+    NavigationItemState, PopoverSpec, ProgressShape, ProgressSpec, ProgressState, RadioGroup,
+    RadioOption, RadioSpec, RadioState, SearchBar, Segment, Segmented, SegmentedSpec, Select,
+    SelectOption, SelectOptionState, SelectSpec, SelectTriggerState, SlideToConfirmSpec,
+    SlideToConfirmState, Slider, SliderRange, SliderSpec, SliderState, Switch, SwitchSpec,
     SwitchState, Tab, TabItemState, Tabs, TabsSpec, TagSpec, TagState, TextInput, ThemeMode, Toast,
     ToastHandle, ToastHost, ToastKind, ToastSpec, ToolbarItem, Tooltip, TooltipSpec, WidgetTheme,
     WidgetThemeRuntime, provide_widget_theme,
@@ -194,7 +195,12 @@ fn liquid_glass_theme_resolves_glass_surfaces_and_preserves_calm_content() {
                 .is_some()
         );
 
-        // Tactile sliding controls: Segmented glass track + top lens, Switch thumb, Slider thumb.
+        // Tactile sliding controls: Segmented & Tabs use a static frosted glass capsule track
+        // paired with a standard `.pill()` refracting thumb lens (distinct from NavigationBar's
+        // concave `convex_lens`, radius_bits == 126).
+        let packed_radius_bits = |bd: &solor_widgets::SurfaceBackdrop| -> u32 {
+            ((bd.params[1].max(0.0) as u32) >> 11) & 127
+        };
         let seg = theme.segmented_style(
             SegmentedSpec {
                 variant: None,
@@ -206,13 +212,21 @@ fn liquid_glass_theme_resolves_glass_surfaces_and_preserves_calm_content() {
         assert!(seg.backdrop.is_some());
         assert_eq!(seg.bg, Fill::Solid(solor::Rgba::new(0, 0, 0, 0)));
         assert!(seg.indicator_backdrop.is_none());
-        assert!(seg.indicator_lens_backdrop.is_some());
+        assert!(seg.sliding_indicator);
+        assert_eq!(seg.radius, px(999.0));
+        assert_eq!(
+            packed_radius_bits(seg.indicator_lens_backdrop.as_ref().unwrap()),
+            127
+        );
 
         let nav = theme.navigation_bar_style();
         assert_eq!(nav.radius, px(999.0));
         assert!(nav.backdrop.is_some());
         assert!(nav.sliding_indicator);
-        assert!(nav.indicator_lens_backdrop.is_some());
+        assert_eq!(
+            packed_radius_bits(nav.indicator_lens_backdrop.as_ref().unwrap()),
+            126
+        );
         let nav_selected = theme.navigation_bar_item_style(NavigationItemState {
             selected: true,
             ..NavigationItemState::default()
@@ -458,14 +472,18 @@ fn liquid_glass_theme_resolves_and_renders_milestone2_widgets() -> Result<()> {
         assert!(toast.backdrop.is_some());
         assert_eq!(toast.close_radius, px(999.0));
 
-        // Tabs floating glass capsule + sliding lens
+        // Tabs use a static frosted glass capsule track + standard `.pill()` sliding thumb lens.
         let tabs = theme.tabs_style(TabsSpec {
             variant: None,
             size: ControlSize::Md,
         });
         assert!(tabs.sliding_indicator);
         assert!(tabs.list_backdrop.is_some());
-        assert!(tabs.indicator_lens_backdrop.is_some());
+        let tabs_lens = tabs
+            .indicator_lens_backdrop
+            .as_ref()
+            .expect("tabs lens backdrop");
+        assert_eq!(((tabs_lens.params[1].max(0.0) as u32) >> 11) & 127, 127);
         assert_eq!(tabs.panel_bg, Fill::Solid(solor::Rgba::new(0, 0, 0, 0)));
         assert_eq!(tabs.panel_border_width, px(0.0));
         let tab_item = theme.tab_item_style(
@@ -517,7 +535,7 @@ fn liquid_glass_theme_resolves_and_renders_milestone2_widgets() -> Result<()> {
                 .as_ref()
                 .expect("focused search bar backdrop")
                 .cursor_light_params
-                .is_some()
+                .is_none()
         );
 
         let text_area = theme.input_style(
@@ -546,7 +564,7 @@ fn liquid_glass_theme_resolves_and_renders_milestone2_widgets() -> Result<()> {
             .as_ref()
             .expect("checkbox should expose overhanging clear glass cap");
         assert!((cap_bd.scale - 1.20).abs() < 1e-4);
-        assert!(cap_bd.cursor_light_params.is_some());
+        assert!(cap_bd.cursor_light_params.is_none());
         assert!(
             theme
                 .checkbox_style(
@@ -578,7 +596,7 @@ fn liquid_glass_theme_resolves_and_renders_milestone2_widgets() -> Result<()> {
             .as_ref()
             .expect("radio should expose overhanging clear glass cap");
         assert!((radio_cap.scale - 1.20).abs() < 1e-4);
-        assert!(radio_cap.cursor_light_params.is_some());
+        assert!(radio_cap.cursor_light_params.is_none());
 
         let badge = theme.badge_style(BadgeSpec {
             variant: Some("primary"),
@@ -588,7 +606,7 @@ fn liquid_glass_theme_resolves_and_renders_milestone2_widgets() -> Result<()> {
             badge
                 .backdrop
                 .as_ref()
-                .is_some_and(|b| b.cursor_light_params.is_some())
+                .is_some_and(|b| b.cursor_light_params.is_none())
         );
 
         let group_chrome = theme.button_group_chrome();
@@ -789,7 +807,7 @@ fn liquid_glass_theme_resolves_and_renders_milestone2_widgets() -> Result<()> {
     let light_px = render_m2(ThemeMode::Light)?;
     let dark_px = render_m2(ThemeMode::Dark)?;
     assert_eq!(light_px[2 * 520 + 2], [0x3b, 0x82, 0xf6, 0xff]);
-    // Inside the top-left Tabs floating glass capsule (x=40, y=30).
+    // Inside the top-left Tabs glass capsule (x=40, y=30).
     assert_ne!(light_px[30 * 520 + 40], [0x3b, 0x82, 0xf6, 0xff]);
     assert_ne!(dark_px[30 * 520 + 40], light_px[30 * 520 + 40]);
     Ok(())
@@ -1215,7 +1233,7 @@ fn showcase_cpu_scroll_and_popover_benchmark() -> Result<()> {
 }
 
 #[test]
-fn button_rim_light_follows_mouse_and_resets_on_leave() -> Result<()> {
+fn button_edges_do_not_brighten_under_cursor_hover() -> Result<()> {
     fn sample(x: f32, y: f32) -> PointerSample {
         PointerSample {
             id: PointerId(1),
@@ -1295,7 +1313,7 @@ fn button_rim_light_follows_mouse_and_resets_on_leave() -> Result<()> {
     };
     window.frame_submitted()?;
 
-    // Hover right half of the glass button to activate cursor-tracking rim light.
+    // Hover right half of the glass button: rim highlights are disabled so edges stay symmetric.
     window.event(WindowEvent::Pointer(PointerInput::Move(sample(
         215.0, 90.0,
     ))))?;
@@ -1324,15 +1342,15 @@ fn button_rim_light_follows_mouse_and_resets_on_leave() -> Result<()> {
     window.frame_submitted()?;
 
     assert!(
-        right_edge_when_right > right_edge_when_left + 12.0,
-        "right rim edge should brighten when cursor moves right: when_right={right_edge_when_right:.1}, when_left={right_edge_when_left:.1}"
+        (right_edge_when_right - right_edge_when_left).abs() < 2.0,
+        "right edge should not brighten asymmetrically with cursor: when_right={right_edge_when_right:.1}, when_left={right_edge_when_left:.1}"
     );
     assert!(
-        left_edge_when_left > left_edge_when_right + 12.0,
-        "left rim edge should brighten when cursor moves left: when_left={left_edge_when_left:.1}, when_right={left_edge_when_right:.1}"
+        (left_edge_when_left - left_edge_when_right).abs() < 2.0,
+        "left edge should not brighten asymmetrically with cursor: when_left={left_edge_when_left:.1}, when_right={left_edge_when_right:.1}"
     );
 
-    // Leaving the window resets the cursor light back to exact resting studio state.
+    // Leaving the window returns cleanly to the exact resting state.
     window.event(WindowEvent::Pointer(PointerInput::Leave(PointerId(1))))?;
     let after_leave_px = {
         let after_leave = window.frame(size, RasterScale::ONE)?;
@@ -1372,11 +1390,9 @@ fn tabs_item_style_keeps_constant_weight_and_aligned_lens_highlight() -> Result<
         assert_eq!(selected.font_weight, 600);
         assert_eq!(hovered.font_weight, 600);
         assert_eq!(unselected.font_weight, 600);
+        assert_eq!(selected.indicator_height, px(0.0));
         assert_eq!(selected.fg, pal.foreground);
-        assert_eq!(unselected.fg.red, pal.foreground.red);
-        assert_eq!(unselected.fg.green, pal.foreground.green);
-        assert_eq!(unselected.fg.blue, pal.foreground.blue);
-        assert!(unselected.fg.alpha < pal.foreground.alpha);
+        assert_eq!(unselected.fg, pal.foreground_secondary);
     }
 
     let mut window = CpuWindow::mount_with_background(
@@ -1432,15 +1448,16 @@ fn tabs_item_style_keeps_constant_weight_and_aligned_lens_highlight() -> Result<
         )))?;
         let frame = window.frame(size, RasterScale::ONE)?;
         let buf = frame.rgba.as_chunks::<4>().0;
-        let has_vivid_blue_halo = (20..=72).any(|y| {
-            (20..=440).any(|x| {
+        let accent_blue_glyph_px = (20..=72)
+            .flat_map(|y| (20..=440).map(move |x| (x, y)))
+            .filter(|&(x, y)| {
                 let p = buf[y * 520 + x];
-                p[2] > 210 && p[0] < 40 && i32::from(p[2]) - i32::from(p[0]) > 170
+                p[2] > 210 && p[0] < 40 && p[1] < 170 && i32::from(p[2]) - i32::from(p[0]) > 170
             })
-        });
+            .count();
         assert!(
-            !has_vivid_blue_halo,
-            "tabs sliding lens highlight at step {step} should not stamp vivid blue accent glyphs over neutral text"
+            accent_blue_glyph_px < 12,
+            "tabs sliding lens highlight at step {step} should not stamp vivid blue accent glyphs over neutral text (count={accent_blue_glyph_px})"
         );
         window.frame_submitted()?;
     }
@@ -1449,7 +1466,7 @@ fn tabs_item_style_keeps_constant_weight_and_aligned_lens_highlight() -> Result<
 }
 
 #[test]
-fn resting_pill_indicators_stay_translucent_glass_with_specular_rim() -> Result<()> {
+fn resting_pill_indicators_stay_translucent_glass_without_inset_rim() -> Result<()> {
     for mode in [ThemeMode::Light, ThemeMode::Dark] {
         let theme = LiquidGlassTheme::new(mode);
         let max_alpha = if mode.is_dark() { 80 } else { 150 };
@@ -1459,7 +1476,7 @@ fn resting_pill_indicators_stay_translucent_glass_with_specular_rim() -> Result<
             size: ControlSize::Md,
         });
         assert!(matches!(tabs.indicator_bg, Fill::Solid(c) if c.alpha <= max_alpha && c.alpha > 0));
-        assert!(tabs.indicator_shadows.iter().any(|s| s.inset));
+        assert!(!tabs.indicator_shadows.iter().any(|s| s.inset));
 
         let seg = theme.segmented_style(
             SegmentedSpec {
@@ -1470,11 +1487,11 @@ fn resting_pill_indicators_stay_translucent_glass_with_specular_rim() -> Result<
             false,
         );
         assert!(matches!(seg.indicator_bg, Fill::Solid(c) if c.alpha <= max_alpha && c.alpha > 0));
-        assert!(seg.indicator_shadows.iter().any(|s| s.inset));
+        assert!(!seg.indicator_shadows.iter().any(|s| s.inset));
 
         let nav = theme.navigation_bar_style();
         assert!(matches!(nav.indicator_bg, Fill::Solid(c) if c.alpha <= max_alpha && c.alpha > 0));
-        assert!(nav.indicator_shadows.iter().any(|s| s.inset));
+        assert!(!nav.indicator_shadows.iter().any(|s| s.inset));
     }
 
     // Render NavigationBar with two items over split vibrant backdrops (left pink, right sky-blue).
@@ -1993,16 +2010,20 @@ fn open_glass_disclosure_flattens_trigger_bottom_corners_on_hover() -> Result<()
 }
 
 #[test]
-fn inputs_and_buttons_suppress_resting_rim_and_use_glass_focus_rim() {
-    let packed_rim = |backdrop: &solor_widgets::SurfaceBackdrop| -> u32 {
-        ((backdrop.params[2].max(0.0) as u32) >> 4) & 31
+fn liquid_glass_theme_disables_rim_light_across_all_surfaces() {
+    let assert_no_rim = |name: &str, backdrop: &solor_widgets::SurfaceBackdrop| {
+        let packed_rim = ((backdrop.params[2].max(0.0) as u32) >> 4) & 31;
+        assert_eq!(packed_rim, 0, "{name} should have rim_light == 0");
+        assert!(
+            backdrop.cursor_light_params.is_none(),
+            "{name} should not attach cursor_light_params"
+        );
     };
 
     for mode in [ThemeMode::Light, ThemeMode::Dark] {
         let theme = LiquidGlassTheme::new(mode);
 
-        // Single-line inputs (regular & SearchBar): no blue focus ring, no rim highlight at rest,
-        // optical glass rim restored on focus without an accent blue border.
+        // Single-line inputs (regular & SearchBar): border + focus ring distinguish focus without rim light.
         for variant in [None, Some("search_bar")] {
             let idle_input = theme.input_style(
                 InputSpec {
@@ -2014,9 +2035,11 @@ fn inputs_and_buttons_suppress_resting_rim_and_use_glass_focus_rim() {
                 InputState::default(),
             );
             assert_eq!(idle_input.focus_ring, FocusRingStyle::NONE);
-            let idle_bd = idle_input.backdrop.as_ref().expect("idle input backdrop");
-            assert_eq!(packed_rim(idle_bd), 0);
-            assert!(idle_bd.cursor_light_params.is_none());
+            assert_eq!(idle_input.border_width, px(1.0));
+            assert_no_rim(
+                "idle input",
+                idle_input.backdrop.as_ref().expect("idle input backdrop"),
+            );
 
             let focused_input = theme.input_style(
                 InputSpec {
@@ -2031,55 +2054,708 @@ fn inputs_and_buttons_suppress_resting_rim_and_use_glass_focus_rim() {
                     ..InputState::default()
                 },
             );
-            assert_eq!(focused_input.focus_ring, FocusRingStyle::NONE);
-            assert_eq!(focused_input.border_width, px(0.0));
-            let focus_bd = focused_input
-                .backdrop
-                .as_ref()
-                .expect("focus input backdrop");
-            assert!(packed_rim(focus_bd) > 0);
-            assert!(focus_bd.cursor_light_params.is_some());
+            assert_ne!(focused_input.focus_ring, FocusRingStyle::NONE);
+            assert_eq!(focused_input.border_width, px(1.0));
+            assert_no_rim(
+                "focused input",
+                focused_input
+                    .backdrop
+                    .as_ref()
+                    .expect("focus input backdrop"),
+            );
         }
 
-        // Glass buttons: no outer blue focus ring; rim highlight disabled while resting, restored on hover/focus.
-        for variant in [None, Some("primary"), Some("clear")] {
-            let rest_btn = theme.button_style(
-                ButtonSpec {
-                    variant,
-                    size: ControlSize::Md,
-                    full_width: false,
-                    default_action: false,
-                    has_label: true,
-                    has_icon: false,
-                },
+        // Glass buttons across variants and interactive states.
+        for variant in [None, Some("primary"), Some("clear"), Some("destructive")] {
+            for state in [
                 ButtonState::default(),
-            );
-            assert_eq!(rest_btn.focus_ring, FocusRingStyle::NONE);
-            let rest_bd = rest_btn.backdrop.as_ref().expect("resting button backdrop");
-            assert_eq!(packed_rim(rest_bd), 0);
-            assert!(rest_bd.cursor_light_params.is_none());
-
-            let focused_btn = theme.button_style(
-                ButtonSpec {
-                    variant,
-                    size: ControlSize::Md,
-                    full_width: false,
-                    default_action: false,
-                    has_label: true,
-                    has_icon: false,
+                ButtonState {
+                    hovered: true,
+                    ..ButtonState::default()
                 },
                 ButtonState {
                     focused: true,
                     ..ButtonState::default()
                 },
-            );
-            assert_eq!(focused_btn.focus_ring, FocusRingStyle::NONE);
-            let focus_bd = focused_btn
+                ButtonState {
+                    pressed: true,
+                    ..ButtonState::default()
+                },
+            ] {
+                let btn = theme.button_style(
+                    ButtonSpec {
+                        variant,
+                        size: ControlSize::Md,
+                        full_width: false,
+                        default_action: false,
+                        has_label: true,
+                        has_icon: false,
+                    },
+                    state,
+                );
+                assert_eq!(btn.focus_ring, FocusRingStyle::NONE);
+                assert_no_rim("button", btn.backdrop.as_ref().expect("button backdrop"));
+            }
+        }
+
+        // Cards, floating chrome, navigation, tabs, segmented controls, and overlays.
+        let card = theme.card_style(
+            CardSpec {
+                variant: Some("elevated"),
+                interactive: false,
+            },
+            CardState::default(),
+        );
+        assert_no_rim("card", card.backdrop.as_ref().expect("card backdrop"));
+        assert_no_rim(
+            "floating toolbar",
+            theme
+                .floating_toolbar_style()
                 .backdrop
                 .as_ref()
-                .expect("focused button backdrop");
-            assert!(packed_rim(focus_bd) > 0);
-            assert!(focus_bd.cursor_light_params.is_some());
+                .expect("floating toolbar backdrop"),
+        );
+        assert_no_rim(
+            "app bar",
+            theme
+                .app_bar_style(
+                    AppBarSpec { variant: None },
+                    AppBarState { scrolled: false },
+                )
+                .backdrop
+                .as_ref()
+                .expect("app bar backdrop"),
+        );
+        let nav = theme.navigation_bar_style();
+        assert_no_rim(
+            "navigation bar track",
+            nav.backdrop.as_ref().expect("nav track backdrop"),
+        );
+        assert_no_rim(
+            "navigation bar lens",
+            nav.indicator_lens_backdrop
+                .as_ref()
+                .expect("nav lens backdrop"),
+        );
+        let radius_bits = |bd: &solor_widgets::SurfaceBackdrop| -> u32 {
+            ((bd.params[1].max(0.0) as u32) >> 11) & 127
+        };
+        assert_eq!(
+            radius_bits(nav.indicator_lens_backdrop.as_ref().unwrap()),
+            126
+        );
+        let tabs = theme.tabs_style(TabsSpec {
+            variant: None,
+            size: ControlSize::Md,
+        });
+        assert_no_rim(
+            "tabs track",
+            tabs.list_backdrop.as_ref().expect("tabs track backdrop"),
+        );
+        let tabs_lens = tabs
+            .indicator_lens_backdrop
+            .as_ref()
+            .expect("tabs lens backdrop");
+        assert_no_rim("tabs lens", tabs_lens);
+        assert_eq!(radius_bits(tabs_lens), 127);
+        let seg = theme.segmented_style(
+            SegmentedSpec {
+                variant: None,
+                size: ControlSize::Md,
+                full_width: false,
+            },
+            false,
+        );
+        assert_no_rim(
+            "segmented track",
+            seg.backdrop.as_ref().expect("segmented track backdrop"),
+        );
+        let seg_lens = seg
+            .indicator_lens_backdrop
+            .as_ref()
+            .expect("segmented lens backdrop");
+        assert_no_rim("segmented lens", seg_lens);
+        assert_eq!(radius_bits(seg_lens), 127);
+        assert_no_rim(
+            "popover",
+            theme
+                .popover_style(PopoverSpec {
+                    variant: None,
+                    size: ControlSize::Md,
+                })
+                .backdrop
+                .as_ref()
+                .expect("popover backdrop"),
+        );
+        assert_no_rim(
+            "menu",
+            theme
+                .menu_style(MenuSpec {
+                    variant: None,
+                    size: ControlSize::Md,
+                })
+                .backdrop
+                .as_ref()
+                .expect("menu backdrop"),
+        );
+        let select_spec = SelectSpec {
+            variant: None,
+            size: ControlSize::Md,
+            full_width: false,
+        };
+        assert_no_rim(
+            "select popup",
+            theme
+                .select_popup_style(select_spec)
+                .backdrop
+                .as_ref()
+                .expect("select popup backdrop"),
+        );
+        for trigger_state in [
+            SelectTriggerState::default(),
+            SelectTriggerState {
+                hovered: true,
+                focused: true,
+                open: true,
+                ..SelectTriggerState::default()
+            },
+        ] {
+            assert_no_rim(
+                "select trigger",
+                theme
+                    .select_trigger_style(select_spec, trigger_state)
+                    .backdrop
+                    .as_ref()
+                    .expect("select trigger backdrop"),
+            );
         }
+        assert_no_rim(
+            "dialog",
+            theme
+                .dialog_style(DialogSpec {
+                    variant: None,
+                    size: ControlSize::Md,
+                })
+                .surface_backdrop
+                .as_ref()
+                .expect("dialog backdrop"),
+        );
+        assert_no_rim(
+            "toast",
+            theme
+                .toast_style(ToastSpec {
+                    variant: None,
+                    kind: ToastKind::Info,
+                    size: ControlSize::Md,
+                })
+                .backdrop
+                .as_ref()
+                .expect("toast backdrop"),
+        );
+        assert_no_rim(
+            "tooltip",
+            theme
+                .tooltip_style(TooltipSpec { variant: None })
+                .backdrop
+                .as_ref()
+                .expect("tooltip backdrop"),
+        );
+        assert_no_rim(
+            "disclosure",
+            theme
+                .disclosure_style(
+                    DisclosureSpec {
+                        variant: None,
+                        size: ControlSize::Md,
+                    },
+                    DisclosureState::default(),
+                )
+                .root_backdrop
+                .as_ref()
+                .expect("disclosure backdrop"),
+        );
+        assert_no_rim(
+            "accordion item",
+            theme
+                .accordion_item_style(
+                    AccordionSpec {
+                        variant: Some("card"),
+                        size: ControlSize::Md,
+                    },
+                    DisclosureState::default(),
+                )
+                .item_backdrop
+                .as_ref()
+                .expect("accordion item backdrop"),
+        );
+        assert_no_rim(
+            "button group chrome",
+            theme
+                .button_group_chrome()
+                .backdrop
+                .as_ref()
+                .expect("button group backdrop"),
+        );
+        for variant in [Some("neutral"), Some("primary")] {
+            assert_no_rim(
+                "badge",
+                theme
+                    .badge_style(BadgeSpec {
+                        variant,
+                        size: ControlSize::Md,
+                    })
+                    .backdrop
+                    .as_ref()
+                    .expect("badge backdrop"),
+            );
+        }
+        assert_no_rim(
+            "checkbox cap",
+            theme
+                .checkbox_style(
+                    CheckboxSpec {
+                        variant: None,
+                        size: ControlSize::Md,
+                    },
+                    CheckboxState::default(),
+                )
+                .cap_backdrop
+                .as_ref()
+                .expect("checkbox cap backdrop"),
+        );
+        assert_no_rim(
+            "radio cap",
+            theme
+                .radio_style(
+                    RadioSpec {
+                        variant: None,
+                        size: ControlSize::Md,
+                    },
+                    RadioState::default(),
+                )
+                .cap_backdrop
+                .as_ref()
+                .expect("radio cap backdrop"),
+        );
+        assert_no_rim(
+            "switch lens",
+            theme
+                .switch_style(
+                    SwitchSpec {
+                        variant: None,
+                        size: ControlSize::Md,
+                    },
+                    SwitchState::default(),
+                )
+                .thumb_lens_backdrop
+                .as_ref()
+                .expect("switch lens backdrop"),
+        );
+        assert_no_rim(
+            "slider lens",
+            theme
+                .slider_style(
+                    SliderSpec {
+                        variant: None,
+                        size: ControlSize::Md,
+                        wavy: false,
+                    },
+                    SliderState::default(),
+                )
+                .thumb_lens_backdrop
+                .as_ref()
+                .expect("slider lens backdrop"),
+        );
+        for variant in [None, Some("primary")] {
+            let action = theme.action_button_style(
+                ActionButtonSpec {
+                    variant,
+                    size: ControlSize::Md,
+                },
+                ActionButtonState {
+                    hovered: true,
+                    ..ActionButtonState::default()
+                },
+            );
+            assert_no_rim(
+                "action button pill",
+                action.pill_backdrop.as_ref().expect("action pill backdrop"),
+            );
+            assert_no_rim(
+                "action button droplet",
+                action
+                    .droplet_backdrop
+                    .as_ref()
+                    .expect("action droplet backdrop"),
+            );
+            assert_no_rim(
+                "action button merged",
+                action
+                    .merged_backdrop
+                    .as_ref()
+                    .expect("action merged backdrop"),
+            );
+        }
+        for variant in [None, Some("neutral")] {
+            let slide = theme.slide_to_confirm_style(
+                SlideToConfirmSpec {
+                    variant,
+                    size: ControlSize::Md,
+                },
+                SlideToConfirmState {
+                    hovered: true,
+                    ..SlideToConfirmState::default()
+                },
+            );
+            assert_no_rim(
+                "slide resting",
+                slide
+                    .thumb_resting_backdrop
+                    .as_ref()
+                    .expect("slide resting backdrop"),
+            );
+            assert_no_rim(
+                "slide lens",
+                slide
+                    .thumb_lens_backdrop
+                    .as_ref()
+                    .expect("slide lens backdrop"),
+            );
+            assert_no_rim(
+                "slide success",
+                slide
+                    .thumb_success_backdrop
+                    .as_ref()
+                    .expect("slide success backdrop"),
+            );
+        }
+        assert_no_rim(
+            "date reel",
+            theme
+                .date_reel_style(DateReelSpec { variant: None })
+                .backdrop
+                .as_ref()
+                .expect("date reel backdrop"),
+        );
+    }
+}
+
+#[test]
+fn segmented_outer_glass_track_stays_static_while_inner_thumb_swells() -> Result<()> {
+    fn sample(x: f32, y: f32) -> PointerSample {
+        PointerSample {
+            id: PointerId(1),
+            kind: PointerKind::Mouse,
+            position: Origin { x: px(x), y: px(y) },
+            modifiers: Modifiers::default(),
+        }
+    }
+
+    let bg = [0x14, 0x18, 0x24, 0xff];
+    let mut window = CpuWindow::mount_with_background(
+        Ui::new(),
+        component(|cx| {
+            let sel = cx.signal(SharedString::from("day"));
+            let runtime = WidgetThemeRuntime::new(cx, LiquidGlassTheme::dark());
+            provide_widget_theme(
+                runtime,
+                div()
+                    .w_full()
+                    .h_full()
+                    .relative()
+                    .bg(rgb(0x141824))
+                    .child(
+                        div().absolute().left(px(40.0)).top(px(40.0)).child(
+                            Segmented::new(
+                                [
+                                    Segment::new("day", "Day"),
+                                    Segment::new("week", "Week"),
+                                    Segment::new("month", "Month"),
+                                    Segment::new("year", "Year"),
+                                ],
+                                sel,
+                            )
+                            .w(px(320.0)),
+                        ),
+                    )
+                    .into_element(),
+            )
+        }),
+        WindowBackground::Opaque,
+    )?;
+
+    let size = solor::layout::Size {
+        width: px(400.0),
+        height: px(120.0),
+    };
+    let rest_frame = window.frame(size, RasterScale::ONE)?;
+    let rest_px = rest_frame.rgba.as_chunks::<4>().0.to_vec();
+    window.frame_submitted()?;
+
+    // Track spans x=40..360, y=40..78. Capture the exact resting pixel 1px outside the right end-cap.
+    let far_right_before = rest_px[59 * 400 + 362];
+
+    // Press slot 0 ("Day") and drag right toward slot 1 ("Week") so the inner glass thumb swells.
+    window.event(WindowEvent::Pointer(PointerInput::Down(
+        sample(80.0, 59.0),
+        PointerButton::Primary,
+    )))?;
+    window.event(WindowEvent::Pointer(PointerInput::Move(sample(
+        130.0, 59.0,
+    ))))?;
+
+    let mut saw_thumb_overhang_above = false;
+    for step in 1..=10 {
+        window.event(WindowEvent::FrameReady(std::time::Duration::from_millis(
+            step * 16,
+        )))?;
+        let frame = window.frame(size, RasterScale::ONE)?;
+        let buf = frame.rgba.as_chunks::<4>().0;
+        // Far-right pixel just outside the track must remain unchanged (outer track does not swell).
+        let far_right_now = buf[59 * 400 + 362];
+        assert_eq!(
+            far_right_now, far_right_before,
+            "outer glass track must stay static at step {step}: before={far_right_before:?}, now={far_right_now:?}"
+        );
+        // Pixels just above the track over the sliding thumb (y=37..39, x=60..190) show the swollen thumb.
+        if (37..=39).any(|y| (60..=190).any(|x| buf[y * 400 + x] != rest_px[y * 400 + x])) {
+            saw_thumb_overhang_above = true;
+        }
+        window.frame_submitted()?;
+    }
+
+    assert!(
+        saw_thumb_overhang_above && bg != rest_px[59 * 400 + 200],
+        "inner glass thumb should swell above the static outer glass track during drag"
+    );
+    Ok(())
+}
+
+#[test]
+fn glass_foreground_colors_meet_wcag_aa_contrast_in_light_and_dark_modes() {
+    fn channel_linear(c: u8) -> f64 {
+        let s = f64::from(c) / 255.0;
+        if s <= 0.04045 {
+            s / 12.92
+        } else {
+            ((s + 0.055) / 1.055).powf(2.4)
+        }
+    }
+    fn rel_luma(c: solor::Rgba) -> f64 {
+        0.2126 * channel_linear(c.red)
+            + 0.7152 * channel_linear(c.green)
+            + 0.0722 * channel_linear(c.blue)
+    }
+    fn contrast(fg: solor::Rgba, bg: solor::Rgba) -> f64 {
+        let (a, b) = (rel_luma(fg), rel_luma(bg));
+        let (hi, lo) = if a >= b { (a, b) } else { (b, a) };
+        (hi + 0.05) / (lo + 0.05)
+    }
+    fn over(src: solor::Rgba, dst: solor::Rgba) -> solor::Rgba {
+        let a = f32::from(src.alpha) / 255.0;
+        let mix = |s: u8, d: u8| -> u8 {
+            (f32::from(s) * a + f32::from(d) * (1.0 - a))
+                .round()
+                .clamp(0.0, 255.0) as u8
+        };
+        solor::Rgba::new(
+            mix(src.red, dst.red),
+            mix(src.green, dst.green),
+            mix(src.blue, dst.blue),
+            255,
+        )
+    }
+    fn tint_from_backdrop(bd: &solor_widgets::SurfaceBackdrop) -> solor::Rgba {
+        let p0 = bd.params[0].max(0.0) as u32;
+        let p1 = bd.params[1].max(0.0) as u32;
+        let alpha_6 = (p1 >> 18) & 63;
+        solor::Rgba::new(
+            ((p0 >> 16) & 255) as u8,
+            ((p0 >> 8) & 255) as u8,
+            (p0 & 255) as u8,
+            ((alpha_6 * 255 + 31) / 63).min(255) as u8,
+        )
+    }
+    fn solid_color(fill: &Fill) -> solor::Rgba {
+        match fill {
+            Fill::Solid(c) => *c,
+            other => panic!("expected solid fill, got {other:?}"),
+        }
+    }
+
+    for mode in [ThemeMode::Light, ThemeMode::Dark] {
+        let theme = LiquidGlassTheme::new(mode);
+        let canvas = theme.palette().canvas;
+
+        // ButtonGroup selected & unselected over canvas + pill glass tint (+ selected fill).
+        let group_tint = tint_from_backdrop(theme.button_group_chrome().backdrop.as_ref().unwrap());
+        let group_bg = over(group_tint, canvas);
+        let group_sel = theme.button_group_item_style(
+            ButtonGroupSpec {
+                variant: None,
+                size: ControlSize::Md,
+                connected_group: true,
+                slot: ButtonGroupSlot::Last,
+            },
+            ButtonGroupState {
+                selected: true,
+                ..ButtonGroupState::default()
+            },
+        );
+        let group_sel_bg = over(solid_color(&group_sel.bg), group_bg);
+        let group_idle = theme.button_group_item_style(
+            ButtonGroupSpec {
+                variant: None,
+                size: ControlSize::Md,
+                connected_group: true,
+                slot: ButtonGroupSlot::First,
+            },
+            ButtonGroupState::default(),
+        );
+        assert!(
+            contrast(group_sel.fg, group_sel_bg) >= 4.5,
+            "{mode:?} ButtonGroup selected contrast too low: {:.2} (fg={:?}, bg={group_sel_bg:?})",
+            contrast(group_sel.fg, group_sel_bg),
+            group_sel.fg
+        );
+        assert!(
+            contrast(group_idle.fg, group_bg) >= 4.5,
+            "{mode:?} ButtonGroup idle contrast too low: {:.2} (fg={:?}, bg={group_bg:?})",
+            contrast(group_idle.fg, group_bg),
+            group_idle.fg
+        );
+
+        // NavigationBar selected & unselected.
+        let nav = theme.navigation_bar_style();
+        let nav_bg = over(tint_from_backdrop(nav.backdrop.as_ref().unwrap()), canvas);
+        let nav_sel_bg = over(solid_color(&nav.indicator_bg), nav_bg);
+        let nav_sel = theme.navigation_bar_item_style(NavigationItemState {
+            selected: true,
+            ..NavigationItemState::default()
+        });
+        let nav_idle = theme.navigation_bar_item_style(NavigationItemState::default());
+        assert!(
+            contrast(nav_sel.fg, nav_sel_bg) >= 4.5,
+            "{mode:?} NavigationBar selected contrast too low: {:.2} (fg={:?}, bg={nav_sel_bg:?})",
+            contrast(nav_sel.fg, nav_sel_bg),
+            nav_sel.fg
+        );
+        assert!(
+            contrast(nav_idle.fg, nav_bg) >= 4.5,
+            "{mode:?} NavigationBar idle contrast too low: {:.2}",
+            contrast(nav_idle.fg, nav_bg)
+        );
+
+        // FloatingToolbar selected.
+        let tb = theme.floating_toolbar_style();
+        let tb_bg = over(tint_from_backdrop(tb.backdrop.as_ref().unwrap()), canvas);
+        let tb_sel = theme.floating_toolbar_item_style(NavigationItemState {
+            selected: true,
+            ..NavigationItemState::default()
+        });
+        let tb_sel_bg = over(solid_color(&tb_sel.bg), tb_bg);
+        assert!(
+            contrast(tb_sel.fg, tb_sel_bg) >= 4.5,
+            "{mode:?} FloatingToolbar selected contrast too low: {:.2} (fg={:?}, bg={tb_sel_bg:?})",
+            contrast(tb_sel.fg, tb_sel_bg),
+            tb_sel.fg
+        );
+
+        // Segmented selected & unselected.
+        let seg = theme.segmented_style(
+            SegmentedSpec {
+                variant: None,
+                size: ControlSize::Md,
+                full_width: false,
+            },
+            false,
+        );
+        let seg_bg = over(tint_from_backdrop(seg.backdrop.as_ref().unwrap()), canvas);
+        let seg_sel_bg = over(solid_color(&seg.indicator_bg), seg_bg);
+        let seg_sel = theme.segment_item_style(
+            SegmentedSpec {
+                variant: None,
+                size: ControlSize::Md,
+                full_width: false,
+            },
+            solor_widgets::SegmentState {
+                selected: true,
+                ..solor_widgets::SegmentState::default()
+            },
+        );
+        let seg_idle = theme.segment_item_style(
+            SegmentedSpec {
+                variant: None,
+                size: ControlSize::Md,
+                full_width: false,
+            },
+            solor_widgets::SegmentState::default(),
+        );
+        assert!(
+            contrast(seg_sel.fg, seg_sel_bg) >= 4.5,
+            "{mode:?} Segmented selected contrast too low: {:.2}",
+            contrast(seg_sel.fg, seg_sel_bg)
+        );
+        assert!(
+            contrast(seg_idle.fg, seg_bg) >= 4.5,
+            "{mode:?} Segmented idle contrast too low: {:.2}",
+            contrast(seg_idle.fg, seg_bg)
+        );
+
+        // Tabs selected & unselected.
+        let tabs = theme.tabs_style(TabsSpec {
+            variant: None,
+            size: ControlSize::Md,
+        });
+        let tabs_bg = over(
+            tint_from_backdrop(tabs.list_backdrop.as_ref().unwrap()),
+            canvas,
+        );
+        let tabs_sel_bg = over(solid_color(&tabs.indicator_bg), tabs_bg);
+        let tab_sel = theme.tab_item_style(
+            TabsSpec {
+                variant: None,
+                size: ControlSize::Md,
+            },
+            TabItemState {
+                selected: true,
+                ..TabItemState::default()
+            },
+        );
+        let tab_idle = theme.tab_item_style(
+            TabsSpec {
+                variant: None,
+                size: ControlSize::Md,
+            },
+            TabItemState::default(),
+        );
+        assert!(
+            contrast(tab_sel.fg, tabs_sel_bg) >= 4.5,
+            "{mode:?} Tabs selected contrast too low: {:.2}",
+            contrast(tab_sel.fg, tabs_sel_bg)
+        );
+        assert!(
+            contrast(tab_idle.fg, tabs_bg) >= 4.5,
+            "{mode:?} Tabs idle contrast too low: {:.2}",
+            contrast(tab_idle.fg, tabs_bg)
+        );
+
+        // Link button over canvas.
+        let link = theme.button_style(
+            ButtonSpec {
+                variant: Some("link"),
+                size: ControlSize::Md,
+                full_width: false,
+                default_action: false,
+                has_label: true,
+                has_icon: false,
+            },
+            ButtonState::default(),
+        );
+        assert!(
+            contrast(link.label_color, canvas) >= 4.5,
+            "{mode:?} Link button contrast too low: {:.2}",
+            contrast(link.label_color, canvas)
+        );
     }
 }

@@ -96,7 +96,7 @@ fn compose(uv: vec2f, params: vec4f, size: vec2f) -> vec4f {
 
     let inv_size = 1.0 / max(size, vec2f(1.0));
     let bent_uv = 0.5 + (mag_pos + dir * signed_pull) * inv_size;
-    let disp_gain = select(0.28, 0.45, convex_lens);
+    let disp_gain = select(0.28, 0.40, convex_lens);
     let eff_disp = dispersion * (1.0 - frost * 0.80);
     let disp_uv = dir * signed_pull * (eff_disp * disp_gain) * inv_size;
 
@@ -140,7 +140,7 @@ fn compose(uv: vec2f, params: vec4f, size: vec2f) -> vec4f {
     let tint_mix = tint_a * (1.0 - edge * 0.16);
     rgb = mix(rgb, tint_rgb, tint_mix);
 
-    let presence = clamp((tint_a + frost + rim_light) * 2.5, 0.0, 1.0);
+    let presence = clamp((tint_a + frost + rim_light + min(refract * 0.16, 0.4)) * 2.5, 0.0, 1.0);
     // Subtle top sheen, whisper-soft bevel depth, and faint warm bottom caustic.
     let ny = clamp(pos.y / max(half.y, 1.0), -1.0, 1.0);
     let sheen_amp = select(
@@ -167,8 +167,8 @@ fn compose(uv: vec2f, params: vec4f, size: vec2f) -> vec4f {
         let key_reach = select(0.95, 1.0, convex_lens);
         if -dist < key_reach && presence > 0.005 {
             let keyline = 1.0 - smoothstep(0.0, key_reach, -dist);
-            let key_col = select(select(vec3f(0.0), vec3f(1.0), dark), vec3f(0.0), convex_lens);
-            let key_alpha = select(select(0.08, 0.24, dark), select(0.14, 0.34, dark), convex_lens) * presence;
+            let key_col = select(vec3f(0.0), vec3f(1.0), dark);
+            let key_alpha = select(select(0.12, 0.24, dark), select(0.16, 0.28, dark), convex_lens) * presence;
             rgb = mix(rgb, key_col, keyline * key_alpha);
         }
     }
@@ -184,7 +184,7 @@ fn compose(uv: vec2f, params: vec4f, size: vec2f) -> vec4f {
         rgb = clamp(rgb * (target_lum / lum), vec3f(0.0), vec3f(1.0));
     }
 
-    if !interior {
+    if !interior && rim_light > 0.0001 {
         // Directional specular rim glint (~1.25px lip) + Fresnel sheen.
         // Studio upper-left key + opposing echo blended in intensity space with cursor-aimed light
         // (smooth 360° orbit with zero opposing-vector cancellation).

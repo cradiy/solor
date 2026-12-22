@@ -102,28 +102,12 @@ impl LiquidGlassTheme {
             rgba(if is_dark { 0x00000038 } else { 0x0f172a16 }),
         )
         .blur(px(8.0))]);
-        let pill_indicator_shadows = Rc::from([
-            BoxShadow::new(
-                px(0.0),
-                px(2.0),
-                rgba(if is_dark { 0x00000038 } else { 0x0f172a14 }),
-            )
-            .blur(px(8.0)),
-            BoxShadow::new(
-                px(0.0),
-                px(1.0),
-                rgba(if is_dark { 0xffffff44 } else { 0xffffffdc }),
-            )
-            .blur(px(1.5))
-            .inset(),
-            BoxShadow::new(
-                px(0.0),
-                px(-0.5),
-                rgba(if is_dark { 0xffffff18 } else { 0xffffff68 }),
-            )
-            .blur(px(1.0))
-            .inset(),
-        ]);
+        let pill_indicator_shadows = Rc::from([BoxShadow::new(
+            px(0.0),
+            px(2.0),
+            rgba(if is_dark { 0x00000038 } else { 0x0f172a14 }),
+        )
+        .blur(px(8.0))]);
         Self {
             mode,
             accent: palette.primary,

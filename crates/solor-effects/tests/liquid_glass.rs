@@ -679,3 +679,158 @@ fn cursor_light_on_wide_pill_does_not_squash_vertical_aim() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn dark_convex_lens_without_rim_light_retains_visible_perimeter_edge() -> Result<()> {
+    let mut window = CpuWindow::mount_with_background(
+        Ui::new(),
+        component(|_| {
+            div().w_full().h_full().relative().bg(rgb(0x0b101b)).child(
+                div()
+                    .absolute()
+                    .left(px(20.0))
+                    .top(px(15.0))
+                    .w(px(100.0))
+                    .h(px(50.0))
+                    .paint(|cx| {
+                        LiquidGlass::clear()
+                            .lens()
+                            .frost(0.0)
+                            .bevel(px(12.0))
+                            .refraction(px(4.0))
+                            .rim_light(0.0)
+                            .dark(true)
+                            .tint(solor::rgba(0xffffff24))
+                            .paint(cx, GlassLight::studio());
+                        Ok(())
+                    }),
+            )
+        }),
+        WindowBackground::Opaque,
+    )?;
+
+    let size = solor::layout::Size {
+        width: px(140.0),
+        height: px(80.0),
+    };
+    let frame = window.frame(size, RasterScale::ONE)?;
+    let px_buf = frame.rgba.as_chunks::<4>().0;
+    let bg_luma = luma(px_buf[5 * 140 + 5]);
+
+    // Sample outermost pixel on each of the four sides of the 100x50 pill at (20, 15).
+    let top = (15..=17)
+        .map(|y| luma(px_buf[y * 140 + 70]))
+        .fold(0.0_f32, f32::max);
+    let bottom = (62..=64)
+        .map(|y| luma(px_buf[y * 140 + 70]))
+        .fold(0.0_f32, f32::max);
+    let left = (20..=22)
+        .map(|x| luma(px_buf[40 * 140 + x]))
+        .fold(0.0_f32, f32::max);
+    let right = (117..=119)
+        .map(|x| luma(px_buf[40 * 140 + x]))
+        .fold(0.0_f32, f32::max);
+
+    for (side, edge_luma) in [
+        ("top", top),
+        ("bottom", bottom),
+        ("left", left),
+        ("right", right),
+    ] {
+        assert!(
+            edge_luma > bg_luma + 15.0,
+            "dark convex lens without rim_light should retain visible {side} edge: edge={edge_luma:.1}, bg={bg_luma:.1}"
+        );
+    }
+    assert!(
+        (top - bottom).abs() < 8.0,
+        "perimeter edge without rim_light should stay uniform vertically: top={top:.1}, bottom={bottom:.1}"
+    );
+    assert!(
+        (left - right).abs() < 8.0,
+        "perimeter edge without rim_light should stay uniform horizontally: left={left:.1}, right={right:.1}"
+    );
+    Ok(())
+}
+
+#[test]
+fn clear_lenses_produce_visible_chromatic_dispersion_splitting() -> Result<()> {
+    for (name, glass) in [
+        (
+            "pill",
+            LiquidGlass::clear()
+                .pill()
+                .frost(0.0)
+                .bevel(px(14.0))
+                .refraction(px(9.0))
+                .dispersion(0.58)
+                .rim_light(0.0)
+                .dark(true)
+                .tint(solor::rgba(0xffffff22)),
+        ),
+        (
+            "convex_lens",
+            LiquidGlass::clear()
+                .lens()
+                .frost(0.0)
+                .bevel(px(14.0))
+                .refraction(px(5.5))
+                .dispersion(0.48)
+                .rim_light(0.0)
+                .dark(true)
+                .tint(solor::rgba(0xffffff24)),
+        ),
+    ] {
+        let mut window = CpuWindow::mount_with_background(
+            Ui::new(),
+            component(move |_| {
+                div()
+                    .w_full()
+                    .h_full()
+                    .relative()
+                    .bg(rgb(0x0b101b))
+                    .child(
+                        div()
+                            .absolute()
+                            .left(px(26.0))
+                            .top(px(0.0))
+                            .w(px(6.0))
+                            .h(px(80.0))
+                            .bg(rgb(0xffffff)),
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .left(px(20.0))
+                            .top(px(15.0))
+                            .w(px(100.0))
+                            .h(px(50.0))
+                            .paint(move |cx| {
+                                glass.paint(cx, GlassLight::studio());
+                                Ok(())
+                            }),
+                    )
+            }),
+            WindowBackground::Opaque,
+        )?;
+        let size = solor::layout::Size {
+            width: px(140.0),
+            height: px(80.0),
+        };
+        let frame = window.frame(size, RasterScale::ONE)?;
+        let px_buf = frame.rgba.as_chunks::<4>().0;
+        let max_rb_split = (15..=64)
+            .flat_map(|y| (20..=119).map(move |x| (x, y)))
+            .map(|(x, y)| {
+                let p = px_buf[y * 140 + x];
+                (i32::from(p[0]) - i32::from(p[2])).abs()
+            })
+            .max()
+            .unwrap_or(0);
+        assert!(
+            max_rb_split >= 20,
+            "{name} clear lens should show controlled prismatic RGB splitting along high-contrast edge (max |R-B|={max_rb_split})"
+        );
+    }
+    Ok(())
+}

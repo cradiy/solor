@@ -7,11 +7,18 @@ use crate::{LiquidGlassTheme, palette::pill_surface_tint};
 impl LiquidGlassTheme {
     pub(crate) fn regular_glass(&self, radius: Pixels) -> LiquidGlass {
         let is_dark = self.mode.is_dark();
-        let mut glass = LiquidGlass::regular().radius(radius).dark(is_dark);
-        if is_dark {
-            glass = glass.tint(Rgba::new(58, 66, 82, 138));
-        }
-        glass
+        let tint = if is_dark {
+            Rgba::new(32, 40, 54, 204)
+        } else {
+            Rgba::new(255, 255, 255, 166)
+        };
+        LiquidGlass::regular()
+            .radius(radius)
+            .refraction(px(8.0))
+            .dispersion(0.28)
+            .rim_light(0.0)
+            .dark(is_dark)
+            .tint(tint)
     }
 
     pub(crate) fn pill_surface_glass(&self) -> LiquidGlass {
@@ -22,19 +29,19 @@ impl LiquidGlassTheme {
     pub(crate) fn card_glass(&self, radius: Pixels) -> LiquidGlass {
         let is_dark = self.mode.is_dark();
         let tint = if is_dark {
-            Rgba::new(30, 38, 54, 74)
+            Rgba::new(26, 33, 46, 186)
         } else {
-            Rgba::new(255, 255, 255, 86)
+            Rgba::new(255, 255, 255, 158)
         };
         LiquidGlass::regular()
             .radius(radius)
             .bevel(px(22.0))
-            .refraction(px(8.5))
+            .refraction(px(9.0))
             .frost(0.56)
-            .dispersion(0.24)
+            .dispersion(0.30)
             .magnification(0.0)
             .saturation(1.40)
-            .rim_light(1.35)
+            .rim_light(0.0)
             .dark(is_dark)
             .tint(tint)
     }
@@ -42,33 +49,34 @@ impl LiquidGlassTheme {
     pub(crate) fn surface_glass(&self, radius: Pixels) -> LiquidGlass {
         let is_dark = self.mode.is_dark();
         let tint = if is_dark {
-            Rgba::new(28, 34, 46, 128)
+            Rgba::new(28, 35, 48, 210)
         } else {
-            Rgba::new(255, 255, 255, 132)
+            Rgba::new(255, 255, 255, 184)
         };
         LiquidGlass::regular()
             .radius(radius)
             .bevel(px(20.0))
-            .refraction(px(7.5))
+            .refraction(px(8.0))
             .frost(0.74)
             .magnification(0.0)
-            .dispersion(0.20)
+            .dispersion(0.25)
             .saturation(1.35)
-            .rim_light(1.20)
+            .rim_light(0.0)
             .dark(is_dark)
             .tint(tint)
     }
 
     pub(crate) fn lens_glass(&self, bevel: Pixels, refraction: Pixels) -> LiquidGlass {
         let is_dark = self.mode.is_dark();
-        let tint = rgba(if is_dark { 0xffffff1c } else { 0xffffff28 });
+        let tint = rgba(if is_dark { 0xffffff30 } else { 0xffffff42 });
         LiquidGlass::clear()
             .pill()
             .frost(0.0)
             .bevel(bevel)
             .refraction(refraction)
-            .dispersion(0.28)
-            .rim_light(1.25)
+            .dispersion(0.50)
+            .magnification(0.05)
+            .rim_light(0.0)
             .dark(is_dark)
             .tint(tint)
     }
@@ -81,18 +89,22 @@ impl LiquidGlassTheme {
         dispersion: f32,
     ) -> SurfaceBackdrop {
         let is_dark = self.mode.is_dark();
-        let track_tint = rgba(if is_dark { 0xffffff1c } else { 0xffffff48 });
+        let track_tint = if is_dark {
+            Rgba::new(32, 40, 54, 198)
+        } else {
+            Rgba::new(255, 255, 255, 104)
+        };
         let track_glass = LiquidGlass::regular()
             .pill()
             .frost(frost)
             .bevel(bevel)
             .refraction(refraction)
             .dispersion(dispersion)
-            .rim_light(if is_dark { 0.78 } else { 0.96 })
+            .rim_light(0.0)
             .saturation(1.25)
             .dark(is_dark)
             .tint(track_tint);
-        self.interactive_backdrop(track_glass, GlassLight::studio(), 1.0)
+        self.backdrop(track_glass, GlassLight::studio(), 1.0)
     }
 
     pub(crate) fn pill_lens_backdrop(
@@ -101,10 +113,9 @@ impl LiquidGlassTheme {
         refraction: Pixels,
         dispersion: f32,
         magnification: f32,
-        rim_light: f32,
     ) -> SurfaceBackdrop {
         let is_dark = self.mode.is_dark();
-        let lens_tint = rgba(if is_dark { 0xffffff0a } else { 0xffffff0e });
+        let lens_tint = rgba(if is_dark { 0xffffff24 } else { 0xffffff2c });
         let lens_glass = LiquidGlass::clear()
             .lens()
             .frost(0.0)
@@ -112,11 +123,34 @@ impl LiquidGlassTheme {
             .refraction(refraction)
             .dispersion(dispersion)
             .magnification(magnification)
-            .rim_light(rim_light)
+            .rim_light(0.0)
             .saturation(1.15)
             .dark(is_dark)
             .tint(lens_tint);
-        self.interactive_backdrop(lens_glass, GlassLight::studio(), 1.0)
+        self.backdrop(lens_glass, GlassLight::studio(), 1.0)
+    }
+
+    pub(crate) fn thumb_lens_backdrop(
+        &self,
+        bevel: Pixels,
+        refraction: Pixels,
+        dispersion: f32,
+        magnification: f32,
+    ) -> SurfaceBackdrop {
+        let is_dark = self.mode.is_dark();
+        let lens_tint = rgba(if is_dark { 0xffffff22 } else { 0xffffff2e });
+        let lens_glass = LiquidGlass::clear()
+            .pill()
+            .frost(0.0)
+            .bevel(bevel)
+            .refraction(refraction)
+            .dispersion(dispersion)
+            .magnification(magnification)
+            .rim_light(0.0)
+            .saturation(1.15)
+            .dark(is_dark)
+            .tint(lens_tint);
+        self.backdrop(lens_glass, GlassLight::studio(), 1.0)
     }
 
     pub(crate) fn backdrop(
@@ -138,22 +172,12 @@ impl LiquidGlassTheme {
             .with_scale(scale)
     }
 
-    pub(crate) fn interactive_backdrop(
-        &self,
-        glass: LiquidGlass,
-        light: GlassLight,
-        scale: f32,
-    ) -> SurfaceBackdrop {
-        self.backdrop(glass, light, scale)
-            .with_cursor_light_params(LiquidGlass::with_cursor_light_params)
-    }
-
     pub(crate) fn tile_glass(&self, radius: Pixels) -> LiquidGlass {
         let is_dark = self.mode.is_dark();
         let tint = if is_dark {
-            Rgba::new(14, 18, 26, 178)
+            Rgba::new(24, 31, 44, 214)
         } else {
-            Rgba::new(255, 255, 255, 168)
+            Rgba::new(255, 255, 255, 198)
         };
         LiquidGlass::regular()
             .radius(radius)
@@ -163,7 +187,7 @@ impl LiquidGlassTheme {
             .dispersion(0.06)
             .magnification(0.0)
             .saturation(1.45)
-            .rim_light(if is_dark { 0.42 } else { 0.65 })
+            .rim_light(0.0)
             .dark(is_dark)
             .tint(tint)
     }
@@ -171,19 +195,19 @@ impl LiquidGlassTheme {
     pub(crate) fn field_glass(&self, radius: Pixels) -> LiquidGlass {
         let is_dark = self.mode.is_dark();
         let tint = if is_dark {
-            Rgba::new(30, 38, 54, 176)
+            Rgba::new(28, 36, 50, 214)
         } else {
-            Rgba::new(255, 255, 255, 184)
+            Rgba::new(255, 255, 255, 208)
         };
         LiquidGlass::regular()
             .radius(radius)
             .frost(0.42)
             .bevel(px(14.0))
-            .refraction(px(6.5))
-            .dispersion(0.18)
+            .refraction(px(7.0))
+            .dispersion(0.22)
             .magnification(0.0)
             .saturation(1.45)
-            .rim_light(0.85)
+            .rim_light(0.0)
             .dark(is_dark)
             .tint(tint)
     }
@@ -193,14 +217,14 @@ impl LiquidGlassTheme {
         let cap_glass = LiquidGlass::clear()
             .radius(radius)
             .frost(0.0)
-            .bevel(px(7.0))
-            .refraction(px(4.5))
-            .dispersion(0.28)
-            .magnification(0.04)
-            .rim_light(if is_dark { 0.90 } else { 1.05 })
+            .bevel(px(8.0))
+            .refraction(px(5.5))
+            .dispersion(0.50)
+            .magnification(0.05)
+            .rim_light(0.0)
             .saturation(1.20)
             .dark(is_dark)
-            .tint(rgba(if is_dark { 0xffffff14 } else { 0xffffff1c }));
-        self.interactive_backdrop(cap_glass, GlassLight::studio(), 1.20)
+            .tint(rgba(if is_dark { 0xffffff28 } else { 0xffffff32 }));
+        self.backdrop(cap_glass, GlassLight::studio(), 1.20)
     }
 }

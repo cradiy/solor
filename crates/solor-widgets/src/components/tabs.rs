@@ -22,9 +22,8 @@ use solor::{
 use super::{
     interaction::LazyFeedback,
     shared::{
-        ActiveIndicatorMotion, IntoSelectionValue, PILL_TRACK_SWELL_X, PILL_TRACK_SWELL_Y,
-        PillLensSpring, SelectionValue, key_context, pill_lens_crossfade, pill_lens_scale,
-        scale_fill_alpha,
+        ActiveIndicatorMotion, IntoSelectionValue, PillLensSpring, SelectionValue, key_context,
+        pill_lens_crossfade, pill_thumb_lens_scale, scale_fill_alpha,
     },
 };
 use crate::{
@@ -488,14 +487,8 @@ impl Render for Tabs {
                 let outer_h = *inner_h + 2.0 * pad_y;
                 let pos = *r.read(anim_index)?;
                 let (ind_x, ind_w) = interpolate_tab_rect(rects, pos);
-                let (sx, sy) = pill_lens_scale(
-                    *outer_w,
-                    outer_h,
-                    *inner_h,
-                    ind_w,
-                    pad_x,
-                    *r.read(travel_val)?,
-                );
+                let (sx, sy) =
+                    pill_thumb_lens_scale(outer_h, *inner_h, ind_w, pad_x, *r.read(travel_val)?);
                 let clip_w = ind_w * sx;
                 let clip_h = *inner_h * sy;
                 let clip_left = pad_x + ind_x - (clip_w - ind_w) * 0.5;
@@ -673,40 +666,16 @@ impl Render for Tabs {
                             width: px(track_w),
                             height: px(track_h),
                         };
-                        let (track_sx, track_sy) = if travel > 0.001 {
-                            (
-                                (1.0 + PILL_TRACK_SWELL_X * travel).clamp(1.0, 1.08),
-                                (1.0 + PILL_TRACK_SWELL_Y * travel).clamp(1.0, 1.15),
-                            )
-                        } else {
-                            (1.0, 1.0)
-                        };
-                        let dx = track_w * (track_sx - 1.0) * 0.5;
-                        let dy = track_h * (track_sy - 1.0) * 0.5;
-                        let shadow_origin = Origin {
-                            x: px(-pad_x - dx),
-                            y: px(-pad_y - dy),
-                        };
-                        let shadow_size = Size {
-                            width: px(track_w * track_sx),
-                            height: px(track_h * track_sy),
-                        };
                         for shadow in c.list_shadows.iter().filter(|s| !s.inset) {
                             paint_cx.paint_shadow(
-                                shadow_origin,
-                                shadow_size,
+                                track_origin,
+                                track_size,
                                 track_radii,
                                 *shadow,
                             )?;
                         }
                         if let Some(backdrop) = &c.list_backdrop {
-                            backdrop.paint_in_scaled(
-                                paint_cx,
-                                track_origin,
-                                track_size,
-                                track_sx,
-                                track_sy,
-                            )?;
+                            backdrop.paint_in(paint_cx, track_origin, track_size)?;
                         }
 
                         if count > 0
@@ -758,11 +727,41 @@ impl Render for Tabs {
                                 } else {
                                     (1.0, 0.0)
                                 };
+                                if has_above_lens && travel > 0.005 {
+                                    let (lsx, lsy) = pill_thumb_lens_scale(
+                                        track_h, inner_h, ind_w, pad_x, travel,
+                                    );
+                                    let sw = ind_w * lsx;
+                                    let sh = inner_h * lsy;
+                                    let shadow_origin = Origin {
+                                        x: px(ind_x - (sw - ind_w) * 0.5),
+                                        y: px(-(sh - inner_h) * 0.5),
+                                    };
+                                    let shadow_size = Size {
+                                        width: px(sw),
+                                        height: px(sh),
+                                    };
+                                    let shadow_radii = Corners::all(px(c
+                                        .indicator_radius
+                                        .get()
+                                        .max(0.0)
+                                        .min(sh * 0.5)));
+                                    for shadow in c.indicator_shadows.iter().filter(|s| !s.inset) {
+                                        if shadow.color.alpha > 0 {
+                                            paint_cx.paint_shadow(
+                                                shadow_origin,
+                                                shadow_size,
+                                                shadow_radii,
+                                                *shadow,
+                                            )?;
+                                        }
+                                    }
+                                }
                                 if rest_fade > 0.005 {
                                     let (rest_origin, rest_size, rest_radii) =
                                         if has_above_lens && travel > 0.005 {
-                                            let (lsx, lsy) = pill_lens_scale(
-                                                outer_w, outer_h, inner_h, ind_w, pad_x, travel,
+                                            let (lsx, lsy) = pill_thumb_lens_scale(
+                                                track_h, inner_h, ind_w, pad_x, travel,
                                             );
                                             let rsx = 1.0 + (lsx - 1.0) * 0.45;
                                             let rsy = 1.0 + (lsy - 1.0) * 0.45;
@@ -786,17 +785,22 @@ impl Render for Tabs {
                                         } else {
                                             (ind_origin, ind_size, ind_radii)
                                         };
-                                    for shadow in c.indicator_shadows.iter().filter(|s| !s.inset) {
-                                        let mut s = *shadow;
-                                        s.color.alpha =
-                                            (f32::from(s.color.alpha) * rest_fade).round() as u8;
-                                        if s.color.alpha > 0 {
-                                            paint_cx.paint_shadow(
-                                                rest_origin,
-                                                rest_size,
-                                                rest_radii,
-                                                s,
-                                            )?;
+                                    if !(has_above_lens && travel > 0.005) {
+                                        for shadow in
+                                            c.indicator_shadows.iter().filter(|s| !s.inset)
+                                        {
+                                            let mut s = *shadow;
+                                            s.color.alpha = (f32::from(s.color.alpha) * rest_fade)
+                                                .round()
+                                                as u8;
+                                            if s.color.alpha > 0 {
+                                                paint_cx.paint_shadow(
+                                                    rest_origin,
+                                                    rest_size,
+                                                    rest_radii,
+                                                    s,
+                                                )?;
+                                            }
                                         }
                                     }
                                     paint_cx.fill_rounded_rect(
@@ -1448,7 +1452,7 @@ impl Render for Tabs {
                             let (ind_x, ind_w) = interpolate_tab_rect(rects, pos);
                             let glow = *paint_cx.read(settle_glow)?;
                             let (sx, sy) =
-                                pill_lens_scale(*outer_w, outer_h, *inner_h, ind_w, pad_x, travel);
+                                pill_thumb_lens_scale(outer_h, *inner_h, ind_w, pad_x, travel);
                             lens.paint_in_transformed(
                                 paint_cx,
                                 Origin {
