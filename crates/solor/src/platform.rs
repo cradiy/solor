@@ -12,6 +12,7 @@ mod listeners;
 mod mounted;
 mod navigation;
 mod popup;
+mod tray;
 pub use app_menu::{
     AppMenu, AppMenuAction, AppMenuItem, AppMenuPresentation, AppMenuSubmenu, AppMenuToggle,
 };
@@ -24,6 +25,7 @@ pub use file_picker::{FileFilter, FilePickerOptions, PickerOptions};
 pub use listeners::WindowListeners;
 pub use mounted::{UiWindow, ViewRenderer};
 pub use popup::{PopupAdjustment, PopupAnchor, PopupOptions};
+pub use tray::{TrayEvent, TrayOptions};
 
 use crate::{
     Instant, Pixels,

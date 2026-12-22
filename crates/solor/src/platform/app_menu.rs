@@ -224,6 +224,12 @@ pub struct AppMenu {
     pub items: Vec<AppMenuItem>,
 }
 
+impl<const N: usize> From<[AppMenuItem; N]> for AppMenu {
+    fn from(items: [AppMenuItem; N]) -> Self {
+        Self::new(items.into())
+    }
+}
+
 impl AppMenu {
     /// Creates a menu containing the given top-level entries.
     pub fn new(items: Vec<AppMenuItem>) -> Self {

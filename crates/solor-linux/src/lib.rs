@@ -16,6 +16,8 @@ pub use portal::{
 pub use solor_render_gpu::{
     GpuAdapter, GpuFrame, GpuRequirements, GpuStage, GpuWindowExt, WindowGpuContext,
 };
+#[cfg(feature = "tray")]
+pub use wayland::tray::StatusNotifier;
 pub use wayland::{ApplicationSender, Wayland, WaylandApplication, WaylandWindowExt, session_lock};
 
 #[cfg(feature = "wayland-clipboard")]

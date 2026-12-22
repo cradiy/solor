@@ -10,6 +10,7 @@ description = "System platform selection and window hosting for Solor"
 workspace = true
 
 [features]
+tray = ["solor-linux/tray"]
 tui = ["dep:solor-tui"]
 system-clipboard = ["solor-linux/wayland-clipboard"]
 audio-routing = ["solor-android/audio-routing"]
@@ -44,6 +45,10 @@ solor-render-cpu.workspace = true
 
 [target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
 solor-web.workspace = true
+
+[[example]]
+name = "tray"
+required-features = ["tray"]
 
 [[example]]
 name = "image"

@@ -28,6 +28,8 @@ mod role;
 pub mod session_lock;
 mod settings;
 mod text_input;
+#[cfg(feature = "tray")]
+pub(crate) mod tray;
 mod wake;
 use application::{Desktop, WindowLife};
 pub use application::{WaylandApplication, WaylandWindowExt};

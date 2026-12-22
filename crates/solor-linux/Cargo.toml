@@ -7,6 +7,7 @@ publish.workspace = true
 description = "Linux platform implementation for Solor"
 
 [features]
+tray = ["dep:ksni"]
 wayland-clipboard = ["dep:wl-clipboard-rs", "dep:solor-io"]
 gpu = ["dep:solor-render-gpu", "dep:wgpu", "dep:pollster", "wayland-client/system"]
 
@@ -14,6 +15,7 @@ gpu = ["dep:solor-render-gpu", "dep:wgpu", "dep:pollster", "wayland-client/syste
 workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
+ksni = { version = "0.3.7", default-features = false, features = ["async-io", "blocking"], optional = true }
 solor-render-gpu = { workspace = true, optional = true }
 wgpu = { workspace = true, optional = true }
 pollster = { workspace = true, optional = true }

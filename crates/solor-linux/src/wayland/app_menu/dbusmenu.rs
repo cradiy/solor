@@ -449,7 +449,7 @@ impl Append for DbusLayoutNode {
     }
 }
 
-pub(super) fn shortcut_to_dbusmenu(shortcut: &Shortcut) -> Vec<Vec<String>> {
+pub(crate) fn shortcut_to_dbusmenu(shortcut: &Shortcut) -> Vec<Vec<String>> {
     let mut seq = Vec::new();
     let modifiers = shortcut.resolved_modifiers();
     if modifiers.control {

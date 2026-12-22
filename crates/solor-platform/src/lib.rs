@@ -8,6 +8,10 @@ mod file_picker;
 mod logging;
 mod resources;
 mod sharing;
+#[cfg(feature = "tray")]
+mod tray;
+#[cfg(feature = "tray")]
+pub use tray::{TrayEvent, TrayHandle, TrayOptions};
 
 pub use audio_outputs::{
     AudioOutputUpdates, authorize_audio_outputs, observe_audio_outputs, request_audio_output,
@@ -565,7 +569,7 @@ impl SystemPlatform {
     }
 
     /// Calls the setup function once, then runs the windows together on the calling thread
-    /// until all windows, application channels and session locks close.
+    /// until all windows, tray items, application channels and session locks close.
     /// Use [`run_window`] or [`run_window_with`] for a single Android or browser view.
     pub fn run(&self, setup: impl FnOnce(Application) -> Result<()>) -> Result<()> {
         self.host.run(|windows| {

@@ -1,4 +1,6 @@
 mod dbusmenu;
+#[cfg(feature = "tray")]
+pub(super) use dbusmenu::shortcut_to_dbusmenu;
 mod protocols;
 
 use self::dbusmenu::{DbusMenuService, MenuStore};
