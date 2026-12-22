@@ -45,10 +45,8 @@ fn localized(
     lang: Signal<&'static str>,
     en: &'static str,
     zh: &'static str,
-) -> Property<SharedString> {
-    Property::from_signal(lang, move |&l| {
-        SharedString::from(if l == "zh" { zh } else { en })
-    })
+) -> Property<&'static str> {
+    lang.map(move |l| if *l == "zh" { zh } else { en })
 }
 
 #[test]

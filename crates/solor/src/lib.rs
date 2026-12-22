@@ -1650,20 +1650,28 @@ impl Instance {
                     self.insert(parent, index, &position, element, cx)?;
                     index += 1;
                 }
-                Child::When(signal, make) => {
+                Child::When(open, make) => {
                     let target = cx.state.append(cx.scope, ())?;
                     let pending = cx.pending.clone();
                     let key = position.clone();
                     let scope = cx.scope;
-                    if let Err(error) = cx.state.bind(signal, target, move |value, _| {
+                    if open.is_signal() {
+                        if let Err(error) = open.observe_value(cx.state, target, move |value| {
+                            pending
+                                .borrow_mut()
+                                .entry(scope)
+                                .or_default()
+                                .insert(key.clone(), value);
+                        }) {
+                            cx.state.remove_subtree(target)?;
+                            return Err(error);
+                        }
+                    } else if open.read(cx.state)? {
                         pending
                             .borrow_mut()
                             .entry(scope)
                             .or_default()
-                            .insert(key.clone(), *value);
-                    }) {
-                        cx.state.remove_subtree(target)?;
-                        return Err(error.into());
+                            .insert(key, true);
                     }
                     self.branches.insert(position, Branch { target, make });
                 }
