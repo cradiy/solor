@@ -67,9 +67,9 @@ pub struct TagSuggestion {
     /// Canonical tag value committed when this suggestion is chosen.
     pub value: SharedString,
     /// Primary display label shown in the popup row.
-    pub label: SharedString,
+    pub label: Property<SharedString>,
     /// Optional secondary description line shown below [`Self::label`].
-    pub description: Option<SharedString>,
+    pub description: Option<Property<SharedString>>,
     /// Extra whitespace-separated terms matched during local filtering.
     pub keywords: SharedString,
     /// Optional section heading grouping related suggestions together.
@@ -82,7 +82,7 @@ pub struct TagSuggestion {
 
 impl TagSuggestion {
     /// Creates an enabled suggestion committing `value` with display `label`.
-    pub fn new(value: impl Into<SharedString>, label: impl Into<SharedString>) -> Self {
+    pub fn new(value: impl Into<SharedString>, label: impl Into<Property<SharedString>>) -> Self {
         Self {
             value: value.into(),
             label: label.into(),
@@ -101,7 +101,7 @@ impl TagSuggestion {
     }
 
     /// Sets an optional secondary description displayed below [`Self::label`].
-    pub fn description(mut self, description: impl Into<SharedString>) -> Self {
+    pub fn description(mut self, description: impl Into<Property<SharedString>>) -> Self {
         self.description = Some(description.into());
         self
     }
@@ -868,19 +868,21 @@ fn handle_key_down(
                         let draft_trimmed = cx.read(draft_sig)?.text().trim().to_owned();
                         if !draft_trimmed.is_empty() {
                             let matched_val = {
-                                let suggestions = cx.read(popup.suggestions_sig)?;
-                                let filtered = cx.read(popup.filtered_sig)?;
-                                filtered.enabled.iter().find_map(|&(idx, _)| {
-                                    suggestions.items.get(idx).and_then(|item| {
-                                        if item.label.eq_ignore_ascii_case(&draft_trimmed)
+                                let suggestions = cx.read(popup.suggestions_sig)?.items.clone();
+                                let enabled = cx.read(popup.filtered_sig)?.enabled.clone();
+                                let mut found = None;
+                                for (idx, _) in enabled {
+                                    if let Some(item) = suggestions.get(idx) {
+                                        let label = item.label.read_in(cx)?;
+                                        if label.eq_ignore_ascii_case(&draft_trimmed)
                                             || item.value.eq_ignore_ascii_case(&draft_trimmed)
                                         {
-                                            Some(item.value.clone())
-                                        } else {
-                                            None
+                                            found = Some(item.value.clone());
+                                            break;
                                         }
-                                    })
-                                })
+                                    }
+                                }
+                                found
                             };
                             if let Some(val) = matched_val {
                                 commit_suggestion_item(
@@ -1602,20 +1604,21 @@ impl Render for TagsInput {
                     let options = r.read(options_sig)?;
                     let entries = r.read(entries_sig)?;
                     let items: Rc<[TagSuggestion]> = if hide_selected && !options.allow_duplicates {
-                        let filtered: Vec<TagSuggestion> = all
-                            .iter()
-                            .filter(|s| {
-                                !entries.iter().any(|e| {
-                                    if options.case_sensitive {
-                                        e.text == s.value || e.text == s.label
-                                    } else {
-                                        e.text.eq_ignore_ascii_case(&s.value)
-                                            || e.text.eq_ignore_ascii_case(&s.label)
-                                    }
-                                })
-                            })
-                            .cloned()
-                            .collect();
+                        let mut filtered = Vec::with_capacity(all.len());
+                        for s in all.iter() {
+                            let label = r.read_prop(&s.label)?;
+                            let already_selected = entries.iter().any(|e| {
+                                if options.case_sensitive {
+                                    e.text == s.value || e.text == label
+                                } else {
+                                    e.text.eq_ignore_ascii_case(&s.value)
+                                        || e.text.eq_ignore_ascii_case(&label)
+                                }
+                            });
+                            if !already_selected {
+                                filtered.push(s.clone());
+                            }
+                        }
                         Rc::from(filtered)
                     } else {
                         all
@@ -1633,14 +1636,26 @@ impl Render for TagsInput {
                     let snap = r.read(suggestions_sig)?;
                     let query = r.read(draft_sig)?.text();
                     let loading = r.read_prop(&loading_prop)?;
+                    let mut resolved = Vec::with_capacity(snap.items.len());
+                    for opt in snap.items.iter() {
+                        let label = r.read_prop(&opt.label)?;
+                        let description = match &opt.description {
+                            Some(desc) => Some(r.read_prop(desc)?),
+                            None => None,
+                        };
+                        resolved.push((label, description));
+                    }
                     Ok(filter_and_group(
-                        snap.items.iter().map(|opt| PickerCandidate {
-                            label: opt.label.as_ref(),
-                            description: opt.description.as_deref(),
-                            keywords: opt.keywords.as_ref(),
-                            group: opt.group.as_ref(),
-                            disabled: opt.disabled,
-                        }),
+                        snap.items
+                            .iter()
+                            .zip(&resolved)
+                            .map(|(opt, (label, description))| PickerCandidate {
+                                label: label.as_ref(),
+                                description: description.as_deref(),
+                                keywords: opt.keywords.as_ref(),
+                                group: opt.group.as_ref(),
+                                disabled: opt.disabled,
+                            }),
                         query,
                         filtering,
                         loading,

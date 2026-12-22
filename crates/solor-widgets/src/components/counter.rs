@@ -151,6 +151,8 @@ impl Default for SlotView {
 struct CounterSimState {
     last_raw: String,
     last_num: f64,
+    last_prefix: SharedString,
+    last_suffix: SharedString,
     cols: Vec<DigitDrum>,
     trough: f32,
     clock: FrameClock,
@@ -166,7 +168,7 @@ struct CounterFormat<'a> {
 }
 
 impl CounterSimState {
-    fn new(raw: String, num: f64) -> Self {
+    fn new(raw: String, num: f64, prefix: SharedString, suffix: SharedString) -> Self {
         let cols = raw
             .chars()
             .filter_map(|c| c.to_digit(10).map(|d| DigitDrum::settled(d as u8)))
@@ -174,6 +176,8 @@ impl CounterSimState {
         Self {
             last_raw: raw,
             last_num: num,
+            last_prefix: prefix,
+            last_suffix: suffix,
             cols,
             trough: wave_trough(),
             clock: FrameClock::default(),
@@ -513,8 +517,8 @@ fn format_with_separators(
 /// Styled via [`crate::WidgetTheme::counter_style`].
 pub struct Counter {
     source: CounterSource,
-    prefix: SharedString,
-    suffix: SharedString,
+    prefix: Property<SharedString>,
+    suffix: Property<SharedString>,
     grouping: bool,
     grouping_separator: char,
     decimal_separator: char,
@@ -532,8 +536,8 @@ impl Counter {
     pub fn new(value: impl Into<Property<i64>>) -> Self {
         Self {
             source: CounterSource::Int(value.into()),
-            prefix: SharedString::default(),
-            suffix: SharedString::default(),
+            prefix: Property::from(SharedString::default()),
+            suffix: Property::from(SharedString::default()),
             grouping: false,
             grouping_separator: ',',
             decimal_separator: '.',
@@ -554,8 +558,8 @@ impl Counter {
                 prop: value.into(),
                 decimals,
             },
-            prefix: SharedString::default(),
-            suffix: SharedString::default(),
+            prefix: Property::from(SharedString::default()),
+            suffix: Property::from(SharedString::default()),
             grouping: false,
             grouping_separator: ',',
             decimal_separator: '.',
@@ -569,14 +573,14 @@ impl Counter {
         }
     }
 
-    /// Prepends a static prefix such as `"$"` before the formatted digits.
-    pub fn prefix(mut self, prefix: impl Into<SharedString>) -> Self {
+    /// Prepends a static or reactive prefix such as `"$"` before the formatted digits.
+    pub fn prefix(mut self, prefix: impl Into<Property<SharedString>>) -> Self {
         self.prefix = prefix.into();
         self
     }
 
-    /// Appends a static suffix such as `"%"` after the formatted digits.
-    pub fn suffix(mut self, suffix: impl Into<SharedString>) -> Self {
+    /// Appends a static or reactive suffix such as `"%"` after the formatted digits.
+    pub fn suffix(mut self, suffix: impl Into<Property<SharedString>>) -> Self {
         self.suffix = suffix.into();
         self
     }
@@ -697,13 +701,16 @@ impl Render for Counter {
             .read(value_sig)
             .cloned()
             .unwrap_or_else(|_| (0.0, String::from("0")));
-        let mut sim_init = CounterSimState::new(init_raw, init_num);
+        let init_prefix = prefix.read_in(cx).unwrap_or_default();
+        let init_suffix = suffix.read_in(cx).unwrap_or_default();
+        let mut sim_init =
+            CounterSimState::new(init_raw, init_num, init_prefix.clone(), init_suffix.clone());
         let (init_slots, _) = sim_init.step_and_snapshot(
             0.0,
             font_px,
             CounterFormat {
-                prefix: &prefix,
-                suffix: &suffix,
+                prefix: &init_prefix,
+                suffix: &init_suffix,
                 grouping,
                 grouping_sep,
                 decimal_sep,
@@ -716,9 +723,17 @@ impl Render for Counter {
         let needs_tick = cx
             .derived({
                 let sim = Rc::clone(&sim);
+                let prefix = prefix.clone();
+                let suffix = suffix.clone();
                 move |r| {
                     let (_, raw) = r.read(value_sig)?;
-                    Ok(*r.read(rolling_sig)? || *raw != sim.borrow().last_raw)
+                    let cur_prefix = r.read_prop(&prefix)?;
+                    let cur_suffix = r.read_prop(&suffix)?;
+                    let s = sim.borrow();
+                    Ok(*r.read(rolling_sig)?
+                        || *raw != s.last_raw
+                        || cur_prefix != s.last_prefix
+                        || cur_suffix != s.last_suffix)
                 }
             })
             .expect("counter needs tick");
@@ -735,16 +750,20 @@ impl Render for Counter {
                 let suffix = suffix.clone();
                 move |now, cx| {
                     let (next_num, next_raw) = cx.read(value_sig)?.clone();
+                    let next_prefix = prefix.read_in(cx)?;
+                    let next_suffix = suffix.read_in(cx)?;
                     let reduced = cx.read(resolved)?.1;
                     let mut s = sim.borrow_mut();
+                    s.last_prefix = next_prefix.clone();
+                    s.last_suffix = next_suffix.clone();
                     s.sync_target(next_raw, next_num, follow, reduced);
                     let dt = s.clock.dt(now);
                     let (next_slots, moving) = s.step_and_snapshot(
                         dt,
                         font_px,
                         CounterFormat {
-                            prefix: &prefix,
-                            suffix: &suffix,
+                            prefix: &next_prefix,
+                            suffix: &next_suffix,
                             grouping,
                             grouping_sep,
                             decimal_sep,

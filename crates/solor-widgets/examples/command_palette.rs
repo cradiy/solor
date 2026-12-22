@@ -151,9 +151,10 @@ fn main() -> Result<()> {
                     } else if item.id.as_str() == "toggle-loading" {
                         cx.update_in_place(studio, |s| s.loading = !s.loading)?;
                     }
+                    let label = item.label.read_in(cx)?;
                     cx.set(
                         last_action,
-                        SharedString::from(format!("{} ({})", item.label, item.id)),
+                        SharedString::from(format!("{label} ({})", item.id)),
                     )
                 };
 

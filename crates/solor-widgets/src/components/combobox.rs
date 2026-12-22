@@ -58,9 +58,9 @@ pub struct ComboboxOption {
     /// Unique value emitted to [`Combobox::on_change`] when chosen.
     pub value: SharedString,
     /// Primary display label shown in the input and option row.
-    pub label: SharedString,
+    pub label: Property<SharedString>,
     /// Optional secondary description line shown below [`Self::label`].
-    pub description: Option<SharedString>,
+    pub description: Option<Property<SharedString>>,
     /// Extra whitespace-separated terms matched alongside `label` and `description`.
     pub keywords: SharedString,
     /// Optional section heading grouping related options together.
@@ -73,7 +73,7 @@ pub struct ComboboxOption {
 
 impl ComboboxOption {
     /// Creates an enabled option with `value` and display `label`.
-    pub fn new(value: impl Into<SharedString>, label: impl Into<SharedString>) -> Self {
+    pub fn new(value: impl Into<SharedString>, label: impl Into<Property<SharedString>>) -> Self {
         Self {
             value: value.into(),
             label: label.into(),
@@ -86,7 +86,7 @@ impl ComboboxOption {
     }
 
     /// Sets an optional secondary description displayed below [`Self::label`] inside the popup.
-    pub fn description(mut self, description: impl Into<SharedString>) -> Self {
+    pub fn description(mut self, description: impl Into<Property<SharedString>>) -> Self {
         self.description = Some(description.into());
         self
     }
@@ -648,37 +648,51 @@ fn filter_combobox_options(
     query: &str,
     filtering: bool,
     loading: bool,
-) -> FilteredPicker {
-    filter_and_group(
-        options.iter().map(|opt| PickerCandidate {
-            label: opt.label.as_str(),
-            description: opt.description.as_deref(),
-            keywords: opt.keywords.as_str(),
-            group: opt.group.as_ref(),
-            disabled: opt.disabled,
-        }),
+    mut read_prop: impl FnMut(&Property<SharedString>) -> Result<SharedString>,
+) -> Result<FilteredPicker> {
+    let mut resolved = Vec::with_capacity(options.len());
+    for opt in options {
+        let label = read_prop(&opt.label)?;
+        let description = match &opt.description {
+            Some(desc) => Some(read_prop(desc)?),
+            None => None,
+        };
+        resolved.push((label, description));
+    }
+    Ok(filter_and_group(
+        options
+            .iter()
+            .zip(&resolved)
+            .map(|(opt, (label, description))| PickerCandidate {
+                label: label.as_str(),
+                description: description.as_deref(),
+                keywords: opt.keywords.as_str(),
+                group: opt.group.as_ref(),
+                disabled: opt.disabled,
+            }),
         query,
         filtering,
         loading,
-    )
+    ))
 }
 
 fn display_text_for_value(
     value: Option<&SharedString>,
     options: &[ComboboxOption],
     allow_custom_value: bool,
-) -> SharedString {
+    mut read_prop: impl FnMut(&Property<SharedString>) -> Result<SharedString>,
+) -> Result<SharedString> {
     match value {
         Some(val) => {
             if let Some(opt) = options.iter().find(|opt| opt.value == *val) {
-                opt.label.clone()
+                read_prop(&opt.label)
             } else if allow_custom_value {
-                val.clone()
+                Ok(val.clone())
             } else {
-                SharedString::from_static("")
+                Ok(SharedString::from_static(""))
             }
         }
-        None => SharedString::from_static(""),
+        None => Ok(SharedString::from_static("")),
     }
 }
 
@@ -771,8 +785,15 @@ impl Render for Combobox {
 
         let initial_text = {
             let cur_val = cx.read(selected_sig).ok().and_then(|v| v.clone());
-            let opts = &cx.read(options_snapshot).expect("initial options").options;
-            display_text_for_value(cur_val.as_ref(), opts, self.allow_custom_value)
+            let opts = cx
+                .read(options_snapshot)
+                .expect("initial options")
+                .options
+                .clone();
+            display_text_for_value(cur_val.as_ref(), &opts, self.allow_custom_value, |p| {
+                p.read_in(cx)
+            })
+            .unwrap_or_else(|_| SharedString::from_static(""))
         };
         let input_state = match self.query_state {
             Some(sig) => {
@@ -823,7 +844,9 @@ impl Render for Combobox {
                 let effective_query = if editing { query.as_str() } else { "" };
                 let loading = r.read_prop(&loading_prop)?;
                 let filtered =
-                    filter_combobox_options(options, effective_query, filtering, loading);
+                    filter_combobox_options(options, effective_query, filtering, loading, |p| {
+                        Ok(r.read_prop(p)?)
+                    })?;
                 let row_keys = filtered
                     .rows
                     .iter()
@@ -943,7 +966,8 @@ impl Render for Combobox {
                 }
                 let current = value_prop.read_in(cx)?;
                 let options = options_source.read_in(cx)?;
-                let display = display_text_for_value(current.as_ref(), &options, false);
+                let display =
+                    display_text_for_value(current.as_ref(), &options, false, |p| p.read_in(cx))?;
                 set_input_text(cx, input_state, display.as_str())
             })
         };
@@ -966,7 +990,10 @@ impl Render for Combobox {
                         } else {
                             String::new()
                         };
-                        let filtered = filter_combobox_options(&options, &q, filtering, false);
+                        let filtered =
+                            filter_combobox_options(&options, &q, filtering, false, |p| {
+                                p.read_in(cx)
+                            })?;
                         let sel = selected_index_now(cx)?;
                         let initial_opt = resolve_active_option(None, sel, &filtered, &options)
                             .map(|idx| {
@@ -1026,7 +1053,8 @@ impl Render for Combobox {
                         return Ok(());
                     }
                     cx.set(is_editing, false)?;
-                    set_input_text(cx, input_state, opt.label.as_str())?;
+                    let label = opt.label.read_in(cx)?;
+                    set_input_text(cx, input_state, label.as_str())?;
                     value_writer.write(Some(opt.value.clone()), cx);
                     if let Some(cb) = &on_change {
                         cb(opt.value.clone(), cx)?;
@@ -1644,8 +1672,13 @@ impl Render for Combobox {
                 } else {
                     String::new()
                 };
-                let filtered_now =
-                    filter_combobox_options(&options_now, &query_now, filtering, loading_now);
+                let filtered_now = filter_combobox_options(
+                    &options_now,
+                    &query_now,
+                    filtering,
+                    loading_now,
+                    |p| p.read_in(cx),
+                )?;
                 let desired_now = cx.read(active_value)?.clone();
                 let selected_now = selected_index_now(cx)?;
                 let cur = resolve_active_option(
