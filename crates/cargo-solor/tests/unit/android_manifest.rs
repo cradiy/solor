@@ -82,7 +82,7 @@ const _: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/value.txt"));
         .find(|t| t.name == "specimen")
         .unwrap();
     let stage = root.join("target/stage");
-    prepare(&metadata, package, target, &stage).unwrap();
+    prepare(&metadata, package, target, &Default::default(), &stage).unwrap();
     let result = Command::new(env!("CARGO"))
         .current_dir(root)
         .args(["check", "--offline", "--manifest-path"])

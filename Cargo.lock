@@ -3723,6 +3723,7 @@ version = "0.1.0"
 dependencies = [
  "android_logger",
  "anyhow",
+ "async-channel",
  "futures",
  "jni 0.21.1",
  "log",
@@ -3831,10 +3832,13 @@ dependencies = [
  "accesskit",
  "accesskit_unix",
  "anyhow",
+ "async-channel",
+ "async-lock",
  "bytes",
  "cursor-icon",
  "dbus",
  "futures-channel",
+ "futures-lite",
  "ksni",
  "log",
  "percent-encoding",
@@ -3852,6 +3856,7 @@ dependencies = [
  "wl-clipboard-rs",
  "xcursor",
  "xkbcommon",
+ "zbus 5.19.0",
 ]
 
 [[package]]

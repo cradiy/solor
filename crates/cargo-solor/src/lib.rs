@@ -562,9 +562,10 @@ fn discover<'a>(
                         "solor" | "solor-platform" | "solor-linux" | "solor-macos"
                     )
                 });
-            let android = dependencies
-                .clone()
-                .any(|dependency| dependency.name.as_str() == "solor-platform");
+            let android = (target.is_example() && package.name.as_str() == "solor-platform")
+                || dependencies
+                    .clone()
+                    .any(|dependency| dependency.name.as_str() == "solor-platform");
             for (platform, available) in [
                 (Platform::Web, web),
                 (Platform::Desktop, desktop),

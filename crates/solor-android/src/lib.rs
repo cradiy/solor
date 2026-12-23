@@ -24,6 +24,10 @@ mod java_resource;
 #[cfg(feature = "system-controls")]
 mod media_notification;
 mod mouse;
+#[cfg(feature = "notifications")]
+mod notifications;
+#[cfg(feature = "notifications")]
+pub use notifications::NotificationCenter;
 mod permissions;
 mod resource_state;
 mod services;
@@ -299,6 +303,8 @@ struct WindowLife {
     #[cfg(feature = "sharing")]
     shares: inbox::Inbox<Result<ReceivedShare>>,
     urls: inbox::Inbox<String>,
+    #[cfg(feature = "notifications")]
+    notifications: notifications::Channels,
 }
 
 impl WindowLife {
@@ -322,6 +328,8 @@ impl WindowLife {
         #[cfg(feature = "sharing")]
         self.shares.close();
         self.urls.close();
+        #[cfg(feature = "notifications")]
+        self.notifications.close();
         true
     }
 }

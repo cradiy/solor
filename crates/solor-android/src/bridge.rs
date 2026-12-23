@@ -314,6 +314,7 @@ pub fn initialize(vm: JavaVM, entry: fn() -> ExitCode) -> Result<()> {
             thermal_status_changed as *mut c_void,
         ),
         method("hasNativeVideo", "()Z", has_native_video as *mut c_void),
+        method("hasNotifications", "()Z", has_notifications as *mut c_void),
         method("hasSharing", "()Z", has_sharing as *mut c_void),
         method(
             "receiveUrl",
@@ -386,6 +387,18 @@ pub fn initialize(vm: JavaVM, entry: fn() -> ExitCode) -> Result<()> {
     methods.push(super::media_notification::command_method());
     #[cfg(feature = "sharing")]
     methods.push(super::incoming_share::receive_method());
+    #[cfg(feature = "notifications")]
+    methods.push(method(
+        "notificationReply",
+        "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Z",
+        super::notifications::reply as *mut c_void,
+    ));
+    #[cfg(feature = "notifications")]
+    methods.push(method(
+        "notificationEvent",
+        "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Z)V",
+        super::notifications::event as *mut c_void,
+    ));
     env.register_native_methods("dev/solor/android/Bridge", &methods)
         .context("registering the Solor Android host")?;
     ENTRY
@@ -395,6 +408,10 @@ pub fn initialize(vm: JavaVM, entry: fn() -> ExitCode) -> Result<()> {
 
 extern "system" fn has_native_video(_: JNIEnv<'_>, _: JClass<'_>) -> jboolean {
     cfg!(feature = "video").into()
+}
+
+extern "system" fn has_notifications(_: JNIEnv<'_>, _: JClass<'_>) -> jboolean {
+    cfg!(feature = "notifications").into()
 }
 
 extern "system" fn has_sharing(_: JNIEnv<'_>, _: JClass<'_>) -> jboolean {
@@ -464,6 +481,8 @@ extern "system" fn attach(
                         #[cfg(feature = "sharing")]
                         shares: Default::default(),
                         urls: Default::default(),
+                        #[cfg(feature = "notifications")]
+                        notifications: Default::default(),
                         wake: Arc::new(WakeHost {
                             vm: env.get_java_vm()?,
                             view: env.new_global_ref(&view)?,

@@ -22,6 +22,18 @@ mod lifecycle;
 mod logging;
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 mod navigation;
+#[cfg(all(
+    target_arch = "wasm32",
+    target_os = "unknown",
+    feature = "notifications"
+))]
+mod notifications;
+#[cfg(all(
+    target_arch = "wasm32",
+    target_os = "unknown",
+    feature = "notifications"
+))]
+pub use notifications::NotificationCenter;
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 mod open_url;
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]

@@ -8,7 +8,7 @@ use super::{
 };
 use crate::{AndroidAppOptions, BuildOptions, Choice, Project};
 use anyhow::{Context, Result, ensure};
-use cargo_metadata::{Message, Metadata, Package, PackageId};
+use cargo_metadata::{DependencyKind, Message, Metadata, Package, PackageId};
 use clap::ValueEnum;
 use std::{
     collections::{BTreeSet, HashSet},
@@ -124,15 +124,16 @@ pub(super) fn build(
     } else {
         None
     };
-    let mut hosts = packaging
+    let hosts = packaging
         .abis
         .iter()
         .copied()
-        .map(|abi| resolve_host(&options.project, choice.package, abi));
-    let host_package = hosts.next().context("select an Android ABI")??;
-    for candidate in hosts {
+        .map(|abi| resolve_host(&options.project, choice.package, abi))
+        .collect::<Result<Vec<_>>>()?;
+    let (host_package, _) = hosts.first().context("select an Android ABI")?;
+    for (candidate, _) in &hosts {
         ensure!(
-            candidate?.id == host_package.id,
+            candidate.id == host_package.id,
             "the selected Android ABIs must resolve the same solor-android host"
         );
     }
@@ -198,10 +199,10 @@ pub(super) fn build(
     let workspace = metadata.workspace_root.as_std_path();
     let mut feature_manifest = None;
     let mut video = None;
-    for &abi in packaging.abis {
+    for (&abi, (_, unused)) in packaging.abis.iter().zip(&hosts) {
         let abi_root = app.join(abi.name());
         let rust = abi_root.join("rust");
-        manifest::prepare(metadata, choice.package, choice.target, &rust)?;
+        manifest::prepare(metadata, choice.package, choice.target, unused, &rust)?;
         let linker =
             toolchain::linker(&llvm, abi, min_sdk).context("NDK clang launcher is missing")?;
         let (library, features) = compile(
@@ -217,7 +218,7 @@ pub(super) fn build(
             },
         )?;
         app_config.validate_features(&features)?;
-        let abi_manifest = FeatureManifest::read(&host_package, &features)?;
+        let abi_manifest = FeatureManifest::read(host_package, &features)?;
         let configured = feature_manifest.get_or_insert_with(|| abi_manifest.clone());
         ensure!(
             *configured == abi_manifest,
@@ -495,7 +496,11 @@ fn compile(
     ))
 }
 
-fn resolve_host(project: &Project, package: &Package, abi: Abi) -> Result<Package> {
+fn resolve_host(
+    project: &Project,
+    package: &Package,
+    abi: Abi,
+) -> Result<(Package, HashSet<String>)> {
     let metadata = project
         .metadata(Some(abi.target()))
         .env_remove(STORE_PASSWORD)
@@ -504,6 +509,7 @@ fn resolve_host(project: &Project, package: &Package, abi: Abi) -> Result<Packag
         .context("resolving the selected application's Android dependencies")?;
     let graph = metadata
         .resolve
+        .as_ref()
         .context("Cargo omitted the Android dependency graph")?;
     let mut pending = vec![&package.id];
     let mut visited: HashSet<&PackageId> = HashSet::new();
@@ -520,14 +526,30 @@ fn resolve_host(project: &Project, package: &Package, abi: Abi) -> Result<Packag
             hosts.push(package);
         }
         if let Some(node) = graph.nodes.iter().find(|node| &node.id == id) {
-            pending.extend(node.deps.iter().map(|dep| &dep.pkg));
+            pending.extend(node.deps.iter().filter_map(|dep| {
+                (id == &package.id
+                    || dep
+                        .dep_kinds
+                        .iter()
+                        .any(|kind| kind.kind != DependencyKind::Development))
+                .then_some(&dep.pkg)
+            }));
         }
     }
     ensure!(
         hosts.len() == 1,
         "the target must resolve exactly one solor-android host through solor-platform"
     );
-    hosts.pop().cloned().context("missing Android host")
+    let unused = metadata
+        .workspace_packages()
+        .into_iter()
+        .filter(|pkg| !visited.contains(&pkg.id))
+        .map(|pkg| pkg.name.to_string())
+        .collect();
+    Ok((
+        hosts.pop().cloned().context("missing Android host")?,
+        unused,
+    ))
 }
 
 pub(super) fn property(command: &mut Command, key: &str, path: &Path) {

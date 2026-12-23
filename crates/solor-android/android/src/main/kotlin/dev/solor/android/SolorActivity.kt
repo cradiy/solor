@@ -68,6 +68,9 @@ internal object Bridge {
     @JvmStatic external fun audioState(id: Long, state: Int, position: Long, duration: Long, seekable: Boolean, seekCompleted: Boolean, suspended: Boolean, error: String?)
     @JvmStatic external fun videoFrame(id: Long, width: Int, height: Int, position: Long, live: Boolean, pixels: ByteArray?)
     @JvmStatic external fun hasNativeVideo(): Boolean
+    @JvmStatic external fun hasNotifications(): Boolean
+    @JvmStatic external fun notificationEvent(channel: String, id: String, action: String?, dismissed: Boolean)
+    @JvmStatic external fun notificationReply(channel: String, id: String, action: String, text: String): Boolean
     @JvmStatic external fun hasSharing(): Boolean
     @JvmStatic external fun receiveShare(text: String?, mimeType: String?, files: Array<AndroidDocument>)
     @JvmStatic external fun receiveUrl(url: String)
@@ -118,6 +121,7 @@ open class SolorActivity : Activity() {
     private var systemBarHost: SystemBarHost? = null
     private var windowInsetsHost: WindowInsetsHost? = null
     private var closeGuardBackCallback: OnBackInvokedCallback? = null
+    internal val systemNotifications by lazy { SystemNotifications(this) }
     internal val filePicker = FilePicker(this)
     internal val runtimePermissions = RuntimePermissions(this)
     internal lateinit var audioPlaybackHost: AudioPlaybackHost
@@ -167,6 +171,7 @@ open class SolorActivity : Activity() {
 
     private fun receiveOpenRequest(intent: Intent?) {
         when (intent?.action) {
+            SystemNotifications.OPEN -> if (Bridge.hasNotifications()) systemNotifications.receive(intent, ::deliverOpenRequest)
             Intent.ACTION_VIEW -> {
                 val uri = intent.data ?: return
                 if (uri.scheme.isNullOrEmpty()) return
@@ -518,6 +523,7 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
     }
 
     fun hostActivity(): SolorActivity = activity
+    fun systemNotifications(): SystemNotifications = activity.systemNotifications
 
     fun permissionStatus(name: String): Int = activity.runtimePermissions.status(name)
 

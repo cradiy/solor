@@ -150,6 +150,10 @@ fn bundle(options: &BuildOptions, package: &Package, target: &Target, output: &P
             && bundle.join(format!("{BINDINGS}_bg.wasm")).is_file(),
         "wasm-bindgen produced incomplete Web output"
     );
+    if let Some(worker) = &dependencies.notification_worker {
+        fs::copy(worker, output.join("solor-notifications.js"))
+            .context("copying notification worker")?;
+    }
     let image_worker = match artifacts.decoder {
         Some(libraries) => libraries.emit(&bundle, &binary)?,
         None => None,
@@ -220,6 +224,7 @@ pub(crate) struct WebDependencies {
     pub(crate) bindgen_version: String,
     cpu_renderer: bool,
     split_pages: bool,
+    notification_worker: Option<PathBuf>,
     decoder: Option<image_worker::DecoderPackages>,
     target_directory: PathBuf,
 }
@@ -309,6 +314,25 @@ pub(crate) fn dependencies(
                         .iter()
                         .any(|feature| feature.as_str() == "web-split")
                 })
+        }),
+        notification_worker: metadata.packages.iter().find_map(|package| {
+            if package.name.as_str() != "solor-web"
+                || !visited.contains(&package.id)
+                || !nodes
+                    .get(&package.id)?
+                    .features
+                    .iter()
+                    .any(|feature| feature.as_str() == "notifications")
+            {
+                return None;
+            }
+            Some(
+                package
+                    .manifest_path
+                    .parent()?
+                    .join("src/notification-worker.js")
+                    .into_std_path_buf(),
+            )
         }),
         decoder,
         target_directory: metadata.target_directory.into_std_path_buf(),
