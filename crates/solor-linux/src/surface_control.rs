@@ -1,13 +1,15 @@
 //! Latest surface state requested by another thread.
+mod backdrop;
 mod input_region;
 use crate::layer_shell::{LayerChanges, LayerRules};
+pub(crate) use backdrop::{BackdropRequest, MAX_REGIONS};
 pub(crate) use input_region::InputRegion;
 pub(crate) use input_region::region_rectangles;
 use rustix::{
     event::{EventfdFlags, eventfd},
     io::{Errno, retry_on_intr},
 };
-use solor::{layout::Size, platform::SurfaceRect};
+use solor::{layout::Size, platform::BackdropCapabilities};
 use std::{
     io,
     os::fd::OwnedFd,
@@ -23,7 +25,7 @@ pub(crate) struct Update {
     pub(crate) size: Option<Size>,
     pub(crate) layer: LayerChanges,
     pub(crate) region: Option<InputRegion>,
-    pub(crate) blur: Option<Vec<[i32; 4]>>,
+    pub(crate) backdrop: Option<BackdropRequest>,
 }
 
 #[derive(Clone, Debug)]
@@ -38,6 +40,7 @@ struct Shared {
 
 #[derive(Debug)]
 struct State {
+    capabilities: BackdropCapabilities,
     pending: Update,
     rules: Option<LayerRules>,
 }
@@ -48,24 +51,41 @@ impl Control {
             wake: eventfd(0, EventfdFlags::NONBLOCK | EventfdFlags::CLOEXEC)?,
             claimed: AtomicBool::new(false),
             update: Mutex::new(State {
+                capabilities: Default::default(),
                 rules: None,
                 pending: Update {
                     layer: LayerChanges::default(),
                     visible: Some(visible),
                     size: None,
                     region: None,
-                    blur: None,
+                    backdrop: None,
                 },
             }),
         })))
     }
 
-    pub(crate) fn set_blur(&self, rects: &[SurfaceRect]) -> io::Result<()> {
-        let rects = region_rectangles(rects)?;
+    pub(crate) fn set_backdrop(&self, request: BackdropRequest) -> io::Result<()> {
         self.update(|state| {
-            state.blur = Some(rects);
+            state.backdrop = Some(request);
             true
         })
+    }
+
+    pub(crate) fn backdrop_capabilities(&self) -> BackdropCapabilities {
+        let state = self.0.update.lock().expect("surface control lock");
+        state
+            .pending
+            .visible
+            .map(|_| state.capabilities)
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn set_capabilities(&self, capabilities: BackdropCapabilities) {
+        self.0
+            .update
+            .lock()
+            .expect("surface control lock")
+            .capabilities = capabilities;
     }
 
     pub(crate) fn set_visible(&self, visible: bool) -> io::Result<()> {
@@ -158,7 +178,7 @@ impl Binding {
             visible: state.visible,
             size: state.size.take(),
             region: state.region.take(),
-            blur: state.blur.take(),
+            backdrop: state.backdrop.take(),
         }
     }
 

@@ -10,17 +10,18 @@ use super::{
 use crate::{
     layer_shell::LayerShellOptions,
     popup::PopupHandle,
-    surface_control::{Binding, Control, region_rectangles},
+    surface_control::{BackdropRequest, Binding, Control},
 };
 use anyhow::Context as _;
 use rustix::event::PollFlags;
 use solor::{
     Instant,
     platform::{
-        AppMenu, AppMenuPresentation, ColorScheme, FrameStats, PlatformWindow, SurfaceRect,
-        SystemDragEnd, SystemDragEvent, SystemDragId, SystemDragOptions, SystemDragResponse,
-        SystemDragSession, TitleBarControls, WindowBackground, WindowEvent, WindowHandle,
-        WindowHandler, WindowListeners, WindowOptions, WindowState, WindowSubscription,
+        AppMenu, AppMenuPresentation, BackdropCapabilities, BackdropRegion, ColorScheme,
+        FrameStats, PlatformWindow, SurfaceRect, SystemDragEnd, SystemDragEvent, SystemDragId,
+        SystemDragOptions, SystemDragResponse, SystemDragSession, TitleBarControls,
+        WindowBackground, WindowEvent, WindowHandle, WindowHandler, WindowListeners, WindowOptions,
+        WindowState, WindowSubscription,
     },
     raster::Rgba8,
 };
@@ -50,7 +51,7 @@ pub(super) struct Desktop {
     pub(super) menus: Rc<super::menu::Menus>,
     pub(super) app_menus: super::app_menu::Managers,
     pub(super) locks: Rc<super::session_lock::Locks>,
-    pub(super) effects: Option<super::background_effect::Manager>,
+    pub(super) effects: super::background_effect::Managers,
     pub(super) file_drags: HashMap<u32, super::clipboard::Drag>,
     pub(super) file_drop_hover: smallvec::SmallVec<[(ObjectId, solor::NodeId); 1]>,
     pub(super) file_drops: Vec<super::clipboard::PendingDrop>,
@@ -347,8 +348,8 @@ impl WaylandApplication {
     }
 }
 
-enum BlurRequests {
-    Local(Cell<Option<Vec<[i32; 4]>>>),
+enum BackdropRequests {
+    Local(Cell<Option<BackdropRequest>>),
     Shared(Control),
 }
 
@@ -363,7 +364,7 @@ pub(super) struct WindowLife {
     drawing: Cell<bool>,
     #[cfg(feature = "gpu")]
     video_output: RefCell<Option<std::sync::Arc<dyn solor::platform::VideoOutput>>>,
-    blur: BlurRequests,
+    backdrop: BackdropRequests,
     pub(super) activation: Option<ActivationTarget>,
     activation_source: Option<(Rc<Activation>, ObjectId)>,
     open: Cell<bool>,
@@ -378,8 +379,10 @@ pub(super) struct WindowLife {
     pointer_lock_listeners: WindowListeners<bool>,
     pub(super) relative_motion: WindowListeners<[f64; 2]>,
     state_listeners: WindowListeners<WindowState>,
+    backdrop_caps: Cell<BackdropCapabilities>,
     preferences: Cell<super::settings::Preferences>,
     motion_listeners: WindowListeners<bool>,
+    backdrop_listeners: WindowListeners<BackdropCapabilities>,
     color_scheme_listeners: WindowListeners<Option<ColorScheme>>,
     accent_color_listeners: WindowListeners<Option<solor::Rgba>>,
     client_decorations: Cell<bool>,
@@ -422,9 +425,9 @@ impl WindowLife {
             drawing: Cell::default(),
             #[cfg(feature = "gpu")]
             video_output: Default::default(),
-            blur: match control {
-                Some(binding) => BlurRequests::Shared(binding.control()),
-                None => BlurRequests::Local(Cell::default()),
+            backdrop: match control {
+                Some(binding) => BackdropRequests::Shared(binding.control()),
+                None => BackdropRequests::Local(Cell::default()),
             },
             activation,
             activation_source,
@@ -440,8 +443,10 @@ impl WindowLife {
             pointer_lock_listeners: Default::default(),
             relative_motion: Default::default(),
             state_listeners: Default::default(),
+            backdrop_caps: Cell::default(),
             preferences: Default::default(),
             motion_listeners: Default::default(),
+            backdrop_listeners: Default::default(),
             color_scheme_listeners: Default::default(),
             accent_color_listeners: Default::default(),
             client_decorations: Cell::new(false),
@@ -474,6 +479,26 @@ impl WindowLife {
         }
         self.state_listeners.notify(state);
         true
+    }
+
+    fn request_backdrop(&self, request: BackdropRequest) -> io::Result<()> {
+        match &self.backdrop {
+            BackdropRequests::Shared(control) => control.set_backdrop(request),
+            BackdropRequests::Local(pending) => {
+                pending.set(Some(request));
+                self.revisit.set(true);
+                Ok(())
+            }
+        }
+    }
+
+    fn update_backdrop_caps(&self, caps: BackdropCapabilities) {
+        if self.is_open() && self.backdrop_caps.replace(caps) != caps {
+            if let BackdropRequests::Shared(control) = &self.backdrop {
+                control.set_capabilities(caps);
+            }
+            self.backdrop_listeners.notify(caps);
+        }
     }
 
     fn update_preferences(&self, preferences: super::settings::Preferences) {
@@ -788,15 +813,23 @@ impl PlatformWindow for WindowLife {
         self.open.get()
     }
 
+    fn backdrop_capabilities(&self) -> BackdropCapabilities {
+        self.backdrop_caps.get()
+    }
+
+    fn observe_backdrop_capabilities(
+        &self,
+        listener: Box<dyn FnMut(BackdropCapabilities)>,
+    ) -> WindowSubscription {
+        self.backdrop_listeners.observe(listener)
+    }
+
+    fn set_backdrop_regions(&self, regions: &[BackdropRegion]) -> io::Result<()> {
+        self.request_backdrop(BackdropRequest::optical(regions)?)
+    }
+
     fn set_background_blur_region(&self, rects: &[SurfaceRect]) -> io::Result<()> {
-        match &self.blur {
-            BlurRequests::Shared(control) => control.set_blur(rects),
-            BlurRequests::Local(pending) => {
-                pending.set(Some(region_rectangles(rects)?));
-                self.revisit.set(true);
-                Ok(())
-            }
-        }
+        self.request_backdrop(BackdropRequest::blur(rects)?)
     }
 
     fn client_decorations(&self) -> bool {
@@ -861,6 +894,7 @@ impl PlatformWindow for WindowLife {
             self.state_listeners.clear();
             self.decoration_listeners.clear();
             self.motion_listeners.clear();
+            self.backdrop_listeners.clear();
             self.color_scheme_listeners.clear();
             self.accent_color_listeners.clear();
             self.app_menu_presentation_listeners.clear();
@@ -925,6 +959,7 @@ pub(super) struct WindowFactory {
     verify_shm: bool,
     trace_submissions: bool,
     pub(in crate::wayland) connect_accessibility: bool,
+    backdrop_caps: Cell<BackdropCapabilities>,
     preferences: Cell<super::settings::Preferences>,
     next_drag_id: Cell<u64>,
     pending_drag: RefCell<Option<super::drag::PendingSystemDrag>>,
@@ -1095,6 +1130,7 @@ impl EventLoop {
             globals: Some(globals),
             pending: RefCell::default(),
             revisit: Rc::default(),
+            backdrop_caps: Cell::default(),
             preferences: Cell::default(),
             next_drag_id: Cell::new(1),
             pending_drag: RefCell::default(),
@@ -1249,6 +1285,7 @@ impl WindowFactory {
         let pacer = super::presentation::FramePacer::new(life.schedule.get());
         life.presented.set(self.presentation.as_ref().map(|_| 0));
         life.preferences.set(self.preferences.get());
+        life.update_backdrop_caps(self.backdrop_caps.get());
         if self.pointer_lock_supported {
             life.pointer_lock.set(Some(false));
         }
@@ -1368,7 +1405,7 @@ impl WindowFactory {
             pending_size: None,
             mapping,
             input_region,
-            blur: None,
+            backdrop: None,
             dirty: true,
             #[cfg(feature = "gpu")]
             acquire_retry: None,
@@ -1423,6 +1460,9 @@ impl EventLoop {
                 self.windows.locks.sync_outputs(globals);
             }
             for mut window in self.windows.pending.take() {
+                window
+                    .life
+                    .update_backdrop_caps(self.windows.backdrop_caps.get());
                 window.pixel_order = self.desktop.order(window.background);
                 self.desktop.windows.insert(window.surface.id(), window);
             }
@@ -1432,6 +1472,12 @@ impl EventLoop {
                     self.queue.poll_dispatch_pending(&mut cx, &mut self.desktop)
                 {
                     match result? {}
+                }
+            }
+            let caps = self.desktop.effects.capabilities();
+            if self.windows.backdrop_caps.replace(caps) != caps {
+                for window in self.desktop.windows.values() {
+                    window.life.update_backdrop_caps(caps);
                 }
             }
             self.desktop.deliver_file_drops();
@@ -1509,15 +1555,15 @@ impl EventLoop {
                         window.resize(size);
                     }
                     window.input_region.update(update.region);
-                    if let Some(region) = update.blur {
-                        window.set_blur(region);
+                    if let Some(region) = update.backdrop {
+                        window.set_backdrop(region);
                     }
                     window.update_layer(update.layer, visible);
                 }
-                if let BlurRequests::Local(pending) = &window.life.blur
+                if let BackdropRequests::Local(pending) = &window.life.backdrop
                     && let Some(region) = pending.take()
                 {
-                    window.set_blur(region);
+                    window.set_backdrop(region);
                 }
                 let mut commit_state = false;
                 if let Role::Menu(menu) = &window.role {
@@ -1550,11 +1596,8 @@ impl EventLoop {
                 }
                 window.set_visible(visible, &self.connection, &qh);
                 if visible {
-                    commit_state |= window.apply_blur(
-                        self.desktop.effects.as_ref(),
-                        &self.windows.compositor,
-                        &qh,
-                    );
+                    commit_state |=
+                        window.apply_backdrop(&self.desktop.effects, &self.windows.compositor, &qh);
                     if commit_state
                         && window.mapping == Mapping::Mapped
                         && (!window.full_damage || matches!(window.role, Role::Layer(..)))
@@ -1819,7 +1862,7 @@ impl Window {
     fn destroy(self) {
         drop(self.app_menu);
         drop(self.accessibility);
-        drop(self.blur);
+        drop(self.backdrop);
         drop(self.view);
         drop(self.popup_parent);
         drop(self.role);

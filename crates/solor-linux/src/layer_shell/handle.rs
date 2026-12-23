@@ -1,6 +1,7 @@
 use super::{ExclusiveZone, KeyboardInteractivity, SurfaceRect, extent};
-use crate::surface_control::{Binding, Control, InputRegion};
+use crate::surface_control::{BackdropRequest, Binding, Control, InputRegion};
 use solor::Pixels;
+use solor::platform::{BackdropCapabilities, BackdropRegion};
 use std::io;
 
 /// Thread-safe control of a single layer surface. Changes queued before opening are
@@ -48,10 +49,20 @@ impl LayerSurfaceHandle {
         })
     }
 
+    /// Returns the most recently advertised desktop backdrop capabilities.
+    pub fn backdrop_capabilities(&self) -> BackdropCapabilities {
+        self.0.backdrop_capabilities()
+    }
+
+    /// Replaces the surface backdrop, including ordinary blur. An empty slice clears it.
+    pub fn set_backdrop_regions(&self, regions: &[BackdropRegion]) -> io::Result<()> {
+        self.0.set_backdrop(BackdropRequest::optical(regions)?)
+    }
+
     /// Requests compositor blur behind these panel-local rectangles. An empty slice clears it.
     /// The compositor determines the appearance and may leave the backdrop unchanged.
     pub fn set_background_blur_region(&self, rects: &[SurfaceRect]) -> io::Result<()> {
-        self.0.set_blur(rects)
+        self.0.set_backdrop(BackdropRequest::blur(rects)?)
     }
 
     /// Requests termination, including while hidden. Closing the surface is final.

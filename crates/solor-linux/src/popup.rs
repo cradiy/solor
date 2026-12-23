@@ -1,5 +1,6 @@
 //! Wayland popup positioning and controls for externally assigned roles.
-use crate::surface_control::{Control, InputRegion};
+use crate::surface_control::{BackdropRequest, Control, InputRegion};
+use solor::platform::{BackdropCapabilities, BackdropRegion};
 use solor::{layout::Size, px};
 use std::io;
 
@@ -41,9 +42,19 @@ impl PopupHandle {
         })
     }
 
+    /// Returns the most recently advertised desktop backdrop capabilities.
+    pub fn backdrop_capabilities(&self) -> BackdropCapabilities {
+        self.0.backdrop_capabilities()
+    }
+
+    /// Replaces the surface backdrop, including ordinary blur. An empty slice clears it.
+    pub fn set_backdrop_regions(&self, regions: &[BackdropRegion]) -> io::Result<()> {
+        self.0.set_backdrop(BackdropRequest::optical(regions)?)
+    }
+
     /// Requests compositor blur behind these popup-local rectangles. An empty slice clears it.
     pub fn set_background_blur_region(&self, rects: &[SurfaceRect]) -> io::Result<()> {
-        self.0.set_blur(rects)
+        self.0.set_backdrop(BackdropRequest::blur(rects)?)
     }
 
     /// Unmaps the popup while retaining its role and mounted UI.

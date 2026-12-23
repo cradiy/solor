@@ -124,7 +124,7 @@ struct Window {
     pending_size: Option<Size>,
     pub(super) mapping: Mapping,
     pub(super) input_region: input_region::SurfaceInputRegion,
-    blur: Option<Box<background_effect::SurfaceBlur>>,
+    backdrop: Option<Box<background_effect::SurfaceBackdrop>>,
     dirty: bool,
     #[cfg(feature = "gpu")]
     acquire_retry: Option<Instant>,

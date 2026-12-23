@@ -333,9 +333,7 @@ impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for Desktop {
                 if let Some(outputs) = &mut state.outputs {
                     outputs.remove(name, state.windows.values_mut());
                 }
-                if state.effects.as_ref().is_some_and(|m| m.name == name) {
-                    state.effects.take();
-                }
+                state.effects.remove(name);
                 state.remove_app_menu_global(name);
                 if let Some(index) = state.seats.iter().position(|s| s.name == name) {
                     let mut seat = state.seats.swap_remove(index);

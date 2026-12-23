@@ -1,5 +1,6 @@
 //! Window lifecycle and input shared by platform implementations.
 mod app_menu;
+mod backdrop;
 #[doc(hidden)]
 pub mod channel;
 pub use channel::ApplicationSender;
@@ -16,6 +17,9 @@ mod popup;
 mod tray;
 pub use app_menu::{
     AppMenu, AppMenuAction, AppMenuItem, AppMenuPresentation, AppMenuSubmenu, AppMenuToggle,
+};
+pub use backdrop::{
+    BackdropCapabilities, BackdropFallback, BackdropMaterial, BackdropRegion, BevelProfile,
 };
 pub use drag::{
     DragSourceWindowPolicy, PlatformDragSession, SystemDragEnd, SystemDragEvent, SystemDragId,
@@ -401,6 +405,21 @@ pub trait PlatformWindow: std::any::Any {
     ) -> std::io::Result<Option<WindowSubscription>> {
         Ok(None)
     }
+    /// Returns the current compositor capabilities.
+    fn backdrop_capabilities(&self) -> BackdropCapabilities {
+        BackdropCapabilities::default()
+    }
+    /// Observes desktop backdrop capability changes on the UI thread.
+    fn observe_backdrop_capabilities(
+        &self,
+        _listener: Box<dyn FnMut(BackdropCapabilities)>,
+    ) -> WindowSubscription {
+        WindowSubscription::default()
+    }
+    /// Replaces the surface backdrop. An empty slice clears it.
+    fn set_backdrop_regions(&self, _regions: &[BackdropRegion]) -> std::io::Result<()> {
+        Ok(())
+    }
     /// Requests compositor blur behind the given surface-local rectangles when supported.
     fn set_background_blur_region(&self, _rects: &[SurfaceRect]) -> std::io::Result<()> {
         Ok(())
@@ -635,6 +654,37 @@ impl WindowHandle {
         (window.as_ref() as &dyn std::any::Any)
             .downcast_ref()
             .map(f)
+    }
+
+    /// Returns the most recently advertised desktop backdrop capabilities.
+    pub fn backdrop_capabilities(&self) -> BackdropCapabilities {
+        self.0
+            .upgrade()
+            .filter(|w| w.is_open())
+            .map(|w| w.backdrop_capabilities())
+            .unwrap_or_default()
+    }
+
+    /// Receives changes as the compositor advertises or withdraws effects.
+    pub fn observe_backdrop_capabilities(
+        &self,
+        listener: impl FnMut(BackdropCapabilities) + 'static,
+    ) -> WindowSubscription {
+        self.0
+            .upgrade()
+            .filter(|window| window.is_open())
+            .map(|window| window.observe_backdrop_capabilities(Box::new(listener)))
+            .unwrap_or_default()
+    }
+
+    /// Replaces the surface backdrop, including any previous ordinary blur request.
+    /// An empty slice clears it. Unsupported optical parameters are ignored.
+    pub fn set_backdrop_regions(&self, regions: &[BackdropRegion]) -> std::io::Result<()> {
+        self.0
+            .upgrade()
+            .filter(|w| w.is_open())
+            .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::BrokenPipe, "window closed"))?
+            .set_backdrop_regions(regions)
     }
 
     /// Requests compositor blur behind these window-local rectangles. An empty slice clears it.

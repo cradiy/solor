@@ -3834,6 +3834,7 @@ dependencies = [
  "anyhow",
  "async-channel",
  "async-lock",
+ "bitflags",
  "bytes",
  "cursor-icon",
  "dbus",
