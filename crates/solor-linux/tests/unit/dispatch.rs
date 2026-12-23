@@ -258,24 +258,116 @@ fn redraw_requests_coalesce_and_can_continue_from_inside_a_frame() -> anyhow::Re
     Ok(())
 }
 
+struct StillScene(Redraw, bool);
+
+impl WindowHandler<Rgba8> for StillScene {
+    fn event(&mut self, _: WindowEvent) -> anyhow::Result<EventResponse> {
+        Ok(Default::default())
+    }
+
+    fn frame(&mut self, size: Size, scale: RasterScale) -> anyhow::Result<RasterFrame<'_>> {
+        let mut frame = self.0.frame(size, scale)?;
+        frame.request_callback = self.1;
+        frame.damage = Damage::default();
+        Ok(frame)
+    }
+}
+
 #[test]
-fn pacing_changes_release_pending_callbacks_and_deadlines() -> anyhow::Result<()> {
-    struct Scene(Redraw);
-    impl WindowHandler<Rgba8> for Scene {
-        fn event(&mut self, _: WindowEvent) -> anyhow::Result<EventResponse> {
-            Ok(Default::default())
-        }
-        fn frame(&mut self, size: Size, scale: RasterScale) -> anyhow::Result<RasterFrame<'_>> {
-            let mut frame = self.0.frame(size, scale)?;
-            frame.request_callback = true;
-            frame.damage = Damage::default();
-            Ok(frame)
+fn xdg_configures_commit_while_idle_and_across_a_pending_frame() -> anyhow::Result<()> {
+    use wayland_protocols::xdg::shell::client::{xdg_surface, xdg_toplevel};
+
+    fn dispatch(host: &mut fixture::Host, words: &[u32]) -> anyhow::Result<()> {
+        let bytes: Vec<_> = words.iter().flat_map(|w| w.to_ne_bytes()).collect();
+        host.peer.write_all(&bytes)?;
+        host.events
+            .queue
+            .blocking_dispatch(&mut host.events.desktop)?;
+        Ok(())
+    }
+
+    for animate in [false, true] {
+        let mut host = fixture::Host::new()?;
+        host.peer.set_nonblocking(true)?;
+        let (id, handle) = host.open_toplevel(
+            WindowOptions::new("Configure").size(px(8.), px(8.)),
+            StillScene(Redraw::default(), animate),
+        )?;
+        let events = &mut host.events;
+        let window = events.desktop.windows.get_mut(&id).unwrap();
+        let factory = &events.windows;
+        window.set_visible(true, &events.connection, &factory.qh);
+        let Role::Toplevel { top, surface, .. } = &window.role else {
+            unreachable!()
+        };
+        let top = top.id().protocol_id();
+        let xdg = surface.id().protocol_id();
+        let configure = |host: &mut fixture::Host, serial, width, fullscreen: bool| {
+            let mut words = vec![top, 20 << 16, width, 8, 0];
+            if fullscreen {
+                words[1] = 24 << 16;
+                words[4] = 4;
+                words.push(xdg_toplevel::State::Fullscreen as u32);
+            }
+            words.extend([xdg, 12 << 16, serial]);
+            dispatch(host, &words)
+        };
+        let draw = |events: &mut EventLoop| {
+            events
+                .desktop
+                .windows
+                .get_mut(&id)
+                .unwrap()
+                .present_if_due(&events.windows.compositor, &events.windows.qh)
+        };
+        configure(&mut host, 1, 8, false)?;
+        draw(&mut host.events)?;
+        let callback = host.events.desktop.windows[&id].waiting.clone();
+        assert_eq!(callback.is_some(), animate);
+        host.events.connection.flush()?;
+        host.drain_wire_packets();
+
+        configure(&mut host, 2, 8, false)?;
+        configure(&mut host, 3, 8, true)?;
+        draw(&mut host.events)?;
+        draw(&mut host.events)?;
+        host.events.connection.flush()?;
+        let requests: Vec<_> = host
+            .drain_wire_packets()
+            .into_iter()
+            .map(|(object, opcode, _)| (object, opcode))
+            .collect();
+        let ack = (xdg, xdg_surface::REQ_ACK_CONFIGURE_OPCODE);
+        let commit = (id.protocol_id(), wl_surface::REQ_COMMIT_OPCODE);
+        assert_eq!(requests, [ack, ack, commit]);
+        assert_eq!(handle.frame_stats().unwrap().rendered, 1);
+
+        configure(&mut host, 4, 16, true)?;
+        draw(&mut host.events)?;
+        let window = &host.events.desktop.windows[&id];
+        assert_eq!(window.size.width, px(16.));
+        assert_eq!(handle.frame_stats().unwrap().submitted, 2);
+        assert_eq!(window.waiting, callback);
+        if let Some(callback) = callback {
+            let buffer = window.slots[0].as_ref().unwrap().handle.id().protocol_id();
+            dispatch(&mut host, &[buffer, 8 << 16])?;
+            handle.request_redraw();
+            draw(&mut host.events)?;
+            assert_eq!(handle.frame_stats().unwrap().rendered, 2);
+            dispatch(&mut host, &[callback.id().protocol_id(), 12 << 16, 0])?;
+            draw(&mut host.events)?;
+            assert_eq!(handle.frame_stats().unwrap().rendered, 3);
         }
     }
+    Ok(())
+}
+
+#[test]
+fn pacing_changes_release_pending_callbacks_and_deadlines() -> anyhow::Result<()> {
     let mut host = fixture::Host::new()?;
     let (id, handle) = host.open_toplevel(
         WindowOptions::new("Animation").size(px(8.), px(8.)),
-        Scene(Redraw::default()),
+        StillScene(Redraw::default(), true),
     )?;
     let events = &mut host.events;
     let window = events.desktop.windows.get_mut(&id).unwrap();

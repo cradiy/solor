@@ -103,6 +103,8 @@ struct Window {
     pub(super) role: Role,
     floating: Option<floating::FloatingPanel>,
     pending_state: Option<solor::platform::WindowState>,
+    // All acknowledged XDG configures up to the next surface commit share one response.
+    configure_pending: bool,
     presentation: Option<wp_presentation::WpPresentation>,
     frame_clock: presentation::FrameClock,
     pacer: presentation::FramePacer,
@@ -466,6 +468,7 @@ impl Window {
                     self.mapping = Mapping::Unmapping;
                 }
                 self.waiting = None;
+                self.configure_pending = false;
                 self.frame_clock.clear_refresh();
                 self.pacer.reset();
                 self.full_damage = true;
@@ -488,6 +491,7 @@ impl Window {
             _ => self.scale_120,
         };
         let scale = RasterScale(f64::from(scale_120) / 120.0);
+        let request_callback = self.pacer.uses_callbacks() && self.waiting.is_none();
         #[cfg(feature = "gpu")]
         if let WindowView::Gpu(view, _) = &mut self.view {
             let output = view.frame(self.size, scale)?;
@@ -496,7 +500,7 @@ impl Window {
                 self.acquire_retry = Some(Instant::now() + std::time::Duration::from_millis(100));
                 return Ok(());
             };
-            if self.pacer.uses_callbacks() {
+            if request_callback {
                 self.waiting = Some(
                     self.surface
                         .frame(qh, (self.surface.id(), Some(self.commits + 1))),
@@ -541,13 +545,13 @@ impl Window {
             audit.check(&frame)?;
         }
         let animate = frame.request_callback;
-        let callback = (animate || self.life.redraw_requested.get()) && self.pacer.uses_callbacks();
+        let callback = request_callback && (animate || self.life.redraw_requested.get());
         if frame.damage.is_empty() {
             if callback {
                 // A frame request takes effect at commit, even with no new buffer.
                 self.waiting = Some(self.surface.frame(qh, (self.surface.id(), None)));
             }
-            if callback || region_changed {
+            if callback || region_changed || self.configure_pending {
                 self.surface.commit();
             }
             return self.finish_frame(start, animate, false);
@@ -646,6 +650,7 @@ impl Window {
             self.full_damage = false;
         }
         self.dirty = false;
+        self.configure_pending = false;
         self.pacer.submitted(start, animate);
         self.life.record_frame(self.commits);
         self.view.frame_submitted()
@@ -908,18 +913,18 @@ impl Dispatch<xdg_surface::XdgSurface, ObjectId> for Desktop {
                 return;
             }
             surface.ack_configure(serial);
-            state.mapping.configure();
+            state.configure_pending = state.mapping.configure();
 
-            let (decorations_configured, decoration_mode) = match &mut state.role {
+            let decoration_mode = match &mut state.role {
                 Role::Toplevel {
                     decorations: Some(d),
                     ..
-                } => d.take_configure(),
+                } => d.take_mode(),
                 Role::Menu(menu) => {
                     menu.finish_configure();
-                    (false, None)
+                    None
                 }
-                _ => (false, None),
+                _ => None,
             };
             if let Some(mode) = decoration_mode {
                 let csd = matches!(
@@ -954,10 +959,6 @@ impl Dispatch<xdg_surface::XdgSurface, ObjectId> for Desktop {
                 && state.life.confirm_state(confirmed)
             {
                 state.event(WindowEvent::StateChanged(confirmed));
-            }
-            if decorations_configured && state.commits != 0 && !state.full_damage {
-                // Apply a decoration-only configure even when the retained view is idle.
-                state.surface.commit();
             }
         }
     }

@@ -15,7 +15,6 @@ use super::{Desktop, Role};
 pub(super) struct Decorations {
     handle: ZxdgToplevelDecorationV1,
     requested: bool,
-    pending_configure: bool,
     pending_mode: Option<Mode>,
 }
 
@@ -38,7 +37,6 @@ impl Decorations {
         let decorations = Self {
             handle,
             requested: enabled,
-            pending_configure: false,
             pending_mode: None,
         };
         decorations.request_mode();
@@ -58,11 +56,8 @@ impl Decorations {
         self.request_mode();
     }
 
-    pub(super) fn take_configure(&mut self) -> (bool, Option<Mode>) {
-        (
-            std::mem::take(&mut self.pending_configure),
-            self.pending_mode.take(),
-        )
+    pub(super) fn take_mode(&mut self) -> Option<Mode> {
+        self.pending_mode.take()
     }
 }
 
@@ -86,16 +81,15 @@ impl Dispatch<ZxdgToplevelDecorationV1, wayland_client::backend::ObjectId> for D
         let Some(state) = desktop.windows.get_mut(id) else {
             return;
         };
-        if let Event::Configure { mode } = event
+        if let Event::Configure {
+            mode: WEnum::Value(mode),
+        } = event
             && let Role::Toplevel {
                 decorations: Some(decorations),
                 ..
             } = &mut state.role
         {
-            decorations.pending_configure = true;
-            if let WEnum::Value(mode) = mode {
-                decorations.pending_mode = Some(mode);
-            }
+            decorations.pending_mode = Some(mode);
         }
     }
 }

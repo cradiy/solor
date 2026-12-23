@@ -1426,6 +1426,7 @@ impl WindowFactory {
             role,
             floating,
             pending_state: None,
+            configure_pending: false,
             presentation: self.presentation.clone(),
             frame_clock: Default::default(),
             pacer,
@@ -1667,6 +1668,7 @@ impl EventLoop {
                         commit_state = true;
                     }
                     if commit_state
+                        && !window.configure_pending
                         && window.mapping == Mapping::Mapped
                         && (!window.full_damage || matches!(window.role, Role::Layer(..)))
                     {
@@ -1870,7 +1872,7 @@ impl Window {
                 }
             }
         }
-        if self.waiting.is_some() {
+        if self.waiting.is_some() && !self.configure_pending {
             return Ok(None);
         }
         self.dirty |= self.life.redraw_requested.take();
@@ -1879,11 +1881,19 @@ impl Window {
         } else {
             self.view.next_redraw()
         };
+        if self.configure_pending && redraw.is_none_or(|time| time > Instant::now()) {
+            // The current buffer already matches. Commit even if all SHM slots are busy.
+            self.surface.commit();
+            self.configure_pending = false;
+            if self.waiting.is_some() {
+                return Ok(None);
+            }
+        }
         let Some(next) = self.pacer.deadline(redraw) else {
             return Ok(None);
         };
         let now = Instant::now();
-        if next > now {
+        if next > now && !self.configure_pending {
             return Ok(Some(next));
         }
         let Some(index) = [self.next_slot, 1 - self.next_slot]
@@ -1895,7 +1905,7 @@ impl Window {
             }
             return Ok(None);
         };
-        if self.pacer.take_animation() {
+        if next <= now && self.pacer.take_animation() {
             self.event(WindowEvent::FrameReady(now.duration_since(self.start)));
             if self.failure.is_some() || !self.life.is_open() {
                 return Ok(None);
