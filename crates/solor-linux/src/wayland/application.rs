@@ -2,6 +2,7 @@ use super::{
     DamageAudit, Mapping, Wayland, Window, WindowView,
     activation::{Activation, ActivationTarget},
     buffer::PixelOrder,
+    extension::{Extensions, WaylandExtension, WaylandSurface},
     floating,
     parent::Toplevels,
     pointer,
@@ -357,6 +358,7 @@ type DragEventHandler = Rc<RefCell<dyn FnMut(SystemDragEvent) -> SystemDragRespo
 
 pub(super) struct WindowLife {
     pub(crate) schedule: solor::platform::FrameSchedule,
+    pub(super) extensions: std::cell::OnceCell<Extensions>,
     toplevel: std::cell::OnceCell<XdgToplevel>,
     #[cfg(feature = "gpu")]
     gpu_hooks: std::cell::OnceCell<Weak<GpuRenderHooks>>,
@@ -417,6 +419,7 @@ impl WindowLife {
         control: Option<&Binding>,
     ) -> Rc<Self> {
         Rc::new(Self {
+            extensions: Default::default(),
             toplevel: Default::default(),
             #[cfg(feature = "gpu")]
             gpu_hooks: Default::default(),
@@ -631,6 +634,17 @@ impl WindowLife {
 
 /// Native operations for Wayland windows.
 pub trait WaylandWindowExt {
+    /// Attaches application-owned Wayland protocol objects to the content surface.
+    /// Solor dispatches their queue while the extension handle and window are live.
+    fn attach_wayland_extension<S: 'static>(
+        &self,
+        init: impl FnOnce(WaylandSurface<'_, S>) -> anyhow::Result<S>,
+    ) -> anyhow::Result<WaylandExtension<S>>;
+
+    /// Publishes double-buffered extension state without requesting a redraw.
+    /// Multiple requests in the same event loop turn share a surface commit.
+    fn request_wayland_commit(&self);
+
     /// Requests a pointer lock while this surface has pointer focus. The compositor
     /// decides when to activate it. Returns an error if either protocol is unavailable.
     fn set_pointer_lock(&self, locked: bool) -> anyhow::Result<()>;
@@ -657,6 +671,28 @@ pub trait WaylandWindowExt {
 }
 
 impl WaylandWindowExt for WindowHandle {
+    fn attach_wayland_extension<S: 'static>(
+        &self,
+        init: impl FnOnce(WaylandSurface<'_, S>) -> anyhow::Result<S>,
+    ) -> anyhow::Result<WaylandExtension<S>> {
+        self.with_platform_window(|life: &WindowLife| {
+            life.extensions
+                .get()
+                .context("Wayland surface unavailable")?
+                .attach(self.clone(), init)
+        })
+        .context("Wayland window is closed or unavailable")?
+    }
+
+    fn request_wayland_commit(&self) {
+        self.with_platform_window(|life: &WindowLife| {
+            if let Some(host) = life.extensions.get() {
+                host.commit.set(true);
+                life.revisit.set(true);
+            }
+        });
+    }
+
     fn set_pointer_lock(&self, locked: bool) -> anyhow::Result<()> {
         self.with_platform_window(|life: &WindowLife| {
             if let Some(current) = life.pointer_lock.get() {
@@ -889,6 +925,9 @@ impl PlatformWindow for WindowLife {
 
     fn close(&self) {
         if self.open.replace(false) {
+            if let Some(host) = self.extensions.get() {
+                host.clear();
+            }
             self.pointer_lock_listeners.clear();
             self.relative_motion.clear();
             self.state_listeners.clear();
@@ -1170,7 +1209,7 @@ impl WindowFactory {
     }
 
     pub(super) fn open(
-        &self,
+        self: &Rc<Self>,
         request: Request<'_>,
         control: Option<Binding>,
         build: impl FnOnce(WindowHandle) -> anyhow::Result<Box<dyn WindowHandler<Rgba8>>>,
@@ -1185,7 +1224,7 @@ impl WindowFactory {
     }
 
     fn open_with_surface(
-        &self,
+        self: &Rc<Self>,
         request: Request<'_>,
         control: Option<Binding>,
         build: impl FnOnce(&Rc<WindowLife>, &wl_surface::WlSurface) -> anyhow::Result<WindowView>,
@@ -1244,7 +1283,7 @@ impl WindowFactory {
     }
 
     fn create_window(
-        &self,
+        self: &Rc<Self>,
         surface: &wl_surface::WlSurface,
         request: Request<'_>,
         control: Option<Binding>,
@@ -1342,6 +1381,8 @@ impl WindowFactory {
         };
         let content = floating.as_ref().map_or(surface, |p| &p.content);
         let popup_parent = self.menus.register(&role, &handle, &life);
+        life.extensions
+            .get_or_init(|| Extensions::new(self, content));
         let mut view = build(&life, content)?;
         let (size, _) = role.display_size(size, 120, &view);
         let buffer_size = view
@@ -1502,6 +1543,12 @@ impl EventLoop {
             let mut deadline = more.then(Instant::now);
             let mut closed = Vec::new();
             for (id, window) in &mut self.desktop.windows {
+                if window.life.is_open()
+                    && let Some(host) = window.life.extensions.get()
+                    && let Err(error) = host.dispatch(&waker)
+                {
+                    window.record_failure(error.context("dispatching a Wayland extension"));
+                }
                 if window.life.is_open() {
                     let pending_menu = window.life.take_app_menu_update();
                     if pending_menu.is_some()
@@ -1596,8 +1643,19 @@ impl EventLoop {
                 }
                 window.set_visible(visible, &self.connection, &qh);
                 if visible {
-                    commit_state |=
+                    let mut content_changed =
                         window.apply_backdrop(&self.desktop.effects, &self.windows.compositor, &qh);
+                    if matches!(window.mapping, Mapping::Mapped | Mapping::Ready)
+                        && let Some(host) = window.life.extensions.get()
+                    {
+                        content_changed |= host.commit.take();
+                    }
+                    if content_changed && window.mapping == Mapping::Mapped {
+                        if let Some(panel) = &window.floating {
+                            panel.content.commit();
+                        }
+                        commit_state = true;
+                    }
                     if commit_state
                         && window.mapping == Mapping::Mapped
                         && (!window.full_damage || matches!(window.role, Role::Layer(..)))
@@ -1860,6 +1918,7 @@ impl Window {
     }
 
     fn destroy(self) {
+        self.life.close();
         drop(self.app_menu);
         drop(self.accessibility);
         drop(self.backdrop);

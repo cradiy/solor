@@ -22,7 +22,10 @@ pub use solor_render_gpu::{
 };
 #[cfg(feature = "tray")]
 pub use wayland::tray::StatusNotifier;
-pub use wayland::{ApplicationSender, Wayland, WaylandApplication, WaylandWindowExt, session_lock};
+pub use wayland::{
+    ApplicationSender, Wayland, WaylandApplication, WaylandExtension, WaylandSurface,
+    WaylandWindowExt, session_lock,
+};
 
 #[cfg(feature = "wayland-clipboard")]
 mod wayland_clipboard;

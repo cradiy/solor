@@ -104,7 +104,9 @@ pub use solor::platform::{
     WindowHandle, WindowInsets, WindowOptions, WindowState, WindowSubscription,
 };
 #[cfg(target_os = "linux")]
-pub use solor_linux::{WaylandWindowExt, layer_shell, popup, session_lock};
+pub use solor_linux::{
+    WaylandExtension, WaylandSurface, WaylandWindowExt, layer_shell, popup, session_lock,
+};
 #[cfg(all(any(target_os = "linux", target_os = "macos"), feature = "gpu"))]
 pub use solor_render_gpu::{GpuAdapter, GpuRequirements};
 #[cfg(feature = "gpu")]

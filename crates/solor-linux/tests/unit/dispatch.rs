@@ -778,3 +778,95 @@ fn native_and_title_bar_close_requests_share_the_modal_confirmation() -> anyhow:
     assert!(!confirmation.is_open() && !parent.is_open());
     Ok(())
 }
+
+#[test]
+fn surface_extension_uses_panel_content_and_dispatches_without_redraw() -> anyhow::Result<()> {
+    use crate::layer_shell::{Anchor, Layer};
+    use wayland_client::{Dispatch, protocol::wl_callback};
+
+    struct Idle(Instant);
+    impl WindowHandler<Rgba8> for Idle {
+        fn event(&mut self, _: WindowEvent) -> anyhow::Result<EventResponse> {
+            Ok(Default::default())
+        }
+        fn next_redraw(&self) -> Option<Instant> {
+            Some(self.0)
+        }
+        fn frame(&mut self, _: Size, _: RasterScale) -> anyhow::Result<RasterFrame<'_>> {
+            anyhow::bail!("unexpected redraw or timeout waiting for extension event")
+        }
+    }
+
+    struct Probe {
+        window: WindowHandle,
+        callback: u32,
+        received: Rc<Cell<u32>>,
+    }
+    impl Dispatch<wl_callback::WlCallback, ()> for Probe {
+        fn event(
+            state: &mut Self,
+            _: &wl_callback::WlCallback,
+            event: wl_callback::Event,
+            _: &(),
+            _: &Connection,
+            _: &QueueHandle<Self>,
+        ) {
+            if let wl_callback::Event::Done { callback_data } = event {
+                state.received.set(callback_data);
+                state.window.close();
+            }
+        }
+    }
+
+    let mut host =
+        fixture::Host::with_globals(&[], &[("zwlr_layer_shell_v1", 4), ("wl_subcompositor", 1)])?;
+    let handle = host.application().build_layer_surface(
+        LayerShellOptions {
+            movable: true,
+            anchor: Anchor::Top,
+            width: Some(px(120.)),
+            height: Some(px(32.)),
+            ..LayerShellOptions::new("panel", Layer::Top)
+        },
+        |_| {
+            Ok(Box::new(Idle(
+                Instant::now() + std::time::Duration::from_secs(2),
+            )))
+        },
+    )?;
+    let id = host.install_pending();
+    let window = host.desktop().windows.get_mut(&id).unwrap();
+    window.mapping = Mapping::Mapped;
+    window.full_damage = false;
+    window.dirty = false;
+    let content = window.floating.as_ref().unwrap().content.id();
+    let received = Rc::new(Cell::new(0));
+    let probe = handle.attach_wayland_extension(|wl| {
+        assert_eq!(wl.surface.id(), content);
+        Ok(Probe {
+            window: handle.clone(),
+            callback: wl.surface.frame(wl.queue, ()).id().protocol_id(),
+            received: received.clone(),
+        })
+    })?;
+    handle.request_wayland_commit();
+    handle.request_wayland_commit();
+    let callback = probe.update(|state| state.callback)?;
+    for word in [callback, 12 << 16, 42] {
+        host.peer.write_all(&word.to_ne_bytes())?;
+    }
+    host.events.dispatch()?;
+    assert_eq!(received.get(), 42);
+    assert!(probe.update(|_| ()).is_err());
+    host.peer.set_nonblocking(true)?;
+    let commits: Vec<_> = host
+        .drain_wire_packets()
+        .into_iter()
+        .filter(|(sender, op, _)| {
+            *op == 6 && [id.protocol_id(), content.protocol_id()].contains(sender)
+        })
+        .map(|(sender, _, _)| sender)
+        .collect();
+    assert_eq!(commits, [content.protocol_id(), id.protocol_id()]);
+    Ok(())
+}

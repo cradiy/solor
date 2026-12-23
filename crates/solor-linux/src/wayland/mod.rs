@@ -10,6 +10,8 @@ mod clipboard;
 mod cursor;
 mod decorations;
 mod drag;
+mod extension;
+pub use extension::{WaylandExtension, WaylandSurface};
 mod floating;
 #[cfg(feature = "gpu")]
 mod gpu;

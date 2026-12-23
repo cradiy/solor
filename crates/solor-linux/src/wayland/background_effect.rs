@@ -229,9 +229,6 @@ impl Window {
         if backdrop.request.is_empty() {
             self.backdrop = None;
         }
-        if changed && self.floating.is_some() && self.mapping == Mapping::Mapped {
-            content.commit();
-        }
         changed
     }
 }
