@@ -1,6 +1,6 @@
 ---
 name: solor
-description: Build, debug, or package Rust apps using Solor. Use for shared GUI and TUI views, signals and virtual lists, widgets, platform services, media, charts, game views, 3D rendering, or the Solor CLI.
+description: Build, debug, or package Rust apps using Solor. Use for shared GUI and TUI views, signals and virtual lists, widgets, notifications, system tray, Wayland surfaces and extensions, media, charts, game views, 3D rendering, or the Solor CLI.
 ---
 
 # Build applications with Solor
@@ -52,7 +52,7 @@ A component factory runs once per attachment. A read during construction gives a
 | --- | --- |
 | Fixed content or a construction option | Plain value |
 | One field or a coherent snapshot | `Signal<T>`. Use `set` for replacement, `update` for small edits, `update_in_place` for large or non-cloneable state. |
-| A projection or combination of other signals | `Property::from_signal` for a single property, `cx.derived` for a reusable computed signal. Reserve `subscribe` for side effects. |
+| A projection or combination of other signals | `signal.map(...)` for a property, `signal.derived(cx, ...)?` for a shared projection, `cx.derived(...)?` for several inputs. Reserve `subscribe` for side effects. |
 | Independent row edits and changes to order | `SignalVec<T>`. Retain the row handle across moves. Use a count or stable keys for a virtual list whose data already lives elsewhere. |
 
 ## Follow the task
@@ -68,6 +68,9 @@ Read only the relevant references. Use the application's target and feature flag
 | Use controls, charts, themes, responsive layouts and overlays | [Widgets and themes](references/widgets.md) |
 | Share GUI and TUI code, choose Kitty output, handle terminal keys, cursor or cell coordinates | [Terminal applications](references/tui.md) |
 | Integrate simulation, gamepads, 3D scenes or custom GPU passes | [Games and 3D](references/games.md) |
+| Send system notifications, handle Android replies or keep a Linux tray item alive | [Notifications and tray](references/system-services.md) |
+| Blur the desktop behind a panel, use Afar glass or attach an application Wayland protocol | [Wayland surfaces](references/wayland.md) |
+| Animate a theme or page change and prewarm a GPU effect | [Snapshot transitions](references/components.md#animate-a-subtree-change) |
 | Diagnose low window FPS compared with headless rendering | [Frame pacing and presentation](references/platforms.md#diagnose-window-frame-rates) |
 | Pick, share or save files, load images, play audio or video | [Application recipes](references/recipes.md) |
 | Launch, diagnose or package a target with `solor` or `cargo solor`, open windows or integrate system services | [CLI and platform integration](references/platforms.md) |

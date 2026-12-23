@@ -61,6 +61,29 @@ Choose the smallest customization supported by the concrete widget. Check its bu
 
 Use `.variant(...)` and `.size(ControlSize::Sm | Md | Lg)` for semantic presets interpreted by the active `WidgetTheme`. [Widget exports](https://github.com/cradiy/solor/blob/main/crates/solor-widgets/src/lib.rs)
 
+## Bind labels without changing identity
+
+Keep each option value, menu action ID and tab key stable across renames, counts and locale changes. Pass the live label to constructors accepting `Into<Property<SharedString>>`. A fixed label, a `Signal<SharedString>` and a mapped string all work. This example uses `solor` and `solor-widgets`. Initialize the selection in the parent with `cx.signal(SharedString::from("inbox"))`.
+
+```rust
+use solor::{SharedString, Signal};
+use solor_widgets::{Tab, Tabs};
+
+fn inbox(selected: Signal<SharedString>, unread: Signal<usize>) -> Tabs {
+    Tabs::new(
+        [
+            Tab::new("inbox", unread.map(|n| format!("Inbox ({n})"))),
+            Tab::new("sent", "Sent"),
+        ],
+        selected,
+    )
+}
+```
+
+Use the same pattern for `Button::new`, `Segment::new` and `SelectOption::new`. For a label shared by many controls, [derive it once](state.md#compute-a-value-without-synchronizing-copies). Attach content with `Tab::panel` to keep inactive panels mounted and preserve their local drafts.
+
+[Tab labels and panels](https://github.com/cradiy/solor/blob/main/crates/solor-widgets/src/components/tabs.rs) · [Selection options](https://github.com/cradiy/solor/blob/main/crates/solor-widgets/src/components/select.rs)
+
 ## Two-way signal bindings and widget families
 
 For controls with two-way bindings such as `Switch` and `Checkbox`, pass a `Signal<bool>` to let the control update it on user input. Attach `.on_change(...)` only when additional side effects are needed; pass a read-only `Property<T>` / fixed value when state must remain externally gated.
@@ -115,7 +138,8 @@ Call `stream.extend(cx, batch)?` once per incoming batch or `stream.push(cx, poi
 ## Liquid Glass (`solor-liquid-glass`)
 
 - **Theme construction and palettes**: Construct via `LiquidGlassTheme::light()`, `LiquidGlassTheme::dark()`, `LiquidGlassTheme::new(ThemeMode)`, `.with_accent(rgba)`, or `LiquidGlassTheme::with_palette(mode, palette)`, using `light_palette(accent)` and `dark_palette(accent)` when deriving custom palettes.
-- **Cross-platform optical rendering**: Built on `solor-effects::LiquidGlass` and `solor-widgets::SurfaceBackdrop` (`BackdropMotion::jelly()`), running with GPU multi-pass WGSL and CPU software parity across macOS, Linux, Android, and Web without OS-private glass APIs.
+- Use `solor_effects::LiquidGlass` for a single in-scene surface. Paint the background first. Check both software and GPU output over the actual content. For desktop pixels behind a transparent window, use [compositor materials](wayland.md#apply-desktop-glass). Dispersion is normalized in the in-scene effect and measured in logical pixels by the compositor API.
+- To customize a sliding control through `.style_with(...)`, keep the outer track steady (`TabsStyle::list_backdrop` or `SegmentedStyle::backdrop`) and adjust `indicator_lens_backdrop` for the moving pill. Check label contrast at rest and during motion in both themes. For a palette change, [transition the themed subtree](components.md#animate-a-subtree-change).
 - **Surface hierarchy**: Keeps reading surfaces, tables, and default cards calm and high-contrast while applying optical refraction, frost, cursor-following specular rim highlights, and spring motion to floating chrome (`AppBar`, `NavigationBar`, `FloatingToolbar`), overlays (`Dialog`, `Popover`, `DropdownMenu`, `ContextMenu`, `Select`, `Toast`, `Tooltip`), sliding pill indicators (`Tabs`, `Segmented`, `Switch`, `Slider`), and tactile controls (`Button`, `ActionButton`, `SlideToConfirm`, `Badge`, `ButtonGroup`, `Checkbox`, `RadioGroup`, `TextInput`, `Disclosure`, `Accordion`, `DateReel`).
 - **Showcase example**: Run `cargo run -p solor-liquid-glass --example showcase` to inspect the full widget showcase.
 

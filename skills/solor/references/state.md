@@ -70,7 +70,13 @@ Keep a rarely changing filename in a separate `Signal<SharedString>` and bind it
 
 ## Compute a value without synchronizing copies
 
-For a single property, project directly with `Property::from_signal`. For a value reused by multiple consumers, create a derived signal in their common owner. A derived computation receives a read-only context, tracks the sources it actually reads, recomputes at flush and compares the result before notifying downstream consumers.
+| Need | Expression | Ownership and cost |
+| --- | --- | --- |
+| One UI binding | `changed.map(\|n\| *n == 0)` | Returns a `Property<bool>` without a context or extra signal slot. The projection borrows the source, so even a large non-cloneable model can drive a small property. |
+| Reuse or subscribe to a projection | `changed.derived(cx, \|n\| *n != 0)?` | Returns a scope-owned `Signal<bool>`. Downstream consumers only see changes to the projected value according to `PartialEq`. |
+| Read several signals, branch on inputs or propagate errors | `cx.derived(...)?` | The read-only computation tracks the sources it actually reads and recomputes at flush. Create it in the consumers' common owner. |
+
+Keep projections pure. A mapped property can be evaluated by each consumer. Use a derived signal for expensive shared work. Pass a mapped Boolean directly to `child_when` or `on_frame_when`. The former remounts its child each time it opens, while the latter preserves its handler state while disabled.
 
 ```rust
 use solor::{Context, SharedString, Signal, style::Property};
@@ -84,14 +90,17 @@ fn save_status(
         if *read.read(saving)? {
             return Ok(SharedString::from("Saving"));
         }
-        Ok(SharedString::from(format!("{} unsaved", read.read(changed)?)))
+        Ok(SharedString::from(format!(
+            "{} unsaved",
+            read.read(changed)?
+        )))
     })?;
-    let disabled = Property::from_signal(changed, |n| *n == 0);
+    let disabled = changed.map(|n| *n == 0);
     Ok((label, disabled))
 }
 ```
 
-Bind `text(label)` and `Button::new("Save").disabled(disabled)`. Here the button is disabled when there are no changes. If the rule only depends on a Boolean signal, pass it directly, as in `.disabled(saving)`. In a `ReadContext` use `read_prop` for an existing property. When code needs the result immediately inside the same write callback, use the new input values directly.
+Bind `text(label)` or use a [reactive widget label](widgets.md#bind-labels-without-changing-identity). Pass the other result to `Button::new("Save").disabled(disabled)`. Here the button is disabled when there are no changes. If the rule only depends on a Boolean signal, pass it directly, as in `.disabled(saving)`. In a `ReadContext` use `read_prop` for an existing property. When code needs the result immediately inside the same write callback, use the new input values directly.
 
 [Computed values and conditional dependencies](https://github.com/cradiy/solor/blob/main/crates/solor/tests/interaction_foundation.rs) · [Property bindings](https://github.com/cradiy/solor/blob/main/crates/solor/src/style/binding.rs)
 

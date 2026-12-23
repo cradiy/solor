@@ -40,6 +40,8 @@ fn bind_disclosure_keys(ui: &mut Ui) {
 
 Register the binding when setting up the `Ui`. For raw elements declare keyboard actions explicitly. For a conventional control, `solor_widgets::Button::on_press` already unifies the button activation paths. The focused descendant supplies the key context; the ancestor handles the action. Choose key bindings for the control's intended behavior. For reusable slots of heterogeneous children, store `Children` and implement `ParentElement::children_mut`. Reach for `Element` and its `LayoutNode` contract when the primitive needs its own measurement or child placement. [Keyboard dispatch](https://github.com/cradiy/solor/blob/main/crates/solor/tests/key_bindings.rs) · [Focus and navigation](https://github.com/cradiy/solor/blob/main/crates/solor/tests/keyboard_navigation.rs)
 
+When a focused conditional subtree unmounts, `on_blur` can still read the departing component's signals before its scope is released. Write any draft that must survive into a longer-lived owner. Redirect focus to a surviving control. Keep cleanup safe when focus has already moved. [Focus teardown tests](https://github.com/cradiy/solor/blob/main/crates/solor/tests/interaction_foundation.rs)
+
 ## Editable text
 
 A mutable display label takes `Signal<SharedString>`. An editor needs `Signal<TextInputState>` so selection, caret and IME preedit have an owner. Attach the same signal to the input target and the text leaf. Place it in the parent when an editor may close and reopen with its draft intact.
@@ -74,6 +76,37 @@ Initialize the draft with `cx.signal(TextInputState::new(""))`. In application k
 Give a custom-painted element a size through layout. Paint receives its allocated logical size and origin; keep application coordinates local and reuse data already owned by the model. For drag gestures, capture the initiating pointer and release local drag state on pointer-up or cancellation. The scrollbar/seek-bar example shows the full interaction. [Live chart](https://github.com/cradiy/solor/blob/main/crates/solor-gallery/src/markets.rs) · [Pointer capture and seek bar](https://github.com/cradiy/solor/blob/main/crates/solor-gallery/src/lists.rs) · [Transition declarations](https://github.com/cradiy/solor/blob/main/crates/solor-gallery/src/transitions.rs) · [Frame behavior](https://github.com/cradiy/solor/blob/main/crates/solor/tests/frame_updates.rs)
 
 A paint callback can return an error. Frame recording discards that element's draw commands and continues recording its children and siblings. A change to a signal read by the paint callback can invalidate it and retry the paint.
+
+## Animate a subtree change
+
+Use a property transition for one animated style. For an entire page or palette, wrap the affected subtree once with `snapshot_transition`. Apply the state change **inside** `start` so the previous recorded frame is available as the source and the updated tree remains live. This example needs `solor` and `solor-effects`.
+
+```rust
+use solor::{Render, SnapshotTransition, component, div, snapshot_transition, text};
+use solor_effects::WaveReveal;
+
+fn reveal() -> impl Render {
+    component(|cx| {
+        let expanded = cx.signal(false);
+        let transition = SnapshotTransition::new(cx);
+        transition.prewarm(WaveReveal::shader());
+        let content = div()
+            .child("Toggle details")
+            .child_when(expanded, || text("Extra details"));
+        snapshot_transition(transition.clone(), content).on_click(move |cx| {
+            transition.start(cx, WaveReveal::new().into_spec(), move |cx| {
+                cx.update(expanded, |open| *open = !*open)
+            })
+        })
+    })
+}
+```
+
+Register frequently used shaders before mounting the host. Prewarming moves GPU pipeline preparation earlier. The renderer handles eligible snapshot reuse and retains offscreen textures across transitions. Compare first and repeated transitions separately. For a custom GPU shader supply `SnapshotTransitionSpec::with_cpu` if software rendering is required. `WaveReveal::into_spec()` supplies that implementation.
+
+Use a zero duration with `start` for reduced motion. For a drag, call `start_interactive`, update `set_progress` and then `finish` or `revert` with a rollback callback. `cancel` releases the snapshot immediately and leaves application state as committed.
+
+[Controller and lifecycle](https://github.com/cradiy/solor/blob/main/crates/solor/src/snapshot_transition.rs) · [Effect presets](https://github.com/cradiy/solor/blob/main/crates/solor-effects/src/transition.rs) · [Theme switching example](https://github.com/cradiy/solor/blob/main/crates/solor-liquid-glass/examples/showcase.rs)
 
 ## Choose the verification boundary
 

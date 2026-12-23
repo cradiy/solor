@@ -43,7 +43,7 @@ For Android, use `solor doctor android` to inspect the SDK, NDK and managed buil
 - Set `WindowOptions::renderer` for one window, or `current_platform()?.with_renderer(...)` for a platform default. Compile `solor-platform/gpu` before selecting `Renderer::Gpu`. Use [GPU integration](games.md#draw-a-native-3d-scene) for application-managed passes and device replacement.
 - Keep one desktop event loop with `current_platform()?.run(...)` for multiple windows. Use `Application::open_window_with` when a view needs its own handle. Choose `WindowOptions::without_decorations` and `.window_drag_region()` on a custom title area. Keep interactive children outside the drag region.
 - For desktop IPC, create a bounded `Application::channel` during setup. Send owned messages from workers and open or update windows in the UI callback. Each live sender keeps the loop alive even with no windows. Drop it when the service stops.
-- Put Wayland-only imports and calls behind Linux target configuration. Use `Application::open_layer_surface` for panels, `open_popup` for anchored native menus, and ordinary in-view overlays for portable menus. Use `WindowHandle::activate` for a desktop activation request.
+- Put Wayland-only imports and calls behind Linux target configuration. Use `Application::open_layer_surface` for panels, `open_popup` for anchored native menus, and ordinary in-view overlays for portable menus. Use `WindowHandle::activate` for a desktop activation request. For [compositor backdrops and protocol extensions](wayland.md), obtain the panel’s UI handle through `open_layer_surface_with`.
 
 [Desktop application API](https://github.com/cradiy/solor/blob/main/crates/solor-platform/src/lib.rs) · [Window options](https://github.com/cradiy/solor/blob/main/crates/solor/src/platform.rs) · [Layer panel](https://github.com/cradiy/solor/blob/main/crates/solor-platform/examples/layer_panel.rs)
 
@@ -97,6 +97,7 @@ Use `[package.metadata.solor.android.gradle]` when the application owns the Grad
 
 | Need | Shared API and platform behavior |
 | --- | --- |
+| System notifications and tray | See [notification permissions, replacement IDs and tray lifetime](system-services.md). The tray keeps the desktop loop alive after the last window closes. |
 | Monotonic timestamps | Use `solor::Instant` instead of `std::time::Instant` so timing code runs on Web (`wasm32-unknown-unknown`) as well as desktop and Android. |
 | App foreground or background state | Read `app_lifecycle()` and subscribe with `observe_app_lifecycle` on Android or Web. It follows Activity or page visibility. Desktop hosts without lifecycle support return an unsupported error. |
 | Light or dark appearance | Read `WindowHandle::color_scheme()` and subscribe with `observe_color_scheme`. Apply the app's palette and use its default while the host reports `None`. |
