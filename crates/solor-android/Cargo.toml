@@ -10,6 +10,7 @@ description = "Android Activity and Surface hosting for Solor"
 workspace = true
 
 [features]
+notifications = ["dep:async-channel"]
 gpu = ["dep:solor-render-gpu", "dep:wgpu", "dep:pollster"]
 audio = ["dep:solor-media-core", "solor-media-core/audio"]
 audio-routing = []
@@ -24,9 +25,11 @@ usb-host = []
 "android.hardware.usb.host" = false
 
 [package.metadata.solor.android.feature-receivers]
+notifications = ["dev.solor.android.NotificationReceiver"]
 system-controls = ["dev.solor.android.MediaNotificationReceiver"]
 
 [package.metadata.solor.android.feature-permissions]
+notifications = ["android.permission.POST_NOTIFICATIONS"]
 audio-routing = ["android.permission.BLUETOOTH_CONNECT", "android.permission.BLUETOOTH_SCAN"]
 bluetooth-le = [
     "android.permission.BLUETOOTH_CONNECT",
@@ -45,6 +48,7 @@ background-playback = ["android.permission.FOREGROUND_SERVICE", "android.permiss
 "dev.solor.android.ShareFileProvider" = "solor.share"
 
 [target.'cfg(target_os = "android")'.dependencies]
+async-channel = { version = "2", optional = true }
 android_logger = { version = "0.15", default-features = false }
 anyhow.workspace = true
 futures = "0.3"

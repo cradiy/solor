@@ -1,12 +1,13 @@
 use anyhow::{Context, Result};
 use cargo_metadata::{Metadata, Package, Target};
-use std::{fs, path::Path};
+use std::{collections::HashSet, fs, path::Path};
 use toml::{Table, Value};
 
 pub(super) fn prepare(
     metadata: &Metadata,
     package: &Package,
     target: &Target,
+    unused: &HashSet<String>,
     output: &Path,
 ) -> Result<()> {
     let root = metadata.workspace_root.as_std_path();
@@ -82,7 +83,15 @@ pub(super) fn prepare(
     for name in ["profile", "patch", "replace"] {
         if let Some(value) = root_manifest.get(name) {
             let mut value = value.clone();
-            if name != "profile" {
+            if name == "profile" {
+                // The staged app is its own workspace. Keep overrides for its dependency graph.
+                for (_, profile) in value.as_table_mut().context("invalid Cargo profiles")? {
+                    if let Some(packages) = profile.get_mut("package").and_then(Value::as_table_mut)
+                    {
+                        packages.retain(|name, _| !unused.contains(name));
+                    }
+                }
+            } else {
                 rebase_patches(&mut value, root);
             }
             manifest.insert(name.into(), value);

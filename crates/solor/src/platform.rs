@@ -27,7 +27,7 @@ pub use listeners::WindowListeners;
 pub use mounted::{UiWindow, ViewRenderer};
 pub use notifications::{
     Notification, NotificationAction, NotificationCapabilities, NotificationCloseReason,
-    NotificationEvent, NotificationOptions,
+    NotificationEvent, NotificationOptions, NotificationPermission,
 };
 pub use popup::{PopupAdjustment, PopupAnchor, PopupOptions};
 pub use tray::{TrayEvent, TrayOptions};

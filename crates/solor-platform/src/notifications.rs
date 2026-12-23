@@ -1,76 +1,69 @@
-use anyhow::Result;
 pub use solor::platform::{
     Notification, NotificationAction, NotificationCapabilities, NotificationCloseReason,
-    NotificationEvent, NotificationOptions,
+    NotificationEvent, NotificationOptions, NotificationPermission,
 };
 
-/// Clones share active notification IDs and one queue of responses.
-#[derive(Clone)]
-pub struct NotificationCenter {
-    #[cfg(target_os = "linux")]
-    inner: solor_linux::NotificationCenter,
-    #[cfg(not(target_os = "linux"))]
-    unavailable: std::convert::Infallible,
-}
+#[cfg(target_os = "android")]
+pub use solor_android::NotificationCenter;
+#[cfg(target_os = "linux")]
+pub use solor_linux::NotificationCenter;
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+pub use solor_web::NotificationCenter;
 
-impl NotificationCenter {
-    /// Connects to the Linux desktop notification service. Other hosts return
-    /// `ErrorKind::Unsupported`. Keep the center alive to receive user actions.
-    pub async fn new(options: NotificationOptions) -> Result<Self> {
-        #[cfg(target_os = "linux")]
-        {
-            Ok(Self {
-                inner: solor_linux::NotificationCenter::new(options).await?,
-            })
-        }
-        #[cfg(not(target_os = "linux"))]
-        {
-            let _ = options;
+#[cfg(not(any(
+    target_os = "linux",
+    target_os = "android",
+    all(target_arch = "wasm32", target_os = "unknown")
+)))]
+mod unsupported {
+    use super::*;
+    use anyhow::Result;
+
+    /// Unavailable on this platform.
+    #[derive(Clone)]
+    pub enum NotificationCenter {}
+
+    impl NotificationCenter {
+        /// Reports unsupported hosts when connecting.
+        pub async fn new(_: NotificationOptions) -> Result<Self> {
             Err(std::io::Error::new(
                 std::io::ErrorKind::Unsupported,
                 "system notifications unavailable on this host",
             )
             .into())
         }
-    }
 
-    /// Reports the features advertised when this center connected.
-    pub fn capabilities(&self) -> NotificationCapabilities {
-        #[cfg(target_os = "linux")]
-        return self.inner.capabilities();
-        #[cfg(not(target_os = "linux"))]
-        match self.unavailable {}
-    }
-
-    /// Waits for the service to accept a new notification or a replacement.
-    /// Desktop policy determines when it appears.
-    pub async fn show(&self, notification: Notification) -> Result<()> {
-        #[cfg(target_os = "linux")]
-        return self.inner.show(notification).await;
-        #[cfg(not(target_os = "linux"))]
-        {
-            let _ = notification;
-            match self.unavailable {}
+        /// Returns the connected host's features.
+        pub fn capabilities(&self) -> NotificationCapabilities {
+            match *self {}
         }
-    }
-
-    /// Withdraws an active notification. Unknown IDs are harmless.
-    pub async fn remove(&self, id: &str) -> Result<()> {
-        #[cfg(target_os = "linux")]
-        return self.inner.remove(id).await;
-        #[cfg(not(target_os = "linux"))]
-        {
-            let _ = id;
-            match self.unavailable {}
+        /// Reads the current authorization.
+        pub fn permission(&self) -> Result<NotificationPermission> {
+            match *self {}
         }
-    }
-
-    /// Receive from one foreground task. Reconnect with a new center if the
-    /// desktop service disconnects and this returns None.
-    pub async fn next_event(&self) -> Option<NotificationEvent> {
-        #[cfg(target_os = "linux")]
-        return self.inner.next_event().await;
-        #[cfg(not(target_os = "linux"))]
-        match self.unavailable {}
+        /// Requests authorization from a user gesture.
+        pub fn request_permission(
+            &self,
+        ) -> impl Future<Output = Result<NotificationPermission>> + 'static {
+            std::future::ready(self.permission())
+        }
+        /// Posts or replaces a notification.
+        pub async fn show(&self, _: Notification) -> Result<()> {
+            match *self {}
+        }
+        /// Withdraws an active notification.
+        pub async fn remove(&self, _: &str) -> Result<()> {
+            match *self {}
+        }
+        /// Receives the next response.
+        pub async fn next_event(&self) -> Option<NotificationEvent> {
+            match *self {}
+        }
     }
 }
+#[cfg(not(any(
+    target_os = "linux",
+    target_os = "android",
+    all(target_arch = "wasm32", target_os = "unknown")
+)))]
+pub use unsupported::NotificationCenter;

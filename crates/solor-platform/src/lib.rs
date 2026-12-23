@@ -11,7 +11,7 @@ mod notifications;
 #[cfg(feature = "notifications")]
 pub use notifications::{
     Notification, NotificationAction, NotificationCapabilities, NotificationCenter,
-    NotificationCloseReason, NotificationEvent, NotificationOptions,
+    NotificationCloseReason, NotificationEvent, NotificationOptions, NotificationPermission,
 };
 mod resources;
 mod sharing;

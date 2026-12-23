@@ -1,12 +1,20 @@
 //! System notifications identified independently of windows and native service IDs.
 
+use anyhow::{Result, ensure};
+
 /// Application identity shared by notifications from one center.
 #[derive(Clone, Debug)]
 pub struct NotificationOptions {
     /// On Linux, the desktop entry ID without the .desktop extension.
     pub app_id: String,
-    /// Display name shown by the desktop.
+    /// Application display name. Web includes it in the title, Android uses it for the default channel.
     pub app_name: String,
+    /// Overrides the desktop application icon, Android launcher icon or Web favicon.
+    pub app_icon: Option<String>,
+    /// Android channel ID and visible name. Defaults to the general channel.
+    pub android_channel: Option<(String, String)>,
+    /// Same-origin script that handles persistent browser notifications.
+    pub web_service_worker: Option<String>,
 }
 
 impl NotificationOptions {
@@ -15,19 +23,65 @@ impl NotificationOptions {
         Self {
             app_id: app_id.into(),
             app_name: app_name.into(),
+            app_icon: None,
+            android_channel: None,
+            web_service_worker: None,
         }
     }
+
+    /// Sets a Linux theme name or file URI, Android drawable name, or Web image URL.
+    pub fn app_icon(mut self, icon: impl Into<String>) -> Self {
+        self.app_icon = Some(icon.into());
+        self
+    }
+
+    /// Use a stable ID to preserve the user’s channel settings across launches.
+    pub fn android_channel(mut self, id: impl Into<String>, name: impl Into<String>) -> Self {
+        self.android_channel = Some((id.into(), name.into()));
+        self
+    }
+
+    /// Registers a worker for persistent notifications. The Web build provides
+    /// `./solor-notifications.js`, which an existing worker can also import.
+    pub fn web_service_worker(mut self, script: impl Into<String>) -> Self {
+        self.web_service_worker = Some(script.into());
+        self
+    }
+
+    /// Checks the application identity before opening a platform service.
+    pub fn validate(&self) -> Result<()> {
+        ensure!(
+            !self.app_id.trim().is_empty() && !self.app_name.trim().is_empty(),
+            "notification application identity is empty"
+        );
+        Ok(())
+    }
+}
+
+/// Current notification authorization for this application or channel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NotificationPermission {
+    /// Delivery is allowed, subject to system policy.
+    Granted,
+    /// The user or platform has blocked notifications.
+    Denied,
+    /// The host has no recorded decision yet.
+    NotDetermined,
 }
 
 /// Features advertised by the connected notification service.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct NotificationCapabilities {
-    /// The service accepts action buttons and default activation.
+    /// The host accepts named action buttons.
     pub actions: bool,
+    /// A reply button can collect text without opening the application.
+    pub inline_reply: bool,
     /// The service can display text below the title.
     pub body: bool,
-    /// The desktop can retain notifications after their popup disappears.
+    /// The host can retain notifications after their popup disappears.
     pub persistence: bool,
+    /// Numeric progress can be passed to the host.
+    pub progress: bool,
 }
 
 /// A named button attached to a notification.
@@ -37,6 +91,8 @@ pub struct NotificationAction {
     pub id: String,
     /// Visible button text.
     pub label: String,
+    /// Input hint for an inline reply. Ordinary buttons use `None`.
+    pub reply_placeholder: Option<String>,
 }
 
 /// Plain-text notification. Showing the same ID again replaces the active item.
@@ -48,18 +104,18 @@ pub struct Notification {
     pub title: String,
     /// Plain text shown below the title.
     pub body: String,
-    /// An icon theme name or a local file URI on Linux.
+    /// A Linux theme name or file URI, Android drawable name, or Web image URL.
     pub icon: Option<String>,
     /// Buttons in presentation order.
     pub actions: Vec<NotificationAction>,
     /// Requests delivery without a sound.
     pub silent: bool,
-    /// A percentage from 0 to 100, where supported by the desktop.
+    /// A percentage from 0 to 100 on hosts that support progress.
     pub progress: Option<u8>,
 }
 
 impl Notification {
-    /// Uses the application icon and desktop sound policy by default.
+    /// Uses the host's default icon and sound policy.
     pub fn new(id: impl Into<String>, title: impl Into<String>, body: impl Into<String>) -> Self {
         Self {
             id: id.into(),
@@ -84,6 +140,22 @@ impl Notification {
         self.actions.push(NotificationAction {
             id: id.into(),
             label: label.into(),
+            reply_placeholder: None,
+        });
+        self
+    }
+
+    /// Adds a text input action that delivers a [NotificationEvent::Replied].
+    pub fn reply(
+        mut self,
+        id: impl Into<String>,
+        label: impl Into<String>,
+        placeholder: impl Into<String>,
+    ) -> Self {
+        self.actions.push(NotificationAction {
+            id: id.into(),
+            label: label.into(),
+            reply_placeholder: Some(placeholder.into()),
         });
         self
     }
@@ -99,9 +171,43 @@ impl Notification {
         self.progress = Some(percent);
         self
     }
+
+    /// Checks content and requested interactions against the connected host.
+    pub fn validate(&self, capabilities: NotificationCapabilities) -> Result<()> {
+        ensure!(
+            !self.id.trim().is_empty() && !self.title.trim().is_empty(),
+            "notifications require an ID and title"
+        );
+        ensure!(
+            self.actions.is_empty() || capabilities.actions,
+            "notification service does not support actions"
+        );
+        let mut ids = std::collections::HashSet::new();
+        for action in &self.actions {
+            ensure!(
+                action.reply_placeholder.is_none() || capabilities.inline_reply,
+                "notification service does not support inline replies"
+            );
+            ensure!(
+                !action.id.trim().is_empty()
+                    && action.id != "default"
+                    && ids.insert(&action.id)
+                    && !action.label.trim().is_empty(),
+                "notification actions require unique non-default IDs and nonempty labels"
+            );
+        }
+        if let Some(percent) = self.progress {
+            ensure!(percent <= 100, "notification progress exceeds 100");
+            ensure!(
+                capabilities.progress,
+                "notification service does not support progress"
+            );
+        }
+        Ok(())
+    }
 }
 
-/// Why the desktop closed a notification.
+/// Why the host closed a notification.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NotificationCloseReason {
     /// The display timeout elapsed.
@@ -114,9 +220,18 @@ pub enum NotificationCloseReason {
     Unknown,
 }
 
-/// Desktop responses keyed by the original application ID.
+/// System responses keyed by the original application ID.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum NotificationEvent {
+    /// Text submitted directly from a notification.
+    Replied {
+        /// The ID passed to Notification::new.
+        id: String,
+        /// The reply button's ID.
+        action: String,
+        /// The submitted text, including whitespace.
+        text: String,
+    },
     /// The user opened the item or selected a button.
     Activated {
         /// The ID passed to Notification::new.
@@ -126,7 +241,14 @@ pub enum NotificationEvent {
         /// A single-use token supplied by desktops that support window activation.
         activation_token: Option<String>,
     },
-    /// The desktop closed an active item.
+    /// The host rejected a notification after accepting the request.
+    Failed {
+        /// The ID passed to Notification::new.
+        id: String,
+        /// Failure reported by the host.
+        message: String,
+    },
+    /// The host closed an active item.
     Closed {
         /// The ID passed to Notification::new.
         id: String,

@@ -3723,6 +3723,7 @@ version = "0.1.0"
 dependencies = [
  "android_logger",
  "anyhow",
+ "async-channel",
  "futures",
  "jni 0.21.1",
  "log",

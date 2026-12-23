@@ -10,6 +10,7 @@ description = "Browser canvas host for Solor views"
 workspace = true
 
 [features]
+notifications = []
 gpu = ["dep:solor-render-gpu", "dep:wgpu", "shader"]
 shader = ["solor-render-cpu/shader"]
 

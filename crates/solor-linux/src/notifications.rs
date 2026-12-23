@@ -4,13 +4,9 @@ use async_lock::Mutex;
 use futures_lite::{StreamExt, future};
 use solor::platform::{
     Notification, NotificationCapabilities, NotificationCloseReason, NotificationEvent,
-    NotificationOptions,
+    NotificationOptions, NotificationPermission,
 };
-use std::{
-    collections::{HashMap, HashSet},
-    sync::Arc,
-    time::Duration,
-};
+use std::{collections::HashMap, sync::Arc, time::Duration};
 use zbus::{Message, Proxy, zvariant::Value};
 
 const SERVICE: &str = "org.freedesktop.Notifications";
@@ -40,10 +36,7 @@ pub struct NotificationCenter(Arc<Service>);
 impl NotificationCenter {
     /// Connects to one instance of the session notification daemon.
     pub async fn new(options: NotificationOptions) -> Result<Self> {
-        ensure!(
-            !options.app_id.trim().is_empty() && !options.app_name.trim().is_empty(),
-            "notification application identity is empty"
-        );
+        options.validate()?;
         let connection = zbus::connection::Builder::session()?
             .method_timeout(Duration::from_secs(5))
             .build()
@@ -57,8 +50,10 @@ impl NotificationCenter {
         let has = |name: &str| features.iter().any(|feature| feature == name);
         let capabilities = NotificationCapabilities {
             actions: has("actions"),
+            inline_reply: false,
             body: has("body"),
             persistence: has("persistence"),
+            progress: true,
         };
 
         // A restarted daemon may assign the same numeric IDs to other applications.
@@ -117,9 +112,22 @@ impl NotificationCenter {
         self.0.capabilities
     }
 
+    /// Desktop notification delivery is controlled by the active service.
+    pub fn permission(&self) -> Result<NotificationPermission> {
+        Ok(NotificationPermission::Granted)
+    }
+
+    /// The session notification service has no interactive permission prompt.
+    pub fn request_permission(
+        &self,
+    ) -> impl Future<Output = Result<NotificationPermission>> + 'static {
+        std::future::ready(self.permission())
+    }
+
     /// Posts or replaces an item with an application-defined ID.
     pub async fn show(&self, notification: Notification) -> Result<()> {
         let service = &self.0;
+        notification.validate(service.capabilities)?;
         let Notification {
             id,
             title,
@@ -129,27 +137,9 @@ impl NotificationCenter {
             silent,
             progress,
         } = notification;
-        ensure!(
-            !id.trim().is_empty() && !title.trim().is_empty(),
-            "notifications require an ID and title"
-        );
-        ensure!(
-            actions.is_empty() || service.capabilities.actions,
-            "desktop notification service does not support actions"
-        );
         let mut buttons = Vec::new();
         if service.capabilities.actions {
             buttons.extend(["default".to_owned(), "Open".to_owned()]);
-            let mut ids = HashSet::new();
-            for action in &actions {
-                ensure!(
-                    !action.id.trim().is_empty()
-                        && action.id != "default"
-                        && ids.insert(&action.id)
-                        && !action.label.trim().is_empty(),
-                    "notification actions require unique non-default IDs and nonempty labels"
-                );
-            }
             for action in actions {
                 buttons.extend([action.id, action.label]);
             }
@@ -163,7 +153,6 @@ impl NotificationCenter {
             hints.insert("suppress-sound", Value::from(true));
         }
         if let Some(percent) = progress {
-            ensure!(percent <= 100, "notification progress exceeds 100");
             hints.insert("value", Value::from(i32::from(percent)));
         }
         if service.markup {
@@ -172,7 +161,10 @@ impl NotificationCenter {
                 .replace('<', "&lt;")
                 .replace('>', "&gt;");
         }
-        let icon = icon.as_deref().unwrap_or(&service.options.app_id);
+        let icon = icon
+            .as_deref()
+            .or(service.options.app_icon.as_deref())
+            .unwrap_or(&service.options.app_id);
         // Serialize replacements and keep immediate responses behind the ID assignment.
         let mut items = service.items.lock().await;
         ensure!(
