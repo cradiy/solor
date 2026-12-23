@@ -6,6 +6,13 @@ mod audio_outputs;
 mod file_export;
 mod file_picker;
 mod logging;
+#[cfg(feature = "notifications")]
+mod notifications;
+#[cfg(feature = "notifications")]
+pub use notifications::{
+    Notification, NotificationAction, NotificationCapabilities, NotificationCenter,
+    NotificationCloseReason, NotificationEvent, NotificationOptions,
+};
 mod resources;
 mod sharing;
 #[cfg(feature = "tray")]

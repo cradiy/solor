@@ -3,6 +3,10 @@
 
 mod desktop_font;
 mod file_uri;
+#[cfg(feature = "notifications")]
+mod notifications;
+#[cfg(feature = "notifications")]
+pub use notifications::NotificationCenter;
 pub mod layer_shell;
 pub mod popup;
 mod portal;

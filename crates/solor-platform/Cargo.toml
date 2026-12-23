@@ -10,6 +10,7 @@ description = "System platform selection and window hosting for Solor"
 workspace = true
 
 [features]
+notifications = ["solor-linux/notifications"]
 tray = ["solor-linux/tray"]
 tui = ["dep:solor-tui"]
 system-clipboard = ["solor-linux/wayland-clipboard"]
@@ -45,6 +46,10 @@ solor-render-cpu.workspace = true
 
 [target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
 solor-web.workspace = true
+
+[[example]]
+name = "notifications"
+required-features = ["notifications"]
 
 [[example]]
 name = "tray"

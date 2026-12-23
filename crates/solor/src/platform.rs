@@ -11,6 +11,7 @@ mod file_picker;
 mod listeners;
 mod mounted;
 mod navigation;
+mod notifications;
 mod popup;
 mod tray;
 pub use app_menu::{
@@ -24,6 +25,10 @@ pub use file_picker::{FileFilter, FilePickerOptions, PickerOptions};
 #[doc(hidden)]
 pub use listeners::WindowListeners;
 pub use mounted::{UiWindow, ViewRenderer};
+pub use notifications::{
+    Notification, NotificationAction, NotificationCapabilities, NotificationCloseReason,
+    NotificationEvent, NotificationOptions,
+};
 pub use popup::{PopupAdjustment, PopupAnchor, PopupOptions};
 pub use tray::{TrayEvent, TrayOptions};
 

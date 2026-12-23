@@ -3831,10 +3831,13 @@ dependencies = [
  "accesskit",
  "accesskit_unix",
  "anyhow",
+ "async-channel",
+ "async-lock",
  "bytes",
  "cursor-icon",
  "dbus",
  "futures-channel",
+ "futures-lite",
  "ksni",
  "log",
  "percent-encoding",
@@ -3852,6 +3855,7 @@ dependencies = [
  "wl-clipboard-rs",
  "xcursor",
  "xkbcommon",
+ "zbus 5.19.0",
 ]
 
 [[package]]
