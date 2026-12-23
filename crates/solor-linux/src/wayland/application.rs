@@ -799,6 +799,16 @@ impl PlatformWindow for WindowLife {
         Ok(())
     }
 
+    fn set_fullscreen(&self, fullscreen: bool) -> io::Result<()> {
+        let top = self.toplevel.get().ok_or(io::ErrorKind::Unsupported)?;
+        if fullscreen {
+            top.set_fullscreen(None);
+        } else {
+            top.unset_fullscreen();
+        }
+        Ok(())
+    }
+
     #[cfg(feature = "gpu")]
     fn video_output(&self) -> Option<std::sync::Arc<dyn solor::platform::VideoOutput>> {
         self.video_output.borrow().clone()

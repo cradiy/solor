@@ -850,21 +850,30 @@ impl Dispatch<xdg_toplevel::XdgToplevel, ObjectId> for Desktop {
                     .into_iter()
                     .any(has);
                 }
+                let fullscreen = has(xdg_toplevel::State::Fullscreen);
                 state.pending_state = Some(solor::platform::WindowState {
                     active: has(xdg_toplevel::State::Activated),
                     maximized: has(xdg_toplevel::State::Maximized),
-                    fullscreen: has(xdg_toplevel::State::Fullscreen),
+                    fullscreen,
                 });
+                // A zero extent leaves that axis to the client on fullscreen exit.
+                let fallback = match &state.role {
+                    Role::Toplevel {
+                        pre_fullscreen_size: Some(size),
+                        ..
+                    } if !fullscreen => *size,
+                    _ => state.size,
+                };
                 state.pending_size = Some(Size {
                     width: if width > 0 {
                         px(width as f32)
                     } else {
-                        state.size.width
+                        fallback.width
                     },
                     height: if height > 0 {
                         px(height as f32)
                     } else {
-                        state.size.height
+                        fallback.height
                     },
                 });
             }
@@ -920,6 +929,18 @@ impl Dispatch<xdg_surface::XdgSurface, ObjectId> for Desktop {
                 if state.life.set_client_decorations(csd) {
                     state.dirty = true;
                     state.full_damage = true;
+                }
+            }
+            if let Role::Toplevel {
+                pre_fullscreen_size,
+                ..
+            } = &mut state.role
+                && let Some(next) = state.pending_state
+            {
+                if next.fullscreen {
+                    pre_fullscreen_size.get_or_insert(state.size);
+                } else {
+                    *pre_fullscreen_size = None;
                 }
             }
             if let Role::Toplevel { fit: Some(fit), .. } = &mut state.role {

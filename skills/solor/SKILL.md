@@ -71,6 +71,7 @@ Read only the relevant references. Use the application's target and feature flag
 | Send system notifications, handle Android replies or keep a Linux tray item alive | [Notifications and tray](references/system-services.md) |
 | Blur the desktop behind a panel, use Afar glass or attach an application Wayland protocol | [Wayland surfaces](references/wayland.md) |
 | Animate a theme or page change and prewarm a GPU effect | [Snapshot transitions](references/components.md#animate-a-subtree-change) |
+| Enter, exit or observe fullscreen at runtime | [Fullscreen windows and browser gestures](references/platforms.md#switch-fullscreen-at-runtime) |
 | Diagnose low window FPS compared with headless rendering | [Frame pacing and presentation](references/platforms.md#diagnose-window-frame-rates) |
 | Pick, share or save files, load images, play audio or video | [Application recipes](references/recipes.md) |
 | Launch, diagnose or package a target with `solor` or `cargo solor`, open windows or integrate system services | [CLI and platform integration](references/platforms.md) |

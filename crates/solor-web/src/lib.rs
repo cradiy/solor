@@ -242,6 +242,11 @@ impl PlatformWindow for WindowLife {
         Ok(())
     }
 
+    fn set_fullscreen(&self, fullscreen: bool) -> io::Result<()> {
+        let document = self.window.document().ok_or(io::ErrorKind::BrokenPipe)?;
+        window_state::set_fullscreen(&document, fullscreen)
+    }
+
     fn current_route(&self) -> io::Result<Option<String>> {
         navigation::current(&self.window)
     }

@@ -2,9 +2,11 @@ use crate::{BrowserResult, Listener, WindowLife};
 use solor::platform::{WindowState, WindowSubscription};
 use std::{
     cell::{Cell, RefCell},
+    io,
     rc::{Rc, Weak},
 };
-use wasm_bindgen::closure::Closure;
+use wasm_bindgen::{JsValue, closure::Closure, prelude::wasm_bindgen};
+use wasm_bindgen_futures::{JsFuture, spawn_local};
 use web_sys::{Document, Event, EventTarget};
 
 type Callback = RefCell<Box<dyn FnMut(WindowState)>>;
@@ -55,11 +57,47 @@ impl State {
     }
 }
 
+// Keep the canvas, IME proxy and video layers together. The web-sys methods
+// discard the promises, so bind their return values to handle browser rejection.
+#[wasm_bindgen(inline_js = "
+export function change_fullscreen(doc, enter) {
+    return enter ? doc.documentElement.requestFullscreen() : doc.exitFullscreen();
+}
+")]
+extern "C" {
+    #[wasm_bindgen(catch)]
+    fn change_fullscreen(document: &Document, enter: bool) -> Result<js_sys::Promise, JsValue>;
+}
+
+fn page_fullscreen(document: &Document) -> bool {
+    document
+        .fullscreen_element()
+        .is_some_and(|element| document.document_element().as_ref() == Some(&element))
+}
+
+pub(super) fn set_fullscreen(document: &Document, fullscreen: bool) -> io::Result<()> {
+    if fullscreen == page_fullscreen(document) {
+        return Ok(());
+    }
+    if fullscreen && !document.fullscreen_enabled() {
+        return Err(io::ErrorKind::Unsupported.into());
+    }
+    // Enter synchronously while the input event still has user activation.
+    let pending = change_fullscreen(document, fullscreen)
+        .map_err(|error| io::Error::other(format!("browser fullscreen: {error:?}")))?;
+    spawn_local(async move {
+        if let Err(error) = JsFuture::from(pending).await {
+            log::warn!("browser fullscreen request rejected: {error:?}");
+        }
+    });
+    Ok(())
+}
+
 fn current(document: &Document) -> WindowState {
     WindowState {
         active: !document.hidden() && document.has_focus().unwrap_or(false),
         maximized: false,
-        fullscreen: document.fullscreen_element().is_some(),
+        fullscreen: page_fullscreen(document),
     }
 }
 

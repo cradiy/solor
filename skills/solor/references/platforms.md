@@ -47,6 +47,34 @@ For Android, use `solor doctor android` to inspect the SDK, NDK and managed buil
 
 [Desktop application API](https://github.com/cradiy/solor/blob/main/crates/solor-platform/src/lib.rs) · [Window options](https://github.com/cradiy/solor/blob/main/crates/solor/src/platform.rs) · [Layer panel](https://github.com/cradiy/solor/blob/main/crates/solor-platform/examples/layer_panel.rs)
 
+## Switch fullscreen at runtime
+
+Obtain a `WindowHandle` from `run_window_with` or `Application::open_window_with`. Call `window.set_fullscreen(true)` to enter and `window.set_fullscreen(false)` to leave. No GPU feature is required. This control uses `solor-platform` and `solor-widgets`.
+
+```rust
+use solor_platform::WindowHandle;
+use solor_widgets::Button;
+
+fn fullscreen_button(window: WindowHandle) -> Button {
+    Button::new("Toggle fullscreen").on_press(move |_| {
+        let active = window.state().is_some_and(|state| state.fullscreen);
+        window.set_fullscreen(!active)?;
+        Ok(())
+    })
+}
+```
+
+Success means the request was submitted. For a checked menu item or custom title bar, read `window.state()` for the initial value, then use `window.observe_state(...).bind_to(cx)` to follow confirmed changes, including exits initiated by the host. State can be `None` before the first configure. A closed window returns `BrokenPipe` and an unsupported role returns `Unsupported`.
+
+| Host | Behavior |
+| --- | --- |
+| Linux Wayland | Use an XDG toplevel. The compositor selects the output and confirms fullscreen through configure events. Panels, lock surfaces and popups have separate roles. |
+| Web | Call directly in a click or key handler before awaiting or spawning work. The page enters fullscreen together with the canvas, text input and video layers. Browser policy or missing user activation can prevent entry. A rejected request leaves the confirmed state unchanged. |
+| macOS | A regular window transitions through native fullscreen. Wait for the state change before updating title bar layout. |
+| Android | The Activity hides system bars and restores their prior visibility on exit. Observe insets separately when positioning controls. |
+
+[Window handle](https://github.com/cradiy/solor/blob/main/crates/solor/src/platform.rs) · [Wayland requests](https://github.com/cradiy/solor/blob/main/crates/solor-linux/src/wayland/application.rs) · [Browser state](https://github.com/cradiy/solor/blob/main/crates/solor-web/src/window_state.rs)
+
 ## Diagnose window frame rates
 
 When a continuously animated window runs slower than a headless benchmark, check `WindowOptions::frame_pacing` first. Keep the default `Vsync` for ordinary UI. For a game or interactive viewport, try a finite cap and compare it with `Uncapped`. Pacing only schedules requested frames. An idle view still needs a redraw request.

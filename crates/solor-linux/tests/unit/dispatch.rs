@@ -670,22 +670,27 @@ fn window_state_is_published_once_per_confirmed_change() -> anyhow::Result<()> {
     let active = xdg_toplevel::State::Activated as u32;
     let max = xdg_toplevel::State::Maximized as u32;
     let full = xdg_toplevel::State::Fullscreen as u32;
-    for (serial, flags) in [
-        vec![active],
-        vec![active, max],
-        vec![active, max],
-        vec![full],
+    for (serial, (request, flags, width, height)) in [
+        (None, vec![active], 80, 40),
+        (None, vec![active, max], 80, 40),
+        (None, vec![active, max], 80, 40),
+        (Some(true), vec![full], 320, 200),
+        (None, vec![full], 640, 400),
+        (Some(false), vec![active], 0, 60),
     ]
     .into_iter()
     .enumerate()
     {
         let old = handle.state();
+        if let Some(fullscreen) = request {
+            handle.set_fullscreen(fullscreen)?;
+        }
         Desktop::event(
             &mut events.desktop,
             &top,
             xdg_toplevel::Event::Configure {
-                width: 80,
-                height: 40,
+                width,
+                height,
                 states: flags.into_iter().flat_map(u32::to_ne_bytes).collect(),
             },
             &id,
@@ -720,6 +725,34 @@ fn window_state_is_published_once_per_confirmed_change() -> anyhow::Result<()> {
                 fullscreen: true,
                 ..Default::default()
             },
+            WindowState {
+                active: true,
+                ..Default::default()
+            },
+        ]
+    );
+    let size = events.desktop.windows[&id].size;
+    assert_eq!((size.width, size.height), (px(80.), px(60.)));
+    events.connection.flush()?;
+    host.peer.set_nonblocking(true)?;
+    use xdg_toplevel::{REQ_SET_FULLSCREEN_OPCODE, REQ_UNSET_FULLSCREEN_OPCODE};
+    let requests: Vec<_> = host
+        .drain_wire_packets()
+        .into_iter()
+        .filter(|(object, opcode, _)| {
+            *object == top.id().protocol_id()
+                && matches!(
+                    *opcode,
+                    REQ_SET_FULLSCREEN_OPCODE | REQ_UNSET_FULLSCREEN_OPCODE
+                )
+        })
+        .map(|(_, opcode, payload)| (opcode, payload))
+        .collect();
+    assert_eq!(
+        requests,
+        [
+            (REQ_SET_FULLSCREEN_OPCODE, 0u32.to_ne_bytes().to_vec()),
+            (REQ_UNSET_FULLSCREEN_OPCODE, Vec::new()),
         ]
     );
     Ok(())

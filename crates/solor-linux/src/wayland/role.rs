@@ -53,6 +53,7 @@ pub(super) enum Role {
     },
     Toplevel {
         resizable: bool,
+        pre_fullscreen_size: Option<Size>,
         fit: Option<Box<ContentFit>>,
         shell: XdgWmBase,
         surface: XdgSurface,
@@ -203,6 +204,7 @@ impl Request<'_> {
                 Ok((
                     Role::Toplevel {
                         resizable: sizing.resizable,
+                        pre_fullscreen_size: None,
                         fit: sizing.fit,
                         shell,
                         surface: xdg_surface,
