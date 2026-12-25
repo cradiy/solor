@@ -564,7 +564,8 @@ impl GpuPresenter {
                 });
                 return Ok(DrawOutcome::Retry);
             }
-            Acquisition::Timeout | Acquisition::Occluded => return Ok(DrawOutcome::Skipped),
+            Acquisition::Timeout => return Ok(DrawOutcome::Retry),
+            Acquisition::Occluded => return Ok(DrawOutcome::Skipped),
             Acquisition::Validation => bail!("Android GPU surface acquisition failed validation"),
         };
         let view = texture.texture.create_view(&Default::default());

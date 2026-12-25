@@ -219,10 +219,12 @@ impl RowBounds {
         &self,
         origin: Origin,
         slot: Option<usize>,
+        cursor: Option<crate::style::Cursor>,
     ) -> Option<PlacedRowTargets> {
         Some(PlacedRowTargets {
             origin,
             slot,
+            cursor,
             targets: self.targets.as_ref()?.clone(),
         })
     }
@@ -296,20 +298,30 @@ struct RowTarget {
 pub(super) struct PlacedRowTargets {
     origin: Origin,
     slot: Option<usize>,
+    cursor: Option<crate::style::Cursor>,
     targets: Arc<[RowTarget]>,
 }
 
 impl PlacedRowTargets {
+    fn target(&self, node: NodeId) -> Option<&RowTarget> {
+        let index = self
+            .targets
+            .binary_search_by_key(&node.sort_key(), |target| target.node.sort_key())
+            .ok()?;
+        Some(&self.targets[index])
+    }
+
+    pub(super) fn cursor(&self, node: NodeId) -> Option<crate::style::Cursor> {
+        let cursor = self.cursor?;
+        self.target(node).map(|_| cursor)
+    }
+
     pub(super) fn get(
         &self,
         node: NodeId,
         boxes: &[SurfaceRect],
     ) -> Option<(SurfaceRect, Option<ContentInsets>)> {
-        let index = self
-            .targets
-            .binary_search_by_key(&node.sort_key(), |target| target.node.sort_key())
-            .ok()?;
-        let target = &self.targets[index];
+        let target = self.target(node)?;
         let bounds = SurfaceRect {
             origin: self
                 .slot

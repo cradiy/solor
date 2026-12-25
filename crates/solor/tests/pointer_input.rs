@@ -1577,6 +1577,64 @@ fn rounded_overflow_routes_only_visible_hits_after_a_radius_change() -> Result<(
 }
 
 #[test]
+fn captured_batch_row_keeps_viewport_cursor_even_after_scrolling_out() -> Result<()> {
+    use solor::style::Cursor;
+
+    let mut ui = Ui::new();
+    let moved = Rc::new(Cell::new(None));
+    let view = ui.mount(component(|_| {
+        let rows = (0..20).map(|index| {
+            let moved = moved.clone();
+            div()
+                .w_full()
+                .min_h(px(10.))
+                .on_pointer_down(|_, cx| {
+                    cx.capture_pointer();
+                    Ok(())
+                })
+                .on_pointer_move(move |event, _| {
+                    moved.set(Some((index, event.bounds().origin.y)));
+                    Ok(())
+                })
+        });
+        div()
+            .flex_row()
+            .child(
+                div()
+                    .size(px(40.))
+                    .overflow_y_scroll()
+                    .cursor(Cursor::EwResize)
+                    .children(rows),
+            )
+            .child(div().size(px(40.)).cursor(Cursor::Text))
+    }))?;
+    accept(&mut ui, view, 80.)?;
+    let viewport = ui.children(view, ui.root(view)?)?.next().unwrap();
+    let row = sample(1, 4., 4.);
+    let text = sample(1, 60., 4.);
+    ui.dispatch_pointer(view, Move(row))?;
+    ui.dispatch_pointer(view, Down(row, Primary))?;
+    for offset in [0., 90.] {
+        ui.set_scroll_offset(
+            view,
+            viewport,
+            Origin {
+                x: px(0.),
+                y: px(offset),
+            },
+        )?;
+        accept(&mut ui, view, 80.)?;
+        moved.set(None);
+        ui.dispatch_pointer(view, Move(text))?;
+        assert_eq!(moved.get(), Some((0, px(-offset))));
+        assert_eq!(ui.pointer_cursor(view, row.id), Cursor::EwResize);
+    }
+    ui.dispatch_pointer(view, Up(text, Primary))?;
+    assert_eq!(ui.pointer_cursor(view, row.id), Cursor::Text);
+    Ok(())
+}
+
+#[test]
 fn a_press_after_recording_keeps_capture_and_focus_on_the_scrolled_out_row() -> Result<()> {
     let mut ui = Ui::new();
     let moved = Rc::new(Cell::new(None));

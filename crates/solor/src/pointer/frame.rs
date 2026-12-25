@@ -1105,12 +1105,13 @@ impl PointerFrame {
     }
 
     pub(super) fn node_cursor(&self, node: NodeId) -> Option<crate::style::Cursor> {
-        let box_entry = self.geometry.interactive.get(&node)?;
+        if let Some(target) = self.geometry.interactive.get(&node) {
+            return self.geometry.entries.get(target.entry)?.recipients.cursor;
+        }
         self.geometry
-            .entries
-            .get(box_entry.entry)?
-            .recipients
-            .cursor
+            .row_targets
+            .iter()
+            .find_map(|rows| rows.cursor(node))
     }
 
     pub(super) fn scroll_viewport(&self, owner: NodeId) -> Option<ScrollViewport> {
@@ -2204,7 +2205,9 @@ impl HitGeometry {
                         origin: child_origin,
                         size: area.size,
                     });
-                    if let Some(targets) = rows.targets_at(child_origin, Some(root)) {
+                    if let Some(targets) =
+                        rows.targets_at(child_origin, Some(root), recipients.cursor)
+                    {
                         frame.row_targets.push(targets);
                     }
                     let index = frame.entries.len();
@@ -2278,7 +2281,7 @@ impl HitGeometry {
                 frame.group_events.push((paint_index, GroupEvent::Close));
             }
             if let Some(rows) = culled_rows
-                && let Some(targets) = rows.targets_at(child_origin, row_slot)
+                && let Some(targets) = rows.targets_at(child_origin, row_slot, None)
             {
                 frame.row_targets.push(targets);
             }

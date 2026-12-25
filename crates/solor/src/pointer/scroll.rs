@@ -843,6 +843,9 @@ impl Instance {
             offsets.insert(owner, next);
         }
         self.pointer.scroll_pending = true;
+        if let Some(reg) = &mut self.inspector {
+            reg.telemetry.get_mut().stable_revisions = None;
+        }
         if !self
             .pointer
             .geometry

@@ -439,3 +439,57 @@ fn inspect_tracks_signals_writes_subscribers_and_filters_ignored() -> Result<()>
 
     Ok(())
 }
+
+#[test]
+fn idle_inspector_tracks_scroll_focus_and_unbound_signals() -> Result<()> {
+    let mut ui = Ui::new();
+    let snapshot = ui.context().signal(None::<Rc<InspectorSnapshot>>);
+    let counter = ui.context().signal(0_u32);
+    let view = ui.mount(component(move |_| {
+        div()
+            .attach_inspector(InspectorBinding::new(true, snapshot))
+            .overflow_y_scroll()
+            .focusable()
+            .child(div().min_h(px(300.0)))
+    }))?;
+    let root = ui.root(view)?;
+    let settle = |ui: &mut Ui| -> Result<()> {
+        for _ in 0..5 {
+            layout_view(ui, view, 120.0, 60.0)?;
+        }
+        Ok(())
+    };
+    settle(&mut ui)?;
+    let offset = Origin {
+        x: px(0.),
+        y: px(40.),
+    };
+    assert!(ui.set_scroll_offset(view, root, offset)?);
+    layout_view(&mut ui, view, 120.0, 60.0)?;
+    let read = |ui: &mut Ui| -> Result<Rc<InspectorSnapshot>> {
+        Ok(ui.context().read(snapshot)?.clone().unwrap())
+    };
+    assert_eq!(
+        read(&mut ui)?.get(root).unwrap().style.scroll_offset,
+        offset
+    );
+
+    settle(&mut ui)?;
+    ui.dispatch_key(
+        view,
+        &KeyEvent::new(solor::keyboard::NamedKey::Tab.into(), KeyState::Down),
+    )?;
+    layout_view(&mut ui, view, 120.0, 60.0)?;
+    assert_eq!(read(&mut ui)?.focused, Some(root));
+
+    settle(&mut ui)?;
+    ui.context().set(counter, 1)?;
+    for changed in [true, false] {
+        layout_view(&mut ui, view, 120.0, 60.0)?;
+        let snap = read(&mut ui)?;
+        let info = snap.signals.iter().find(|s| s.id == counter.id()).unwrap();
+        assert_eq!(info.write_count, 1);
+        assert_eq!(info.changed_last_frame, changed);
+    }
+    Ok(())
+}

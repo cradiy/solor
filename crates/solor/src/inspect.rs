@@ -175,6 +175,7 @@ pub struct InspectorFrameStats {
 
 #[derive(Default)]
 pub(crate) struct InspectorTelemetry {
+    pub(crate) stable_revisions: Option<(u64, u64)>,
     pub(crate) layout_changed_nodes: Vec<NodeId>,
     pub(crate) painted_nodes: Vec<NodeId>,
     pub(crate) layout_duration_us: u64,
@@ -1245,57 +1246,58 @@ impl crate::Ui {
     }
 
     pub(crate) fn sync_inspector(&mut self, view: crate::ViewId, size: Size) -> Result<bool> {
-        let (enabled, snapshot_sig) = {
-            let Some(instance) = self.instances.get(&view) else {
-                return Ok(false);
-            };
-            let Some(reg) = instance.inspector.as_ref() else {
-                return Ok(false);
-            };
-            let state = self.state.try_borrow()?;
-            let enabled = reg.binding.enabled.read(&state).unwrap_or(false);
-            (enabled, reg.binding.snapshot)
+        let Some(instance) = self.instances.get(&view) else {
+            return Ok(false);
         };
-
-        if !enabled {
-            let had_snapshot = self
-                .state
-                .get_mut()
-                .read(snapshot_sig)
-                .ok()
-                .is_some_and(Option::is_some);
-            if had_snapshot {
-                let _ = self.state.get_mut().set(snapshot_sig, None);
-                self.flush()?;
-                return Ok(true);
+        let Some(reg) = instance.inspector.as_ref() else {
+            return Ok(false);
+        };
+        let snapshot_sig = reg.binding.snapshot;
+        let state = self.state.get_mut();
+        let Ok(previous) = state.read(snapshot_sig) else {
+            return Ok(false);
+        };
+        let previous = previous.as_deref();
+        if !reg.binding.enabled.read(state).unwrap_or(false) {
+            if previous.is_none() {
+                return Ok(false);
             }
-            return Ok(false);
+            state.set(snapshot_sig, None)?;
+            self.flush()?;
+            return Ok(true);
         }
 
-        let snapshot = {
-            let instance = self
-                .instances
-                .get(&view)
-                .ok_or(TreeError::InvalidNode(view.0))?;
-            let state = self.state.try_borrow()?;
-            build_snapshot(instance, &state, size)?
+        let revisions = {
+            let paint = instance.repaints.borrow();
+            let tel = reg.telemetry.borrow();
+            let revisions = (state.inspection_revision(), paint.layout_epoch);
+            if tel.stable_revisions == Some(revisions)
+                && paint.dirty.is_empty()
+                && previous.is_some_and(|prev| {
+                    prev.viewport == size
+                        && prev.focused == instance.focused
+                        && prev.frame_stats.draw_count == tel.draw_count
+                        && prev.frame_stats.requests_animation_frame == tel.requests_animation_frame
+                })
+            {
+                return Ok(false);
+            }
+            revisions
         };
 
-        let unchanged = self
-            .state
-            .get_mut()
-            .read(snapshot_sig)
-            .ok()
-            .and_then(|opt| opt.as_deref())
-            .is_some_and(|prev| snapshots_equivalent(prev, &snapshot));
-        if unchanged {
+        let snapshot = build_snapshot(instance, state, size)?;
+        if previous.is_some_and(|prev| snapshots_equivalent(prev, &snapshot)) {
+            // Wait for one-frame layout and signal markers to settle before reusing a snapshot.
+            let settled = snapshot.flashed_layout.is_empty()
+                && !snapshot
+                    .signals
+                    .iter()
+                    .any(|signal| signal.changed_last_frame);
+            reg.telemetry.borrow_mut().stable_revisions = settled.then_some(revisions);
             return Ok(false);
         }
 
-        let _ = self
-            .state
-            .get_mut()
-            .set(snapshot_sig, Some(Rc::new(snapshot)));
+        state.set(snapshot_sig, Some(Rc::new(snapshot)))?;
         self.flush()?;
         Ok(true)
     }

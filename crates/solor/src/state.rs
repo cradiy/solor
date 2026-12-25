@@ -230,6 +230,7 @@ pub struct Runtime<N> {
     derived: derived::DerivedStore,
     vector_disposers: HashMap<SignalKey, DisposeItems<N>>,
     signal_epoch: u64,
+    inspection_revision: u64,
 }
 
 impl<N> Runtime<N> {
@@ -242,6 +243,7 @@ impl<N> Runtime<N> {
             derived: derived::DerivedStore::default(),
             vector_disposers: HashMap::new(),
             signal_epoch: 1,
+            inspection_revision: 0,
         }
     }
 
@@ -270,6 +272,7 @@ impl<N> Runtime<N> {
                 bindings.remove(key, signals, derived);
             }
         })?;
+        self.invalidate_inspection();
         self.shrink_if_sparse();
         Ok(removed)
     }
@@ -284,6 +287,7 @@ impl<N> Runtime<N> {
 
     /// Stores an initial value and returns its typed handle.
     pub fn create_signal<S: 'static>(&mut self, value: S) -> Signal<S> {
+        self.invalidate_inspection();
         let key = self.signals.insert(SignalEntry {
             all_queued: true,
             retire_after_unbind: false,
@@ -396,6 +400,7 @@ impl<N> Runtime<N> {
     }
 
     fn queue_subscribers(&mut self, key: SignalKey) {
+        self.invalidate_inspection();
         self.derived.mark_signal_dirty(key);
         let epoch = self.signal_epoch;
         let entry = &mut self.signals[key];
@@ -462,6 +467,7 @@ impl<N> Runtime<N> {
             return Err(TreeError::InvalidNode(node).into());
         }
 
+        self.invalidate_inspection();
         let signal_bindings = &mut self.signals[signal.key].bindings;
         let node_bindings = self.bindings.by_node.entry(node).or_default();
         let key = self.bindings.entries.insert(Binding {
@@ -495,6 +501,7 @@ impl<N> Runtime<N> {
         if binding.owner != self.tree.root() || !self.bindings.entries.contains_key(binding.key) {
             return Err(StateError::InvalidBinding);
         }
+        self.invalidate_inspection();
         self.bindings
             .remove(binding.key, &mut self.signals, &self.derived);
         Ok(())
@@ -508,6 +515,7 @@ impl<N> Runtime<N> {
     /// Removes a signal by identity, including its bindings and pending work.
     pub fn remove_signal_by_id(&mut self, id: SignalId) -> Result<(), StateError> {
         self.signal(id)?;
+        self.invalidate_inspection();
         self.derived.remove_by_signal(id.key, &mut self.signals);
         self.signals[id.key].retire_after_unbind = false;
         while let Some(&key) = self.signals[id.key].bindings.last() {
@@ -554,6 +562,7 @@ impl<N> Runtime<N> {
                 read_cx.into_deps().into_iter().map(|id| id.key).collect();
             if self.derived.entries.contains_key(dkey) {
                 self.derived.entries[dkey].eval = Some(eval);
+                self.invalidate_inspection();
                 self.derived.update_deps(dkey, next_deps, &mut self.signals);
                 let apply = self.derived.entries[dkey].apply;
                 match result {
@@ -597,6 +606,14 @@ impl<N> Runtime<N> {
     /// Returns the number of live signals across all value types.
     pub fn signal_count(&self) -> usize {
         self.signals.len()
+    }
+
+    fn invalidate_inspection(&mut self) {
+        self.inspection_revision = self.inspection_revision.wrapping_add(1);
+    }
+
+    pub(crate) fn inspection_revision(&self) -> u64 {
+        self.inspection_revision
     }
 
     pub(crate) fn advance_signal_epoch(&mut self) {

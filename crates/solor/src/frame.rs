@@ -1247,6 +1247,9 @@ impl Ui {
             drop(repaints);
             let mut tel = reg.telemetry.borrow_mut();
             if !painted.is_empty() || tel.draw_count == 0 {
+                if !painted.is_empty() || !tel.painted_nodes.is_empty() {
+                    tel.stable_revisions = None;
+                }
                 tel.painted_nodes = painted;
                 if let Some(start) = paint_start {
                     tel.paint_duration_us = start.elapsed().as_micros() as u64;
