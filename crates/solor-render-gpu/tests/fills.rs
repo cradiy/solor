@@ -3577,7 +3577,7 @@ fn unsupported_draws_and_failed_gpu_image_uploads_do_not_hide_other_draws() -> R
     let (device, queue) = pollster::block_on(adapter.request_device(&Default::default()))?;
     let mut renderer = Renderer::new(&device, &queue, wgpu::TextureFormat::Rgba8Unorm)?;
     let pixels = pixels(&device, &queue, &mut renderer, &frame, size, scale)?;
-    let row = &pixels.as_slice().as_chunks::<4>().0[..24];
+    let row = &pixels.as_chunks::<4>().0[..24];
     assert_eq!(row[1], [255; 4]);
     assert_eq!(row[12], [255; 4]);
     assert_eq!(row[20], [0, 255, 0, 255]);

@@ -566,7 +566,7 @@ impl Window {
         measured: Option<&HeightIndex>,
         handle: Option<&ListScrollHandle>,
     ) -> Self {
-        let top = |i| measured.map_or_else(|| i as f64 * estimate, |index| index.top(i, estimate));
+        let top = |i| measured.map_or(i as f64 * estimate, |index| index.top(i, estimate));
         let viewport = f64::from(size.height);
         let limit = (top(count) - viewport).max(0.0);
         let mut offset = distance_from_top.unwrap_or(limit).min(limit);

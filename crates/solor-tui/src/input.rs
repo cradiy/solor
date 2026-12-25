@@ -220,7 +220,7 @@ pub(super) fn dispatch(
     view: &mut TuiView,
     event: Event,
     managed: bool,
-    next_text: impl FnMut() -> Option<char>,
+    mut next_text: impl FnMut(&TuiView) -> Option<char>,
 ) -> Result<bool> {
     if !view.is_open() {
         return Ok(false);
@@ -245,9 +245,9 @@ pub(super) fn dispatch(
                 && view.keyboard != KeyboardMode::ReportEvents
             {
                 if !quit
-                    && let Some(first) = printable(k)
+                    && let Some(first) = view.batch_char(k)
                     && view.window.text_input_session().is_some()
-                    && let Some(text) = batch_text(first, next_text)
+                    && let Some(text) = batch_text(first, || next_text(view))
                 {
                     key.key = Key::Text(text.into());
                 }
@@ -328,14 +328,20 @@ pub(super) fn dispatch(
     Ok(consumed)
 }
 
-pub(super) fn printable(key: crossterm::event::KeyEvent) -> Option<char> {
-    match key.code {
-        KeyCode::Char(ch)
-            if key.kind == KeyEventKind::Press && key.modifiers.is_empty() && !ch.is_control() =>
-        {
-            Some(ch)
+impl TuiView {
+    pub(super) fn batch_char(&self, key: crossterm::event::KeyEvent) -> Option<char> {
+        let KeyCode::Char(ch) = key.code else {
+            return None;
+        };
+        if key.kind != KeyEventKind::Press || !key.modifiers.is_empty() || ch.is_control() {
+            return None;
         }
-        _ => None,
+        if let Some(separate) = &self.separate_keys
+            && separate(ch)
+        {
+            return None;
+        }
+        Some(ch)
     }
 }
 

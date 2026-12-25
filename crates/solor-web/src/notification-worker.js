@@ -8,8 +8,10 @@ self.addEventListener("notificationclick", event => {
         if (url.origin !== self.location.origin) return;
         const app = data.solorNotifications;
         const cache = await caches.open("solor-notifications:" + JSON.stringify([self.registration.scope, app]));
-        const key = new URL("response-" + encodeURIComponent(data.id), self.registration.scope);
-        await cache.put(key, new Response(JSON.stringify({ id: data.id, action: event.action || "" })));
+        // A replacement can reuse the notification ID while a previous click is pending.
+        const key = new URL("response-" + crypto.randomUUID(), self.registration.scope);
+        const response = { url: url.href, id: data.id, action: event.action || "" };
+        await cache.put(key, new Response(JSON.stringify(response)));
         const windows = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
         const client = windows.find(tab => tab.url === url.href);
         if (client) {

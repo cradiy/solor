@@ -543,3 +543,64 @@ fn editor_handles_ctrl_c_and_continues_receiving_commands() -> Result<()> {
     assert_eq!(&*seen.borrow(), &[Key::Character('c'), Key::Character('r')]);
     Ok(())
 }
+
+#[test]
+fn modal_commands_survive_input_batching_without_splitting_paste() -> Result<()> {
+    use solor::{keyboard::Key, text::TextInputEvent};
+    for delivery in ["split", "batch", "managed"] {
+        let mut ui = Ui::new();
+        let state = ui.context().signal(TextInputState::default());
+        let pasted = ui.context().signal(Vec::new());
+        let mut inserting = false;
+        let mut view = Tui::default()
+            .graphics(GraphicsProtocol::None)
+            .separate_keys(|ch| ch == 'i')
+            .on_input(move |event, cx| match event {
+                WindowEvent::Key(key) if !inserting => {
+                    inserting = key.key == Key::Character('i');
+                    Ok(true)
+                }
+                WindowEvent::Key(key) => {
+                    assert!(
+                        matches!(key.key, Key::Character('x' | 'i'))
+                            || key.key == Key::Text("中文".into())
+                    );
+                    Ok(false)
+                }
+                WindowEvent::TextInput(TextInputEvent::Commit(text)) => {
+                    cx.update(pasted, |items| items.push(text.clone()))?;
+                    Ok(false)
+                }
+                _ => Ok(false),
+            })
+            .mount(
+                ui,
+                component(move |_| TextInput::new(state).auto_focus(true)),
+            )?;
+        view.draw_sized(&mut Vec::new(), &SIZE)?;
+        let key = |ch| Event::Key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE));
+        let keys = [key('i'), key('x')];
+        match delivery {
+            "managed" => view.run_events(
+                &mut Vec::new(),
+                Ready(keys.into()),
+                SIZE,
+                None,
+                &mut RunState::new(),
+            )?,
+            "batch" => {
+                view.events(keys)?;
+            }
+            _ => {
+                for event in keys {
+                    view.event(event)?;
+                }
+            }
+        }
+        assert_eq!(view.context().read(state)?.text(), "x", "{delivery}");
+        view.events([key('中'), key('文'), key('i'), Event::Paste("ix".into())])?;
+        assert_eq!(view.context().read(state)?.text(), "x中文iix");
+        assert_eq!(view.context().read(pasted)?.as_slice(), &["ix"]);
+    }
+    Ok(())
+}

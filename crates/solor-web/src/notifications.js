@@ -32,9 +32,15 @@ async function drain(center) {
     for (const key of await cache.keys()) {
         const response = await cache.match(key);
         if (!response) continue;
-        const { id, action } = await response.json();
+        const { url, id, action } = await response.json();
+        if (url !== location.href) continue;
         if (!center.callback) return;
-        if (await cache.delete(key)) center.callback?.("activated", id, action);
+        if (!await cache.delete(key)) continue;
+        if (!center.callback || url !== location.href) {
+            await cache.put(key, new Response(JSON.stringify({ url, id, action })));
+            return;
+        }
+        center.callback("activated", id, action);
     }
 }
 

@@ -36,19 +36,20 @@ impl LiquidGlassTheme {
         style.transform = Rc::from([]);
 
         if matches!(spec.variant, Some("ghost" | "text" | "link")) {
+            let [idle, hover, pressed] = self.flat_button_colors;
+            let (bg, link) = if state.disabled {
+                idle
+            } else if state.pressed {
+                pressed
+            } else if state.hovered {
+                hover
+            } else {
+                idle
+            };
             let fg = if spec.variant == Some("link") {
-                p.primary_foreground
+                link
             } else {
                 p.foreground
-            };
-            let bg = if state.disabled {
-                TRANSPARENT
-            } else if state.pressed {
-                color_with_alpha(p.foreground, 0.14)
-            } else if state.hovered {
-                color_with_alpha(p.foreground, 0.08)
-            } else {
-                TRANSPARENT
             };
             style.backdrop = None;
             style.border_width = px(0.0);

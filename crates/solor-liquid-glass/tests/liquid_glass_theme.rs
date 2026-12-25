@@ -2740,22 +2740,31 @@ fn glass_foreground_colors_meet_wcag_aa_contrast_in_light_and_dark_modes() {
             contrast(tab_idle.fg, tabs_bg)
         );
 
-        // Link button over canvas.
-        let link = theme.button_style(
-            ButtonSpec {
-                variant: Some("link"),
-                size: ControlSize::Md,
-                full_width: false,
-                default_action: false,
-                has_label: true,
-                has_icon: false,
-            },
-            ButtonState::default(),
-        );
-        assert!(
-            contrast(link.label_color, canvas) >= 4.5,
-            "{mode:?} Link button contrast too low: {:.2}",
-            contrast(link.label_color, canvas)
-        );
+        for accent in [0x007aff, 0x5856d6, 0xff2d55, 0xff9500, 0x00c7be] {
+            let theme = theme.clone().with_accent(solor::rgb(accent));
+            for (hovered, pressed) in [(false, false), (true, false), (true, true)] {
+                let link = theme.button_style(
+                    ButtonSpec {
+                        variant: Some("link"),
+                        size: ControlSize::Md,
+                        full_width: false,
+                        default_action: false,
+                        has_label: true,
+                        has_icon: false,
+                    },
+                    ButtonState {
+                        hovered,
+                        pressed,
+                        ..ButtonState::default()
+                    },
+                );
+                let bg = over(solid_color(&link.bg), canvas);
+                let ratio = contrast(over(link.label_color, bg), bg);
+                assert!(
+                    ratio >= 4.5,
+                    "{mode:?} Link #{accent:06x} hovered={hovered} pressed={pressed} contrast: {ratio:.2}"
+                );
+            }
+        }
     }
 }

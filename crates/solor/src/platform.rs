@@ -28,7 +28,7 @@ pub use drag::{
 pub use file_picker::{FileFilter, FilePickerOptions, PickerOptions};
 #[doc(hidden)]
 pub use listeners::WindowListeners;
-pub use mounted::{UiWindow, ViewRenderer};
+pub use mounted::{FrameToken, UiWindow, ViewRenderer};
 pub use notifications::{
     Notification, NotificationAction, NotificationCapabilities, NotificationCloseReason,
     NotificationEvent, NotificationOptions, NotificationPermission,

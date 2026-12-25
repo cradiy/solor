@@ -551,59 +551,6 @@ impl ToastHandle {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use solor::{Ui, component, div, layout::Size};
-
-    #[test]
-    fn enter_and_shift_frames_keep_toast_content_signal_invariant() -> Result<()> {
-        let handle_slot: Rc<std::cell::Cell<Option<ToastHandle>>> =
-            Rc::new(std::cell::Cell::new(None));
-        let mut ui = Ui::new();
-        let view = {
-            let handle_slot = Rc::clone(&handle_slot);
-            ui.mount(component(move |cx| {
-                let handle = ToastHandle::new(cx);
-                handle_slot.set(Some(handle.clone()));
-                div()
-                    .w(px(640.0))
-                    .h(px(480.0))
-                    .child(ToastHost::new(handle))
-            }))?
-        };
-        ui.flush()?;
-        ui.layout(
-            view,
-            Size {
-                width: px(640.0),
-                height: px(480.0),
-            },
-        )?;
-
-        let handle = handle_slot.take().expect("handle");
-        let id1 = {
-            let mut cx = ui.context();
-            handle.show(Toast::new("Alpha"), &mut cx)?
-        };
-        let content_sig = handle.inner.borrow().signals[&id1].content;
-        let content_updates = Rc::new(std::cell::Cell::new(0usize));
-        let _sub = ui.context().subscribe(content_sig, {
-            let content_updates = Rc::clone(&content_updates);
-            move |_| content_updates.set(content_updates.get() + 1)
-        })?;
-
-        // Syncing multiple motion frames must only mutate motion/transform signals, never content.
-        for ms in [16, 48, 96] {
-            let mut cx = ui.context();
-            let mut cx_ref = &mut cx;
-            sync_entry_signals(&handle.inner, &mut cx_ref, Some(Duration::from_millis(ms)))?;
-        }
-        assert_eq!(content_updates.get(), 0);
-        Ok(())
-    }
-}
-
 fn read_is_top<C: ToastSignalCx>(inner_rc: &Rc<RefCell<HostInner>>, cx: &mut C) -> Result<bool> {
     let placement_sig = inner_rc.borrow().placement;
     for placement in [
@@ -1612,4 +1559,57 @@ fn build_toast_card(
         wrapper.child(card).into_element()
     })
     .into_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use solor::{Ui, component, div, layout::Size};
+
+    #[test]
+    fn enter_and_shift_frames_keep_toast_content_signal_invariant() -> Result<()> {
+        let handle_slot: Rc<std::cell::Cell<Option<ToastHandle>>> =
+            Rc::new(std::cell::Cell::new(None));
+        let mut ui = Ui::new();
+        let view = {
+            let handle_slot = Rc::clone(&handle_slot);
+            ui.mount(component(move |cx| {
+                let handle = ToastHandle::new(cx);
+                handle_slot.set(Some(handle.clone()));
+                div()
+                    .w(px(640.0))
+                    .h(px(480.0))
+                    .child(ToastHost::new(handle))
+            }))?
+        };
+        ui.flush()?;
+        ui.layout(
+            view,
+            Size {
+                width: px(640.0),
+                height: px(480.0),
+            },
+        )?;
+
+        let handle = handle_slot.take().expect("handle");
+        let id1 = {
+            let mut cx = ui.context();
+            handle.show(Toast::new("Alpha"), &mut cx)?
+        };
+        let content_sig = handle.inner.borrow().signals[&id1].content;
+        let content_updates = Rc::new(std::cell::Cell::new(0usize));
+        let _sub = ui.context().subscribe(content_sig, {
+            let content_updates = Rc::clone(&content_updates);
+            move |_| content_updates.set(content_updates.get() + 1)
+        })?;
+
+        // Syncing multiple motion frames must only mutate motion/transform signals, never content.
+        for ms in [16, 48, 96] {
+            let mut cx = ui.context();
+            let mut cx_ref = &mut cx;
+            sync_entry_signals(&handle.inner, &mut cx_ref, Some(Duration::from_millis(ms)))?;
+        }
+        assert_eq!(content_updates.get(), 0);
+        Ok(())
+    }
 }

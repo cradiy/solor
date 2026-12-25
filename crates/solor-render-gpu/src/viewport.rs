@@ -142,9 +142,9 @@ impl Presentation for GpuTextureSurface {
 }
 
 /// Mount with [UiWindow::with_renderer](solor::platform::UiWindow::with_renderer)
-/// to render a transparent UI into a GPU image. Acknowledge the frame with
-/// [frame_submitted](solor::platform::WindowHandler::frame_submitted) when it
-/// becomes visible so pointer events use the matching layout.
+/// to render a transparent UI into a GPU image. With multiple images in flight,
+/// keep the token from [prepare_frame](solor::platform::UiWindow::prepare_frame)
+/// with each image and [accept](solor::platform::UiWindow::accept_frame) it when displayed.
 impl ViewRenderer for Renderer {
     type Target = GpuTextureSurface;
 

@@ -124,6 +124,7 @@ pub struct Tui {
     inline_inbox: Option<inline::Inbox>,
     modes: input::Modes,
     keyboard: KeyboardMode,
+    separate_keys: Option<Box<dyn Fn(char) -> bool>>,
     on_input: Option<InputHandler>,
     quit_key: QuitKey,
     detect: Option<Box<dyn FnOnce() -> GraphicsProtocol>>,
@@ -203,6 +204,14 @@ impl Tui {
     /// Requests a single event per paste in [`Self::run`]. Enabled by default.
     pub fn bracketed_paste(mut self, enabled: bool) -> Self {
         self.modes.bracketed_paste = enabled;
+        self
+    }
+
+    /// Keeps matching printable keys separate before [`Self::on_input`] runs.
+    /// For example, `separate_keys(|ch| ch.is_ascii())` preserves individual
+    /// commands while allowing adjacent Chinese input to merge. Paste stays intact.
+    pub fn separate_keys(mut self, predicate: impl Fn(char) -> bool + 'static) -> Self {
+        self.separate_keys = Some(Box::new(predicate));
         self
     }
 
@@ -337,6 +346,7 @@ impl Tui {
             cell: [COL, ROW],
             caret: caret::Caret::default(),
             keyboard: self.keyboard,
+            separate_keys: self.separate_keys,
             on_input: self.on_input,
             keyboard_active: None,
             mouse_active: false,
@@ -456,10 +466,10 @@ impl RunState {
         }
     }
 
-    fn next_text(lookahead: &mut NextEvent, next: NextEvent, quit: QuitKey) -> Option<char> {
+    fn next_text(lookahead: &mut NextEvent, next: NextEvent, view: &TuiView) -> Option<char> {
         if let Poll::Ready(Some(Ok(event::Event::Key(k)))) = &next
-            && !quit.matches(*k)
-            && let Some(ch) = input::printable(*k)
+            && !view.quit_key.matches(*k)
+            && let Some(ch) = view.batch_char(*k)
         {
             return Some(ch);
         }
@@ -571,6 +581,7 @@ pub struct TuiView {
     cell: [f32; 2],
     caret: caret::Caret,
     keyboard: KeyboardMode,
+    separate_keys: Option<Box<dyn Fn(char) -> bool>>,
     on_input: Option<InputHandler>,
     keyboard_active: Option<event::KeyboardEnhancementFlags>,
     mouse_active: bool,
@@ -767,11 +778,11 @@ impl TuiView {
         let mut events = events.into_iter().peekable();
         while let Some(event) = events.next() {
             for event in self.keyboard.decode(event) {
-                consumed |= input::dispatch(self, event, false, || {
+                consumed |= input::dispatch(self, event, false, |view| {
                     let event::Event::Key(key) = events.peek()? else {
                         return None;
                     };
-                    let ch = input::printable(*key)?;
+                    let ch = view.batch_char(*key)?;
                     events.next();
                     Some(ch)
                 })?;
@@ -1065,9 +1076,8 @@ impl TuiView {
                                 }
                             }
                             _ => {
-                                let quit = self.quit_key;
-                                input::dispatch(self, event, true, || {
-                                    RunState::next_text(&mut state.lookahead, poll(), quit)
+                                input::dispatch(self, event, true, |view| {
+                                    RunState::next_text(&mut state.lookahead, poll(), view)
                                 })?;
                             }
                         }

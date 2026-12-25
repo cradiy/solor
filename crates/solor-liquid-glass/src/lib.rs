@@ -61,6 +61,7 @@ pub struct LiquidGlassTheme {
     pub(crate) mode: ThemeMode,
     pub(crate) accent: Rgba,
     pub(crate) base: NeutralTheme,
+    flat_button_colors: [(Rgba, Rgba); 3],
     pub(crate) frosted_shader: LayerShader,
     pub(crate) clear_shader: LayerShader,
     pub(crate) cpu_filter: CpuSubtreeFilter,
@@ -111,6 +112,7 @@ impl LiquidGlassTheme {
         Self {
             mode,
             accent: palette.primary,
+            flat_button_colors: palette::flat_button_colors(&palette),
             base: NeutralTheme::from_palette(mode, palette),
             frosted_shader: LiquidGlass::regular().into_shader(),
             clear_shader: LiquidGlass::clear().into_shader(),
@@ -128,6 +130,7 @@ impl LiquidGlassTheme {
             ThemeMode::Dark => dark_palette(accent),
         };
         self.accent = palette.primary;
+        self.flat_button_colors = palette::flat_button_colors(&palette);
         self.base = NeutralTheme::from_palette(self.mode, palette);
         self
     }

@@ -595,6 +595,62 @@ fn rejected_resize_keeps_old_hit_geometry_until_retry_is_submitted() -> Result<(
     Ok(())
 }
 
+fn click(window: &mut CpuWindow, x: f32, y: f32) -> Result<()> {
+    let p = PointerSample {
+        id: PointerId(1),
+        kind: PointerKind::Mouse,
+        position: Origin { x: px(x), y: px(y) },
+        modifiers: Default::default(),
+    };
+    window.event(WindowEvent::Pointer(PointerInput::Down(
+        p,
+        PointerButton::Primary,
+    )))?;
+    window.event(WindowEvent::Pointer(PointerInput::Up(
+        p,
+        PointerButton::Primary,
+    )))?;
+    Ok(())
+}
+
+#[test]
+fn in_flight_frames_publish_hits_in_presentation_order() -> Result<()> {
+    let mut ui = Ui::new();
+    let clicks = ui.context().signal(0);
+    let mut window = CpuWindow::mount(
+        ui,
+        component(move |_| {
+            div().child(
+                div()
+                    .relative()
+                    .left(solor::percent(25.))
+                    .size(px(20.))
+                    .bg(rgb(0xff0000))
+                    .on_click(move |cx| cx.update(clicks, |count| *count += 1)),
+            )
+        }),
+    )?;
+    let size = |width| Size {
+        width: px(width),
+        height: px(40.),
+    };
+    let (_, a) = window.prepare_frame(size(40.), RasterScale::ONE)?;
+    let (_, late) = window.prepare_frame(size(40.), RasterScale::ONE)?;
+    let (_, b) = window.prepare_frame(size(280.), RasterScale::ONE)?;
+    assert!(window.accept_frame(a)?);
+    click(&mut window, 20., 8.)?;
+    assert_eq!(*window.context().read(clicks)?, 1);
+    click(&mut window, 80., 8.)?;
+    assert_eq!(*window.context().read(clicks)?, 1);
+    assert!(window.accept_frame(b)?);
+    assert!(!window.accept_frame(late)?);
+    click(&mut window, 20., 8.)?;
+    assert_eq!(*window.context().read(clicks)?, 1);
+    click(&mut window, 80., 8.)?;
+    assert_eq!(*window.context().read(clicks)?, 2);
+    Ok(())
+}
+
 #[test]
 fn changing_only_an_ancestor_clip_repairs_old_pixels_and_publishes_hits_on_submission() -> Result<()>
 {
@@ -634,23 +690,6 @@ fn changing_only_an_ancestor_clip_repairs_old_pixels_and_publishes_hits_on_submi
                 )
         }),
     )?;
-    let click = |window: &mut CpuWindow, x, y| -> Result<()> {
-        let p = PointerSample {
-            id: PointerId(1),
-            kind: PointerKind::Mouse,
-            position: Origin { x: px(x), y: px(y) },
-            modifiers: Default::default(),
-        };
-        window.event(WindowEvent::Pointer(PointerInput::Down(
-            p,
-            PointerButton::Primary,
-        )))?;
-        window.event(WindowEvent::Pointer(PointerInput::Up(
-            p,
-            PointerButton::Primary,
-        )))?;
-        Ok(())
-    };
     let size = Size {
         width: px(64.0),
         height: px(24.0),

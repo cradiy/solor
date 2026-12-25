@@ -24,12 +24,18 @@ pub struct UiWindow<R> {
     ui: Ui,
     view: ViewId,
     renderer: R,
-    prepared: Option<PreparedFrame>,
+    prepared: Option<FrameToken>,
+    rendered: u64,
+    accepted: u64,
     animate: bool,
     text_selection: Option<(u64, crate::text::TextSelectionBounds)>,
 }
 
-struct PreparedFrame {
+/// Input state for one rendered frame. Drop the token if the host discards the output.
+#[must_use = "accept the token when the matching output becomes visible"]
+pub struct FrameToken {
+    view: ViewId,
+    sequence: u64,
     pointer: PointerFrame,
     animate: bool,
     text_selection: Option<(u64, crate::text::TextSelectionBounds)>,
@@ -46,9 +52,56 @@ impl<R: ViewRenderer> UiWindow<R> {
             view,
             renderer,
             prepared: None,
+            rendered: 0,
+            accepted: 0,
             animate: false,
             text_selection: None,
         })
+    }
+
+    /// Renders an output for a host that can have multiple frames in flight.
+    /// Pair each output with its token until presentation on the UI thread.
+    pub fn prepare_frame(
+        &mut self,
+        size: Size,
+        scale: RasterScale,
+    ) -> Result<(<R::Target as Presentation>::Frame<'_>, FrameToken)> {
+        let (frame, token, reset) = self.record(size)?;
+        let output = self.renderer.render(frame, size, scale, reset)?;
+        Ok((output, token))
+    }
+
+    /// Publishes the matching input geometry. Returns false for an older frame.
+    pub fn accept_frame(&mut self, token: FrameToken) -> Result<bool> {
+        anyhow::ensure!(token.view == self.view, "frame belongs to another window");
+        if token.sequence <= self.accepted {
+            return Ok(false);
+        }
+        self.ui.accept_pointer_frame(token.pointer)?;
+        self.accepted = token.sequence;
+        self.animate = token.animate;
+        self.text_selection = token.text_selection;
+        Ok(true)
+    }
+
+    fn record(&mut self, size: Size) -> Result<(ViewFrame, FrameToken, bool)> {
+        self.ui.flush()?;
+        self.ui.layout(self.view, size)?;
+        let frame = self.ui.record_frame(self.view)?;
+        let selection_session = self
+            .text_input_session()
+            .or_else(|| self.readonly_text_selection_session());
+        self.prepared = None;
+        let reset = self.rendered != self.accepted;
+        self.rendered += 1;
+        let token = FrameToken {
+            view: self.view,
+            sequence: self.rendered,
+            pointer: frame.pointer_frame().clone(),
+            animate: frame.requests_animation_frame(),
+            text_selection: selection_session.zip(frame.text_selection_bounds()),
+        };
+        Ok((frame, token, reset))
     }
 
     /// Opens the application state for host-driven signal updates and tasks.
@@ -466,32 +519,15 @@ impl<R: ViewRenderer> WindowHandler<R::Target> for UiWindow<R> {
         size: Size,
         scale: RasterScale,
     ) -> Result<<R::Target as Presentation>::Frame<'_>> {
-        self.ui.flush()?;
-        self.ui.layout(self.view, size)?;
-        let frame = self.ui.record_frame(self.view)?;
-        let selection_session = self
-            .text_input_session()
-            .or_else(|| self.readonly_text_selection_session());
-        let prepared = PreparedFrame {
-            pointer: frame.pointer_frame().clone(),
-            animate: frame.requests_animation_frame(),
-            text_selection: selection_session.zip(frame.text_selection_bounds()),
-        };
-        let reset = self.prepared.take().is_some();
+        let (frame, token, reset) = self.record(size)?;
         let output = self.renderer.render(frame, size, scale, reset)?;
-        self.prepared = Some(prepared);
+        self.prepared = Some(token);
         Ok(output)
     }
+
     fn frame_submitted(&mut self) -> Result<()> {
-        if let Some(PreparedFrame {
-            pointer,
-            animate,
-            text_selection,
-        }) = self.prepared.take()
-        {
-            self.ui.accept_pointer_frame(pointer)?;
-            self.animate = animate;
-            self.text_selection = text_selection;
+        if let Some(token) = self.prepared.take() {
+            self.accept_frame(token)?;
         }
         Ok(())
     }
