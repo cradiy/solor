@@ -3321,7 +3321,8 @@ fn compare_host_text(
     };
     ui.layout(view, size)?;
     let frame = ui.record_frame(view)?;
-    // Force the same masks across atlas rows and pages, then revisit the first upload.
+    // Wrap a partially occupied row, then check the original masks after a page change.
+    renderer.trim_cache();
     for (scale, misses) in [(1., 1), (1.5, 1), (24., 1), (32., 1), (1., 0)] {
         let scale = RasterScale(scale);
         let physical = scale.buffer_size(size)?;

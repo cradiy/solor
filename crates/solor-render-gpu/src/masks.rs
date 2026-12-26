@@ -107,40 +107,42 @@ struct TextKey {
 struct Pages {
     activity: super::cache::Activity,
     pages: VecDeque<Page>,
-    pending: UploadRow,
+    pending: UploadRegion,
     first_page: usize,
     bytes: u64,
 }
 
-// Allocations within a shelf are contiguous. Only the tiles added since the
-// last flush may be overwritten when a later frame continues the same shelf.
 #[derive(Default)]
-struct UploadRow {
+struct UploadRegion {
     origin: [u32; 2],
     width: u32,
     pixels: Vec<u8>,
 }
 
-impl UploadRow {
+impl UploadRegion {
     fn append(&mut self, uv: [u32; 2], size: DeviceSize, pixels: &[u8]) {
         if self.width == 0 {
             self.origin = uv;
         }
         let stride = PAGE_SIDE as usize;
-        let start = self.width as usize;
+        let left = (uv[0] - self.origin[0]) as usize;
+        let top = (uv[1] - self.origin[1]) as usize;
         let width = size.width as usize;
-        let len = stride * size.height as usize;
+        let len = stride * (top + size.height as usize);
+        if self.pixels.capacity() < len {
+            self.pixels
+                .reserve_exact(len.next_power_of_two() - self.pixels.len());
+        }
         if self.pixels.len() < len {
             self.pixels.resize(len, 0);
         }
-        for (dest, src) in self
-            .pixels
+        for (dest, src) in self.pixels[top * stride..]
             .chunks_exact_mut(stride)
             .zip(pixels.chunks_exact(width))
         {
-            dest[start..start + width].copy_from_slice(src);
+            dest[left..left + width].copy_from_slice(src);
         }
-        self.width += size.width;
+        self.width = self.width.max((left + width) as u32);
     }
 }
 
@@ -308,20 +310,20 @@ impl Atlas {
 
 impl Pages {
     fn flush(&mut self, queue: &wgpu::Queue) {
-        let row = &mut self.pending;
-        if row.width == 0 {
+        let region = &mut self.pending;
+        if region.width == 0 {
             return;
         }
         let size = DeviceSize {
-            width: row.width,
-            height: row.pixels.len() as u32 / PAGE_SIDE,
+            width: region.width,
+            height: region.pixels.len() as u32 / PAGE_SIDE,
         };
         self.pages
             .back()
             .unwrap()
-            .write(queue, row.origin, size, PAGE_SIDE, &row.pixels);
-        row.width = 0;
-        row.pixels.clear();
+            .write(queue, region.origin, size, PAGE_SIDE, &region.pixels);
+        region.width = 0;
+        region.pixels.clear();
     }
 
     fn upload(
@@ -339,7 +341,9 @@ impl Pages {
             .pages
             .back_mut()
             .and_then(|page| page.allocate(size.width, size.height));
-        if pos.is_none_or(|uv| uv[1] != self.pending.origin[1]) {
+        // A partial first row has live tiles to its left. Flush before wrapping
+        // to x=0 so the upload rectangle never overwrites those older tiles.
+        if pos.is_none_or(|uv| uv[0] < self.pending.origin[0]) {
             self.flush(queue);
         }
         let uv = match pos {
