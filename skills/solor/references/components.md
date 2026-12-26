@@ -67,10 +67,11 @@ Initialize the draft with `cx.signal(TextInputState::new(""))`. In application k
 | Need | Solor mechanism |
 | --- | --- |
 | Change spacing, size, font, foreground or other supported style | Use a `Styled` builder. Give a setter the fixed value or compatible signal. Use `px`, `rem` or `percent` according to what the dimension is relative to. |
+| Round a surface and clip its children | Use `div().rounded_g2(px(24.)).overflow_hidden()` for continuous curvature or `.rounded(px(24.))` for circular corners. The last radius setter chooses the curve. [Corner styles](https://github.com/cradiy/solor/blob/main/crates/solor/src/style/styled.rs) |
 | Animate between supported property values | Declare a transition for the property, then change the bound value. This fits discrete changes such as toggling a panel or changing color. |
 | Draw a graph from samples | Keep layout in ordinary elements. Use `.paint(move |cx| ...)` for the plot area and read the sample signal inside it. A read there records the dependency for that drawing. |
 | Advance a simulation or sample a clock | Use `.on_frame_when(running, handler)` to update state on host frame ticks while active. Use elapsed time (and `solor::Instant` rather than `std::time::Instant` for monotonic timestamps across desktop, Android and Web) so the motion follows the available refresh rate. |
-| Handle touch scrolling or swipe gestures | Attach `.on_touch_pan(handler)` for `TouchPanEvent` (`Start`, `Update`, `End`, `Cancel`) with logical displacement and velocity. Ready-made widgets such as `ScrollArea`, `BottomSheet` and `Drawer` already wire touch pan coordination; see [Widgets and design systems](widgets.md). |
+| Handle touch scrolling or swipe gestures | Start with [built-in scrolling](lists.md#route-scroll-remainders) or [page drags](navigation.md#choose-who-owns-a-drag). Use `.on_touch_pan(handler)` for custom gestures. Ready-made widgets such as `ScrollArea`, `BottomSheet` and `Drawer` already coordinate pans. See [Widgets and design systems](widgets.md). |
 | Sample an external paint source on every frame | Choose `RefreshMode::Continuous` on that element. The default `OnDemand` mode already repaints when a tracked input changes. |
 
 Give a custom-painted element a size through layout. Paint receives its allocated logical size and origin; keep application coordinates local and reuse data already owned by the model. For drag gestures, capture the initiating pointer and release local drag state on pointer-up or cancellation. The scrollbar/seek-bar example shows the full interaction. [Live chart](https://github.com/cradiy/solor/blob/main/crates/solor-gallery/src/markets.rs) · [Pointer capture and seek bar](https://github.com/cradiy/solor/blob/main/crates/solor-gallery/src/lists.rs) · [Transition declarations](https://github.com/cradiy/solor/blob/main/crates/solor-gallery/src/transitions.rs) · [Frame behavior](https://github.com/cradiy/solor/blob/main/crates/solor/tests/frame_updates.rs)
@@ -79,7 +80,7 @@ A paint callback can return an error. Frame recording discards that element's dr
 
 ## Animate a subtree change
 
-Use a property transition for one animated style. For an entire page or palette, wrap the affected subtree once with `snapshot_transition`. Apply the state change **inside** `start` so the previous recorded frame is available as the source and the updated tree remains live. This example needs `solor` and `solor-effects`.
+Use a property transition for one animated style and a [navigation stack](navigation.md) for page history. For a palette or custom subtree change, wrap the affected subtree once with `snapshot_transition`. Apply the state change **inside** `start` so the previous recorded frame is available as the source and the updated tree remains live. This example needs `solor` and `solor-effects`.
 
 ```rust
 use solor::{Render, SnapshotTransition, component, div, snapshot_transition, text};

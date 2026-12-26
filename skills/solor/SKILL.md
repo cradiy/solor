@@ -1,6 +1,6 @@
 ---
 name: solor
-description: Build, debug, or package Rust apps using Solor. Use for shared GUI and TUI views, signals and virtual lists, widgets, notifications, system tray, Wayland surfaces and extensions, media, charts, game views, 3D rendering, or the Solor CLI.
+description: Build, debug, or package Rust apps using Solor. Use for shared GUI and TUI views, signals and virtual lists, Android navigation and gestures, widgets, notifications, system tray, Wayland surfaces and extensions, media, charts, game views, 3D rendering, or the Solor CLI.
 ---
 
 # Build applications with Solor
@@ -64,13 +64,16 @@ Read only the relevant references. Use the application's target and feature flag
 | Choose crates, Git revision, features, codecs or renderer | [Dependency and capability map](references/capabilities.md) |
 | Bind model state, observe changes, handle async work and cancellation | [Signal ownership and updates](references/state.md) |
 | Preserve row identity, edit, reorder, page or scroll a list | [Lists and SignalVec](references/lists.md) |
+| Open a detail page, preserve the previous view or handle predictive Back | [Page navigation and gestures](references/navigation.md) |
+| Coordinate nested scrollers or pass a fling to another viewport | [Scroll handoff](references/lists.md#route-scroll-remainders) |
+| Diagnose Android list stutter or missing glyphs | [Android scrolling and fonts](references/platforms.md#check-android-scrolling-and-fonts) |
 | Build a custom component, bind actions, edit text or schedule paint | [Components and input](references/components.md) |
 | Use controls, charts, themes, responsive layouts and overlays | [Widgets and themes](references/widgets.md) |
 | Share GUI and TUI code, choose Kitty output, handle terminal keys, cursor or cell coordinates | [Terminal applications](references/tui.md) |
 | Integrate simulation, gamepads, 3D scenes or custom GPU passes | [Games and 3D](references/games.md) |
 | Send system notifications, handle Android replies or keep a Linux tray item alive | [Notifications and tray](references/system-services.md) |
 | Blur the desktop behind a panel, use Afar glass or attach an application Wayland protocol | [Wayland surfaces](references/wayland.md) |
-| Animate a theme or page change and prewarm a GPU effect | [Snapshot transitions](references/components.md#animate-a-subtree-change) |
+| Animate a theme or custom subtree change and prewarm a GPU effect | [Snapshot transitions](references/components.md#animate-a-subtree-change) |
 | Enter, exit or observe fullscreen at runtime | [Fullscreen windows and browser gestures](references/platforms.md#switch-fullscreen-at-runtime) |
 | Diagnose low window FPS compared with headless rendering | [Frame pacing and presentation](references/platforms.md#diagnose-window-frame-rates) |
 | Pick, share or save files, load images, play audio or video | [Application recipes](references/recipes.md) |
