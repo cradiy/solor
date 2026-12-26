@@ -9,7 +9,8 @@ use solor::{
     rgb,
 };
 use solor_render_gpu::{
-    GpuFrame, GpuRenderHooks, GpuStage, GpuTextureSurface, GpuWindowExt, Renderer, WindowGpuContext,
+    GpuFrame, GpuRenderHooks, GpuRequirements, GpuStage, GpuTextureSurface, GpuWindowExt, Renderer,
+    WindowGpuContext,
 };
 use std::{cell::RefCell, rc::Rc};
 
@@ -30,9 +31,15 @@ impl PlatformWindow for Host {
 fn window_passes_share_one_encoder_without_overwriting_images_or_geometry() -> Result<()> {
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
     let adapter = pollster::block_on(instance.request_adapter(&Default::default()))?;
-    let (device, queue) = pollster::block_on(adapter.request_device(&Default::default()))?;
+    let requirements = GpuRequirements {
+        optional_features: wgpu::Features::TIMESTAMP_QUERY
+            | wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS,
+        ..Default::default()
+    };
+    let descriptor = requirements.device_descriptor(&adapter)?;
+    let (device, queue) = pollster::block_on(adapter.request_device(&descriptor))?;
     let format = wgpu::TextureFormat::Rgba8Unorm;
-    let mut ui_renderer = Renderer::new(&device, &queue, format)?;
+    let ui_renderer = Renderer::new(&device, &queue, format)?;
     let overlay = Rc::new(RefCell::new(Renderer::new(&device, &queue, format)?));
     let size = DeviceSize {
         width: 32,
@@ -113,9 +120,10 @@ fn window_passes_share_one_encoder_without_overwriting_images_or_geometry() -> R
         solor_render_gpu::GpuDeviceWatch::new(&device, std::task::Waker::noop().clone()),
     );
     assert_eq!(window.gpu_context().unwrap().device, device);
-    let mut render = || -> Result<Vec<[u8; 4]>> {
+    let ui_renderer = hooks.bind_renderer(ui_renderer);
+    let render = || -> Result<Vec<[u8; 4]>> {
         hooks.draw(
-            &mut ui_renderer,
+            &mut ui_renderer.borrow_mut(),
             &ui_frame,
             &target,
             size,
@@ -126,7 +134,14 @@ fn window_passes_share_one_encoder_without_overwriting_images_or_geometry() -> R
         Ok(image.readback()?.pixels().to_vec())
     };
     let screenshot = window.capture_gpu_frame();
+    let measurement = window.measure_gpu_frame();
     let pixels = render()?;
+    let result = pollster::block_on(measurement);
+    if device.features().contains(wgpu::Features::TIMESTAMP_QUERY) {
+        assert_eq!(result?.sequence, None);
+    } else {
+        assert!(result.is_err());
+    }
     assert_eq!(pollster::block_on(screenshot)?.pixels(), pixels);
     assert_eq!(pixels[3], [255, 0, 0, 255]);
     assert_eq!(pixels[7], [0, 255, 0, 255]);
@@ -356,7 +371,12 @@ fn offscreen_frame_reports_its_own_queue_submission() -> Result<()> {
     use solor::platform::{UiWindow, WindowHandler};
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
     let adapter = pollster::block_on(instance.request_adapter(&Default::default()))?;
-    let (device, queue) = pollster::block_on(adapter.request_device(&Default::default()))?;
+    let requirements = GpuRequirements {
+        optional_features: wgpu::Features::TIMESTAMP_QUERY,
+        ..Default::default()
+    };
+    let descriptor = requirements.device_descriptor(&adapter)?;
+    let (device, queue) = pollster::block_on(adapter.request_device(&descriptor))?;
     let renderer = Renderer::new(&device, &queue, wgpu::TextureFormat::Rgba8Unorm)?;
     let mut window =
         UiWindow::with_renderer(Ui::new(), component(|_| div().bg(rgb(0xff0000))), renderer)?;
@@ -370,8 +390,19 @@ fn offscreen_frame_reports_its_own_queue_submission() -> Result<()> {
         height: 4,
     }
     .at_unit_scale();
+    drop(window.renderer_mut().measure_gpu_frame());
+    let gpu = window.renderer_mut().measure_gpu_frame();
+    assert!(pollster::block_on(window.renderer_mut().measure_gpu_frame()).is_err());
     let output = window.frame(size, RasterScale::ONE)?;
     let timing = latest.take().unwrap();
+    if device.features().contains(wgpu::Features::TIMESTAMP_QUERY) {
+        assert_eq!(pollster::block_on(gpu)?.sequence, Some(timing.sequence));
+        let second = window.renderer_mut().measure_gpu_frame();
+        let (_, token) = window.prepare_frame(size, RasterScale::ONE)?;
+        assert_eq!(pollster::block_on(second)?.sequence, Some(token.sequence()));
+    } else {
+        assert!(pollster::block_on(gpu).is_err());
+    }
     let submission = timing.submission.unwrap();
     assert!(timing.render >= submission.encode + submission.submit);
     assert_eq!(output.readback()?.pixels(), &[[255, 0, 0, 255]; 16]);

@@ -232,6 +232,7 @@ impl FixedDraw {
 
 /// Commands in view-local logical coordinates and the matching pointer geometry.
 pub struct ViewFrame {
+    pub(crate) sequence: Option<std::num::NonZeroU64>,
     pub(crate) submission: Option<Rc<Cell<Option<crate::platform::SubmissionTiming>>>>,
     draws: Vec<Draw>,
     pointer: PointerFrame,
@@ -242,6 +243,11 @@ pub struct ViewFrame {
 }
 
 impl ViewFrame {
+    /// Matches a mounted window's frame token. Direct recordings have no sequence.
+    pub fn sequence(&self) -> Option<u64> {
+        self.sequence.map(std::num::NonZeroU64::get)
+    }
+
     /// Returns the visible insertion point for input method placement.
     pub fn caret_bounds(&self) -> Option<crate::text::CaretBounds> {
         self.text_selection?.head
@@ -1261,6 +1267,7 @@ impl Ui {
         }
         instance.repaints.borrow_mut().dirty.clear();
         Ok(ViewFrame {
+            sequence: None,
             submission: None,
             fixed_edges: if pointer.group_events().is_empty() {
                 cache

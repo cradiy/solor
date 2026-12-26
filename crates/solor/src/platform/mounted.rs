@@ -137,6 +137,7 @@ impl<R: ViewRenderer> UiWindow<R> {
         self.prepared = None;
         let reset = self.rendered != self.accepted;
         self.rendered += 1;
+        frame.sequence = std::num::NonZeroU64::new(self.rendered);
         let token = FrameToken {
             view: self.view,
             sequence: self.rendered,

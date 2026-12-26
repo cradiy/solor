@@ -430,8 +430,34 @@ impl PlatformWindow for WindowLife {
 /// Mounts the single rooted view for the current Android Activity.
 pub fn run_window<R: Render>(
     options: WindowOptions<'_>,
+    ui: Ui,
+    root: impl FnOnce(WindowHandle) -> R,
+) -> Result<()> {
+    mount_window(
+        options,
+        ui,
+        root,
+        #[cfg(feature = "gpu")]
+        None,
+    )
+}
+
+/// Mounts the Activity with Vulkan requirements retained across device recovery.
+#[cfg(feature = "gpu")]
+pub fn run_with_gpu_requirements<R: Render>(
+    options: WindowOptions<'_>,
+    ui: Ui,
+    root: impl FnOnce(WindowHandle) -> R,
+    requirements: Option<solor_render_gpu::GpuRequirements>,
+) -> Result<()> {
+    mount_window(options, ui, root, requirements)
+}
+
+fn mount_window<R: Render>(
+    options: WindowOptions<'_>,
     mut ui: Ui,
     root: impl FnOnce(WindowHandle) -> R,
+    #[cfg(feature = "gpu")] requirements: Option<solor_render_gpu::GpuRequirements>,
 ) -> Result<()> {
     let (life, pending_surface) = SESSION.with_borrow_mut(|session| {
         let session = session
@@ -469,6 +495,7 @@ pub fn run_window<R: Render>(
         Renderer::Gpu => {
             #[cfg(feature = "gpu")]
             {
+                let require_gpu = requirements.as_ref().is_some_and(|r| r.requires_gpu());
                 let prefer_transparent = cfg!(feature = "video");
                 if let Some(surface) = pending_surface {
                     let window = WindowHandle::new(Rc::downgrade(&platform));
@@ -481,10 +508,19 @@ pub fn run_window<R: Render>(
                         options.background,
                         prefer_transparent,
                         GpuMemoryPolicy::MemoryUsage,
+                        requirements,
                     ) {
                         Ok(presenter) => {
                             life.gpu_hooks.get_or_init(|| Rc::downgrade(&hooks));
                             Backend::Gpu(Box::new(presenter))
+                        }
+                        Err((error, surface)) if require_gpu => {
+                            SESSION.with_borrow_mut(|session| {
+                                if let Some(session) = session {
+                                    session.pending_surface = Some(surface);
+                                }
+                            });
+                            return Err(error);
                         }
                         Err((error, surface)) => {
                             log::warn!(
@@ -501,6 +537,7 @@ pub fn run_window<R: Render>(
                         }
                     }
                 } else {
+                    ensure!(!require_gpu, "required GPU has no active Android surface");
                     log::warn!(
                         "Android GPU requested without an active Surface; falling back to CPU renderer"
                     );

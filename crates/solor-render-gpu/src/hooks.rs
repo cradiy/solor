@@ -86,6 +86,10 @@ pub trait GpuWindowExt {
         listener: impl FnMut(Option<WindowGpuContext>) + 'static,
     ) -> Result<WindowSubscription>;
 
+    /// Requests and times one frame, including both application stages and the UI.
+    /// Enable `TIMESTAMP_QUERY` at device creation. Await the result outside the draw callback.
+    fn measure_gpu_frame(&self) -> impl Future<Output = Result<crate::GpuTiming>> + 'static;
+
     /// Captures the next GPU frame including both application stages, in device pixels.
     /// Requests issued before the same frame share its readback. Dropping the future
     /// before drawing cancels the request.
@@ -144,6 +148,23 @@ impl GpuWindowExt for WindowHandle {
             listener(Some(context));
         }
         Ok(hooks.listeners.observe(Box::new(listener)))
+    }
+
+    fn measure_gpu_frame(&self) -> impl Future<Output = Result<crate::GpuTiming>> + 'static {
+        let request = (|| {
+            let hooks = self
+                .renderer_context::<GpuRenderHooks>()
+                .context("GPU timing requires a GPU window")?;
+            let renderer = hooks
+                .renderer
+                .borrow()
+                .upgrade()
+                .context("GPU renderer is not ready")?;
+            let request = renderer.try_borrow_mut()?.request_timing()?;
+            (hooks.redraw)();
+            Ok(request)
+        })();
+        crate::timing::receive(request)
     }
 
     fn capture_gpu_frame(&self) -> impl Future<Output = Result<solor::ImageAsset>> + 'static {
@@ -328,6 +349,7 @@ impl GpuRenderHooks {
         let after = self.after.borrow().clone();
         let timer = frame.submission_timer();
         let mut encoder = renderer.device.create_command_encoder(&Default::default());
+        let sample = renderer.begin_timing(&mut encoder, frame);
         let format = renderer.format;
         let clear = wgpu::LoadOp::Clear(clear);
         let mut scene;
@@ -364,9 +386,10 @@ impl GpuRenderHooks {
             return Err(error);
         }
         if let Some(capture) = capture {
+            renderer.finish_timing(&mut encoder, sample);
             capture.finish(renderer, encoder, timer);
         } else {
-            renderer.submit(encoder, timer);
+            renderer.submit(encoder, timer, sample);
         }
         Ok(())
     }

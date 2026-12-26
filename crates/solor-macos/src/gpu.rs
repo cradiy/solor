@@ -207,13 +207,11 @@ impl Presenter {
                 eprintln!("gpu_adapter={:?}", adapter.get_info());
             }
             let descriptor = wgpu::DeviceDescriptor {
-                required_features: context.requirements.features,
-                required_limits: context.requirements.limits.clone(),
                 memory_hints: match context.memory_policy {
                     GpuMemoryPolicy::Performance => wgpu::MemoryHints::Performance,
                     GpuMemoryPolicy::MemoryUsage => wgpu::MemoryHints::MemoryUsage,
                 },
-                ..Default::default()
+                ..context.requirements.device_descriptor(&adapter)?
             };
             let (device, queue) = pollster::block_on(adapter.request_device(&descriptor))?;
             let watch = GpuDeviceWatch::new(&device, context.wake.clone());

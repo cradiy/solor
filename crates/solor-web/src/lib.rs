@@ -97,7 +97,14 @@ thread_local! {
 /// Call this from the application's entry point.
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 pub fn run_web(ui: Ui, root: impl Render) -> BrowserResult<()> {
-    mount_page(None, WindowOptions::new(""), ui, |_| root)
+    mount_page(
+        None,
+        WindowOptions::new(""),
+        ui,
+        |_| root,
+        #[cfg(feature = "gpu")]
+        None,
+    )
 }
 
 /// Builds the root with its browser window handle, then mounts the page view.
@@ -109,7 +116,25 @@ pub fn run_web_with_options<R: Render>(
     ui: Ui,
     root: impl FnOnce(WindowHandle) -> R,
 ) -> BrowserResult<()> {
-    mount_page(Some(options.title), options, ui, root)
+    mount_page(
+        Some(options.title),
+        options,
+        ui,
+        root,
+        #[cfg(feature = "gpu")]
+        None,
+    )
+}
+
+/// Mounts the page with device requirements retained across WebGPU recovery.
+#[cfg(all(target_arch = "wasm32", target_os = "unknown", feature = "gpu"))]
+pub fn run_with_gpu_requirements<R: Render>(
+    options: WindowOptions<'_>,
+    ui: Ui,
+    root: impl FnOnce(WindowHandle) -> R,
+    requirements: Option<solor_render_gpu::GpuRequirements>,
+) -> BrowserResult<()> {
+    mount_page(Some(options.title), options, ui, root, requirements)
 }
 
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
@@ -118,6 +143,7 @@ fn mount_page<R: Render>(
     options: WindowOptions<'_>,
     ui: Ui,
     root: impl FnOnce(WindowHandle) -> R,
+    #[cfg(feature = "gpu")] requirements: Option<solor_render_gpu::GpuRequirements>,
 ) -> BrowserResult<()> {
     PAGE_VIEW.with(|view| {
         let mut view = view
@@ -141,7 +167,16 @@ fn mount_page<R: Render>(
                 return Err(JsError::new("expected cpu or gpu for data-solor-renderer").into());
             }
         };
-        let mounted = WebView::mount_with_renderer(canvas, ui, root, title, options, renderer)?;
+        let mounted = WebView::mount_with_renderer(
+            canvas,
+            ui,
+            root,
+            title,
+            options,
+            renderer,
+            #[cfg(feature = "gpu")]
+            requirements.unwrap_or_default(),
+        )?;
         *view = Some(mounted);
         Ok(())
     })
@@ -327,6 +362,8 @@ impl WebView {
             None,
             WindowOptions::new(""),
             Renderer::Cpu,
+            #[cfg(feature = "gpu")]
+            Default::default(),
         )
     }
 
@@ -337,6 +374,7 @@ impl WebView {
         title: Option<&str>,
         options: WindowOptions<'_>,
         renderer: Renderer,
+        #[cfg(feature = "gpu")] requirements: solor_render_gpu::GpuRequirements,
     ) -> BrowserResult<Self> {
         let background = options.background;
         let budget = options.cpu_pixel_budget;
@@ -445,6 +483,8 @@ impl WebView {
         let task_pending = Rc::new(Cell::new(false));
         let task_state = Rc::downgrade(&state);
         let pending = task_pending.clone();
+        #[cfg(feature = "gpu")]
+        let recovery_requirements = requirements.clone();
         let poll_tasks = Closure::new(move |_: Event| {
             pending.set(false);
             dispatch(&task_state, |state| {
@@ -457,7 +497,13 @@ impl WebView {
                         hooks.detach_lost();
                     }
                     *state.mounted.renderer_mut() = CanvasRenderer::Starting;
-                    State::start_gpu(task_state.clone(), background, budget, true);
+                    State::start_gpu(
+                        task_state.clone(),
+                        background,
+                        budget,
+                        true,
+                        recovery_requirements.clone(),
+                    );
                 }
                 state.poll_tasks()
             });
@@ -507,7 +553,13 @@ impl WebView {
         }
         #[cfg(feature = "gpu")]
         if life.is_open() && renderer == Renderer::Gpu {
-            State::start_gpu(Rc::downgrade(&view.state), background, budget, false);
+            State::start_gpu(
+                Rc::downgrade(&view.state),
+                background,
+                budget,
+                false,
+                requirements,
+            );
         }
         let state = Rc::downgrade(&view.state);
         let life = Rc::downgrade(&life);
@@ -663,11 +715,17 @@ impl State {
         background: solor::platform::WindowBackground,
         budget: Option<u64>,
         recovering: bool,
+        requirements: solor_render_gpu::GpuRequirements,
     ) {
         wasm_bindgen_futures::spawn_local(async move {
-            let startup = gpu::Startup::new().await;
+            let startup = gpu::Startup::new(&requirements).await;
             dispatch(&weak, |state| {
-                state.finish_gpu_startup(startup, background, budget, recovering)
+                state.finish_gpu_startup(
+                    startup,
+                    background,
+                    budget,
+                    recovering || requirements.requires_gpu(),
+                )
             });
         });
     }
@@ -678,7 +736,7 @@ impl State {
         startup: anyhow::Result<gpu::Startup>,
         background: solor::platform::WindowBackground,
         budget: Option<u64>,
-        recovering: bool,
+        require_gpu: bool,
     ) -> BrowserResult<()> {
         let renderer = match startup.and_then(|gpu| {
             let hooks = self
@@ -693,7 +751,7 @@ impl State {
                 log::info!("Web renderer: WebGPU");
                 CanvasRenderer::Gpu(Box::new(gpu))
             }
-            Err(error) if recovering => return Err(js_error(error)),
+            Err(error) if require_gpu => return Err(js_error(error)),
             Err(error) => {
                 self.life.gpu_hooks.take();
                 log::warn!("WebGPU initialization failed, using CPU: {error:#}");

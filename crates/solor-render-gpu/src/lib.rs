@@ -1,7 +1,5 @@
 //! Draws Solor frames into a GPU texture.
-#[cfg(not(target_arch = "wasm32"))]
 mod adapter;
-#[cfg(not(target_arch = "wasm32"))]
 pub use adapter::{GpuAdapter, GpuRequirements};
 mod backdrop;
 mod bloom;
@@ -27,7 +25,9 @@ mod path;
 mod readback;
 mod shadow;
 mod texture;
+mod timing;
 pub use texture::GpuTextureSurface;
+pub use timing::GpuTiming;
 pub mod video;
 mod viewport;
 use anyhow::{Context as _, Result, ensure};
@@ -44,6 +44,7 @@ use wgpu::{BufferUsages, ShaderStages, TextureFormat};
 
 /// Pipelines and upload buffers for one device and SDR render-target format.
 pub struct Renderer {
+    timer: Option<Box<timing::Timer>>,
     cache_budget: GpuCacheBudget,
     layer_activity: cache::Activity,
     canvas_activity: cache::Activity,
@@ -333,6 +334,7 @@ impl Renderer {
             canvas_targets: Vec::new(),
             canvas_clear: Default::default(),
             masks: Default::default(),
+            timer: None,
             cache_budget: Default::default(),
             layer_activity: Default::default(),
             canvas_activity: Default::default(),
@@ -390,6 +392,7 @@ impl Renderer {
     ) -> Result<()> {
         let timer = frame.submission_timer();
         let mut encoder = self.device.create_command_encoder(&Default::default());
+        let sample = self.begin_timing(&mut encoder, frame);
         self.record(
             Recording::Immediate(&mut encoder),
             frame,
@@ -398,17 +401,35 @@ impl Renderer {
             scale,
             load,
         )?;
-        self.submit(encoder, timer);
+        self.submit(encoder, timer, sample);
         Ok(())
     }
 
     fn submit(
         &self,
-        encoder: wgpu::CommandEncoder,
+        mut encoder: wgpu::CommandEncoder,
         timer: solor::platform::SubmissionTimer<'_>,
+        sample: Option<timing::Sample>,
     ) -> wgpu::SubmissionIndex {
+        #[cfg(not(target_arch = "wasm32"))]
+        let timed = sample.is_some();
+        self.finish_timing(&mut encoder, sample);
         let commands = encoder.finish();
-        timer.submit(|| self.queue.submit([commands]))
+        let index = timer.submit(|| self.queue.submit([commands]));
+        #[cfg(not(target_arch = "wasm32"))]
+        if timed {
+            let device = self.device.clone();
+            let submission_index = Some(index.clone());
+            solor_io::IoExecutor::default().dispatch(move || {
+                if let Err(error) = device.poll(wgpu::PollType::Wait {
+                    submission_index,
+                    timeout: None,
+                }) {
+                    log::warn!("polling GPU timestamps: {error}");
+                }
+            });
+        }
+        index
     }
 
     /// Records UI into a caller-owned encoder. Submit it on this renderer's queue.

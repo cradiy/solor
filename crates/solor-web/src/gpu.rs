@@ -21,7 +21,7 @@ pub(super) struct Startup {
 }
 
 impl Startup {
-    pub(super) async fn new() -> Result<Self> {
+    pub(super) async fn new(requirements: &solor_render_gpu::GpuRequirements) -> Result<Self> {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
             backends: wgpu::Backends::BROWSER_WEBGPU,
             ..wgpu::InstanceDescriptor::new_without_display_handle()
@@ -35,7 +35,7 @@ impl Startup {
             "browser WebGPU adapter is software-only"
         );
         let (device, queue) = adapter
-            .request_device(&wgpu::DeviceDescriptor::default())
+            .request_device(&requirements.device_descriptor(&adapter)?)
             .await
             .context("could not initialize the browser WebGPU device")?;
 

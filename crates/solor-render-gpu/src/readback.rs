@@ -124,6 +124,7 @@ impl Renderer {
         let texture = self.capture_texture(extent, wgpu::TextureUsages::empty());
         let timer = frame.submission_timer();
         let mut encoder = self.device.create_command_encoder(&Default::default());
+        let sample = self.begin_timing(&mut encoder, frame);
         self.record(
             Recording::Immediate(&mut encoder),
             frame,
@@ -133,7 +134,7 @@ impl Renderer {
             wgpu::LoadOp::Clear(clear),
         )?;
         readback.copy(&mut encoder, &texture, complete);
-        Ok(self.submit(encoder, timer))
+        Ok(self.submit(encoder, timer, sample))
     }
 }
 
@@ -253,7 +254,7 @@ impl WindowCapture<'_> {
         #[cfg(target_arch = "wasm32")]
         {
             readback.copy(&mut encoder, target.texture(), complete);
-            renderer.submit(encoder, timer);
+            renderer.submit(encoder, timer, None);
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
@@ -263,7 +264,7 @@ impl WindowCapture<'_> {
             readback.copy(&mut encoder, target.texture(), move |pixels| {
                 let _ = send.send(pixels);
             });
-            let submission = renderer.submit(encoder, timer);
+            let submission = renderer.submit(encoder, timer, None);
             let device = renderer.device.clone();
             solor_io::IoExecutor::default().dispatch(move || {
                 let result = device.poll(wgpu::PollType::Wait {

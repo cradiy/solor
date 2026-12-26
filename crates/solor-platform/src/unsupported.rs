@@ -5,7 +5,11 @@ use solor::{Render, Ui};
 
 use super::{WindowHandle, WindowOptions};
 
-pub(super) struct Host;
+#[derive(Default)]
+pub(super) struct Host {
+    #[cfg(feature = "gpu")]
+    pub(super) gpu_requirements: Option<super::GpuRequirements>,
+}
 
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 pub(super) async fn open_url(url: &str) -> Result<()> {
@@ -34,7 +38,7 @@ pub(super) async fn open_url(_: &str) -> Result<()> {
     all(target_arch = "wasm32", target_os = "unknown")
 ))]
 pub(super) fn select() -> Result<Host> {
-    Ok(Host)
+    Ok(Host::default())
 }
 
 #[cfg(not(any(
@@ -75,6 +79,11 @@ impl Windows {
 }
 
 impl Host {
+    #[cfg(feature = "gpu")]
+    pub(super) fn set_gpu_requirements(&mut self, requirements: super::GpuRequirements) {
+        self.gpu_requirements = Some(requirements);
+    }
+
     pub(super) fn set_gpu_memory_policy(&mut self, _: super::GpuMemoryPolicy) {}
 
     pub(super) fn run(&self, _: impl FnOnce(Windows) -> Result<()>) -> Result<()> {

@@ -7,7 +7,7 @@ use solor::{
     platform::{GpuMemoryPolicy, WindowBackground},
     raster::{DeviceSize, RasterScale},
 };
-use solor_render_gpu::{GpuRenderHooks, Renderer, WindowGpuContext};
+use solor_render_gpu::{GpuRenderHooks, GpuRequirements, Renderer, WindowGpuContext};
 use std::rc::Rc;
 use wgpu::{
     CurrentSurfaceTexture as Acquisition,
@@ -255,6 +255,7 @@ pub(crate) struct GpuPresenter {
     wake: std::task::Waker,
     watch: solor_render_gpu::GpuDeviceWatch,
     memory_policy: GpuMemoryPolicy,
+    requirements: Option<GpuRequirements>,
     active: Option<ActiveSurface>,
     instance: wgpu::Instance,
     adapter: wgpu::Adapter,
@@ -276,6 +277,7 @@ impl GpuPresenter {
         background: WindowBackground,
         prefer_transparent: bool,
         memory_policy: GpuMemoryPolicy,
+        requirements: Option<GpuRequirements>,
     ) -> std::result::Result<Self, (anyhow::Error, surface::Surface)> {
         let default_flags = wgpu::InstanceFlags::default();
         let (mut probe_flags, (mut instance, mut surface, mut adapter)) = match probe_adapter(
@@ -318,17 +320,21 @@ impl GpuPresenter {
                 Err(error) => return Err((error, native)),
             }
         }
-        let adapter_limits = adapter.limits();
-        let limits = wgpu::Limits::downlevel_defaults()
-            .using_resolution(adapter_limits.clone())
-            .using_alignment(adapter_limits);
-        let device_desc = wgpu::DeviceDescriptor {
-            required_limits: limits,
-            memory_hints: match memory_policy {
-                GpuMemoryPolicy::Performance => wgpu::MemoryHints::Performance,
-                GpuMemoryPolicy::MemoryUsage => wgpu::MemoryHints::MemoryUsage,
-            },
-            ..Default::default()
+        // Optional features alone must not raise the Android baseline or shrink the surface limit.
+        let mut request = requirements.clone().unwrap_or_default();
+        if request.limits == wgpu::Limits::default() && request.preferred_limits.is_none() {
+            let limits = adapter.limits();
+            request.limits = wgpu::Limits::downlevel_defaults()
+                .using_resolution(limits.clone())
+                .using_alignment(limits);
+        }
+        let mut device_desc = match request.device_descriptor(&adapter) {
+            Ok(desc) => desc,
+            Err(error) => return Err((error, native)),
+        };
+        device_desc.memory_hints = match memory_policy {
+            GpuMemoryPolicy::Performance => wgpu::MemoryHints::Performance,
+            GpuMemoryPolicy::MemoryUsage => wgpu::MemoryHints::MemoryUsage,
         };
         let device_result = if disable_memory_budget {
             open_device_without_memory_budget(&adapter, &device_desc)
@@ -395,6 +401,7 @@ impl GpuPresenter {
             wake,
             watch,
             memory_policy,
+            requirements,
             hooks,
             active: Some(ActiveSurface {
                 surface,
@@ -449,6 +456,7 @@ impl GpuPresenter {
                 self.background,
                 self.prefer_transparent,
                 self.memory_policy,
+                self.requirements.clone(),
             )
             .map_err(|(error, _)| error)?;
             return Ok(());

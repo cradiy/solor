@@ -108,12 +108,11 @@ pub use solor::platform::{
 pub use solor_linux::{
     WaylandExtension, WaylandSurface, WaylandWindowExt, layer_shell, popup, session_lock,
 };
-#[cfg(all(any(target_os = "linux", target_os = "macos"), feature = "gpu"))]
-pub use solor_render_gpu::{GpuAdapter, GpuRequirements};
 #[cfg(feature = "gpu")]
 pub use solor_render_gpu::{
-    GpuCacheBudget, GpuCacheStats, GpuCanvasFrame, GpuFrame, GpuPaintExt, GpuStage,
-    GpuTextureStats, GpuWindowExt, WindowGpuContext, cached_gpu_canvas, gpu_canvas,
+    GpuAdapter, GpuCacheBudget, GpuCacheStats, GpuCanvasFrame, GpuFrame, GpuPaintExt,
+    GpuRequirements, GpuStage, GpuTextureStats, GpuTiming, GpuWindowExt, WindowGpuContext,
+    cached_gpu_canvas, gpu_canvas,
 };
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 pub use solor_web::{WebView, register_web_font};
@@ -551,8 +550,8 @@ impl SystemPlatform {
         self
     }
 
-    /// Requires these capabilities when opening the first GPU window.
-    #[cfg(all(any(target_os = "linux", target_os = "macos"), feature = "gpu"))]
+    /// Configures the GPU device on startup and recovery. Desktop windows share a device.
+    #[cfg(feature = "gpu")]
     #[must_use]
     pub fn with_gpu_requirements(mut self, requirements: GpuRequirements) -> Self {
         self.host.set_gpu_requirements(requirements);
@@ -615,12 +614,18 @@ impl SystemPlatform {
                 options.parent.is_none() && !options.modal,
                 "Web windows cannot have a native parent or be modal"
             );
-            solor_web::run_web_with_options(
-                options.renderer(options.renderer.unwrap_or(self.renderer)),
-                configured_ui(ui, &self.assets),
+            let options = options.renderer(options.renderer.unwrap_or(self.renderer));
+            let ui = configured_ui(ui, &self.assets);
+            #[cfg(feature = "gpu")]
+            let result = solor_web::run_with_gpu_requirements(
+                options,
+                ui,
                 root,
-            )
-            .map_err(|error| anyhow::anyhow!("mounting the browser view: {error:?}"))
+                self.host.gpu_requirements.clone(),
+            );
+            #[cfg(not(feature = "gpu"))]
+            let result = solor_web::run_web_with_options(options, ui, root);
+            result.map_err(|error| anyhow::anyhow!("mounting the browser view: {error:?}"))
         }
         #[cfg(target_os = "android")]
         {
@@ -634,11 +639,18 @@ impl SystemPlatform {
                 renderer != Renderer::Gpu,
                 "GPU rendering requires enabling the `gpu` feature on `solor-platform`"
             );
-            solor_android::run_window(
-                options.renderer(renderer),
-                configured_ui(ui, &self.assets),
+            let options = options.renderer(renderer);
+            let ui = configured_ui(ui, &self.assets);
+            #[cfg(feature = "gpu")]
+            let result = solor_android::run_with_gpu_requirements(
+                options,
+                ui,
                 root,
-            )
+                self.host.gpu_requirements.clone(),
+            );
+            #[cfg(not(feature = "gpu"))]
+            let result = solor_android::run_window(options, ui, root);
+            result
         }
         #[cfg(not(any(
             target_os = "android",

@@ -33,8 +33,21 @@ fn explicit_selection_matches_the_device_and_rejects_unknown_ids() -> anyhow::Re
         vendor: info.vendor,
         device: info.device,
     };
-    let selected =
-        pollster::block_on(requirements.request_adapter(&instance, backend, None))?.get_info();
+    let adapter = pollster::block_on(requirements.request_adapter(&instance, backend, None))?;
+    let selected = adapter.get_info();
+    requirements.optional_features =
+        wgpu::Features::TIMESTAMP_QUERY | wgpu::Features::POLYGON_MODE_LINE;
+    requirements.preferred_limits = Some(wgpu::Limits {
+        max_texture_dimension_2d: u32::MAX,
+        ..Default::default()
+    });
+    let descriptor = requirements.device_descriptor(&adapter)?;
+    assert_eq!(descriptor.required_limits, requirements.limits);
+    let (device, _) = pollster::block_on(adapter.request_device(&descriptor))?;
+    assert_eq!(
+        device.features(),
+        adapter.features() & requirements.optional_features
+    );
     assert_eq!(
         (selected.vendor, selected.device),
         (info.vendor, info.device)
