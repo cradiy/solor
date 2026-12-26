@@ -236,7 +236,7 @@ struct Session {
     pointer_icon: cursor::PointerIcon,
     file_drop: file_drop::FileDrop,
     accessibility: accessibility::Accessibility,
-    back_overlay_active: bool,
+    back_enabled: bool,
 }
 
 impl Session {
@@ -410,15 +410,7 @@ impl PlatformWindow for WindowLife {
     }
     fn set_close_guard(&self, handler: Rc<dyn Fn() -> bool>) {
         self.close_guard.replace(Some(handler));
-        if let Err(error) = self
-            .wake
-            .with_view("register Android Back handling", |env, view| {
-                env.call_method(view, "enableCloseGuard", "()V", &[])?;
-                Ok(())
-            })
-        {
-            log::error!("{error:#}");
-        }
+        self.wake.request();
     }
     fn close(&self) {
         if self.retire() {

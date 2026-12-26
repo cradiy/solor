@@ -36,8 +36,7 @@ import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
 import android.view.inputmethod.InputMethodManager
 import android.widget.FrameLayout
-import android.window.OnBackInvokedCallback
-import android.window.OnBackInvokedDispatcher
+import android.view.WindowInsets
 import java.io.File
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
@@ -110,7 +109,7 @@ internal object Bridge {
     @JvmStatic external fun a11yHitTest(x: Float, y: Float): Int
     @JvmStatic external fun a11yPerformAction(virtualId: Int, action: Int, text: String?, num: Double, arg1: Int, arg2: Int): Boolean
     @JvmStatic external fun a11yDrainEvents(): IntArray
-    @JvmStatic external fun back(): Boolean
+    @JvmStatic external fun back(phase: Int, edge: Int, progress: Float): Boolean
     @JvmStatic external fun fileDrag(inside: Boolean, x: Float, y: Float): Boolean
     @JvmStatic external fun dropFiles(files: Array<AndroidDocument>): Boolean
     @JvmStatic external fun filePickerResult(token: Long, documents: Array<out Any>?, error: String?)
@@ -122,7 +121,6 @@ open class SolorActivity : Activity() {
     private var fullscreenHost: FullscreenHost? = null
     private var systemBarHost: SystemBarHost? = null
     private var windowInsetsHost: WindowInsetsHost? = null
-    private var closeGuardBackCallback: OnBackInvokedCallback? = null
     internal val systemNotifications by lazy { SystemNotifications(this) }
     internal val filePicker = FilePicker(this)
     internal val runtimePermissions = RuntimePermissions(this)
@@ -274,32 +272,7 @@ open class SolorActivity : Activity() {
 
     @Suppress("DEPRECATION", "OVERRIDE_DEPRECATION")
     override fun onBackPressed() {
-        if (view.dismissTextEditMenu()) return
-        if (!view.hasSession || Bridge.back()) {
-            super.onBackPressed()
-        } else {
-            view.requestFrame()
-        }
-    }
-
-    @Suppress("DEPRECATION")
-    internal fun updateBackIntercept(enabled: Boolean) {
-        if (Build.VERSION.SDK_INT < 33) return
-        val registered = closeGuardBackCallback
-        if (enabled && registered == null) {
-            val callback = object : OnBackInvokedCallback {
-                override fun onBackInvoked() {
-                    if (closeGuardBackCallback === this) onBackPressed()
-                }
-            }
-            onBackInvokedDispatcher.registerOnBackInvokedCallback(
-                OnBackInvokedDispatcher.PRIORITY_DEFAULT, callback,
-            )
-            closeGuardBackCallback = callback
-        } else if (!enabled && registered != null) {
-            closeGuardBackCallback = null
-            onBackInvokedDispatcher.unregisterOnBackInvokedCallback(registered)
-        }
+        if (!view.handleBack()) super.onBackPressed()
     }
 }
 
@@ -322,8 +295,8 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
     private val motionPreferences = MotionPreferences(activity.applicationContext.contentResolver, handler, ::reportReducedMotion)
     private val contacts = mutableSetOf<Int>()
     private var resumed = false
-    private var closeGuardEnabled = false
-    private var backOverlayActive = false
+    private val systemBack = SystemBack(activity, this)
+    private var backEnabled = false
     private var pendingFullscreen: Boolean? = null
     private var pendingReducedMotion: Boolean? = null
     private var latestInsets: IntArray? = null
@@ -515,21 +488,34 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
         pointerIcon = if (type == PointerIcon.TYPE_ARROW) null else PointerIcon.getSystemIcon(context, type)
     }
 
-    private fun syncBackIntercept() {
-        activity.updateBackIntercept(resumed && (closeGuardEnabled || backOverlayActive))
-    }
+    private fun imeVisible() = Build.VERSION.SDK_INT >= 30 &&
+        rootWindowInsets?.isVisible(WindowInsets.Type.ime()) == true
 
-    fun enableCloseGuard() {
-        if (disposed) return
-        closeGuardEnabled = true
-        syncBackIntercept()
+    internal fun canPreviewBack() = !imeVisible() && !textEditMenu.isShowing()
+
+    internal fun handleBack(): Boolean {
+        if (!hasSession) return false
+        if (dismissTextEditMenu()) {
+            systemBack.cancel()
+            return true
+        }
+        if (imeVisible()) {
+            systemBack.cancel()
+            windowToken?.let { inputManager().hideSoftInputFromWindow(it, 0) }
+            return true
+        }
+        return systemBack.commit()
     }
 
     @Suppress("unused") // Called from Rust.
-    fun setBackOverlayActive(active: Boolean) {
-        if (disposed || backOverlayActive == active) return
-        backOverlayActive = active
+    fun setBackEnabled(enabled: Boolean) {
+        backEnabled = enabled
         syncBackIntercept()
+    }
+
+    internal fun syncBackIntercept() {
+        val active = resumed && attached && hasWindowFocus() && !disposed
+        systemBack.update(active && (backEnabled || textEditMenu.isShowing()))
     }
 
     fun hostActivity(): SolorActivity = activity
@@ -673,7 +659,11 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
 
     private fun focusChanged() {
         val active = resumed && attached && hasWindowFocus()
-        if (!active) mouse.reset()
+        if (!active) {
+            systemBack.cancel()
+            mouse.reset()
+        }
+        syncBackIntercept()
         if (hasSession) Bridge.active(active)
         syncIme()
     }
@@ -705,7 +695,6 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
         resumed = true
         motionPreferences.resume()
         accessibility.resume()
-        syncBackIntercept()
         focusChanged()
         wake()
     }
@@ -715,7 +704,6 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
         resumed = false
         motionPreferences.pause()
         accessibility.pause()
-        syncBackIntercept()
         cancelTouches()
         focusChanged()
         stopFrames()
@@ -731,8 +719,8 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
         if (usb.isInitialized()) usb.value.close()
         motionPreferences.pause()
         if (pointerIcon != null) pointerIcon = null
-        backOverlayActive = false
-        activity.updateBackIntercept(false)
+        systemBack.cancel()
+        systemBack.update(false)
         syncIme()
         stopFrames()
         if (hasSession) Bridge.destroy()
@@ -814,7 +802,7 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
         }
     }
 
-    internal fun dismissTextEditMenu(): Boolean {
+    private fun dismissTextEditMenu(): Boolean {
         if (!textEditMenu.isShowing()) return false
         closeTextEditing()
         return true

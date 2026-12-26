@@ -4,20 +4,16 @@ import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.graphics.Rect
 import android.graphics.RectF
-import android.os.Build
 import android.view.ActionMode
 import android.view.Menu
 import android.view.MenuItem
 import android.view.View
-import android.window.OnBackInvokedCallback
-import android.window.OnBackInvokedDispatcher
 import kotlin.math.ceil
 import kotlin.math.floor
 
 internal class TextEditMenu(private val view: SolorView) : ActionMode.Callback2() {
     private var session = 0L
     private var mode: ActionMode? = null
-    private var unregisterBack: (() -> Unit)? = null
     private var dragging = false
     private var readOnly = false
     private var hasSelection = false
@@ -56,8 +52,7 @@ internal class TextEditMenu(private val view: SolorView) : ActionMode.Callback2(
     private fun finishMode() {
         val closing = mode
         mode = null
-        unregisterBack?.invoke()
-        unregisterBack = null
+        if (closing != null) view.syncBackIntercept()
         closing?.finish()
     }
 
@@ -92,19 +87,11 @@ internal class TextEditMenu(private val view: SolorView) : ActionMode.Callback2(
         if (current == null) {
             mode = view.startActionMode(this, ActionMode.TYPE_FLOATING)
             if (mode == null) close()
-            else registerBack()
+            else view.syncBackIntercept()
         } else {
             if (actionsChanged) current.invalidate()
             if (moved) current.invalidateContentRect()
         }
-    }
-
-    private fun registerBack() {
-        if (Build.VERSION.SDK_INT < 33) return
-        val dispatcher = view.findOnBackInvokedDispatcher() ?: return
-        val callback = OnBackInvokedCallback { view.dismissTextEditMenu() }
-        dispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, callback)
-        unregisterBack = { dispatcher.unregisterOnBackInvokedCallback(callback) }
     }
 
     private fun refreshClipboard(): Boolean {
@@ -156,6 +143,7 @@ internal class TextEditMenu(private val view: SolorView) : ActionMode.Callback2(
     override fun onDestroyActionMode(mode: ActionMode) {
         if (this.mode !== mode) return
         this.mode = null
+        view.syncBackIntercept()
         view.closeTextEditing()
     }
 }

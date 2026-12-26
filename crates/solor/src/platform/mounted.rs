@@ -456,17 +456,12 @@ impl<R: ViewRenderer> WindowHandler<R::Target> for UiWindow<R> {
         self.ui.drop_files(self.view, target, paths)
     }
 
-    fn has_dismissible_overlay(&self) -> bool {
-        self.ui.has_dismissible_overlay(self.view)
+    fn handles_back(&self) -> Result<bool> {
+        self.ui.handles_back(self.view)
     }
 
-    fn dismiss_top_overlay(&mut self) -> Result<bool> {
-        self.ui.flush()?;
-        let dismissed = self.ui.dismiss_top_overlay(self.view)?;
-        if dismissed {
-            self.ui.flush()?;
-        }
-        Ok(dismissed)
+    fn dispatch_back(&mut self, event: crate::BackEvent) -> Result<bool> {
+        self.ui.dispatch_back(self.view, event)
     }
 
     fn text_input_session(&self) -> Option<u64> {
