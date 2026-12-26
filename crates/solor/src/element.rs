@@ -1,5 +1,7 @@
 //! Composition, conversion at attachment, and retained element behavior.
 mod bloom;
+mod navigation;
+pub use navigation::NavigationStack;
 mod pixelate;
 mod progressive_blur;
 pub use pixelate::{Pixelate, pixelate};

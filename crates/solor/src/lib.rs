@@ -137,8 +137,8 @@ mod snapshot_transition;
 pub use element::{
     AnyElement, BlendMode, Bloom, BlurEdge, Children, CpuLayerEffect, CpuLayerPair,
     CpuSubtreeFilter, Div, Draw, Element, FillRule, FilterRegion, HostPrimitive, IntoElement,
-    Label, LayerShader, LineCap, LineJoin, Node, PaintContext, ParentElement, Pixelate,
-    ProgressiveBlur, RefreshMode, RefreshPolicy, Render, Stroke, StrokeDash, StrokeSide,
+    Label, LayerShader, LineCap, LineJoin, NavigationStack, Node, PaintContext, ParentElement,
+    Pixelate, ProgressiveBlur, RefreshMode, RefreshPolicy, Render, Stroke, StrokeDash, StrokeSide,
     TextContent, alpha_mask, bloom, div, element, layer_pair, pixelate, progressive_blur,
     subtree_filter, subtree_filter_with_params, text,
 };
