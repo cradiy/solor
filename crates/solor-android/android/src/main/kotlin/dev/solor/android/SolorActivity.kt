@@ -330,7 +330,8 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
     private var insetsDirty = false
     private var waitingForInsetLayout = false
     private var attached = false
-    private var queued = false
+    private enum class FrameRequest { IDLE, RESERVED, ONCE, CONTINUOUS }
+    private var queued = FrameRequest.IDLE
     private var imeSession = 0L
     private var readonlySelectionSession = 0L
     private var inputConnection: SolorInputConnection? = null
@@ -362,13 +363,16 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
         selectionChanged()
     }
     private val frame = Choreographer.FrameCallback { timestamp ->
-        queued = false
+        val continuous = queued == FrameRequest.CONTINUOUS
+        queued = FrameRequest.IDLE
         if (resumed && attached && !disposed) {
             if (waitingForInsetLayout && (isLayoutRequested || (parent as? View)?.isLayoutRequested == true)) {
                 requestFrame()
                 return@FrameCallback
             }
             waitingForInsetLayout = false
+            // Submitting a buffer can block past the next vsync request deadline.
+            if (continuous) queueFrame(FrameRequest.RESERVED)
             selectionHandles.beforeFrame(timestamp)
             val delay = Bridge.draw(timestamp)
             val updateSelection = imeSelectionDirty
@@ -377,8 +381,12 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
             accessibility.syncEvents()
             inputConnection?.updateCursorAnchor()
             selectionHandles.update()?.let { textEditMenu.update(it, selectionHandles.editorBounds()) }
-            if (delay == 0L || selectionHandles.needsScrollFrame()) requestFrame()
-            else if (delay > 0L) handler.postDelayed(delayedFrame, delay)
+            if (delay == 0L || selectionHandles.needsScrollFrame()) {
+                queueFrame(FrameRequest.CONTINUOUS)
+            } else {
+                if (queued == FrameRequest.RESERVED) stopFrames()
+                if (delay > 0L && queued == FrameRequest.IDLE) handler.postDelayed(delayedFrame, delay)
+            }
         }
     }
 
@@ -648,18 +656,19 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
         }
     }.getOrNull()
 
-    internal fun requestFrame() {
+    internal fun requestFrame() = queueFrame(FrameRequest.ONCE)
+
+    private fun queueFrame(request: FrameRequest) {
+        if (!resumed || !attached || disposed) return
         handler.removeCallbacks(delayedFrame)
-        if (!queued && resumed && attached && !disposed) {
-            queued = true
-            choreographer.postFrameCallback(frame)
-        }
+        if (queued == FrameRequest.IDLE) choreographer.postFrameCallback(frame)
+        if (queued != FrameRequest.CONTINUOUS) queued = request
     }
 
     private fun stopFrames() {
         handler.removeCallbacks(delayedFrame)
         choreographer.removeFrameCallback(frame)
-        queued = false
+        queued = FrameRequest.IDLE
     }
 
     private fun focusChanged() {
