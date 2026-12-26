@@ -2,6 +2,7 @@
 #![cfg(target_os = "windows")]
 
 mod clipboard;
+mod file_drop;
 mod file_picker;
 mod ime;
 mod input;
@@ -32,7 +33,7 @@ use native::{Event, NativeWindow};
 type ErrorHandler = Rc<dyn Fn(WindowHandle, &anyhow::Error)>;
 
 struct Runtime {
-    windows: RefCell<Vec<Mounted>>,
+    windows: RefCell<Vec<file_drop::RegisteredWindow>>,
     inboxes: RefCell<Vec<channel::Inbox<WindowsApplication>>>,
     error_handler: RefCell<Option<ErrorHandler>>,
     waker: Waker,
@@ -46,6 +47,7 @@ impl WindowsApplication {
     /// Runs until all windows and application channels have closed.
     pub fn run(setup: impl FnOnce(Self) -> Result<()>) -> Result<()> {
         let pump = native::Pump::new()?;
+        let _ole = file_drop::Ole::initialize()?;
         let runtime = Rc::new(Runtime {
             windows: RefCell::default(),
             inboxes: RefCell::default(),
@@ -69,7 +71,8 @@ impl WindowsApplication {
                 }
             });
             windows.append(&mut runtime.windows.borrow_mut());
-            for mounted in &mut windows {
+            for registered in &windows {
+                let mut mounted = registered.mounted.borrow_mut();
                 match mounted.update(&runtime.waker) {
                     Ok(Some(next)) => deadline = Some(deadline.map_or(next, |d| d.min(next))),
                     Ok(None) => {}
@@ -83,7 +86,7 @@ impl WindowsApplication {
                     }
                 }
             }
-            windows.retain(|w| w.window.is_open());
+            windows.retain(|w| w.mounted.borrow().window.is_open());
             if !runtime.windows.borrow().is_empty() || !runtime.inboxes.borrow().is_empty() {
                 continue;
             }
@@ -93,7 +96,7 @@ impl WindowsApplication {
             // Native calls on one window can synchronously enqueue events on another.
             if !windows
                 .iter()
-                .any(|mounted| mounted.window.native.pending())
+                .any(|w| w.mounted.borrow().window.native.pending())
             {
                 pump.wait(deadline)?;
             }
@@ -162,13 +165,14 @@ impl WindowsApplication {
         handler.set_clipboard(Rc::new(clipboard::WindowClipboard(Rc::downgrade(&window))));
         handler.set_window_resizable(options.resizable)?;
         if window.is_open() {
-            window.native.show();
-            runtime.windows.borrow_mut().push(Mounted {
-                window,
+            let registered = file_drop::RegisteredWindow::new(Mounted {
+                window: window.clone(),
                 handler,
                 started: Instant::now(),
                 last_frame: None,
-            });
+            })?;
+            window.native.show();
+            runtime.windows.borrow_mut().push(registered);
         }
         Ok(handle)
     }
@@ -283,6 +287,11 @@ impl Mounted {
             match event {
                 Event::Close => w.request_close(),
                 Event::Input(event) => self.dispatch(event)?,
+                Event::Files(target, paths) => {
+                    if self.handler.drop_files(target, &paths)? {
+                        w.dirty.set(true);
+                    }
+                }
                 Event::Ime(session, edit) => {
                     if self.ime_session() == Some(session) {
                         self.dispatch(WindowEvent::TextInput(edit))?;

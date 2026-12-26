@@ -148,6 +148,7 @@ impl Drop for Pump {
 pub(super) enum Event {
     Input(WindowEvent),
     Ime(u64, TextInputEvent),
+    Files(solor::NodeId, Vec<std::path::PathBuf>),
     Close,
 }
 
@@ -290,6 +291,10 @@ impl NativeWindow {
     pub(super) fn pending(&self) -> bool {
         !self.messages.queue.borrow().is_empty()
             || (self.messages.repaint.get() && !self.minimized())
+    }
+
+    pub(super) fn enqueue(&self, event: Event) {
+        self.messages.queue.borrow_mut().push_back(event);
     }
 
     pub(super) fn next_event(&self) -> Option<Event> {
