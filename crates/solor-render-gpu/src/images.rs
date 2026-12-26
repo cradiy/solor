@@ -143,6 +143,7 @@ impl SampledImage {
 }
 
 pub(super) struct Images {
+    activity: super::cache::Activity,
     sampler: ImageSampler,
     resident: HashMap<TextureSource, Texture>,
     #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
@@ -364,7 +365,7 @@ fn surface_texture<'a>(
 
 impl Images {
     pub(super) fn stats(&self) -> super::GpuTextureStats {
-        let mut stats = super::GpuTextureStats::default();
+        let mut stats = self.activity.stats();
         for texture in self.resident.values() {
             stats.add(&texture.pixels);
         }
@@ -379,6 +380,7 @@ impl Images {
     pub(super) fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Self {
         Self {
             sampler: ImageSampler::new(device, queue, Default::default()),
+            activity: Default::default(),
             resident: HashMap::new(),
             #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
             browser_upload: Default::default(),
@@ -427,14 +429,21 @@ impl Images {
             }
             let prepared = (|| -> Result<_> {
                 let entry = match self.resident.entry(asset) {
-                    Entry::Occupied(entry) => entry.into_mut(),
+                    Entry::Occupied(entry) => {
+                        self.activity.hits += 1;
+                        entry.into_mut()
+                    }
                     Entry::Vacant(entry) => {
+                        self.activity.misses += 1;
                         let extent = entry.key().extent(device)?;
                         let usage = entry.key().texture_usage();
                         let mut texture = reusable
                             .get_mut(&(extent.width, extent.height, usage))
                             .and_then(Vec::pop)
-                            .unwrap_or_else(|| Texture::new(&self.sampler, extent, usage));
+                            .unwrap_or_else(|| {
+                                self.activity.allocations += 1;
+                                Texture::new(&self.sampler, extent, usage)
+                            });
                         texture.external = external;
                         #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
                         if let Some(frame) = entry.key().browser_frame()

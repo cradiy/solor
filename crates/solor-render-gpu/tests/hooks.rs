@@ -325,6 +325,11 @@ fn offscreen_images_outlive_renderer_cache_eviction() -> Result<()> {
     assert_eq!(stats.images.bytes, 16);
     assert_eq!(stats.outputs.bytes, 64 * 32 * 4);
     assert!(stats.glyph_entries > 0 && stats.masks.bytes > 0);
+    drop(renderer.render(ui.record_frame(view)?, size, RasterScale(1.), false)?);
+    let warm = renderer.cache_stats();
+    assert!(warm.masks.hits > stats.masks.hits);
+    assert_eq!(warm.masks.misses, stats.masks.misses);
+    assert_eq!(warm.outputs.hit_rate(), None);
     renderer.set_cache_budget(GpuCacheBudget {
         image_bytes: Some(16),
         mask_bytes: Some(0),
@@ -335,7 +340,12 @@ fn offscreen_images_outlive_renderer_cache_eviction() -> Result<()> {
     let second = renderer.render(ui.record_frame(view)?, size, RasterScale(1.), false)?;
     assert_eq!(renderer.cache_stats().total_bytes(), 16);
     renderer.trim_cache();
-    assert_eq!(renderer.cache_stats().total_bytes(), 0);
+    let trimmed = renderer.cache_stats();
+    assert_eq!(trimmed.total_bytes(), 0);
+    assert_eq!((trimmed.images.hits, trimmed.images.misses), (2, 1));
+    assert_eq!(trimmed.images.evictions(), 1);
+    assert!(trimmed.masks.misses > warm.masks.misses);
+    assert_eq!(trimmed.masks.evictions(), warm.masks.allocations * 2);
     assert_eq!(first.readback()?.pixels(), second.readback()?.pixels());
     Ok(())
 }

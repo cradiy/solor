@@ -277,9 +277,12 @@ impl Renderer {
                 };
                 let request = &mut requests[index];
                 let size = request.size;
-                let allocate = || Target {
-                    layer: layers::Layer::new(&self.device, &self.images, size, self.format),
-                    content: None,
+                let mut allocate = || {
+                    self.canvas_activity.allocations += 1;
+                    Target {
+                        layer: layers::Layer::new(&self.device, &self.images, size, self.format),
+                        content: None,
+                    }
                 };
                 if self.canvas_targets.len() == used {
                     self.canvas_targets.push(allocate());
@@ -290,9 +293,13 @@ impl Renderer {
                 used += 1;
                 let target = &mut self.canvas_targets[slot];
                 let previous_revision = target.previous_revision(request, scale);
-                if previous_revision.is_some() && previous_revision == request.revision {
-                    request.target = Some(slot);
-                    continue;
+                if request.revision.is_some() {
+                    if previous_revision == request.revision {
+                        self.canvas_activity.hits += 1;
+                        request.target = Some(slot);
+                        continue;
+                    }
+                    self.canvas_activity.misses += 1;
                 }
                 target.invalidate();
                 let frame = GpuCanvasFrame {

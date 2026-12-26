@@ -27,19 +27,58 @@ impl Default for GpuCacheBudget {
     }
 }
 
-/// Retained textures, counted at their allocated dimensions.
+/// Current residency and cumulative activity over the renderer's lifetime.
+/// Hits and misses count content lookups during encoding, including attempts
+/// that fail. Scratch targets have no content lookups.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct GpuTextureStats {
     /// Number of textures.
     pub count: usize,
     /// Estimated payload size before driver alignment or compression.
     pub bytes: u64,
+    /// Lookups that reused the requested content without updating it.
+    pub hits: u64,
+    /// Lookups requiring fresh content, including partial repaints.
+    pub misses: u64,
+    /// Textures created, including replacements after resize or eviction.
+    pub allocations: u64,
 }
 
 impl GpuTextureStats {
+    /// Fraction of content lookups served from cache, or None before any lookup.
+    pub fn hit_rate(&self) -> Option<f64> {
+        match self.hits + self.misses {
+            0 => None,
+            total => Some(self.hits as f64 / total as f64),
+        }
+    }
+
+    /// Textures released by this cache. Other owners may still hold them.
+    pub fn evictions(&self) -> u64 {
+        self.allocations.saturating_sub(self.count as u64)
+    }
+
     pub(super) fn add(&mut self, texture: &Texture) {
         self.count += 1;
         self.bytes += texture_bytes(texture);
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Activity {
+    pub hits: u64,
+    pub misses: u64,
+    pub allocations: u64,
+}
+
+impl Activity {
+    pub fn stats(&self) -> GpuTextureStats {
+        GpuTextureStats {
+            hits: self.hits,
+            misses: self.misses,
+            allocations: self.allocations,
+            ..Default::default()
+        }
     }
 }
 
@@ -47,15 +86,16 @@ impl GpuTextureStats {
 /// in-flight commands and driver overhead. Published images can outlive the cache.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct GpuCacheStats {
-    /// Uploaded images, excluding directly sampled GPU surfaces.
+    /// One lookup per distinct upload source per frame. Directly sampled
+    /// GPU surfaces bypass the cache.
     pub images: GpuTextureStats,
-    /// Single-channel atlas pages.
+    /// Single-channel atlas pages. Lookups count glyph, SVG and platform text keys.
     pub masks: GpuTextureStats,
     /// Cached glyph keys, including glyphs without ink.
     pub glyph_entries: usize,
-    /// Intermediate layers and retained subtree captures.
+    /// Intermediate layers. Only cacheable subtree captures perform lookups.
     pub layers: GpuTextureStats,
-    /// Local GPU canvas targets.
+    /// Local GPU canvas targets. Only revisioned canvases perform lookups.
     pub canvases: GpuTextureStats,
     /// Background snapshots and blur scratch textures.
     pub backdrop: GpuTextureStats,
@@ -86,6 +126,8 @@ impl Renderer {
             images: self.images.stats(),
             masks,
             glyph_entries,
+            layers: self.layer_activity.stats(),
+            canvases: self.canvas_activity.stats(),
             buffer_bytes: self.buffer_bytes(),
             ..Default::default()
         };
@@ -95,15 +137,15 @@ impl Renderer {
         for canvas in &self.canvas_targets {
             stats.canvases.add(&canvas.layer.texture);
         }
+        stats.backdrop.allocations = self.snapshot_allocations;
         if let Some(layer) = &self.backdrop_snapshot {
             stats.backdrop.add(&layer.texture);
         }
-        if let Some(rows) = self
-            .backdrop
-            .as_ref()
-            .and_then(|filter| filter.rows_texture())
-        {
-            stats.backdrop.add(rows);
+        if let Some(filter) = &self.backdrop {
+            stats.backdrop.allocations += filter.row_allocations;
+            if let Some(rows) = filter.rows_texture() {
+                stats.backdrop.add(rows);
+            }
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
@@ -122,7 +164,7 @@ impl Renderer {
     /// invalidating published images and already encoded commands.
     pub fn trim_cache(&mut self) {
         self.images.trim(0);
-        self.masks = Default::default();
+        self.masks.clear();
         self.trim_targets(0);
         self.buffers = None;
     }

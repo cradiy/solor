@@ -3810,6 +3810,9 @@ fn cached_canvases_follow_content_and_survive_eviction_and_failed_draws() -> Res
     ui.context().set(selected, true)?;
     assert_eq!(draw(&mut ui, &mut renderer, scale)?, (red, green));
     assert_eq!(passes.get(), 1);
+    let stats = renderer.cache_stats().canvases;
+    assert_eq!((stats.hits, stats.misses, stats.allocations), (1, 3, 2));
+    assert_eq!(stats.hit_rate(), Some(0.25));
 
     fail.set(true);
     ui.context().set(revision, 1)?;
@@ -3825,6 +3828,7 @@ fn cached_canvases_follow_content_and_survive_eviction_and_failed_draws() -> Res
     assert_eq!(draw(&mut ui, &mut renderer, scale)?, (red, green));
     assert_eq!(passes.get(), 4);
     renderer.trim_cache();
+    assert_eq!(renderer.cache_stats().canvases.evictions(), 2);
     assert_eq!(draw(&mut ui, &mut renderer, scale)?, (red, green));
     assert_eq!(passes.get(), 5);
     Ok(())
@@ -3914,5 +3918,7 @@ fn canvas_damage_clips_draws_and_clears_only_the_invalid_region() -> Result<()> 
             );
         }
     }
+    let stats = renderer.cache_stats().canvases;
+    assert_eq!((stats.hits, stats.misses, stats.allocations), (0, 5, 1));
     Ok(())
 }

@@ -50,6 +50,9 @@ use wgpu::{BufferUsages, ShaderStages, TextureFormat};
 /// Pipelines and upload buffers for one device and SDR render-target format.
 pub struct Renderer {
     cache_budget: GpuCacheBudget,
+    layer_activity: cache::Activity,
+    canvas_activity: cache::Activity,
+    snapshot_allocations: u64,
     device: wgpu::Device,
     queue: wgpu::Queue,
     format: TextureFormat,
@@ -337,6 +340,9 @@ impl Renderer {
             canvas_clear: Default::default(),
             masks: Default::default(),
             cache_budget: Default::default(),
+            layer_activity: Default::default(),
+            canvas_activity: Default::default(),
+            snapshot_allocations: 0,
             rasterizer: Default::default(),
             images,
             files: Default::default(),
@@ -1535,6 +1541,7 @@ impl Renderer {
             let extent =
                 layers::retained_extent(snapshot_size, size, previous, false, &mut oversized);
             if previous != Some(extent) {
+                self.snapshot_allocations += 1;
                 self.backdrop_snapshot = Some(layers::Layer::new(
                     &self.device,
                     &self.images,
@@ -1576,6 +1583,7 @@ impl Renderer {
                 layer.oversized_frames = oversized;
                 continue;
             }
+            self.layer_activity.allocations += 1;
             let layer = layers::Layer::new(&self.device, &self.images, extent, self.format);
             if index == self.layers.len() {
                 self.layers.push(layer);
@@ -1722,8 +1730,12 @@ impl Renderer {
                     domain: tag.domain,
                     region: layer_pass.region,
                 });
-                if capture.is_some() && capture == layer.capture {
-                    continue;
+                if capture.is_some() {
+                    if capture == layer.capture {
+                        self.layer_activity.hits += 1;
+                        continue;
+                    }
+                    self.layer_activity.misses += 1;
                 }
                 layer.capture = capture;
             }

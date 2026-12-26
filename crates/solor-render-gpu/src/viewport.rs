@@ -168,13 +168,17 @@ impl ViewRenderer for Renderer {
 
 #[derive(Default)]
 pub(super) struct Outputs {
+    allocations: u64,
     slots: Vec<(TextureView, Weak<GpuTextureSurface>)>,
     thumbnails: Arc<OnceLock<wgpu::ComputePipeline>>,
 }
 
 impl Outputs {
     pub(super) fn stats(&self) -> super::GpuTextureStats {
-        let mut stats = super::GpuTextureStats::default();
+        let mut stats = super::GpuTextureStats {
+            allocations: self.allocations,
+            ..Default::default()
+        };
         for (view, _) in &self.slots {
             stats.add(view.texture());
         }
@@ -211,6 +215,7 @@ impl Outputs {
         {
             return Ok(self.slots.swap_remove(index).0);
         }
+        self.allocations += 1;
         Ok(attachment(
             device,
             size,

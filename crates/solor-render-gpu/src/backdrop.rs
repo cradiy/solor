@@ -127,6 +127,7 @@ pub(super) struct Filter {
     pub vertical: wgpu::RenderPipeline,
     layout: wgpu::BindGroupLayout,
     rows: Option<Rows>,
+    pub(super) row_allocations: u64,
 }
 
 impl Filter {
@@ -193,6 +194,7 @@ impl Filter {
             vertical,
             layout,
             rows: None,
+            row_allocations: 0,
         }
     }
 
@@ -240,6 +242,7 @@ impl Filter {
                 resource: wgpu::BindingResource::TextureView(&view),
             }],
         });
+        self.row_allocations += 1;
         self.rows = Some(Rows { view, group, size });
     }
 

@@ -229,6 +229,7 @@ fn fullscreen_backdrop_snapshot_cache_matches_uncached_across_invalidations() ->
     let f1 = ui.record_frame(view)?;
     assert_matches_fresh("f1_initial", &mut cached_renderer, &f1, physical)?;
 
+    let initial = cached_renderer.cache_stats().layers;
     // Frame 2 & 3: static inputs[1] (both inputs[0] Snapshot and inputs[1] Draws hit cache).
     for (label, p) in [("f2_static_hit", 0.35_f32), ("f3_static_hit", 0.65_f32)] {
         {
@@ -240,6 +241,10 @@ fn fullscreen_backdrop_snapshot_cache_matches_uncached_across_invalidations() ->
         let frame = ui.record_frame(view)?;
         assert_matches_fresh(label, &mut cached_renderer, &frame, physical)?;
     }
+
+    let reused = cached_renderer.cache_stats().layers;
+    assert_eq!(reused.hits - initial.hits, 4);
+    assert_eq!(reused.misses, initial.misses);
 
     // Frame 4: dynamic inputs[1] (thumb moves -> inputs[1] must invalidate while inputs[0] hits).
     {

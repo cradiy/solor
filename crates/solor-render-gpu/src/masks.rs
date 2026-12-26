@@ -72,6 +72,7 @@ struct TextKey {
 
 #[derive(Default)]
 struct Pages {
+    activity: super::cache::Activity,
     pages: VecDeque<Page>,
     first_page: usize,
     bytes: u64,
@@ -83,9 +84,16 @@ impl Atlas {
             super::GpuTextureStats {
                 count: self.storage.pages.len(),
                 bytes: self.storage.bytes,
+                ..self.storage.activity.stats()
             },
             self.entries.len(),
         )
+    }
+
+    pub(super) fn clear(&mut self) {
+        let activity = std::mem::take(&mut self.storage.activity);
+        *self = Self::default();
+        self.storage.activity = activity;
     }
 
     pub(super) fn trim(&mut self, budget: u64) {
@@ -130,8 +138,10 @@ impl Atlas {
         rasterize: &mut dyn FnMut(&mut GlyphMask) -> Result<()>,
     ) -> Result<Option<Tile>> {
         if let Some(tile) = self.entries.get(&key) {
+            self.storage.activity.hits += 1;
             return Ok(*tile);
         }
+        self.storage.activity.misses += 1;
         rasterize(&mut self.scratch)?;
         let p = self.scratch.placement;
         if p.width == 0 || p.height == 0 {
@@ -161,8 +171,10 @@ impl Atlas {
         region: SvgRaster,
     ) -> Result<Tile> {
         if let Some(tile) = self.svgs.get(&region) {
+            self.storage.activity.hits += 1;
             return Ok(*tile);
         }
+        self.storage.activity.misses += 1;
         let tile = self
             .storage
             .upload(device, queue, images, region.size(), &region.mask()?)?;
@@ -188,8 +200,12 @@ impl Atlas {
             clip,
         };
         match self.platform_text.entry(key) {
-            Entry::Occupied(entry) => Ok(entry.into_mut()),
+            Entry::Occupied(entry) => {
+                self.storage.activity.hits += 1;
+                Ok(entry.into_mut())
+            }
             Entry::Vacant(entry) => {
+                self.storage.activity.misses += 1;
                 let mut masks = Vec::new();
                 raster.rasterize(origin, scale, clip, &mut |extent, pixels| {
                     if extent.empty() || extent.intersect(clip) != extent {
@@ -256,6 +272,7 @@ impl Pages {
                     view_formats: &[],
                 });
                 let group = images.bind(&texture);
+                self.activity.allocations += 1;
                 self.pages.push_back(Page {
                     texture,
                     group,
