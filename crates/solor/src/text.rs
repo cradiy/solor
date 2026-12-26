@@ -98,7 +98,7 @@ impl TextStyle {
 }
 
 /// Vertical placement of a shaped cluster within its visual line's font metric band.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[cfg_attr(
     feature = "rich-clipboard",
     derive(serde::Serialize, serde::Deserialize)
@@ -716,44 +716,289 @@ pub struct Engine {
 /// Shared ownership of a shaping engine on its UI thread.
 pub type SharedEngine = Rc<RefCell<Engine>>;
 
-pub(crate) struct TextSystem {
-    pub(crate) host_draws_caret: bool,
-    engine: std::cell::OnceCell<SharedEngine>,
-    collection: std::cell::Cell<Option<Box<Fonts>>>,
-    pub(crate) platform_family: Option<fn() -> Option<String>>,
-    allow_missing_glyphs: bool,
-    isolated_fonts: bool,
-    platform: Option<Rc<dyn PlatformText>>,
+const SHAPED_CACHE_MAX_ENTRIES: usize = 512;
+const SHAPED_CACHE_MAX_BYTES: usize = 4 * 1024 * 1024;
+const SHAPED_CACHE_MAX_SINGLE_ENTRY_BYTES: usize = SHAPED_CACHE_MAX_BYTES / 4;
+
+fn f32_key(value: f32) -> u32 {
+    if value == 0.0 { 0 } else { value.to_bits() }
 }
 
-impl Default for TextSystem {
-    fn default() -> Self {
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct FontRunKey {
+    start: usize,
+    end: usize,
+    family: Option<FontFamily>,
+    weight: Option<u16>,
+    style: Option<FontStyle>,
+    letter_spacing_bits: Option<u32>,
+    metrics_bits: Option<(u32, u32)>,
+    vertical_align: VerticalAlign,
+}
+
+impl FontRunKey {
+    fn from_run(run: &FontRun) -> Self {
         Self {
-            host_draws_caret: false,
-            engine: std::cell::OnceCell::new(),
-            collection: std::cell::Cell::new(None),
-            platform_family: None,
-            allow_missing_glyphs: true,
-            isolated_fonts: false,
-            platform: None,
+            start: run.range.start,
+            end: run.range.end,
+            family: run.family.clone(),
+            weight: run.weight,
+            style: run.style,
+            letter_spacing_bits: run.letter_spacing.map(|s| f32_key(s.get())),
+            metrics_bits: run
+                .metrics
+                .map(|m| (f32_key(m.size.get()), f32_key(m.line_height.get()))),
+            vertical_align: run.vertical_align,
         }
     }
 }
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct ShapedKey {
+    content: SharedString,
+    size_bits: u32,
+    line_height_bits: u32,
+    letter_spacing_bits: u32,
+    width_bits: Option<u32>,
+    family: Option<FontFamily>,
+    fallbacks: Option<Rc<[FontFamily]>>,
+    weight: u16,
+    slant: FontStyle,
+    features: Option<Rc<[FontFeature]>>,
+    alignment: TextAlign,
+    line_clamp: Option<NonZeroUsize>,
+    white_space: WhiteSpace,
+    overflow: TextOverflow,
+    runs: Box<[FontRunKey]>,
+}
+
+impl ShapedKey {
+    fn new(
+        content: SharedString,
+        typography: &crate::style::Typography,
+        runs: &[FontRun],
+        query: Query,
+    ) -> Self {
+        let attrs = typography.attributes.as_deref();
+        let width_bits = match query {
+            Query::Natural => None,
+            Query::AtMost(w) | Query::Exact(w) => Some(f32_key(w.get())),
+        };
+        let runs: Box<[FontRunKey]> = if runs.is_empty() {
+            Box::new([])
+        } else {
+            runs.iter().map(FontRunKey::from_run).collect()
+        };
+        Self {
+            content,
+            size_bits: f32_key(typography.size.get()),
+            line_height_bits: f32_key(typography.line_height.get()),
+            letter_spacing_bits: f32_key(typography.letter_spacing.get()),
+            width_bits,
+            family: attrs.and_then(|a| a.font_family.clone()),
+            fallbacks: attrs.and_then(|a| a.font_fallbacks.clone()),
+            weight: attrs.and_then(|a| a.font_weight).unwrap_or(400),
+            slant: attrs
+                .and_then(|a| a.font_style)
+                .unwrap_or(FontStyle::Normal),
+            features: attrs.and_then(|a| a.font_features.clone()),
+            alignment: attrs.and_then(|a| a.text_align).unwrap_or(TextAlign::Start),
+            line_clamp: attrs.and_then(|a| a.line_clamp.flatten()),
+            white_space: attrs
+                .and_then(|a| a.white_space)
+                .unwrap_or(WhiteSpace::PreWrap),
+            overflow: attrs
+                .and_then(|a| a.text_overflow)
+                .unwrap_or(TextOverflow::Clip),
+            runs,
+        }
+    }
+
+    fn extra_bytes(&self) -> usize {
+        self.content.len() + self.runs.len() * std::mem::size_of::<FontRunKey>()
+    }
+}
+
+slotmap::new_key_type! {
+    struct ShapedSlotKey;
+}
+
+struct ShapedSlot {
+    key: ShapedKey,
+    paragraph: Rc<Paragraph>,
+    bytes: usize,
+    prev: Option<ShapedSlotKey>,
+    next: Option<ShapedSlotKey>,
+}
+
+#[derive(Default)]
+struct ShapedCache {
+    index: rustc_hash::FxHashMap<ShapedKey, ShapedSlotKey>,
+    slots: slotmap::SlotMap<ShapedSlotKey, ShapedSlot>,
+    head: Option<ShapedSlotKey>,
+    tail: Option<ShapedSlotKey>,
+    bytes: usize,
+}
+
+impl ShapedCache {
+    fn get(&mut self, key: &ShapedKey) -> Option<Rc<Paragraph>> {
+        let slot_key = *self.index.get(key)?;
+        self.move_to_front(slot_key);
+        Some(Rc::clone(&self.slots[slot_key].paragraph))
+    }
+
+    fn insert(&mut self, key: ShapedKey, paragraph: Rc<Paragraph>) {
+        let entry_bytes =
+            paragraph.retained_bytes() + std::mem::size_of::<ShapedSlot>() + key.extra_bytes();
+        if entry_bytes > SHAPED_CACHE_MAX_SINGLE_ENTRY_BYTES {
+            return;
+        }
+        if let Some(&existing) = self.index.get(&key) {
+            let old_bytes = self.slots[existing].bytes;
+            self.bytes = self.bytes.saturating_sub(old_bytes) + entry_bytes;
+            self.slots[existing].paragraph = paragraph;
+            self.slots[existing].bytes = entry_bytes;
+            self.move_to_front(existing);
+        } else {
+            let prev_head = self.head;
+            let slot_key = self.slots.insert(ShapedSlot {
+                key: key.clone(),
+                paragraph,
+                bytes: entry_bytes,
+                prev: None,
+                next: prev_head,
+            });
+            if let Some(old_head) = prev_head {
+                self.slots[old_head].prev = Some(slot_key);
+            } else {
+                self.tail = Some(slot_key);
+            }
+            self.head = Some(slot_key);
+            self.index.insert(key, slot_key);
+            self.bytes += entry_bytes;
+        }
+        while self.slots.len() > SHAPED_CACHE_MAX_ENTRIES || self.bytes > SHAPED_CACHE_MAX_BYTES {
+            if !self.evict_tail() {
+                break;
+            }
+        }
+    }
+
+    fn move_to_front(&mut self, slot_key: ShapedSlotKey) {
+        if self.head == Some(slot_key) {
+            return;
+        }
+        let (prev, next) = {
+            let slot = &self.slots[slot_key];
+            (slot.prev, slot.next)
+        };
+        if let Some(prev_key) = prev {
+            self.slots[prev_key].next = next;
+        }
+        if let Some(next_key) = next {
+            self.slots[next_key].prev = prev;
+        } else {
+            self.tail = prev;
+        }
+        let old_head = self.head;
+        {
+            let slot = &mut self.slots[slot_key];
+            slot.prev = None;
+            slot.next = old_head;
+        }
+        if let Some(old_head_key) = old_head {
+            self.slots[old_head_key].prev = Some(slot_key);
+        }
+        self.head = Some(slot_key);
+    }
+
+    fn evict_tail(&mut self) -> bool {
+        let Some(tail_key) = self.tail else {
+            return false;
+        };
+        let slot = self.slots.remove(tail_key).expect("live LRU tail");
+        self.index.remove(&slot.key);
+        self.bytes = self.bytes.saturating_sub(slot.bytes);
+        self.tail = slot.prev;
+        if let Some(new_tail) = slot.prev {
+            self.slots[new_tail].next = None;
+        } else {
+            self.head = None;
+        }
+        true
+    }
+
+    fn clear(&mut self) {
+        self.index.clear();
+        self.slots.clear();
+        self.head = None;
+        self.tail = None;
+        self.bytes = 0;
+    }
+
+    fn usage(&self) -> (usize, usize) {
+        (self.slots.len(), self.bytes)
+    }
+}
+
+type PlatformFamilyProvider = fn() -> Option<String>;
+
+struct TextSystemInner {
+    host_draws_caret: std::cell::Cell<bool>,
+    engine: std::cell::OnceCell<SharedEngine>,
+    collection: std::cell::Cell<Option<Box<Fonts>>>,
+    platform_family: std::cell::Cell<Option<PlatformFamilyProvider>>,
+    allow_missing_glyphs: std::cell::Cell<bool>,
+    isolated_fonts: bool,
+    platform: RefCell<Option<Rc<dyn PlatformText>>>,
+    shaped_cache: RefCell<ShapedCache>,
+}
+
+impl Default for TextSystemInner {
+    fn default() -> Self {
+        Self {
+            host_draws_caret: std::cell::Cell::new(false),
+            engine: std::cell::OnceCell::new(),
+            collection: std::cell::Cell::new(None),
+            platform_family: std::cell::Cell::new(None),
+            allow_missing_glyphs: std::cell::Cell::new(true),
+            isolated_fonts: false,
+            platform: RefCell::new(None),
+            shaped_cache: RefCell::default(),
+        }
+    }
+}
+
+#[derive(Clone, Default)]
+pub(crate) struct TextSystem(Rc<TextSystemInner>);
 
 impl TextSystem {
     pub(crate) fn with_fonts(collection: Fonts) -> Self {
-        Self {
+        Self(Rc::new(TextSystemInner {
             isolated_fonts: !collection.system_fonts,
             collection: Some(Box::new(collection)).into(),
-            ..Self::default()
-        }
+            ..TextSystemInner::default()
+        }))
+    }
+
+    pub(crate) fn host_draws_caret(&self) -> bool {
+        self.0.host_draws_caret.get()
+    }
+
+    pub(crate) fn set_host_draws_caret(&self, external: bool) {
+        self.0.host_draws_caret.set(external);
+    }
+
+    pub(crate) fn set_platform_family(&self, provider: Option<fn() -> Option<String>>) {
+        self.0.platform_family.set(provider);
     }
 
     pub(crate) fn engine(&self) -> &SharedEngine {
-        self.engine.get_or_init(|| {
-            let mut fonts = self.collection.take().map_or_else(
+        self.0.engine.get_or_init(|| {
+            let platform = self.0.platform.borrow().clone();
+            let mut fonts = self.0.collection.take().map_or_else(
                 || {
-                    if self.platform.is_some() {
+                    if platform.is_some() {
                         Fonts::empty()
                     } else {
                         Fonts::system()
@@ -761,43 +1006,190 @@ impl TextSystem {
                 },
                 |fonts| *fonts,
             );
-            fonts.apply_platform_family(self.platform_family);
+            fonts.apply_platform_family(self.0.platform_family.get());
             let engine = Engine::with_fonts(fonts);
             {
                 let mut engine = engine.borrow_mut();
-                engine.allow_missing_glyphs = self.allow_missing_glyphs;
-                engine.platform = self.platform.clone();
+                engine.allow_missing_glyphs = self.0.allow_missing_glyphs.get();
+                engine.platform = platform;
             }
             engine
         })
     }
 
     pub(crate) fn cell_size(&self) -> Option<Size> {
-        self.platform.as_ref()?.cell_size()
+        self.0.platform.borrow().as_ref()?.cell_size()
     }
 
-    pub(crate) fn set_platform_text(&mut self, platform: Rc<dyn PlatformText>) {
-        if self.isolated_fonts && platform.cell_size().is_none() {
+    pub(crate) fn set_platform_text(&self, platform: Rc<dyn PlatformText>) {
+        if self.0.isolated_fonts && platform.cell_size().is_none() {
             return;
         }
-        if let Some(engine) = self.engine.get() {
+        if let Some(engine) = self.0.engine.get() {
             engine.borrow_mut().platform = Some(platform.clone());
         }
-        self.platform = Some(platform);
+        *self.0.platform.borrow_mut() = Some(platform);
+        self.0.shaped_cache.borrow_mut().clear();
     }
 
-    pub(crate) fn use_missing_glyph_placeholders(&mut self) {
-        self.allow_missing_glyphs = true;
-        if let Some(engine) = self.engine.get() {
+    pub(crate) fn use_missing_glyph_placeholders(&self) {
+        self.0.allow_missing_glyphs.set(true);
+        if let Some(engine) = self.0.engine.get() {
             engine.borrow_mut().allow_missing_glyphs = true;
         }
+        self.0.shaped_cache.borrow_mut().clear();
     }
 
-    pub(crate) fn reject_missing_glyphs(&mut self) {
-        self.allow_missing_glyphs = false;
-        if let Some(engine) = self.engine.get() {
+    pub(crate) fn reject_missing_glyphs(&self) {
+        self.0.allow_missing_glyphs.set(false);
+        if let Some(engine) = self.0.engine.get() {
             engine.borrow_mut().allow_missing_glyphs = false;
         }
+        self.0.shaped_cache.borrow_mut().clear();
+    }
+
+    pub(crate) fn shape_text_runs(
+        &self,
+        content: impl Into<SharedString>,
+        typography: &crate::style::Typography,
+        runs: &[FontRun],
+        query: Query,
+    ) -> anyhow::Result<Rc<Paragraph>> {
+        let content = content.into();
+        let key = ShapedKey::new(content.clone(), typography, runs, query);
+        if let Some(cached) = self.0.shaped_cache.borrow_mut().get(&key) {
+            if let Some(engine) = self.0.engine.get() {
+                let mut engine = engine.borrow_mut();
+                engine.counts.requests += 1;
+                engine.counts.hits += 1;
+            }
+            return Ok(cached);
+        }
+        let mut text = Text::new(
+            self.engine().clone(),
+            content,
+            TextStyle {
+                size: typography.size,
+                line_height: typography.line_height,
+            },
+            false,
+        )?;
+        text.set_paragraph_style(typography.attributes.as_deref(), typography.letter_spacing);
+        let paragraph = text.resolve_runs(query, runs, true)?;
+        self.0
+            .shaped_cache
+            .borrow_mut()
+            .insert(key, Rc::clone(&paragraph));
+        Ok(paragraph)
+    }
+
+    pub(crate) fn clear_shaped_cache(&self) {
+        self.0.shaped_cache.borrow_mut().clear();
+    }
+
+    pub(crate) fn shaped_cache_usage(&self) -> (usize, usize) {
+        self.0.shaped_cache.borrow().usage()
+    }
+
+    pub(crate) fn shares_storage_with(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+/// Cloneable UI-thread text shaper sharing a [`crate::Ui`]'s fonts and bounded shaping cache.
+///
+/// Obtain one from [`crate::platform::WindowHandle::text_shaper`], [`crate::Ui::text_shaper`],
+/// [`crate::Context::text_shaper`], or [`crate::PaintContext::text_shaper`] to reuse loaded
+/// fonts, face tables, and shaped paragraphs across custom canvas painting and auto-layout.
+#[derive(Clone)]
+pub struct TextShaper {
+    system: TextSystem,
+}
+
+impl std::fmt::Debug for TextShaper {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TextShaper").finish_non_exhaustive()
+    }
+}
+
+impl TextShaper {
+    pub(crate) fn from_system(system: TextSystem) -> Self {
+        Self { system }
+    }
+
+    /// Creates a standalone shaper from an explicit font collection.
+    pub fn from_fonts(fonts: Fonts) -> Self {
+        Self {
+            system: TextSystem::with_fonts(fonts),
+        }
+    }
+
+    /// Shapes text using the shared fonts and bounded paragraph cache.
+    pub fn shape_text(
+        &self,
+        content: impl Into<SharedString>,
+        typography: &crate::style::Typography,
+        query: Query,
+    ) -> anyhow::Result<Rc<Paragraph>> {
+        self.system.shape_text_runs(content, typography, &[], query)
+    }
+
+    /// Shapes ordered font ranges together using the shared fonts and bounded paragraph cache.
+    /// Mixed fonts require a local shaping engine with fonts available.
+    pub fn shape_text_runs(
+        &self,
+        content: impl Into<SharedString>,
+        typography: &crate::style::Typography,
+        runs: &[FontRun],
+        query: Query,
+    ) -> anyhow::Result<Rc<Paragraph>> {
+        self.system
+            .shape_text_runs(content, typography, runs, query)
+    }
+
+    /// Measures text and returns its layout metrics while warming the shared paragraph cache.
+    pub fn measure_text(
+        &self,
+        content: impl Into<SharedString>,
+        typography: &crate::style::Typography,
+        query: Query,
+    ) -> anyhow::Result<Metrics> {
+        self.measure_text_runs(content, typography, &[], query)
+    }
+
+    /// Measures rich text with ordered font runs while warming the shared paragraph cache.
+    pub fn measure_text_runs(
+        &self,
+        content: impl Into<SharedString>,
+        typography: &crate::style::Typography,
+        runs: &[FontRun],
+        query: Query,
+    ) -> anyhow::Result<Metrics> {
+        let paragraph = self.shape_text_runs(content, typography, runs, query)?;
+        Ok(Metrics {
+            size: paragraph.content,
+            baseline: paragraph.baseline,
+        })
+    }
+
+    /// Logical dimensions of one character cell on a fixed-grid display, if any.
+    pub fn text_cell_size(&self) -> Option<Size> {
+        self.system.cell_size()
+    }
+
+    /// Returns whether two shapers share the same underlying font system and cache.
+    pub fn shares_fonts_with(&self, other: &Self) -> bool {
+        self.system.shares_storage_with(&other.system)
+    }
+
+    /// Returns the number of cached paragraphs and their estimated retained bytes.
+    pub fn cache_usage(&self) -> (usize, usize) {
+        self.system.shaped_cache_usage()
+    }
+
+    /// Clears cached shaped paragraphs while retaining loaded fonts and face caches.
+    pub fn clear_cache(&self) {
+        self.system.clear_shaped_cache();
     }
 }
 

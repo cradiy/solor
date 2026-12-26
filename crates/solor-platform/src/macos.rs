@@ -36,6 +36,7 @@ pub(super) fn open_window<R: Render>(
             let renderer =
                 solor_render_cpu::CpuRenderer::new(options.background, options.cpu_pixel_budget);
             app.build_window(options, |handle| {
+                handle.attach_text_shaper(ui.text_shaper());
                 Ok(Box::new(CpuWindow::with_renderer(
                     ui,
                     root(handle),
@@ -62,6 +63,7 @@ pub(super) fn open_popup<R: Render>(
         Renderer::Cpu => {
             let renderer = solor_render_cpu::CpuRenderer::new(options.background, None);
             app.build_popup(options, |handle| {
+                handle.attach_text_shaper(ui.text_shaper());
                 Ok(Box::new(CpuWindow::with_renderer(
                     ui,
                     root(handle),

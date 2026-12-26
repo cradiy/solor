@@ -514,6 +514,12 @@ pub trait PlatformWindow: std::any::Any {
     ) -> WindowSubscription {
         WindowSubscription::default()
     }
+    /// Returns the UI-thread text shaper attached to this window, when available.
+    fn text_shaper(&self) -> Option<crate::TextShaper> {
+        None
+    }
+    /// Attaches a UI-thread text shaper to this window when not already set.
+    fn attach_text_shaper(&self, _shaper: crate::TextShaper) {}
     /// Sets the predicate for user-initiated top-level close requests.
     fn set_close_guard(&self, handler: Rc<dyn Fn() -> bool>);
     /// Marks the window closed and schedules native teardown before the event loop sleeps.
@@ -548,6 +554,22 @@ impl WindowHandle {
             && schedule.set(pacing)
         {
             window.request_redraw();
+        }
+    }
+
+    /// Returns the open window's shared text shaper, reusing its fonts and shaping cache.
+    pub fn text_shaper(&self) -> Option<crate::TextShaper> {
+        self.0
+            .upgrade()
+            .filter(|window| window.is_open())?
+            .text_shaper()
+    }
+
+    /// Attaches a UI's text shaper to this window for hosts that build the UI outside
+    /// the window constructor.
+    pub fn attach_text_shaper(&self, shaper: crate::TextShaper) {
+        if let Some(window) = self.0.upgrade().filter(|window| window.is_open()) {
+            window.attach_text_shaper(shaper);
         }
     }
 
@@ -1401,6 +1423,11 @@ pub struct EventResponse {
 
 /// Application side of a single window. All calls are serialized on its event thread.
 pub trait WindowHandler<T: Presentation> {
+    /// Returns the UI's shared text shaper when this handler mounts a Solor [`crate::Ui`].
+    fn text_shaper(&self) -> Option<crate::TextShaper> {
+        None
+    }
+
     /// Finds a file-drop recipient at a logical position in the submitted frame.
     fn file_drop_target(&self, _position: crate::layout::Origin) -> Option<crate::NodeId> {
         None

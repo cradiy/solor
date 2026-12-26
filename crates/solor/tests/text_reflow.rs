@@ -192,3 +192,127 @@ fn small_run_aligns_its_glyphs_selection_and_caret_on_each_row() -> anyhow::Resu
     }
     Ok(())
 }
+
+#[test]
+fn text_shaper_shares_fonts_and_bounded_cache_across_ui_context_and_paint() -> anyhow::Result<()> {
+    use solor::{
+        Draw, Styled, TextShaper, Ui, component, div,
+        layout::Size,
+        rgb,
+        style::Typography,
+        text::{FontRun, Paragraph},
+    };
+    use std::{cell::RefCell, rc::Rc};
+
+    let mut ui = Ui::with_font(
+        include_bytes!("../../../fixtures/fonts/NotoSansCJKsc-fixture.otf").to_vec(),
+    )?;
+    let ui_shaper = ui.text_shaper();
+
+    // Auto-layout step warms the shared cache with Query::AtMost.
+    let typo_a = Typography {
+        color: rgb(0x112233).into(),
+        ..Default::default()
+    };
+    let measured = ui_shaper.measure_text("Auto layout label", &typo_a, Query::AtMost(px(120.)))?;
+    assert!(measured.size.width > px(0.));
+    assert!(measured.size.height > px(0.));
+    assert_eq!(ui_shaper.cache_usage().0, 1);
+
+    // Changing only non-shaping color and querying Exact at the same width hits the exact Rc.
+    let typo_b = Typography {
+        color: rgb(0xff0000).into(),
+        ..Default::default()
+    };
+    let from_ui = ui_shaper.shape_text("Auto layout label", &typo_b, Query::Exact(px(120.)))?;
+    assert_eq!(ui_shaper.cache_usage().0, 1);
+
+    let cx_shaper_slot: Rc<RefCell<Option<TextShaper>>> = Rc::default();
+    let paint_shaper_slot: Rc<RefCell<Option<TextShaper>>> = Rc::default();
+    let paint_para_slot: Rc<RefCell<Option<Rc<Paragraph>>>> = Rc::default();
+    let paint_rich_slot: Rc<RefCell<Option<Rc<Paragraph>>>> = Rc::default();
+
+    let cx_slot = Rc::clone(&cx_shaper_slot);
+    let p_shaper_slot = Rc::clone(&paint_shaper_slot);
+    let p_para_slot = Rc::clone(&paint_para_slot);
+    let p_rich_slot = Rc::clone(&paint_rich_slot);
+    let run = FontRun {
+        range: 0..4,
+        metrics: Some(TextStyle {
+            size: px(24.),
+            line_height: px(32.),
+        }),
+        ..Default::default()
+    };
+    let run_for_paint = run.clone();
+
+    let view = ui.mount(component(move |cx| {
+        *cx_slot.borrow_mut() = Some(cx.text_shaper());
+        div().w(px(120.)).h(px(60.)).paint(move |paint_cx| {
+            *p_shaper_slot.borrow_mut() = Some(paint_cx.text_shaper());
+            let paragraph = paint_cx.shape_text(
+                "Auto layout label",
+                &Typography::default(),
+                Query::Exact(paint_cx.size.width),
+            )?;
+            *p_para_slot.borrow_mut() = Some(Rc::clone(&paragraph));
+            paint_cx.draw_paragraph(paragraph, paint_cx.size, rgb(0x222222));
+
+            let rich = paint_cx.shape_text_runs(
+                "Auto layout label",
+                &Typography::default(),
+                std::slice::from_ref(&run_for_paint),
+                Query::Natural,
+            )?;
+            *p_rich_slot.borrow_mut() = Some(rich);
+            Ok(())
+        })
+    }))?;
+
+    ui.layout(
+        view,
+        Size {
+            width: px(120.),
+            height: px(60.),
+        },
+    )?;
+    let frame = ui.record_frame(view)?;
+    assert!(frame.draws().iter().any(|d| matches!(d, Draw::Text { .. })));
+
+    let cx_shaper = cx_shaper_slot.borrow().clone().expect("context shaper");
+    let paint_shaper = paint_shaper_slot.borrow().clone().expect("paint shaper");
+    let paint_para = paint_para_slot.borrow().clone().expect("painted paragraph");
+    let paint_rich = paint_rich_slot.borrow().clone().expect("rich paragraph");
+
+    assert!(ui_shaper.shares_fonts_with(&cx_shaper));
+    assert!(ui_shaper.shares_fonts_with(&paint_shaper));
+    // Canvas paint reused the exact cached Rc<Paragraph> warmed during auto-layout.
+    assert!(Rc::ptr_eq(&from_ui, &paint_para));
+    // Rich text with FontRun gets a distinct cached entry and hits on subsequent Context lookup.
+    assert!(!Rc::ptr_eq(&from_ui, &paint_rich));
+    let rich_from_cx = ui.context().shape_text_runs(
+        "Auto layout label",
+        &Typography::default(),
+        &[run],
+        Query::Natural,
+    )?;
+    assert!(Rc::ptr_eq(&paint_rich, &rich_from_cx));
+    assert_eq!(ui_shaper.cache_usage().0, 2);
+
+    // Policy changes invalidate cached paragraphs immediately.
+    ui.reject_missing_glyphs();
+    assert_eq!(ui_shaper.cache_usage().0, 0);
+
+    // Bounded LRU keeps cache size capped even across many distinct strings.
+    let default_typo = Typography::default();
+    for i in 0..600usize {
+        ui_shaper.shape_text(format!("label-{i}"), &default_typo, Query::Natural)?;
+    }
+    let (entries, bytes) = ui_shaper.cache_usage();
+    assert!(entries <= 512, "expected <= 512 entries, got {entries}");
+    assert!(bytes <= 4 * 1024 * 1024);
+
+    ui_shaper.clear_cache();
+    assert_eq!(ui_shaper.cache_usage(), (0, 0));
+    Ok(())
+}

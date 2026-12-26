@@ -46,13 +46,17 @@ keywords! {
     /// Stroke used beneath a line of text.
     UnderlineStyle { None: "Omit the underline.", Solid: "Draw a straight underline.", Wavy: "Draw a sinusoidal underline." }
     /// Requested font slant.
+    #[derive(Hash)]
     #[cfg_attr(feature = "rich-clipboard", derive(serde::Serialize, serde::Deserialize))]
     FontStyle { Normal: "Upright glyphs.", Italic: "Italic glyphs.", Oblique: "Slanted glyphs." }
     /// Horizontal alignment within a text line.
+    #[derive(Hash)]
     TextAlign { Start: "Writing-direction start.", End: "Writing-direction end.", Left: "Left edge.", Right: "Right edge.", Center: "Centered.", Justify: "Justified." }
     /// Treatment of whitespace and wrapping.
+    #[derive(Hash)]
     WhiteSpace { Normal: "Collapse spaces and wrap.", NoWrap: "Collapse spaces without wrapping.", Pre: "Preserve whitespace without wrapping.", PreWrap: "Preserve whitespace and wrap." }
     /// Presentation of a line that does not fit.
+    #[derive(Hash)]
     TextOverflow { Clip: "Clip the line.", Ellipsis: "Ellipsis at the end.", EllipsisStart: "Ellipsis at the start.", EllipsisMiddle: "Ellipsis in the middle." }
     /// Visual indication for pointer interaction.
     Cursor {
@@ -148,7 +152,7 @@ pub enum GridLine {
 }
 
 /// An OpenType layout feature tag and its selector (zero disables the feature).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct FontFeature {
     /// Four-byte OpenType tag, for example `*b"liga"`.
     pub tag: [u8; 4],

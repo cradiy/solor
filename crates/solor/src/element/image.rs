@@ -525,6 +525,18 @@ impl crate::Instance {
         self.replace_image_content(id, ImageContent::Svg(asset.clone(), preserve_colors))
     }
 
+    pub(crate) fn update_optional_svg(
+        &mut self,
+        id: crate::NodeId,
+        asset: Option<SvgAsset>,
+        preserve_colors: bool,
+    ) -> Result<()> {
+        let content = asset.map_or(ImageContent::Empty, |asset| {
+            ImageContent::Svg(asset, preserve_colors)
+        });
+        self.replace_image_content(id, content)
+    }
+
     pub(crate) fn update_custom_image(
         &mut self,
         id: crate::NodeId,

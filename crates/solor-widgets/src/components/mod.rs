@@ -138,8 +138,8 @@ pub use slider::{InvalidSliderRange, Slider, SliderRange};
 pub use split_pane::{SplitAxis, SplitPane, SplitSizing};
 pub use switch::{Switch, SwitchContent};
 pub use tab_strip::{
-    TabDetachOutcome, TabDetachRequest, TabExternalHover, TabItem, TabStrip, TabStripClosePolicy,
-    TabStripHandle, TabStripRenderState,
+    IntoTabItems, TabDetachOutcome, TabDetachRequest, TabExternalHover, TabItem, TabItems,
+    TabStrip, TabStripClosePolicy, TabStripHandle, TabStripRenderState,
 };
 pub use table::{
     IntoTableColumns, IntoTableRows, Table, TableAction, TableAlign, TableCellContext,

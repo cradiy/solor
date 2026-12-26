@@ -690,3 +690,161 @@ fn tab_strip_chrome_wings_and_compact_min_width_are_explicit() -> Result<()> {
 
     Ok(())
 }
+
+#[test]
+fn tab_strip_accepts_signal_vec_with_fine_grained_updates_and_drag_reorder() -> Result<()> {
+    use std::collections::HashMap;
+
+    let mut ui = Ui::new();
+    let tabs = ui.context().signal_vec([
+        TabItem::new("a", "Alpha"),
+        TabItem::new("b", "Beta"),
+        TabItem::new("c", "Gamma"),
+    ]);
+    let selected = ui.context().signal(Some(SharedString::from("a")));
+    let mount_counts: Rc<RefCell<HashMap<String, usize>>> = Rc::default();
+    let counts_ref = Rc::clone(&mount_counts);
+
+    let view = ui.mount(component(move |_| {
+        let counts_ref = Rc::clone(&counts_ref);
+        div().w_full().h_full().child(
+            TabStrip::new(tabs)
+                .active(selected)
+                .max_tab_width(px(140.0))
+                .spring_animations(false)
+                .on_select(move |id, cx| cx.set(selected, Some(id.clone())))
+                .render_icon(move |item, _, _| {
+                    *counts_ref
+                        .borrow_mut()
+                        .entry(item.id.to_string())
+                        .or_default() += 1;
+                    div().w(px(12.0)).h(px(12.0))
+                }),
+        )
+    }))?;
+    accept(&mut ui, view, 640.0, 120.0)?;
+    assert_eq!(mount_counts.borrow().get("a"), Some(&1));
+    assert_eq!(mount_counts.borrow().get("b"), Some(&1));
+    assert_eq!(mount_counts.borrow().get("c"), Some(&1));
+
+    // Editing a single tab in-place updates its title without remounting any tab.
+    tabs.update_in_place(1, &mut ui.context(), |item| {
+        item.title = SharedString::from("Beta Edited");
+    })?;
+    accept(&mut ui, view, 640.0, 120.0)?;
+    assert!(tab_bounds(&mut ui, view, "Beta Edited")?.is_some());
+    assert_eq!(mount_counts.borrow().get("a"), Some(&1));
+    assert_eq!(mount_counts.borrow().get("b"), Some(&1));
+    assert_eq!(mount_counts.borrow().get("c"), Some(&1));
+
+    // Built-in drag reorder moves the item directly inside SignalVec without remounting.
+    let alpha_before = tab_bounds(&mut ui, view, "Alpha")?.expect("Alpha bounds");
+    let beta_before = tab_bounds(&mut ui, view, "Beta Edited")?.expect("Beta bounds");
+    let (ax, ay) = center_of(alpha_before);
+    let (bx, _) = center_of(beta_before);
+    ui.dispatch_pointer(
+        view,
+        PointerInput::Down(mouse_sample(ax, ay), PointerButton::Primary),
+    )?;
+    ui.dispatch_pointer(view, PointerInput::Move(mouse_sample(bx + 10.0, ay)))?;
+    ui.dispatch_pointer(
+        view,
+        PointerInput::Up(mouse_sample(bx + 10.0, ay), PointerButton::Primary),
+    )?;
+    accept(&mut ui, view, 640.0, 120.0)?;
+
+    let order: Vec<SharedString> = {
+        let cx = ui.context();
+        tabs.items(&cx)?
+            .iter()
+            .map(|&sig| cx.read(sig).map(|t| t.id.clone()))
+            .collect::<Result<_>>()?
+    };
+    assert_eq!(order, ["b", "a", "c"]);
+    assert_eq!(mount_counts.borrow().get("a"), Some(&1));
+    assert_eq!(mount_counts.borrow().get("b"), Some(&1));
+    assert_eq!(mount_counts.borrow().get("c"), Some(&1));
+
+    // Pushing mounts only the new tab; removing unmounts only the removed tab.
+    tabs.push(TabItem::new("d", "Delta"), &mut ui.context())?;
+    accept(&mut ui, view, 640.0, 120.0)?;
+    assert!(tab_bounds(&mut ui, view, "Delta")?.is_some());
+    assert_eq!(mount_counts.borrow().get("d"), Some(&1));
+    assert_eq!(mount_counts.borrow().get("a"), Some(&1));
+
+    tabs.remove(0, &mut ui.context())?;
+    accept(&mut ui, view, 640.0, 120.0)?;
+    assert_eq!(tab_bounds(&mut ui, view, "Beta Edited")?, None);
+    assert!(tab_bounds(&mut ui, view, "Alpha")?.is_some());
+
+    Ok(())
+}
+
+#[test]
+fn icon_source_supports_dynamic_svg_resource_name() -> Result<()> {
+    use solor::{AssetSource, Draw, layout::Size};
+    use solor_widgets::IconSource;
+    use std::borrow::Cow;
+
+    const A: &[u8] =
+        br#"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><path d="M0 0h8v8Z"/></svg>"#;
+    const B: &[u8] =
+        br#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="8"><path d="M0 0h16v8Z"/></svg>"#;
+
+    struct Pack;
+    impl AssetSource for Pack {
+        fn svg(&self, name: &str) -> Result<Option<Cow<'_, [u8]>>> {
+            Ok(match name {
+                "a" => Some(A.into()),
+                "b" => Some(B.into()),
+                _ => None,
+            })
+        }
+    }
+
+    let mut ui = Ui::new().with_assets(Pack);
+    let icon_name = ui.context().signal("a");
+    let tabs = ui.context().signal_vec([TabItem::new("t1", "Doc")]);
+    let view = ui.mount(component(move |_| {
+        div()
+            .w_full()
+            .h_full()
+            .child(
+                TabStrip::new(tabs)
+                    .spring_animations(false)
+                    .render_icon(move |_, _, cx| {
+                        let color = cx.signal(rgb(0x111111));
+                        let icon_cx = solor_widgets::IconContext {
+                            size: solor::style::Property::from(solor::Length::from(px(16.0))),
+                            color,
+                        };
+                        IconSource::svg(icon_name).render(&icon_cx, cx)
+                    }),
+            )
+    }))?;
+
+    let draws_a = accept_draws(&mut ui, view, 320.0, 80.0)?;
+    let svg_a: Vec<Size> = draws_a
+        .iter()
+        .filter_map(|d| match d {
+            Draw::Svg { size, .. } => Some(*size),
+            _ => None,
+        })
+        .collect();
+    assert!(!svg_a.is_empty());
+
+    ui.context().set(icon_name, "b")?;
+    let draws_b = accept_draws(&mut ui, view, 320.0, 80.0)?;
+    let svg_b: Vec<Size> = draws_b
+        .iter()
+        .filter_map(|d| match d {
+            Draw::Svg { size, .. } => Some(*size),
+            _ => None,
+        })
+        .collect();
+    assert!(!svg_b.is_empty());
+    // "a" is 1:1 (square), "b" is 2:1 (wider than tall).
+    assert!((svg_a[0].width.get() - svg_a[0].height.get()).abs() < 0.5);
+    assert!(svg_b[0].width.get() > svg_b[0].height.get() * 1.5);
+    Ok(())
+}

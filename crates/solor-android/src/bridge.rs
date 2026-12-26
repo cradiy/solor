@@ -460,6 +460,7 @@ extern "system" fn attach(
                     ui: None,
                     life: Rc::new(WindowLife {
                         schedule: Default::default(),
+                        text_shaper: Default::default(),
                         #[cfg(feature = "gpu")]
                         gpu_hooks: Default::default(),
                         open: Cell::new(true),

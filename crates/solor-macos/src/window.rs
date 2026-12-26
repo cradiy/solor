@@ -121,6 +121,10 @@ macro_rules! dispatch_view_ref {
 }
 
 impl WindowView {
+    fn text_shaper(&self) -> Option<solor::TextShaper> {
+        dispatch_view_ref!(self, h => h.text_shaper())
+    }
+
     fn set_clipboard(&mut self, clipboard: Rc<dyn solor::clipboard::PlatformClipboard>) {
         dispatch_view_mut!(self, h => h.set_clipboard(clipboard));
     }
@@ -1348,6 +1352,9 @@ impl WindowRecord {
         life.initialize_appearance(mtm);
         let handle = life.handle();
         let mut view = WindowView::Cpu(build(handle)?, options.cpu_pixel_budget);
+        if let Some(shaper) = view.text_shaper() {
+            let _ = life.text_shaper.set(shaper);
+        }
         view.set_clipboard(Rc::new(MacClipboard));
         view.set_window_resizable(options.resizable)?;
 
@@ -1426,6 +1433,7 @@ impl WindowRecord {
             trace_submissions,
         )?;
         life.set_video_output(Some(presenter.video_output()));
+        let _ = life.text_shaper.set(ui.text_shaper());
         presenter.publish();
         let max_dimension = presenter.max_dimension();
         let ui_window = solor::platform::UiWindow::with_renderer(ui, root(handle), presenter)?;
@@ -1484,6 +1492,9 @@ impl WindowRecord {
         life.initialize_appearance(mtm);
         let handle = life.handle();
         let mut view = WindowView::Cpu(build(handle)?, None);
+        if let Some(shaper) = view.text_shaper() {
+            let _ = life.text_shaper.set(shaper);
+        }
         view.set_clipboard(Rc::new(MacClipboard));
         view.set_window_resizable(false)?;
 
@@ -1556,6 +1567,7 @@ impl WindowRecord {
             trace_submissions,
         )?;
         life.set_video_output(Some(presenter.video_output()));
+        let _ = life.text_shaper.set(ui.text_shaper());
         presenter.publish();
         let max_dimension = presenter.max_dimension();
         let ui_window = solor::platform::UiWindow::with_renderer(ui, root(handle), presenter)?;

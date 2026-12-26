@@ -105,6 +105,15 @@ impl<T: 'static> SignalVec<T> {
         Ok(cx.read(self.order)?.as_slice())
     }
 
+    /// Borrows the ordered item handles inside a derived signal evaluation,
+    /// recording a dependency on structural membership and order changes.
+    pub fn read_items<'a>(
+        self,
+        cx: &'a crate::ReadContext<'_>,
+    ) -> std::result::Result<&'a [Signal<T>], super::StateError> {
+        Ok(cx.read(self.order)?.as_slice())
+    }
+
     /// Returns the item signal at the index, or an error if out of bounds.
     pub fn item(self, index: usize, cx: &Context<'_>) -> Result<Signal<T>> {
         self.items(cx)?

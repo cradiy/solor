@@ -18,8 +18,8 @@ use anyhow::Result;
 use solor::{
     AbsoluteLength, AnchorOptions, AnyElement, Context, Div, Fill, FocusHandle, IntoElement,
     Length, Overlay, OverlayAlignment, OverlayPlacement, ParentElement, Pixels, ReadContext,
-    Render, Rgba, ScrollHandle, ScrollMetrics, SharedString, Signal, StyleRefinement, component,
-    div,
+    Render, Rgba, ScrollHandle, ScrollMetrics, SharedString, Signal, SignalVec, StyleRefinement,
+    component, div,
     keyboard::{Key, NamedKey},
     layout::{Origin, Size},
     platform::SurfaceRect,
@@ -54,6 +54,253 @@ const HOVER_PREVIEW_GRACE_MS: u64 = 80;
 const DRAG_START_THRESHOLD_PX: f32 = 4.0;
 const CHROME_WING_SIZE_PX: f32 = 8.0;
 const TAB_SPRING_OMEGA: f32 = 64.0;
+
+/// Reactive tab list source accepted by [`TabStrip::new`].
+#[derive(Clone, Copy)]
+pub struct TabItems(TabItemsSource);
+
+#[derive(Clone, Copy)]
+enum TabItemsSource {
+    Signal(Signal<Vec<TabItem>>),
+    SignalVec(SignalVec<TabItem>),
+}
+
+/// Conversion into [`TabItems`] for [`TabStrip::new`].
+pub trait IntoTabItems {
+    /// Converts this tab list source into a [`TabItems`] handle.
+    fn into_tab_items(self) -> TabItems;
+}
+
+impl IntoTabItems for TabItems {
+    fn into_tab_items(self) -> TabItems {
+        self
+    }
+}
+
+impl IntoTabItems for Signal<Vec<TabItem>> {
+    fn into_tab_items(self) -> TabItems {
+        TabItems(TabItemsSource::Signal(self))
+    }
+}
+
+impl IntoTabItems for SignalVec<TabItem> {
+    fn into_tab_items(self) -> TabItems {
+        TabItems(TabItemsSource::SignalVec(self))
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+enum TabEntryKey {
+    Id(SharedString),
+    Signal(Signal<TabItem>),
+}
+
+struct TabLayoutMeta {
+    id: SharedString,
+    pinned: bool,
+}
+
+impl TabItemsSource {
+    fn first_enabled_id(self, cx: &Context<'_>) -> Option<SharedString> {
+        match self {
+            Self::Signal(sig) => cx
+                .read(sig)
+                .ok()
+                .and_then(|list| list.iter().find(|t| !t.disabled).map(|t| t.id.clone())),
+            Self::SignalVec(vec) => vec.items(cx).ok().and_then(|items| {
+                items.iter().find_map(|&item| {
+                    let tab = cx.read(item).ok()?;
+                    (!tab.disabled).then(|| tab.id.clone())
+                })
+            }),
+        }
+    }
+
+    fn resolve_active(
+        self,
+        r: &ReadContext<'_>,
+        candidate: Option<SharedString>,
+    ) -> Result<Option<SharedString>> {
+        match self {
+            Self::Signal(sig) => {
+                let items = r.read(sig)?;
+                if let Some(id) = candidate
+                    && items.iter().any(|t| t.id == id)
+                {
+                    return Ok(Some(id));
+                }
+                Ok(items.iter().find(|t| !t.disabled).map(|t| t.id.clone()))
+            }
+            Self::SignalVec(vec) => {
+                let items = vec.read_items(r)?;
+                let mut first_enabled = None;
+                for &item in items {
+                    let tab = r.read(item)?;
+                    if candidate.as_ref() == Some(&tab.id) {
+                        return Ok(candidate);
+                    }
+                    if first_enabled.is_none() && !tab.disabled {
+                        first_enabled = Some(tab.id.clone());
+                    }
+                }
+                Ok(first_enabled)
+            }
+        }
+    }
+
+    fn read_layout_meta(self, r: &ReadContext<'_>) -> Result<Vec<TabLayoutMeta>> {
+        match self {
+            Self::Signal(sig) => Ok(r
+                .read(sig)?
+                .iter()
+                .map(|t| TabLayoutMeta {
+                    id: t.id.clone(),
+                    pinned: t.pinned,
+                })
+                .collect()),
+            Self::SignalVec(vec) => {
+                let items = vec.read_items(r)?;
+                let mut meta = Vec::with_capacity(items.len());
+                for &item in items {
+                    let tab = r.read(item)?;
+                    meta.push(TabLayoutMeta {
+                        id: tab.id.clone(),
+                        pinned: tab.pinned,
+                    });
+                }
+                Ok(meta)
+            }
+        }
+    }
+
+    fn read_entry_keys(self, r: &ReadContext<'_>) -> Result<Vec<TabEntryKey>> {
+        match self {
+            Self::Signal(sig) => Ok(r
+                .read(sig)?
+                .iter()
+                .map(|t| TabEntryKey::Id(t.id.clone()))
+                .collect()),
+            Self::SignalVec(vec) => Ok(vec
+                .read_items(r)?
+                .iter()
+                .copied()
+                .map(TabEntryKey::Signal)
+                .collect()),
+        }
+    }
+
+    fn find_by_id_in_read(self, r: &ReadContext<'_>, id: &str) -> Result<Option<TabItem>> {
+        match self {
+            Self::Signal(sig) => Ok(r.read(sig)?.iter().find(|t| t.id == id).cloned()),
+            Self::SignalVec(vec) => {
+                for &item in vec.read_items(r)? {
+                    let tab = r.read(item)?;
+                    if tab.id == id {
+                        return Ok(Some(tab.clone()));
+                    }
+                }
+                Ok(None)
+            }
+        }
+    }
+
+    fn find_by_id(self, cx: &Context<'_>, id: &str) -> Result<Option<TabItem>> {
+        match self {
+            Self::Signal(sig) => Ok(cx.read(sig)?.iter().find(|t| t.id == id).cloned()),
+            Self::SignalVec(vec) => {
+                for &item in vec.items(cx)? {
+                    let tab = cx.read(item)?;
+                    if tab.id == id {
+                        return Ok(Some(tab.clone()));
+                    }
+                }
+                Ok(None)
+            }
+        }
+    }
+
+    fn find_by_id_with_index(
+        self,
+        cx: &Context<'_>,
+        id: &str,
+    ) -> Result<Option<(usize, TabItem, usize)>> {
+        match self {
+            Self::Signal(sig) => {
+                let list = cx.read(sig)?;
+                let len = list.len();
+                Ok(list
+                    .iter()
+                    .enumerate()
+                    .find(|(_, t)| t.id == id)
+                    .map(|(idx, t)| (idx, t.clone(), len)))
+            }
+            Self::SignalVec(vec) => {
+                let items = vec.items(cx)?;
+                let len = items.len();
+                for (idx, &item) in items.iter().enumerate() {
+                    let tab = cx.read(item)?;
+                    if tab.id == id {
+                        return Ok(Some((idx, tab.clone(), len)));
+                    }
+                }
+                Ok(None)
+            }
+        }
+    }
+
+    fn position_by_id(self, cx: &Context<'_>, id: &str) -> Result<Option<usize>> {
+        match self {
+            Self::Signal(sig) => Ok(cx.read(sig)?.iter().position(|t| t.id == id)),
+            Self::SignalVec(vec) => {
+                for (idx, &item) in vec.items(cx)?.iter().enumerate() {
+                    if cx.read(item)?.id == id {
+                        return Ok(Some(idx));
+                    }
+                }
+                Ok(None)
+            }
+        }
+    }
+
+    fn enabled_ids(self, cx: &Context<'_>) -> Result<Vec<SharedString>> {
+        match self {
+            Self::Signal(sig) => Ok(cx
+                .read(sig)?
+                .iter()
+                .filter(|t| !t.disabled)
+                .map(|t| t.id.clone())
+                .collect()),
+            Self::SignalVec(vec) => {
+                let mut enabled = Vec::new();
+                for &item in vec.items(cx)? {
+                    let tab = cx.read(item)?;
+                    if !tab.disabled {
+                        enabled.push(tab.id.clone());
+                    }
+                }
+                Ok(enabled)
+            }
+        }
+    }
+
+    fn move_tab(self, from_idx: usize, to_idx: usize, cx: &mut Context<'_>) -> Result<()> {
+        match self {
+            Self::Signal(sig) => cx.update_in_place(sig, |list| {
+                if from_idx < list.len() && to_idx < list.len() {
+                    let moved = list.remove(from_idx);
+                    list.insert(to_idx, moved);
+                }
+            }),
+            Self::SignalVec(vec) => {
+                let len = vec.items(cx)?.len();
+                if from_idx < len && to_idx < len {
+                    vec.move_item(from_idx, to_idx, cx)?;
+                }
+                Ok(())
+            }
+        }
+    }
+}
 
 /// Data model for a single item inside [`TabStrip`].
 #[derive(Clone, Debug, PartialEq)]
@@ -261,7 +508,7 @@ struct LayoutInputs {
 }
 
 fn compute_tab_layout(
-    items: &[TabItem],
+    items: &[TabLayoutMeta],
     viewport_width: Option<Pixels>,
     inputs: &LayoutInputs,
     external_hover: Option<TabExternalHover>,
@@ -867,7 +1114,7 @@ fn chrome_wing_element(
 /// tab/icon builders, horizontal overflow scrolling, and optional desktop
 /// detach / external hover hooks.
 pub struct TabStrip {
-    tabs: Signal<Vec<TabItem>>,
+    tabs: TabItemsSource,
     active: Option<SelectionValue>,
     handle: Option<TabStripHandle>,
     leading: Option<AnyElement>,
@@ -898,10 +1145,11 @@ pub struct TabStrip {
 }
 
 impl TabStrip {
-    /// Creates a [`TabStrip`] bound to a reactive list of [`TabItem`] entries.
-    pub fn new(tabs: Signal<Vec<TabItem>>) -> Self {
+    /// Creates a [`TabStrip`] bound to a reactive list of [`TabItem`] entries
+    /// (`Signal<Vec<TabItem>>` or `SignalVec<TabItem>`).
+    pub fn new(tabs: impl IntoTabItems) -> Self {
         Self {
-            tabs,
+            tabs: tabs.into_tab_items().0,
             active: None,
             handle: None,
             leading: None,
@@ -1196,26 +1444,16 @@ impl Render for TabStrip {
             .unwrap_or_else(|| cx.read(visual).map(|v| v.chrome_wings).unwrap_or(true));
 
         let tabs = self.tabs;
-        let internal_active = cx.signal(
-            cx.read(tabs)
-                .ok()
-                .and_then(|list| list.iter().find(|t| !t.disabled).map(|t| t.id.clone())),
-        );
+        let internal_active = cx.signal(tabs.first_enabled_id(cx));
         let active_source = self.active;
         let has_external_active = active_source.is_some();
         let effective_active: Signal<Option<SharedString>> = cx
             .derived(move |r| {
-                let items = r.read(tabs)?;
                 let candidate = match &active_source {
                     Some(sel) => sel.read(r)?,
                     None => r.read(internal_active)?.clone(),
                 };
-                if let Some(id) = candidate
-                    && items.iter().any(|t| t.id == id)
-                {
-                    return Ok(Some(id));
-                }
-                Ok(items.iter().find(|t| !t.disabled).map(|t| t.id.clone()))
+                tabs.resolve_active(r, candidate)
             })
             .expect("tab_strip effective active");
 
@@ -1290,7 +1528,7 @@ impl Render for TabStrip {
 
         let layout_sig = cx
             .derived(move |r| {
-                let items = r.read(tabs)?;
+                let items = tabs.read_layout_meta(r)?;
                 let vis = r.read(visual)?;
                 let metrics = r.read(scroll_metrics_sig)?;
                 let ext = *r.read(external_hover_sig)?;
@@ -1306,7 +1544,7 @@ impl Render for TabStrip {
                     root_gap: vis.root_gap,
                 };
                 Ok(compute_tab_layout(
-                    items,
+                    &items,
                     metrics.map(|m| m.viewport.width),
                     &inputs,
                     ext,
@@ -1382,14 +1620,9 @@ impl Render for TabStrip {
         let focus_handles: Rc<RefCell<HashMap<SharedString, FocusHandle>>> =
             Rc::new(RefCell::new(HashMap::new()));
 
-        let ids_sig = cx
-            .derived(move |r| {
-                Ok(r.read(tabs)?
-                    .iter()
-                    .map(|t| t.id.clone())
-                    .collect::<Vec<_>>())
-            })
-            .expect("tab_strip ids");
+        let entries_sig = cx
+            .derived(move |r| tabs.read_entry_keys(r))
+            .expect("tab_strip entries");
 
         let tab_bottom = cx
             .derived(move |r| {
@@ -1434,12 +1667,7 @@ impl Render for TabStrip {
                   jump_edge: Option<bool>,
                   cx: &mut Context<'_>|
                   -> Result<()> {
-                let items = cx.read(tabs)?.clone();
-                let enabled: Vec<SharedString> = items
-                    .iter()
-                    .filter(|t| !t.disabled)
-                    .map(|t| t.id.clone())
-                    .collect();
+                let enabled = tabs.enabled_ids(cx)?;
                 if enabled.is_empty() {
                     return Ok(());
                 }
@@ -1511,7 +1739,7 @@ impl Render for TabStrip {
                     cx.set(animating_sig, still_running)
                 }
             })
-            .keyed_children(ids_sig, {
+            .keyed_children(entries_sig, {
                 let select_tab = Rc::clone(&select_tab);
                 let move_focus_tab = Rc::clone(&move_focus_tab);
                 let callbacks = Rc::clone(&callbacks);
@@ -1524,7 +1752,7 @@ impl Render for TabStrip {
                 let custom_icon = custom_icon.clone();
                 let custom_tab = custom_tab.clone();
                 let close_icon_src = close_icon_src.clone();
-                move |tab_id| {
+                move |entry_key| {
                     let select_tab = Rc::clone(&select_tab);
                     let move_focus_tab = Rc::clone(&move_focus_tab);
                     let callbacks = Rc::clone(&callbacks);
@@ -1539,25 +1767,31 @@ impl Render for TabStrip {
                     let close_icon_src = close_icon_src.clone();
 
                     component(move |cx| {
+                        let (tab_id, item_sig) = match entry_key {
+                            TabEntryKey::Signal(sig) => {
+                                let id = cx.read(sig).map(|t| t.id.clone()).unwrap_or_default();
+                                (id, sig)
+                            }
+                            TabEntryKey::Id(id) => {
+                                let sig = cx
+                                    .derived({
+                                        let id = id.clone();
+                                        move |r| {
+                                            Ok(tabs
+                                                .find_by_id_in_read(r, &id)?
+                                                .unwrap_or_else(|| TabItem::new(id.clone(), "")))
+                                        }
+                                    })
+                                    .expect("tab item signal");
+                                (id, sig)
+                            }
+                        };
                         let focus_handle = FocusHandle::new();
                         focus_handles
                             .borrow_mut()
                             .insert(tab_id.clone(), focus_handle);
                         let spring_offset = spring_mgr.borrow_mut().ensure_offset(&tab_id, cx);
                         let pressed = cx.signal(false);
-
-                        let item_sig = cx
-                            .derived({
-                                let id = tab_id.clone();
-                                move |r| {
-                                    Ok(r.read(tabs)?
-                                        .iter()
-                                        .find(|t| t.id == id)
-                                        .cloned()
-                                        .unwrap_or_else(|| TabItem::new(id.clone(), "")))
-                                }
-                            })
-                            .expect("tab item signal");
                         let initial_item = cx.read(item_sig).expect("tab item").clone();
 
                         let is_selected = cx
@@ -2137,34 +2371,30 @@ impl Render for TabStrip {
                                         let top = sb.origin.y.get();
                                         let bottom = top + sb.size.height.get();
                                         let thresh = detach_threshold.get();
-                                        if py < top - thresh || py > bottom + thresh {
-                                            let items_list = cx.read(tabs)?.clone();
-                                            if let Some((idx, item)) = items_list
-                                                .iter()
-                                                .enumerate()
-                                                .find(|(_, t)| t.id == session.id)
-                                            {
-                                                let req = TabDetachRequest {
-                                                    item: item.clone(),
-                                                    index: idx,
-                                                    tab_width: session.tab_width,
-                                                    tab_height: session.tab_height,
-                                                    pointer_in_strip: Origin {
-                                                        x: px(event.sample.position.x.get()
-                                                            - sb.origin.x.get()),
-                                                        y: px(py - top),
-                                                    },
-                                                    pointer_in_view: event.sample.position,
-                                                    hotspot: session.hotspot,
-                                                    is_last_tab: items_list.len() <= 1,
-                                                };
-                                                if on_detach(req, cx)? == TabDetachOutcome::Taken {
-                                                    *drag_session.borrow_mut() = None;
-                                                    spring_mgr.borrow_mut().dragging_id = None;
-                                                    cx.set(dragging_tab_id, None)?;
-                                                    cx.set(pressed, false)?;
-                                                    return Ok(());
-                                                }
+                                        if (py < top - thresh || py > bottom + thresh)
+                                            && let Some((idx, item, total_len)) =
+                                                tabs.find_by_id_with_index(cx, &session.id)?
+                                        {
+                                            let req = TabDetachRequest {
+                                                item,
+                                                index: idx,
+                                                tab_width: session.tab_width,
+                                                tab_height: session.tab_height,
+                                                pointer_in_strip: Origin {
+                                                    x: px(event.sample.position.x.get()
+                                                        - sb.origin.x.get()),
+                                                    y: px(py - top),
+                                                },
+                                                pointer_in_view: event.sample.position,
+                                                hotspot: session.hotspot,
+                                                is_last_tab: total_len <= 1,
+                                            };
+                                            if on_detach(req, cx)? == TabDetachOutcome::Taken {
+                                                *drag_session.borrow_mut() = None;
+                                                spring_mgr.borrow_mut().dragging_id = None;
+                                                cx.set(dragging_tab_id, None)?;
+                                                cx.set(pressed, false)?;
+                                                return Ok(());
                                             }
                                         }
                                     }
@@ -2199,21 +2429,14 @@ impl Render for TabStrip {
                                         &layout_snapshot,
                                         session.pinned,
                                     );
-                                    let current_idx =
-                                        cx.read(tabs)?.iter().position(|t| t.id == session.id);
+                                    let current_idx = tabs.position_by_id(cx, &session.id)?;
                                     if let Some(from_idx) = current_idx
                                         && target_idx != from_idx
                                     {
                                         if let Some(on_reorder) = &callbacks.on_reorder {
                                             on_reorder(from_idx, target_idx, cx)?;
                                         } else {
-                                            cx.update_in_place(tabs, |list| {
-                                                if from_idx < list.len() && target_idx < list.len()
-                                                {
-                                                    let moved = list.remove(from_idx);
-                                                    list.insert(target_idx, moved);
-                                                }
-                                            })?;
+                                            tabs.move_tab(from_idx, target_idx, cx)?;
                                         }
                                     }
                                     Ok(())
@@ -2492,7 +2715,7 @@ impl Render for TabStrip {
                     if r.read(effective_active)?.as_ref() == Some(id) {
                         return Ok(None);
                     }
-                    Ok(r.read(tabs)?.iter().find(|t| &t.id == id).cloned())
+                    tabs.find_by_id_in_read(r, id)
                 })
                 .expect("tab_strip preview item");
             let preview_open = cx
@@ -2576,10 +2799,7 @@ impl Render for TabStrip {
                             let tid = tid.clone();
                             let renderer = Rc::clone(&renderer);
                             component(move |cx| {
-                                let item = cx
-                                    .read(tabs)
-                                    .ok()
-                                    .and_then(|list| list.iter().find(|t| t.id == tid).cloned());
+                                let item = tabs.find_by_id(cx, &tid).ok().flatten();
                                 if let Some(item) = item {
                                     renderer(&item, cx)
                                 } else {

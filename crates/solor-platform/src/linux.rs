@@ -45,6 +45,7 @@ pub(super) fn open_window<R: Render>(
     ui.set_system_font_provider(solor_linux::system_ui_font);
     match renderer {
         Renderer::Cpu => app.build_window(options, |handle| {
+            handle.attach_text_shaper(ui.text_shaper());
             mount(
                 ui,
                 root(handle),
@@ -101,6 +102,7 @@ pub(super) fn open_popup<R: Render>(
             let background = options.background;
             let budget = app.shell_cpu_pixel_budget()?;
             app.build_popup(options, |handle| {
+                handle.attach_text_shaper(ui.text_shaper());
                 mount(ui, root(handle), background, budget)
             })
         }
@@ -121,6 +123,7 @@ pub(super) fn open_layer_surface<R: Render>(
     ui.set_system_font_provider(solor_linux::system_ui_font);
     match renderer {
         Renderer::Cpu => app.build_layer_surface(options, |handle| {
+            handle.attach_text_shaper(ui.text_shaper());
             mount(
                 ui,
                 root(handle),

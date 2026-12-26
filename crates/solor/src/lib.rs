@@ -135,7 +135,7 @@ pub use element::image::{ImageBatch, ImageSource, image};
 pub use element::svg::{Svg, SvgAsset, SvgSource, svg};
 mod snapshot_transition;
 pub use element::{
-    AnyElement, BlendMode, Bloom, BlurEdge, Children, CpuLayerEffect, CpuLayerPair,
+    AnyElement, BlendMode, Bloom, BlurEdge, ChildSource, Children, CpuLayerEffect, CpuLayerPair,
     CpuSubtreeFilter, Div, Draw, Element, FillRule, FilterRegion, HostPrimitive, IntoElement,
     Label, LayerShader, LineCap, LineJoin, NavigationAction, NavigationStack, Node, PageDrag,
     PaintContext, ParentElement, Pixelate, ProgressiveBlur, RefreshMode, RefreshPolicy, Render,
@@ -160,11 +160,13 @@ pub use snapshot_transition::{
     SnapshotTransition, SnapshotTransitionSpec, ease_out_cubic, snapshot_transition,
 };
 pub use style::{CornerCurve, Style, StyleRefinement, Styled};
-pub use text::{TextRangeFragment, TextSelectionHandle, TextSelectionSnapshot};
+pub use text::{
+    FontFamily, Fonts, GenericFontFamily, TextRangeFragment, TextSelectionHandle,
+    TextSelectionSnapshot, TextShaper,
+};
 
-use element::{Child, Factory, Installation, MountedNode, Watch};
+use element::{Child, Factory, Installation, MatchEvaluator, MatchStep, MountedNode, Watch};
 use styled_body::StyledBody;
-pub use text::{FontFamily, Fonts, GenericFontFamily};
 use text::{Text, TextSystem};
 
 #[cfg(test)]
@@ -270,12 +272,17 @@ impl Context<'_> {
 
     /// Whether the host draws the caret and preedit text over the focused editor.
     pub fn host_draws_caret(&self) -> bool {
-        self.engine.host_draws_caret
+        self.engine.host_draws_caret()
     }
 
     /// Logical dimensions of one character cell on a fixed-grid display.
     pub fn text_cell_size(&self) -> Option<layout::Size> {
         self.engine.cell_size()
+    }
+
+    /// Returns a cloneable shaper sharing this UI's fonts and bounded shaping cache.
+    pub fn text_shaper(&self) -> TextShaper {
+        TextShaper::from_system(self.engine.clone())
     }
 
     /// Shapes text using this UI's fonts for drawing a retained paragraph.
@@ -297,17 +304,8 @@ impl Context<'_> {
         runs: &[text::FontRun],
         query: layout::Query,
     ) -> Result<Rc<text::Paragraph>> {
-        let mut text = text::Text::new(
-            self.engine.engine().clone(),
-            content.into(),
-            text::TextStyle {
-                size: typography.size,
-                line_height: typography.line_height,
-            },
-            false,
-        )?;
-        text.set_paragraph_style(typography.attributes.as_deref(), typography.letter_spacing);
-        Ok(text.resolve_runs(query, runs, true)?)
+        self.engine
+            .shape_text_runs(content, typography, runs, query)
     }
 
     /// Creates a typed signal owned by the active mount or application.
@@ -459,13 +457,24 @@ impl IntoElement for ProvideContext {
 
 // Indices in the declaration stay fixed while live sibling indices change.
 type Path = Vec<usize>;
-type Updates = BTreeMap<Path, bool>;
+#[derive(Clone, Copy)]
+enum BranchUpdate {
+    Toggle(bool),
+    Match,
+}
+type Updates = BTreeMap<Path, BranchUpdate>;
 type Pending = Rc<RefCell<HashMap<NodeId, Updates>>>;
+type OverlayPending = Rc<RefCell<HashMap<NodeId, BTreeMap<Path, bool>>>>;
 type OverlayPointUpdates = Rc<RefCell<HashMap<NodeId, BTreeMap<Path, layout::Origin>>>>;
+
+enum BranchKind {
+    Toggle(Factory),
+    Match(MatchEvaluator),
+}
 
 struct Branch {
     target: NodeId,
-    make: Factory,
+    kind: BranchKind,
 }
 
 struct OverlayRegistration {
@@ -625,6 +634,7 @@ enum ContentUpdate {
     #[cfg(feature = "network")]
     RemoteImage(Signal<Option<ImageAsset>>),
     Svg(Signal<SvgAsset>, bool),
+    SvgName(crate::style::Property<SharedString>, bool),
     CustomImage(Signal<CustomImage>),
 }
 type ContentUpdates = Rc<RefCell<HashMap<(ViewId, NodeId), ContentUpdate>>>;
@@ -632,6 +642,7 @@ type ContentUpdates = Rc<RefCell<HashMap<(ViewId, NodeId), ContentUpdate>>>;
 type MountedNodes = FxHashMap<NodeId, MountedNode>;
 
 struct Instance {
+    engine: TextSystem,
     focus_targets: HashMap<FocusHandle, NodeId>,
     anchor_targets: HashMap<AnchorHandle, NodeId>,
     semantic_targets: HashMap<SemanticHandle, NodeId>,
@@ -682,7 +693,7 @@ struct Attachment<'a> {
     scope: NodeId,
     state: &'a mut Runtime<()>,
     pending: &'a Pending,
-    overlay_pending: &'a Pending,
+    overlay_pending: &'a OverlayPending,
     overlay_point_updates: &'a OverlayPointUpdates,
     styles: &'a StyleUpdates,
     content_updates: &'a ContentUpdates,
@@ -1661,7 +1672,7 @@ impl Instance {
                                 .borrow_mut()
                                 .entry(scope)
                                 .or_default()
-                                .insert(key.clone(), value);
+                                .insert(key.clone(), BranchUpdate::Toggle(value));
                         }) {
                             cx.state.remove_subtree(target)?;
                             return Err(error);
@@ -1671,9 +1682,51 @@ impl Instance {
                             .borrow_mut()
                             .entry(scope)
                             .or_default()
-                            .insert(key, true);
+                            .insert(key, BranchUpdate::Toggle(true));
                     }
-                    self.branches.insert(position, Branch { target, make });
+                    self.branches.insert(
+                        position,
+                        Branch {
+                            target,
+                            kind: BranchKind::Toggle(make),
+                        },
+                    );
+                }
+                Child::Match(matcher) => {
+                    let target = cx.state.append(cx.scope, ())?;
+                    let pending = cx.pending.clone();
+                    let key = position.clone();
+                    let scope = cx.scope;
+                    if let Some(source) = matcher.source {
+                        if let Err(error) = cx.state.register_binding(
+                            source,
+                            target,
+                            true,
+                            Box::new(move |_, _| {
+                                pending
+                                    .borrow_mut()
+                                    .entry(scope)
+                                    .or_default()
+                                    .insert(key.clone(), BranchUpdate::Match);
+                            }),
+                        ) {
+                            cx.state.remove_subtree(target)?;
+                            return Err(error.into());
+                        }
+                    } else {
+                        pending
+                            .borrow_mut()
+                            .entry(scope)
+                            .or_default()
+                            .insert(key, BranchUpdate::Match);
+                    }
+                    self.branches.insert(
+                        position,
+                        Branch {
+                            target,
+                            kind: BranchKind::Match(matcher.eval),
+                        },
+                    );
                 }
                 Child::Overlay(overlay) => {
                     let initial = overlay.open.read(cx.state)?;
@@ -1979,17 +2032,12 @@ impl Instance {
         node.owned.release_state(cx.state)
     }
 
-    fn reconcile(&mut self, path: &Path, open: bool, cx: &mut Attachment<'_>) -> Result<()> {
-        let Some(branch) = self.branches.get(path) else {
-            return Ok(());
-        };
-        if self.nodes.contains_key(path) == open {
-            return Ok(());
-        }
-        if !open {
-            return self.remove(path, cx);
-        }
-        let element = (branch.make)();
+    fn insert_at_path(
+        &mut self,
+        path: &Path,
+        element: AnyElement,
+        cx: &mut Attachment<'_>,
+    ) -> Result<()> {
         let (&offset, parent_path) = path.split_last().expect("child position");
         let parent = self.nodes[parent_path];
         // Live children stay sorted by their immutable declaration offsets.
@@ -2009,6 +2057,54 @@ impl Instance {
             }
         }
         self.insert(parent, index, path, element, cx)
+    }
+
+    fn reconcile(
+        &mut self,
+        path: &Path,
+        update: BranchUpdate,
+        cx: &mut Attachment<'_>,
+    ) -> Result<()> {
+        match update {
+            BranchUpdate::Toggle(open) => {
+                let Some(branch) = self.branches.get(path) else {
+                    return Ok(());
+                };
+                let BranchKind::Toggle(make) = &branch.kind else {
+                    return Ok(());
+                };
+                if self.nodes.contains_key(path) == open {
+                    return Ok(());
+                }
+                if !open {
+                    return self.remove(path, cx);
+                }
+                let element = make();
+                self.insert_at_path(path, element, cx)
+            }
+            BranchUpdate::Match => {
+                let is_mounted = self.nodes.contains_key(path);
+                let step = {
+                    let Some(branch) = self.branches.get_mut(path) else {
+                        return Ok(());
+                    };
+                    let BranchKind::Match(matcher) = &mut branch.kind else {
+                        return Ok(());
+                    };
+                    matcher(cx.state, is_mounted)?
+                };
+                match step {
+                    MatchStep::Unchanged => Ok(()),
+                    MatchStep::Unmount => self.remove(path, cx),
+                    MatchStep::Replace(element) => {
+                        if is_mounted {
+                            self.remove(path, cx)?;
+                        }
+                        self.insert_at_path(path, element, cx)
+                    }
+                }
+            }
+        }
     }
 
     fn reconcile_overlay(
@@ -2148,7 +2244,7 @@ pub struct Ui {
     engine: TextSystem,
     instances: HashMap<ViewId, Instance>,
     pending: Pending,
-    overlay_pending: Pending,
+    overlay_pending: OverlayPending,
     overlay_point_updates: OverlayPointUpdates,
     styles: StyleUpdates,
     content_updates: ContentUpdates,
@@ -2185,7 +2281,12 @@ impl Ui {
     /// Supplies the native host's interface font for first use of system text.
     /// Already shaped views retain their font settings.
     pub fn set_system_font_provider(&mut self, provider: fn() -> Option<String>) {
-        self.engine.platform_family = Some(provider);
+        self.engine.set_platform_family(Some(provider));
+    }
+
+    /// Returns a cloneable shaper sharing this UI's fonts and bounded shaping cache.
+    pub fn text_shaper(&self) -> TextShaper {
+        TextShaper::from_system(self.engine.clone())
     }
 
     /// Uses the font's missing glyph when registered fonts cannot cover a character.
@@ -2204,7 +2305,7 @@ impl Ui {
 
     /// Set before mounting views when the host draws the caret and handles preedit locally.
     pub fn set_host_draws_caret(&mut self, external: bool) {
-        self.engine.host_draws_caret = external;
+        self.engine.set_host_draws_caret(external);
     }
 
     /// Installs host text layout before mounting views. Registered and isolated fonts
@@ -2276,6 +2377,7 @@ impl Ui {
         let root = root_node.id;
         let mouse_position = self.state.get_mut().create_signal(None::<layout::Origin>);
         let mut instance = Instance {
+            engine: self.engine.clone(),
             focus_targets: HashMap::new(),
             anchor_targets: HashMap::new(),
             semantic_targets: HashMap::new(),
@@ -2599,14 +2701,14 @@ impl Ui {
                     engine: &self.engine,
                 };
                 // Lexicographic paths apply parent removals before updates to their descendants.
-                for (path, open) in updates {
+                for (path, update) in updates {
                     visited += 1;
-                    if let Err(error) = instance.reconcile(&path, open, &mut cx) {
+                    if let Err(error) = instance.reconcile(&path, update, &mut cx) {
                         self.pending
                             .borrow_mut()
                             .entry(scope)
                             .or_default()
-                            .insert(path, open);
+                            .insert(path, update);
                         failure.get_or_insert(error);
                     }
                 }
@@ -2711,6 +2813,12 @@ impl Ui {
                     .read(*source)
                     .ok()
                     .map(|value| instance.update_svg(id, value, *preserve_colors)),
+                ContentUpdate::SvgName(prop, preserve_colors) => {
+                    prop.read(state).ok().map(|name| {
+                        let asset = element::svg::resolve_dynamic_svg_name(&self.assets, &name);
+                        instance.update_optional_svg(id, asset, *preserve_colors)
+                    })
+                }
                 #[cfg(feature = "network")]
                 ContentUpdate::RemoteImage(source) => state
                     .read(*source)

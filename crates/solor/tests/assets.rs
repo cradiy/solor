@@ -151,3 +151,178 @@ fn large_file_uses_intrinsic_dimensions_before_pixel_decode() -> Result<()> {
     assert!(format!("{err:#}").contains("encoded image exceeds"));
     Ok(())
 }
+
+#[test]
+fn dynamic_svg_resource_name_switches_reuses_cache_and_handles_empty_or_missing() -> Result<()> {
+    use solor::{Draw, SharedString, Styled, layout::Size, px};
+
+    const SMALL: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="3" height="2"><path d="M0 0h3v2Z"/></svg>"#;
+    const LARGE: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="5" height="4"><path d="M0 0h5v4Z"/></svg>"#;
+
+    struct Icons {
+        loads: Rc<Cell<usize>>,
+    }
+
+    impl AssetSource for Icons {
+        fn svg(&self, name: &str) -> Result<Option<Cow<'_, [u8]>>> {
+            self.loads.set(self.loads.get() + 1);
+            Ok(match name {
+                "icon/small" => Some(SMALL.into()),
+                "icon/large" => Some(LARGE.into()),
+                _ => None,
+            })
+        }
+    }
+
+    #[derive(Clone, PartialEq, Eq)]
+    struct IconState {
+        name: SharedString,
+        tick: u32,
+    }
+
+    let loads = Rc::new(Cell::new(0));
+    let mut ui = Ui::new().with_assets(Icons {
+        loads: Rc::clone(&loads),
+    });
+    let icon_name = ui.context().signal("icon/small");
+    let state = ui.context().signal(IconState {
+        name: SharedString::from("icon/small"),
+        tick: 0,
+    });
+
+    let view = ui.mount(component(move |_| {
+        div()
+            .items_start()
+            .child(svg(icon_name))
+            .child(svg(state.map(|s| s.name.clone())))
+    }))?;
+    ui.flush()?;
+    ui.layout(
+        view,
+        Size {
+            width: px(100.0),
+            height: px(100.0),
+        },
+    )?;
+
+    // Both elements reference "icon/small": Assets cache parses it once.
+    assert_eq!(loads.get(), 1);
+    let children: Vec<_> = ui.children(view, ui.root(view)?)?.collect();
+    assert_eq!(
+        ui.geometry(view, children[0]).unwrap().metrics.size,
+        Size {
+            width: px(3.0),
+            height: px(2.0),
+        }
+    );
+    let frame = ui.record_frame(view)?;
+    let svg_sizes: Vec<Size> = frame
+        .draws()
+        .iter()
+        .filter_map(|draw| match draw {
+            Draw::Svg { size, .. } => Some(*size),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        svg_sizes,
+        [
+            Size {
+                width: px(3.0),
+                height: px(2.0),
+            },
+            Size {
+                width: px(3.0),
+                height: px(2.0),
+            },
+        ]
+    );
+
+    // Unrelated field edit keeps the same cached SvgAsset and skips repaint invalidation.
+    let mut repaints = Vec::new();
+    ui.collect_repaints(view, &mut repaints)?;
+    repaints.clear();
+    ui.context().set(
+        state,
+        IconState {
+            name: SharedString::from("icon/small"),
+            tick: 1,
+        },
+    )?;
+    ui.flush()?;
+    ui.collect_repaints(view, &mut repaints)?;
+    assert!(repaints.is_empty());
+    assert_eq!(loads.get(), 1);
+
+    // Switch first icon to "icon/large": size updates from 3x2 to 5x4.
+    ui.context().set(icon_name, "icon/large")?;
+    ui.flush()?;
+    ui.layout(
+        view,
+        Size {
+            width: px(100.0),
+            height: px(100.0),
+        },
+    )?;
+    assert_eq!(loads.get(), 2);
+    assert_eq!(
+        ui.geometry(view, children[0]).unwrap().metrics.size,
+        Size {
+            width: px(5.0),
+            height: px(4.0),
+        }
+    );
+
+    // Empty name and missing resource name gracefully render empty without failing flush.
+    ui.context().set(icon_name, "")?;
+    ui.context().set(
+        state,
+        IconState {
+            name: SharedString::from("icon/missing"),
+            tick: 2,
+        },
+    )?;
+    ui.flush()?;
+    ui.layout(
+        view,
+        Size {
+            width: px(100.0),
+            height: px(100.0),
+        },
+    )?;
+    let frame = ui.record_frame(view)?;
+    assert!(
+        frame
+            .draws()
+            .iter()
+            .all(|draw| !matches!(draw, Draw::Svg { .. }))
+    );
+
+    // Switching back to a registered icon restores rendering cleanly.
+    ui.context().set(icon_name, "icon/large")?;
+    ui.flush()?;
+    ui.layout(
+        view,
+        Size {
+            width: px(100.0),
+            height: px(100.0),
+        },
+    )?;
+    let frame = ui.record_frame(view)?;
+    let restored: Vec<Size> = frame
+        .draws()
+        .iter()
+        .filter_map(|draw| match draw {
+            Draw::Svg { size, .. } => Some(*size),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        restored,
+        [Size {
+            width: px(5.0),
+            height: px(4.0),
+        }]
+    );
+    Ok(())
+}

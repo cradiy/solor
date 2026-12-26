@@ -79,6 +79,7 @@ impl WindowView {
         fn dispatch_semantic_action([&mut] self, target: solor::SemanticNodeId, action: solor::SemanticAction) -> Result<bool>;
     }
     delegate! {
+        fn text_shaper([&] self)->Option<solor::TextShaper>;
         fn file_drop_target([&] self,position:solor::layout::Origin)->Option<solor::NodeId>;
         fn pointer_cursor([&] self,id:PointerId)->Cursor;
         fn text_input_session([&] self)->Option<u64>;

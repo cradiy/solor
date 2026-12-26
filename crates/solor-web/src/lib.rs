@@ -185,6 +185,7 @@ fn mount_page<R: Render>(
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 struct WindowLife {
     pub(crate) schedule: solor::platform::FrameSchedule,
+    text_shaper: solor::TextShaper,
     window: web_sys::Window,
     // Window operations can run while an input or frame callback borrows the view.
     #[cfg(feature = "gpu")]
@@ -263,6 +264,10 @@ impl PlatformWindow for WindowLife {
     #[cfg(feature = "gpu")]
     fn renderer_context(&self) -> Option<Rc<dyn std::any::Any>> {
         Some(self.gpu_hooks.borrow().clone()?)
+    }
+
+    fn text_shaper(&self) -> Option<solor::TextShaper> {
+        Some(self.text_shaper.clone())
     }
 
     fn is_open(&self) -> bool {
@@ -402,6 +407,7 @@ impl WebView {
         let waker = Waker::from(Arc::new(BrowserWake(wake.clone())));
         let life = Rc::new(WindowLife {
             window: window.clone(),
+            text_shaper: ui.text_shaper(),
             #[cfg(feature = "gpu")]
             gpu_hooks: Default::default(),
             schedule: Default::default(),

@@ -35,6 +35,7 @@ type RouteListener = Box<dyn FnMut()>;
 struct TestWindow {
     open: Cell<bool>,
     title: RefCell<String>,
+    text_shaper: std::cell::OnceCell<solor::TextShaper>,
     haptics_enabled: Cell<bool>,
     haptic_request: Cell<Option<HapticFeedback>>,
     route: RefCell<Option<String>>,
@@ -92,6 +93,14 @@ impl PlatformWindow for TestWindow {
     }
 
     fn set_close_guard(&self, _handler: Rc<dyn Fn() -> bool>) {}
+
+    fn text_shaper(&self) -> Option<solor::TextShaper> {
+        self.text_shaper.get().cloned()
+    }
+
+    fn attach_text_shaper(&self, shaper: solor::TextShaper) {
+        let _ = self.text_shaper.set(shaper);
+    }
 
     fn close(&self) {
         self.open.set(false);
@@ -167,5 +176,33 @@ fn route_changes_coalesce_and_stop_when_the_component_unmounts() -> anyhow::Resu
     ui.poll_tasks(Waker::noop())?;
     assert!(window.route_listener.borrow().is_none());
     assert_eq!(seen.borrow().len(), 1);
+    Ok(())
+}
+
+#[test]
+fn window_handle_exposes_attached_text_shaper_until_close() -> anyhow::Result<()> {
+    use solor::{layout::Query, style::Typography};
+
+    let (_window, handle) = TestWindow::opened();
+    assert!(handle.text_shaper().is_none());
+
+    let ui = Ui::with_font(
+        include_bytes!("../../../fixtures/fonts/NotoSansCJKsc-fixture.otf").to_vec(),
+    )?;
+    let ui_shaper = ui.text_shaper();
+    handle.attach_text_shaper(ui_shaper.clone());
+
+    let from_window = handle.text_shaper().expect("attached text shaper");
+    assert!(from_window.shares_fonts_with(&ui_shaper));
+
+    let p1 = from_window.shape_text("Canvas Node", &Typography::default(), Query::Natural)?;
+    let p2 = ui_shaper.shape_text("Canvas Node", &Typography::default(), Query::Natural)?;
+    assert!(Rc::ptr_eq(&p1, &p2));
+
+    // Once closed, the handle stops returning a shaper, while already-cloned shapers stay valid.
+    handle.close();
+    assert!(handle.text_shaper().is_none());
+    let p3 = from_window.shape_text("Canvas Node", &Typography::default(), Query::Natural)?;
+    assert!(Rc::ptr_eq(&p1, &p3));
     Ok(())
 }

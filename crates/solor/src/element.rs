@@ -852,6 +852,7 @@ pub struct PaintContext<'a> {
     state: &'a Runtime<()>,
     reads: &'a RefCell<Vec<SignalId>>,
     mouse_position: Signal<Option<Origin>>,
+    engine: &'a crate::TextSystem,
 }
 
 fn collect_contours(
@@ -912,6 +913,33 @@ impl<'paint> PaintContext<'paint> {
             primitive: HostPrimitive(Rc::new(primitive)),
         });
         Ok(())
+    }
+
+    /// Returns a cloneable shaper sharing this UI's fonts and bounded shaping cache.
+    pub fn text_shaper(&self) -> crate::TextShaper {
+        crate::TextShaper::from_system(self.engine.clone())
+    }
+
+    /// Shapes text using this UI's fonts and shared paragraph cache.
+    pub fn shape_text(
+        &self,
+        content: impl Into<SharedString>,
+        typography: &crate::style::Typography,
+        query: Query,
+    ) -> Result<Rc<Paragraph>> {
+        self.engine.shape_text_runs(content, typography, &[], query)
+    }
+
+    /// Shapes ordered font ranges together using this UI's fonts and shared paragraph cache.
+    pub fn shape_text_runs(
+        &self,
+        content: impl Into<SharedString>,
+        typography: &crate::style::Typography,
+        runs: &[crate::text::FontRun],
+        query: Query,
+    ) -> Result<Rc<Paragraph>> {
+        self.engine
+            .shape_text_runs(content, typography, runs, query)
     }
 
     /// Draws shaped glyphs at the local origin. The size bounds the ink and clips the glyphs.
@@ -2640,6 +2668,7 @@ impl MountedNode {
             state,
             reads: &instance.paint_reads,
             mouse_position: instance.mouse_position,
+            engine: &instance.engine,
         };
         let mode = match self.paint_mode {
             RefreshPolicy::Fixed(mode) => mode,
@@ -3116,11 +3145,94 @@ impl IntoElement for AnyElement {
 }
 
 pub(super) type Factory = Box<dyn Fn() -> AnyElement>;
+pub(super) type MatchEvaluator = Box<dyn FnMut(&Runtime<()>, bool) -> Result<MatchStep>>;
+
+pub(super) enum MatchStep {
+    Unchanged,
+    Unmount,
+    Replace(AnyElement),
+}
+
+pub(super) struct MatchBranch {
+    pub(super) source: Option<SignalId>,
+    pub(super) eval: MatchEvaluator,
+}
+
+/// Reactive or fixed value source accepted by [`ParentElement::child_match`] and
+/// [`ParentElement::child_when_some`].
+pub struct ChildSource<T>(ChildSourceKind<T>);
+
+enum ChildSourceKind<T> {
+    Signal(Signal<T>),
+    Property(crate::style::Property<T>),
+}
+
+impl<T: 'static> From<Signal<T>> for ChildSource<T> {
+    fn from(signal: Signal<T>) -> Self {
+        Self(ChildSourceKind::Signal(signal))
+    }
+}
+
+impl<T: 'static> From<crate::style::Property<T>> for ChildSource<T> {
+    fn from(property: crate::style::Property<T>) -> Self {
+        Self(ChildSourceKind::Property(property))
+    }
+}
+
+impl<T: Clone + PartialEq + 'static> ChildSource<T> {
+    fn into_match_branch<E: IntoElement>(
+        self,
+        make: impl Fn(&T) -> Option<E> + 'static,
+    ) -> MatchBranch {
+        let source = match &self.0 {
+            ChildSourceKind::Signal(signal) => Some(signal.id()),
+            ChildSourceKind::Property(property) => property.source_id(),
+        };
+        let mut mounted_key: Option<T> = None;
+        let mut mounted_some = false;
+        let eval = Box::new(
+            move |state: &Runtime<()>, is_mounted: bool| -> Result<MatchStep> {
+                match &self.0 {
+                    ChildSourceKind::Signal(signal) => {
+                        let current = state.read(*signal)?;
+                        if mounted_key.as_ref() == Some(current) && mounted_some == is_mounted {
+                            return Ok(MatchStep::Unchanged);
+                        }
+                        let next = make(current).map(IntoElement::into_element);
+                        mounted_key = Some(current.clone());
+                        mounted_some = next.is_some();
+                        Ok(match next {
+                            Some(element) => MatchStep::Replace(element),
+                            None if is_mounted => MatchStep::Unmount,
+                            None => MatchStep::Unchanged,
+                        })
+                    }
+                    ChildSourceKind::Property(property) => {
+                        let current = property.read(state)?;
+                        if mounted_key.as_ref() == Some(&current) && mounted_some == is_mounted {
+                            return Ok(MatchStep::Unchanged);
+                        }
+                        let next = make(&current).map(IntoElement::into_element);
+                        mounted_key = Some(current);
+                        mounted_some = next.is_some();
+                        Ok(match next {
+                            Some(element) => MatchStep::Replace(element),
+                            None if is_mounted => MatchStep::Unmount,
+                            None => MatchStep::Unchanged,
+                        })
+                    }
+                }
+            },
+        );
+        MatchBranch { source, eval }
+    }
+}
 
 pub(super) enum Child {
     List(crate::uniform_list::UpdateList),
     Fixed(AnyElement),
     When(crate::style::Property<bool>, Factory),
+    Match(MatchBranch),
     Overlay(crate::overlay::Overlay),
 }
 
@@ -3175,6 +3287,40 @@ pub trait ParentElement: Sized {
             Box::new(move || make().into_element()),
         ));
         self
+    }
+
+    /// Reconciles a single child slot from a reactive value.
+    ///
+    /// Rebuilds only when the resolved value changes under `PartialEq`. Returning `None`
+    /// unmounts the current child; retaining an equal value across flushes preserves the
+    /// mounted subtree and its component state.
+    fn child_match<T, E>(
+        mut self,
+        value: impl Into<ChildSource<T>>,
+        make: impl Fn(&T) -> Option<E> + 'static,
+    ) -> Self
+    where
+        T: Clone + PartialEq + 'static,
+        E: IntoElement,
+    {
+        self.children_mut()
+            .0
+            .push(Child::Match(value.into().into_match_branch(make)));
+        self
+    }
+
+    /// Mounts a child whenever `value` is `Some`, rebuilding only when the inner value changes
+    /// and unmounting when it becomes `None`.
+    fn child_when_some<T, E>(
+        self,
+        value: impl Into<ChildSource<Option<T>>>,
+        make: impl Fn(&T) -> E + 'static,
+    ) -> Self
+    where
+        T: Clone + PartialEq + 'static,
+        E: IntoElement,
+    {
+        self.child_match(value, move |opt| opt.as_ref().map(&make))
     }
 
     /// Declares a viewport-level overlay portal anchored to the view above this container.
@@ -3586,6 +3732,32 @@ impl<E: Element> Node<E> {
     ) -> Self {
         ParentElement::child_when(self, open, make)
     }
+
+    /// Reconciles a single child slot from a reactive value, rebuilding only when it changes.
+    pub fn child_match<T, C>(
+        self,
+        value: impl Into<ChildSource<T>>,
+        make: impl Fn(&T) -> Option<C> + 'static,
+    ) -> Self
+    where
+        T: Clone + PartialEq + 'static,
+        C: IntoElement,
+    {
+        ParentElement::child_match(self, value, make)
+    }
+
+    /// Mounts a child whenever `value` is `Some`, rebuilding only when the inner value changes.
+    pub fn child_when_some<T, C>(
+        self,
+        value: impl Into<ChildSource<Option<T>>>,
+        make: impl Fn(&T) -> C + 'static,
+    ) -> Self
+    where
+        T: Clone + PartialEq + 'static,
+        C: IntoElement,
+    {
+        ParentElement::child_when_some(self, value, make)
+    }
 }
 
 /// A fixed label or a retained label bound to application state.
@@ -3753,17 +3925,15 @@ fn content_watch<T: 'static>(signal: Signal<T>, update: crate::ContentUpdate) ->
     })
 }
 
-fn property_content_watch(
+pub(super) fn property_content_watch(
     source: crate::state::SignalId,
-    prop: crate::style::Property<SharedString>,
+    update: crate::ContentUpdate,
 ) -> Watch {
     Box::new(move |cx, target, id, _, repaints| {
         let pending = Rc::clone(cx.content_updates);
         let view = ViewId(cx.scope);
         cx.state.observe(source, target, move || {
-            pending
-                .borrow_mut()
-                .insert((view, id), crate::ContentUpdate::PropertyText(prop.clone()));
+            pending.borrow_mut().insert((view, id), update.clone());
         })?;
         if let Some(repaints) = repaints {
             repaints.borrow_mut().invalidate(id);
@@ -3813,9 +3983,9 @@ impl IntoElement for Label {
                 ),
                 TextContent::Property(prop) => {
                     let initial = prop.read_in(cx)?;
-                    let watch = prop
-                        .source_id()
-                        .map(|source| property_content_watch(source, prop.clone()));
+                    let watch = prop.source_id().map(|source| {
+                        property_content_watch(source, crate::ContentUpdate::PropertyText(prop))
+                    });
                     (initial, watch)
                 }
                 TextContent::Input(signal) => (

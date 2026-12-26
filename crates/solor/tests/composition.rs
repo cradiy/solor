@@ -307,3 +307,269 @@ fn mounted_layer_inputs_cache_paint_independently() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn child_match_switches_subtrees_preserves_equal_values_and_unmounts_on_none() -> Result<()> {
+    use std::{cell::Cell, rc::Rc};
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Panel {
+        Hidden,
+        Alpha,
+        Beta,
+    }
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    struct AppState {
+        panel: Panel,
+        unrelated: u32,
+    }
+
+    let mut ui = Ui::with_font(
+        include_bytes!("../../../fixtures/fonts/NotoSansCJKsc-fixture.otf").to_vec(),
+    )?;
+    let mode = ui.context().signal(Panel::Alpha);
+    let app = ui.context().signal(AppState {
+        panel: Panel::Alpha,
+        unrelated: 0,
+    });
+    let signal_mounts = Rc::new(Cell::new(0usize));
+    let prop_mounts = Rc::new(Cell::new(0usize));
+    let blur_count = Rc::new(Cell::new(0usize));
+
+    let view = ui.mount(component({
+        let signal_mounts = Rc::clone(&signal_mounts);
+        let prop_mounts = Rc::clone(&prop_mounts);
+        let blur_count = Rc::clone(&blur_count);
+        move |_| {
+            let signal_mounts = Rc::clone(&signal_mounts);
+            let prop_mounts = Rc::clone(&prop_mounts);
+            let blur_count = Rc::clone(&blur_count);
+            div()
+                .child("Before")
+                .child_match(mode, move |panel| {
+                    let signal_mounts = Rc::clone(&signal_mounts);
+                    let blur_count = Rc::clone(&blur_count);
+                    match panel {
+                        Panel::Hidden => None,
+                        Panel::Alpha => Some(
+                            component(move |cx| {
+                                signal_mounts.set(signal_mounts.get() + 1);
+                                let local = cx.signal(true);
+                                div()
+                                    .focusable()
+                                    .auto_focus()
+                                    .on_blur(move |cx| {
+                                        blur_count.set(blur_count.get() + 1);
+                                        cx.set(local, false)
+                                    })
+                                    .child("Alpha")
+                            })
+                            .into_element(),
+                        ),
+                        Panel::Beta => Some(
+                            component(move |_| {
+                                signal_mounts.set(signal_mounts.get() + 1);
+                                div().child("Beta")
+                            })
+                            .into_element(),
+                        ),
+                    }
+                })
+                .child_match(app.map(|s| s.panel), move |panel| {
+                    let prop_mounts = Rc::clone(&prop_mounts);
+                    match panel {
+                        Panel::Hidden => None,
+                        Panel::Alpha => Some(
+                            component(move |_| {
+                                prop_mounts.set(prop_mounts.get() + 1);
+                                div().child("PropAlpha")
+                            })
+                            .into_element(),
+                        ),
+                        Panel::Beta => Some(
+                            component(move |_| {
+                                prop_mounts.set(prop_mounts.get() + 1);
+                                div().child("PropBeta")
+                            })
+                            .into_element(),
+                        ),
+                    }
+                })
+                .child("After")
+        }
+    }))?;
+
+    let root = ui.root(view)?;
+    let record = |ui: &mut Ui| -> Result<(Vec<String>, Vec<solor::NodeId>)> {
+        ui.flush()?;
+        ui.layout(
+            view,
+            Size {
+                width: px(200.0),
+                height: px(200.0),
+            },
+        )?;
+        let frame = ui.record_frame(view)?;
+        let labels = frame
+            .draws()
+            .iter()
+            .filter_map(|draw| match draw {
+                Draw::Text { paragraph, .. } => Some(paragraph.text.to_string()),
+                _ => None,
+            })
+            .collect();
+        let children = ui.children(view, root)?.collect();
+        Ok((labels, children))
+    };
+
+    let (labels, initial_nodes) = record(&mut ui)?;
+    assert_eq!(labels, ["Before", "Alpha", "PropAlpha", "After"]);
+    assert_eq!((signal_mounts.get(), prop_mounts.get()), (1, 1));
+
+    // Mutate same-tick Alpha -> Beta -> Alpha: zero rebuild, auto-focused Alpha stays focused.
+    ui.context().set(mode, Panel::Beta)?;
+    ui.context().set(mode, Panel::Alpha)?;
+    let (labels, same_tick_nodes) = record(&mut ui)?;
+    assert_eq!(labels, ["Before", "Alpha", "PropAlpha", "After"]);
+    assert_eq!(same_tick_nodes, initial_nodes);
+    assert_eq!(signal_mounts.get(), 1);
+    assert_eq!(blur_count.get(), 0);
+
+    // Mutate unrelated field on `app`: Property projection keeps mounted PropAlpha intact.
+    ui.context().set(
+        app,
+        AppState {
+            panel: Panel::Alpha,
+            unrelated: 42,
+        },
+    )?;
+    let (labels, after_unrelated_nodes) = record(&mut ui)?;
+    assert_eq!(labels, ["Before", "Alpha", "PropAlpha", "After"]);
+    assert_eq!(after_unrelated_nodes, initial_nodes);
+    assert_eq!(prop_mounts.get(), 1);
+
+    // Switch Alpha -> Beta: old focused subtree blurs cleanly before retirement; Beta mounts in slot.
+    ui.context().set(mode, Panel::Beta)?;
+    let (labels, beta_nodes) = record(&mut ui)?;
+    assert_eq!(labels, ["Before", "Beta", "PropAlpha", "After"]);
+    assert_eq!(signal_mounts.get(), 2);
+    assert_eq!(blur_count.get(), 1);
+    assert_eq!(beta_nodes[0], initial_nodes[0]);
+    assert_ne!(beta_nodes[1], initial_nodes[1]);
+    assert_eq!(beta_nodes[2], initial_nodes[2]);
+    assert_eq!(beta_nodes[3], initial_nodes[3]);
+
+    // Switch both to Hidden (None): both dynamic slots unmount cleanly.
+    ui.context().set(mode, Panel::Hidden)?;
+    ui.context().set(
+        app,
+        AppState {
+            panel: Panel::Hidden,
+            unrelated: 43,
+        },
+    )?;
+    let (labels, hidden_nodes) = record(&mut ui)?;
+    assert_eq!(labels, ["Before", "After"]);
+    assert_eq!(hidden_nodes, [initial_nodes[0], initial_nodes[3]]);
+
+    // Unrelated update while None stays unmounted without rebuilding.
+    ui.context().set(
+        app,
+        AppState {
+            panel: Panel::Hidden,
+            unrelated: 44,
+        },
+    )?;
+    let (labels, _) = record(&mut ui)?;
+    assert_eq!(labels, ["Before", "After"]);
+    assert_eq!(prop_mounts.get(), 1);
+
+    // Remounting PropBeta inserts back in declaration order before "After".
+    ui.context().set(
+        app,
+        AppState {
+            panel: Panel::Beta,
+            unrelated: 44,
+        },
+    )?;
+    let (labels, remounted) = record(&mut ui)?;
+    assert_eq!(labels, ["Before", "PropBeta", "After"]);
+    assert_eq!(prop_mounts.get(), 2);
+    assert_eq!(remounted[0], initial_nodes[0]);
+    assert_eq!(remounted[2], initial_nodes[3]);
+    Ok(())
+}
+
+#[test]
+fn child_when_some_tracks_optional_signal_and_property() -> Result<()> {
+    use std::{cell::Cell, rc::Rc};
+
+    let mut ui = Ui::with_font(
+        include_bytes!("../../../fixtures/fonts/NotoSansCJKsc-fixture.otf").to_vec(),
+    )?;
+    let selected: solor::Signal<Option<u32>> = ui.context().signal(None);
+    let mounts = Rc::new(Cell::new(0usize));
+
+    let view = ui.mount(component({
+        let mounts = Rc::clone(&mounts);
+        move |_| {
+            let mounts_a = Rc::clone(&mounts);
+            div()
+                .child_when_some(selected, move |id| {
+                    let id = *id;
+                    let mounts_a = Rc::clone(&mounts_a);
+                    component(move |_| {
+                        mounts_a.set(mounts_a.get() + 1);
+                        div().child(format!("Item {id}"))
+                    })
+                })
+                .child_when_some(selected.map(|opt| opt.map(|v| v * 10)), |scaled| {
+                    div().child(format!("Scaled {scaled}"))
+                })
+        }
+    }))?;
+
+    let read_labels = |ui: &mut Ui| -> Result<Vec<String>> {
+        ui.flush()?;
+        ui.layout(
+            view,
+            Size {
+                width: px(200.0),
+                height: px(200.0),
+            },
+        )?;
+        let frame = ui.record_frame(view)?;
+        Ok(frame
+            .draws()
+            .iter()
+            .filter_map(|draw| match draw {
+                Draw::Text { paragraph, .. } => Some(paragraph.text.to_string()),
+                _ => None,
+            })
+            .collect())
+    };
+
+    assert!(read_labels(&mut ui)?.is_empty());
+    assert_eq!(mounts.get(), 0);
+
+    ui.context().set(selected, Some(1))?;
+    assert_eq!(read_labels(&mut ui)?, ["Item 1", "Scaled 10"]);
+    assert_eq!(mounts.get(), 1);
+
+    // Equal value preserves mounted subtree.
+    ui.context().set(selected, Some(1))?;
+    assert_eq!(read_labels(&mut ui)?, ["Item 1", "Scaled 10"]);
+    assert_eq!(mounts.get(), 1);
+
+    // New value rebuilds with updated id.
+    ui.context().set(selected, Some(2))?;
+    assert_eq!(read_labels(&mut ui)?, ["Item 2", "Scaled 20"]);
+    assert_eq!(mounts.get(), 2);
+
+    // Returning to None unmounts both slots.
+    ui.context().set(selected, None)?;
+    assert!(read_labels(&mut ui)?.is_empty());
+    assert_eq!(mounts.get(), 2);
+    Ok(())
+}

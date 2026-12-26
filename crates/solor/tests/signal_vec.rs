@@ -298,3 +298,35 @@ fn a_panicking_item_destructor_leaves_the_new_order_usable() -> Result<()> {
     rows.remove(1, &mut ui.context())?;
     Ok(())
 }
+
+#[test]
+fn read_items_tracks_structural_and_item_dependencies_in_derived() -> Result<()> {
+    let mut ui = Ui::new();
+    let rows = ui.context().signal_vec([10_i32, 20, 30]);
+    let summary = ui.context().derived(move |r| {
+        let mut out = Vec::new();
+        for &item in rows.read_items(r)? {
+            out.push(*r.read(item)?);
+        }
+        Ok(out)
+    })?;
+
+    assert_eq!(ui.context().read(summary)?, &[10, 20, 30]);
+
+    rows.update_in_place(1, &mut ui.context(), |v| *v = 25)?;
+    ui.flush()?;
+    assert_eq!(ui.context().read(summary)?, &[10, 25, 30]);
+
+    rows.move_item(2, 0, &mut ui.context())?;
+    ui.flush()?;
+    assert_eq!(ui.context().read(summary)?, &[30, 10, 25]);
+
+    rows.push(40, &mut ui.context())?;
+    ui.flush()?;
+    assert_eq!(ui.context().read(summary)?, &[30, 10, 25, 40]);
+
+    rows.remove(1, &mut ui.context())?;
+    ui.flush()?;
+    assert_eq!(ui.context().read(summary)?, &[30, 25, 40]);
+    Ok(())
+}

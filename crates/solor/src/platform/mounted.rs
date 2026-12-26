@@ -444,6 +444,10 @@ impl<R: ViewRenderer + From<WindowBackground>> UiWindow<R> {
 }
 
 impl<R: ViewRenderer> WindowHandler<R::Target> for UiWindow<R> {
+    fn text_shaper(&self) -> Option<crate::TextShaper> {
+        Some(self.ui.text_shaper())
+    }
+
     fn set_clipboard(&mut self, clipboard: std::rc::Rc<dyn crate::clipboard::PlatformClipboard>) {
         self.ui.set_clipboard(clipboard);
     }

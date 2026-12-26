@@ -10,7 +10,7 @@ use solor::{
     pointer::{
         PointerButton::Primary,
         PointerId,
-        PointerInput::{Down, Move, Scroll, Up},
+        PointerInput::{Cancel, Down, Move, Scroll, Up},
         PointerKind, PointerSample, ScrollDelta,
     },
     px,
@@ -748,5 +748,186 @@ fn semantic_actions_disabled_read_only_and_wheel_adjustment() -> Result<()> {
     assert_eq!(*ui.context().read(ro_val)?, 50.0);
     assert!(!ui.dispatch_semantic_action(view, spins[2], SemanticAction::Increment)?);
     assert_eq!(*ui.context().read(dis_val)?, 80.0);
+    Ok(())
+}
+
+#[test]
+fn prefix_scrub_cancel_via_pointer_cancel_and_escape_restores_value_and_notifies_app() -> Result<()>
+{
+    let mut ui = Ui::new();
+    let doc_value = ui.context().signal(10.0_f64);
+    let changes = ui.context().signal(Vec::<f64>::new());
+    let commits = ui.context().signal(Vec::<f64>::new());
+    let cancels = ui.context().signal(Vec::<f64>::new());
+
+    let view = ui.mount(component(move |cx| {
+        let runtime = WidgetThemeRuntime::new(cx, NeutralTheme::light());
+
+        provide_widget_theme(
+            runtime,
+            div().w(px(420.0)).h(px(160.0)).p(px(16.0)).child(
+                NumberInput::new()
+                    .value(doc_value.map(|v| *v))
+                    .prefix("X")
+                    .step(1.0)
+                    .scrub_sensitivity(5.0)
+                    .on_change(move |v, cx| {
+                        cx.set(doc_value, v)?;
+                        cx.update_in_place(changes, |list| list.push(v))
+                    })
+                    .on_commit(move |v, cx| cx.update_in_place(commits, |list| list.push(v)))
+                    .on_cancel(move |restored, cx| {
+                        cx.set(doc_value, restored)?;
+                        cx.update_in_place(cancels, |list| list.push(restored))
+                    }),
+            ),
+        )
+    }))?;
+
+    accept(&mut ui, view, 420.0, 160.0)?;
+    let tree = ui.semantic_tree(view)?;
+    let spin_node = find_nodes_by_role(&ui, view, Role::SpinButton)?[0];
+    let input_node = find_nodes_by_role(&ui, view, Role::TextInput)?[0];
+    let rect = tree
+        .get(SemanticNodeId::Element(spin_node))
+        .and_then(|n| n.bounds)
+        .expect("spin bounds");
+    let px_start = rect.origin.x.get() + 10.0;
+    let py = rect.origin.y.get() + rect.size.height.get() * 0.5;
+
+    // 1) Pointer cancel before moving past threshold does NOT trigger on_cancel.
+    ui.dispatch_pointer(
+        view,
+        Down(mouse_sample(1, px_start, py, Modifiers::default()), Primary),
+    )?;
+    ui.dispatch_pointer(view, Cancel(PointerId(1)))?;
+    accept(&mut ui, view, 420.0, 160.0)?;
+    assert_eq!(*ui.context().read(doc_value)?, 10.0);
+    assert!(ui.context().read(changes)?.is_empty());
+    assert!(ui.context().read(cancels)?.is_empty());
+
+    // 2) Active scrub cancelled by PointerInput::Cancel restores 10.0 and calls on_cancel once
+    //    (without a spurious trailing on_change or on_commit).
+    ui.dispatch_pointer(
+        view,
+        Down(mouse_sample(2, px_start, py, Modifiers::default()), Primary),
+    )?;
+    ui.dispatch_pointer(
+        view,
+        Move(mouse_sample(2, px_start + 25.0, py, Modifiers::default())),
+    )?;
+    accept(&mut ui, view, 420.0, 160.0)?;
+    assert_eq!(*ui.context().read(doc_value)?, 15.0);
+    assert_eq!(*ui.context().read(changes)?, vec![15.0]);
+
+    ui.dispatch_pointer(view, Cancel(PointerId(2)))?;
+    accept(&mut ui, view, 420.0, 160.0)?;
+    assert_eq!(*ui.context().read(doc_value)?, 10.0);
+    assert_eq!(*ui.context().read(changes)?, vec![15.0]);
+    assert!(ui.context().read(commits)?.is_empty());
+    assert_eq!(*ui.context().read(cancels)?, vec![10.0]);
+    assert_eq!(
+        ui.semantic_tree(view)?
+            .get(SemanticNodeId::Element(input_node))
+            .and_then(|n| n.value.as_deref()),
+        Some("10")
+    );
+
+    // 3) Active scrub cancelled by Escape restores 10.0, calls on_cancel once, and ignores
+    //    subsequent pointer moves/up (no on_commit).
+    ui.dispatch_pointer(
+        view,
+        Down(mouse_sample(3, px_start, py, Modifiers::default()), Primary),
+    )?;
+    ui.dispatch_pointer(
+        view,
+        Move(mouse_sample(3, px_start + 15.0, py, Modifiers::default())),
+    )?;
+    accept(&mut ui, view, 420.0, 160.0)?;
+    assert_eq!(*ui.context().read(doc_value)?, 13.0);
+
+    assert!(ui.dispatch_key(view, &key_down(Key::Escape))?);
+    accept(&mut ui, view, 420.0, 160.0)?;
+    assert_eq!(*ui.context().read(doc_value)?, 10.0);
+    assert_eq!(*ui.context().read(cancels)?, vec![10.0, 10.0]);
+    assert!(ui.context().read(commits)?.is_empty());
+
+    ui.dispatch_pointer(
+        view,
+        Move(mouse_sample(3, px_start + 50.0, py, Modifiers::default())),
+    )?;
+    ui.dispatch_pointer(
+        view,
+        Up(
+            mouse_sample(3, px_start + 50.0, py, Modifiers::default()),
+            Primary,
+        ),
+    )?;
+    accept(&mut ui, view, 420.0, 160.0)?;
+    assert_eq!(*ui.context().read(doc_value)?, 10.0);
+    assert!(ui.context().read(commits)?.is_empty());
+    assert_eq!(*ui.context().read(cancels)?, vec![10.0, 10.0]);
+
+    // 4) Pressing Escape on a plain text draft (not scrubbing) reverts draft without on_cancel.
+    ui.focus(view, input_node)?;
+    accept(&mut ui, view, 420.0, 160.0)?;
+    assert!(ui.dispatch_key(view, &key_down(Key::Character('9')))?);
+    assert!(ui.dispatch_key(view, &key_down(Key::Escape))?);
+    accept(&mut ui, view, 420.0, 160.0)?;
+    assert_eq!(*ui.context().read(cancels)?, vec![10.0, 10.0]);
+    assert_eq!(
+        ui.semantic_tree(view)?
+            .get(SemanticNodeId::Element(input_node))
+            .and_then(|n| n.value.as_deref()),
+        Some("10")
+    );
+    Ok(())
+}
+
+#[test]
+fn prefix_scrub_cancel_without_on_cancel_falls_back_to_on_change_restore() -> Result<()> {
+    let mut ui = Ui::new();
+    let doc_value = ui.context().signal(20.0_f64);
+
+    let view = ui.mount(component(move |cx| {
+        let runtime = WidgetThemeRuntime::new(cx, NeutralTheme::light());
+
+        provide_widget_theme(
+            runtime,
+            div().w(px(420.0)).h(px(160.0)).p(px(16.0)).child(
+                NumberInput::new()
+                    .value(doc_value.map(|v| *v))
+                    .prefix("Y")
+                    .step(1.0)
+                    .scrub_sensitivity(5.0)
+                    .on_change(move |v, cx| cx.set(doc_value, v)),
+            ),
+        )
+    }))?;
+
+    accept(&mut ui, view, 420.0, 160.0)?;
+    let spin_node = find_nodes_by_role(&ui, view, Role::SpinButton)?[0];
+    let rect = ui
+        .semantic_tree(view)?
+        .get(SemanticNodeId::Element(spin_node))
+        .and_then(|n| n.bounds)
+        .expect("spin bounds");
+    let px_start = rect.origin.x.get() + 10.0;
+    let py = rect.origin.y.get() + rect.size.height.get() * 0.5;
+
+    ui.dispatch_pointer(
+        view,
+        Down(mouse_sample(1, px_start, py, Modifiers::default()), Primary),
+    )?;
+    ui.dispatch_pointer(
+        view,
+        Move(mouse_sample(1, px_start + 30.0, py, Modifiers::default())),
+    )?;
+    accept(&mut ui, view, 420.0, 160.0)?;
+    assert_eq!(*ui.context().read(doc_value)?, 26.0);
+
+    ui.dispatch_pointer(view, Cancel(PointerId(1)))?;
+    accept(&mut ui, view, 420.0, 160.0)?;
+    assert_eq!(*ui.context().read(doc_value)?, 20.0);
     Ok(())
 }

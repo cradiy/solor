@@ -124,6 +124,8 @@ pub enum SvgSource {
     Bound(crate::Signal<SvgAsset>),
     /// Look up a registered SVG by name.
     Name(crate::SharedString),
+    /// Follow a reactive registered SVG resource name throughout the attachment.
+    BoundName(crate::style::Property<crate::SharedString>),
     /// Parse encoded SVG content at attachment.
     Bytes(std::borrow::Cow<'static, [u8]>),
     /// Read this local file when the element is attached.
@@ -139,6 +141,53 @@ impl From<SvgAsset> for SvgSource {
 impl From<crate::Signal<SvgAsset>> for SvgSource {
     fn from(signal: crate::Signal<SvgAsset>) -> Self {
         Self::Bound(signal)
+    }
+}
+
+impl From<crate::style::Property<crate::SharedString>> for SvgSource {
+    fn from(name: crate::style::Property<crate::SharedString>) -> Self {
+        Self::BoundName(name)
+    }
+}
+
+impl From<crate::style::Property<&'static str>> for SvgSource {
+    fn from(name: crate::style::Property<&'static str>) -> Self {
+        Self::BoundName(name.into())
+    }
+}
+
+impl From<crate::style::Property<String>> for SvgSource {
+    fn from(name: crate::style::Property<String>) -> Self {
+        Self::BoundName(name.into())
+    }
+}
+
+impl From<crate::Signal<crate::SharedString>> for SvgSource {
+    fn from(name: crate::Signal<crate::SharedString>) -> Self {
+        Self::BoundName(name.into())
+    }
+}
+
+impl From<crate::Signal<&'static str>> for SvgSource {
+    fn from(name: crate::Signal<&'static str>) -> Self {
+        Self::BoundName(name.into())
+    }
+}
+
+impl From<crate::Signal<String>> for SvgSource {
+    fn from(name: crate::Signal<String>) -> Self {
+        Self::BoundName(name.into())
+    }
+}
+
+pub(crate) fn resolve_dynamic_svg_name(
+    assets: &crate::assets::Resources,
+    name: &crate::SharedString,
+) -> Option<SvgAsset> {
+    if name.is_empty() {
+        None
+    } else {
+        load_image_for_view(assets.named.svg(name))
     }
 }
 
@@ -191,6 +240,16 @@ impl IntoElement for Svg {
                     Some(cx.read(signal)?.clone())
                 }
                 SvgSource::Name(name) => Some(assets.named.svg(&name)?),
+                SvgSource::BoundName(name) => {
+                    let initial = name.read_in(cx)?;
+                    if let Some(source) = name.source_id() {
+                        watch = Some(super::property_content_watch(
+                            source,
+                            crate::ContentUpdate::SvgName(name, self.preserve_colors),
+                        ));
+                    }
+                    resolve_dynamic_svg_name(assets, &initial)
+                }
                 SvgSource::Bytes(bytes) => load_image_for_view(SvgAsset::from_bytes(&bytes)),
                 SvgSource::Path(path) => load_image_for_view(SvgAsset::from_path(path)),
             };

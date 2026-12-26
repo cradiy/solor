@@ -285,6 +285,7 @@ impl Session {
 
 struct WindowLife {
     pub(crate) schedule: solor::platform::FrameSchedule,
+    text_shaper: std::cell::OnceCell<solor::TextShaper>,
     #[cfg(feature = "gpu")]
     gpu_hooks: std::cell::OnceCell<std::rc::Weak<solor_render_gpu::GpuRenderHooks>>,
     open: Cell<bool>,
@@ -346,6 +347,14 @@ impl PlatformWindow for WindowLife {
     #[cfg(feature = "gpu")]
     fn renderer_context(&self) -> Option<Rc<dyn std::any::Any>> {
         Some(self.gpu_hooks.get()?.upgrade()?)
+    }
+
+    fn text_shaper(&self) -> Option<solor::TextShaper> {
+        self.text_shaper.get().cloned()
+    }
+
+    fn attach_text_shaper(&self, shaper: solor::TextShaper) {
+        let _ = self.text_shaper.set(shaper);
     }
 
     fn is_open(&self) -> bool {
@@ -477,6 +486,7 @@ fn mount_window<R: Render>(
         .context("setting Android Activity title")?;
     *life.pending_a11y_title.borrow_mut() = Some(options.title.to_owned());
     ui.set_clipboard(Rc::new(services::ActivityClipboard(Rc::downgrade(&life))));
+    let _ = life.text_shaper.set(ui.text_shaper());
     let platform: Rc<dyn PlatformWindow> = life.clone();
     let requested = options.renderer.unwrap_or(if cfg!(feature = "gpu") {
         Renderer::Gpu

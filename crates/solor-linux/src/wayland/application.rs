@@ -335,6 +335,7 @@ impl WaylandApplication {
             )?;
             life.gpu_hooks.get_or_init(|| Rc::downgrade(&hooks));
             life.video_output.replace(presenter.video_output());
+            let _ = life.text_shaper.set(ui.text_shaper());
             presenter.publish();
             let max_dimension = presenter.max_dimension();
             Ok(WindowView::Gpu(
@@ -360,6 +361,7 @@ pub(super) struct WindowLife {
     pub(crate) schedule: solor::platform::FrameSchedule,
     pub(super) extensions: std::cell::OnceCell<Extensions>,
     toplevel: std::cell::OnceCell<XdgToplevel>,
+    text_shaper: std::cell::OnceCell<solor::TextShaper>,
     #[cfg(feature = "gpu")]
     gpu_hooks: std::cell::OnceCell<Weak<GpuRenderHooks>>,
     pub(super) redraw_requested: Cell<bool>,
@@ -421,6 +423,7 @@ impl WindowLife {
         Rc::new(Self {
             extensions: Default::default(),
             toplevel: Default::default(),
+            text_shaper: Default::default(),
             #[cfg(feature = "gpu")]
             gpu_hooks: Default::default(),
             schedule: Default::default(),
@@ -772,6 +775,14 @@ impl PlatformWindow for WindowLife {
     #[cfg(feature = "gpu")]
     fn renderer_context(&self) -> Option<Rc<dyn std::any::Any>> {
         Some(self.gpu_hooks.get()?.upgrade()?)
+    }
+
+    fn text_shaper(&self) -> Option<solor::TextShaper> {
+        self.text_shaper.get().cloned()
+    }
+
+    fn attach_text_shaper(&self, shaper: solor::TextShaper) {
+        let _ = self.text_shaper.set(shaper);
     }
 
     fn frame_stats(&self) -> Option<FrameStats> {
@@ -1394,6 +1405,9 @@ impl WindowFactory {
         life.extensions
             .get_or_init(|| Extensions::new(self, content));
         let mut view = build(&life, content)?;
+        if let Some(shaper) = view.text_shaper() {
+            let _ = life.text_shaper.set(shaper);
+        }
         let (size, _) = role.display_size(size, 120, &view);
         let buffer_size = view
             .buffer_size(120, size)?

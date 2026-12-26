@@ -327,6 +327,7 @@ impl Tui {
         let life = Rc::new(TerminalWindow {
             managed,
             modes: self.modes,
+            text_shaper: Some(ui.text_shaper()),
             ..Default::default()
         });
         life.schedule.set(self.pacing);
@@ -611,6 +612,7 @@ impl FrameClock {
 struct TerminalWindow {
     managed: bool,
     modes: input::Modes,
+    text_shaper: Option<solor::TextShaper>,
     handoff: cell::RefCell<Option<Box<dyn FnOnce()>>>,
     schedule: FrameSchedule,
     closed: cell::Cell<bool>,
@@ -621,6 +623,10 @@ struct TerminalWindow {
 impl PlatformWindow for TerminalWindow {
     fn frame_schedule(&self) -> Option<&FrameSchedule> {
         Some(&self.schedule)
+    }
+
+    fn text_shaper(&self) -> Option<solor::TextShaper> {
+        self.text_shaper.clone()
     }
 
     fn is_open(&self) -> bool {

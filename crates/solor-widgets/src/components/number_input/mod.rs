@@ -153,6 +153,7 @@ pub struct NumberInput {
     focus_handle: Option<FocusHandle>,
     on_change: Option<NumericCallback>,
     on_commit: Option<NumericCallback>,
+    on_cancel: Option<NumericCallback>,
     on_focus: Option<VoidCallback>,
     on_blur: Option<VoidCallback>,
     key_bindings: Vec<(Shortcut, NumberInputAction)>,
@@ -194,6 +195,7 @@ impl NumberInput {
             focus_handle: None,
             on_change: None,
             on_commit: None,
+            on_cancel: None,
             on_focus: None,
             on_blur: None,
             key_bindings: default_number_input_bindings(),
@@ -390,6 +392,17 @@ impl NumberInput {
         callback: impl Fn(f64, &mut Context<'_>) -> Result<()> + 'static,
     ) -> Self {
         self.on_commit = Some(Rc::new(callback));
+        self
+    }
+
+    /// Registers a callback fired when an active scrub drag is cancelled (via pointer
+    /// cancel or [`NumberInputAction::Revert`] / `Escape`), receiving the pre-drag value
+    /// so applications can restore document state or discard an uncommitted transaction.
+    pub fn on_cancel(
+        mut self,
+        callback: impl Fn(f64, &mut Context<'_>) -> Result<()> + 'static,
+    ) -> Self {
+        self.on_cancel = Some(Rc::new(callback));
         self
     }
 
@@ -635,6 +648,8 @@ impl Render for NumberInput {
         let suffix_prop = self.suffix;
         let on_change = self.on_change;
         let on_commit = self.on_commit;
+        let on_cancel = self.on_cancel;
+        let scrub_drag: Rc<RefCell<Option<ScrubDrag>>> = Rc::new(RefCell::new(None));
 
         let apply_value: ApplyValueFn = {
             let on_change = on_change.clone();
@@ -733,9 +748,45 @@ impl Render for NumberInput {
             })
         };
 
+        let cancel_scrub = {
+            let on_change = on_change.clone();
+            let on_cancel = on_cancel.clone();
+            let read_current_value = Rc::clone(&read_current_value);
+            Rc::new(move |cx: &mut Context<'_>, drag: ScrubDrag| -> Result<()> {
+                cx.set(prefix_scrubbing, false)?;
+                if !drag.moved {
+                    return Ok(());
+                }
+                let prev = read_current_value(cx)?;
+                let restored = spec.normalize(drag.start_value, true);
+                let formatted = spec.format(restored);
+                cx.set(is_editing, false)?;
+                if !is_controlled {
+                    cx.set(internal_value, restored)?;
+                } else if let Some(sig) = value_writer {
+                    let _ = cx.set(sig, restored);
+                }
+                set_input_text(cx, input_state, &formatted)?;
+                if let Some(cb) = &on_cancel {
+                    cb(restored, cx)?;
+                } else if restored != prev
+                    && let Some(cb) = &on_change
+                {
+                    cb(restored, cx)?;
+                }
+                Ok(())
+            })
+        };
+
         let revert_action = {
+            let scrub_drag = Rc::clone(&scrub_drag);
+            let cancel_scrub = Rc::clone(&cancel_scrub);
             let read_current_value = Rc::clone(&read_current_value);
             Rc::new(move |cx: &mut Context<'_>| -> Result<()> {
+                let active_drag = scrub_drag.borrow_mut().take();
+                if let Some(drag) = active_drag {
+                    return cancel_scrub(cx, drag);
+                }
                 cx.set(is_editing, false)?;
                 let formatted = spec.format(read_current_value(cx)?);
                 set_input_text(cx, input_state, &formatted)
@@ -868,7 +919,8 @@ impl Render for NumberInput {
 
         let prefix_el: Option<AnyElement> = prefix_prop.map(|prefix_text| {
             let can_scrub = self.scrubbable.unwrap_or(true);
-            let scrub_drag: Rc<RefCell<Option<ScrubDrag>>> = Rc::new(RefCell::new(None));
+            let scrub_drag = Rc::clone(&scrub_drag);
+            let cancel_scrub = Rc::clone(&cancel_scrub);
             let sensitivity = self.scrub_sensitivity;
             let apply_scrub = Rc::clone(&apply_value);
             let read_prefix_suffix_drag = Rc::clone(&read_prefix_suffix);
@@ -1004,18 +1056,18 @@ impl Render for NumberInput {
                     })
                     .on_pointer_cancel({
                         let scrub_drag = Rc::clone(&scrub_drag);
+                        let cancel_scrub = Rc::clone(&cancel_scrub);
                         move |pointer_id, cx| {
-                            let matched = {
+                            let cancelled = {
                                 let mut guard = scrub_drag.borrow_mut();
                                 if guard.as_ref().is_some_and(|d| d.pointer_id == pointer_id) {
-                                    *guard = None;
-                                    true
+                                    guard.take()
                                 } else {
-                                    false
+                                    None
                                 }
                             };
-                            if matched {
-                                cx.set(prefix_scrubbing, false)?;
+                            if let Some(drag) = cancelled {
+                                cancel_scrub(cx, drag)?;
                             }
                             Ok(())
                         }
