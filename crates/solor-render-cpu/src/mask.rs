@@ -92,6 +92,9 @@ fn tint_row(row: &mut [[u8; 4]], mask: &[u8], ink: Rgba) {
         match u64::from_ne_bytes(*coverage) {
             0 => {}
             u64::MAX => blend_solid_span(pixels, ink, 255),
+            #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+            _ => tint_block(pixels, coverage, ink),
+            #[cfg(not(all(target_arch = "aarch64", target_feature = "neon")))]
             _ => tint_pixels(pixels, coverage, ink),
         }
     }
@@ -101,5 +104,39 @@ fn tint_row(row: &mut [[u8; 4]], mask: &[u8], ink: Rgba) {
 fn tint_pixels(row: &mut [[u8; 4]], mask: &[u8], ink: Rgba) {
     for (dst, &coverage) in row.iter_mut().zip(mask) {
         blend(dst, ink, coverage);
+    }
+}
+
+#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+#[allow(unsafe_code)]
+#[inline]
+fn tint_block(pixels: &mut [[u8; 4]; 8], mask: &[u8; 8], ink: Rgba) {
+    use core::arch::aarch64::*;
+
+    // SAFETY: NEON is enabled for this target. The unaligned loads and store
+    // cover exactly the 8 mask bytes and the 32 exclusively borrowed RGBA bytes.
+    unsafe {
+        let coverage = vld1_u8(mask.as_ptr());
+        let dst = pixels.as_mut_ptr().cast::<u8>();
+        let uint8x8x4_t(r, g, b, a) = vld4_u8(dst);
+        // Round x/255 as (x + 128 + ((x + 128) >> 8)) >> 8 for x <= 255².
+        let normalize = |x| vraddhn_u16(x, vrshrq_n_u16::<8>(x));
+        let alpha = if ink.alpha == 255 {
+            coverage
+        } else {
+            normalize(vmull_u8(coverage, vdup_n_u8(ink.alpha)))
+        };
+        let inverse = vmvn_u8(alpha);
+        let channel =
+            |base, color| normalize(vmlal_u8(vmull_u8(base, inverse), alpha, vdup_n_u8(color)));
+        vst4_u8(
+            dst,
+            uint8x8x4_t(
+                channel(r, ink.red),
+                channel(g, ink.green),
+                channel(b, ink.blue),
+                channel(a, 255),
+            ),
+        );
     }
 }
