@@ -1,8 +1,6 @@
 use anyhow::{Result, ensure};
-#[cfg(not(target_arch = "wasm32"))]
-use solor::ImageSurface;
 use solor::{
-    DisplayImage,
+    DisplayImage, ImageSurface,
     raster::{DeviceSize, svg::SvgRaster},
 };
 use std::borrow::Cow;
@@ -88,14 +86,12 @@ pub struct ImageSampler {
 }
 
 /// A filterable 2D image that retains its source snapshot independently of the sampler.
-#[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone)]
 pub struct ImageTexture {
     view: wgpu::TextureView,
     owner: Option<std::sync::Arc<dyn ImageSurface>>,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 impl ImageTexture {
     /// Uploads a bitmap once or shares a GPU surface on the same device.
     pub fn new(
@@ -105,9 +101,9 @@ impl ImageTexture {
     ) -> Result<Self> {
         let (view, owner) = match image.into() {
             DisplayImage::Surface(surface) => {
-                let texture = surface_texture(device, surface.as_ref())
+                let view = surface_view(device, surface.as_ref())
                     .ok_or_else(|| anyhow::anyhow!("expected a GPU image on the same device"))?;
-                (texture.create_view(&Default::default()), Some(surface))
+                (view, Some(surface))
             }
             image @ DisplayImage::Bitmap(_) => {
                 let source = TextureSource::Bitmap(image);
@@ -127,14 +123,12 @@ impl ImageTexture {
 }
 
 /// A binding that keeps its source snapshot valid across subsequent frames.
-#[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone)]
 pub struct SampledImage {
     group: wgpu::BindGroup,
     _owner: Option<std::sync::Arc<dyn ImageSurface>>,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 impl SampledImage {
     /// Bind this group while the sampled image is alive.
     pub fn group(&self) -> &wgpu::BindGroup {
@@ -320,7 +314,6 @@ impl ImageSampler {
     }
 
     /// Uploads a bitmap once or binds a GPU surface on the same device directly.
-    #[cfg(not(target_arch = "wasm32"))]
     pub fn prepare(&self, image: impl Into<DisplayImage>) -> Result<SampledImage> {
         let image = ImageTexture::new(&self.device, &self.queue, image)?;
         Ok(SampledImage {
@@ -351,16 +344,14 @@ impl ImageSampler {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-fn surface_texture<'a>(
-    device: &wgpu::Device,
-    surface: &'a dyn ImageSurface,
-) -> Option<&'a wgpu::Texture> {
+fn surface_view(device: &wgpu::Device, surface: &dyn ImageSurface) -> Option<wgpu::TextureView> {
     let image = surface
         .backing()?
         .downcast_ref::<crate::GpuTextureSurface>()?;
-    (image.device == *device && image.dimensions() == surface.dimensions())
-        .then_some(&image.texture)
+    if image.dimensions() != surface.dimensions() {
+        return None;
+    }
+    image.view_on(device)
 }
 
 impl Images {
@@ -420,11 +411,10 @@ impl Images {
         }
         let mut groups = Vec::with_capacity(frame.assets.len());
         for asset in frame.assets {
-            #[cfg(not(target_arch = "wasm32"))]
             if let TextureSource::Bitmap(DisplayImage::Surface(surface)) = &asset
-                && let Some(texture) = surface_texture(device, surface.as_ref())
+                && let Some(view) = surface_view(device, surface.as_ref())
             {
-                groups.push(Some(self.bind(texture)));
+                groups.push(Some(self.sampler.bind_view(&view)));
                 continue;
             }
             let prepared = (|| -> Result<_> {

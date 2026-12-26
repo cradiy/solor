@@ -19,7 +19,6 @@ mod images;
 pub use hooks::{
     GpuDeviceWatch, GpuFrame, GpuRenderHooks, GpuStage, GpuWindowExt, WindowGpuContext,
 };
-#[cfg(not(target_arch = "wasm32"))]
 pub use images::{ImageSampler, ImageTexture, SampledImage};
 mod layers;
 mod masks;
@@ -27,12 +26,9 @@ mod pair;
 mod path;
 mod readback;
 mod shadow;
-#[cfg(not(target_arch = "wasm32"))]
 mod texture;
-#[cfg(not(target_arch = "wasm32"))]
 pub use texture::GpuTextureSurface;
 pub mod video;
-#[cfg(not(target_arch = "wasm32"))]
 mod viewport;
 use anyhow::{Context as _, Result, ensure};
 use images::{FrameImages, Images, TextureSource};
@@ -43,7 +39,6 @@ use solor::{
     raster::{Clip, DeviceSize, RasterScale, glyphs::GlyphRasterizer, shift_draws},
 };
 use std::ops::Range;
-#[cfg(not(target_arch = "wasm32"))]
 pub use viewport::GpuViewport;
 use wgpu::{BufferUsages, ShaderStages, TextureFormat};
 
@@ -82,7 +77,6 @@ pub struct Renderer {
     pairs: Vec<pair::Pipeline>,
     pair_frame: u64,
     buffers: Option<Buffers>,
-    #[cfg(not(target_arch = "wasm32"))]
     outputs: viewport::Outputs,
 }
 
@@ -358,7 +352,6 @@ impl Renderer {
             pairs: Vec::new(),
             pair_frame: 0,
             buffers: None,
-            #[cfg(not(target_arch = "wasm32"))]
             outputs: Default::default(),
         })
     }

@@ -6,7 +6,7 @@ use solor::{
     platform::{Presentation, ViewRenderer},
     raster::{DeviceSize, RasterScale},
 };
-use std::sync::{Arc, OnceLock, Weak};
+use std::sync::{Arc, Weak};
 use wgpu::{TextureFormat, TextureUsages, TextureView};
 
 /// A depth-tested render pass whose output can be painted directly into a Solor view.
@@ -170,7 +170,8 @@ impl ViewRenderer for Renderer {
 pub(super) struct Outputs {
     allocations: u64,
     slots: Vec<(TextureView, Weak<GpuTextureSurface>)>,
-    thumbnails: Arc<OnceLock<wgpu::ComputePipeline>>,
+    #[cfg(not(target_arch = "wasm32"))]
+    thumbnails: Arc<std::sync::OnceLock<wgpu::ComputePipeline>>,
 }
 
 impl Outputs {
@@ -231,12 +232,16 @@ impl Outputs {
         queue: &wgpu::Queue,
         output: TextureView,
     ) -> DisplayImage {
-        let surface = Arc::new(GpuTextureSurface::with_pipeline(
+        #[cfg(not(target_arch = "wasm32"))]
+        let surface = GpuTextureSurface::with_pipeline(
             device,
             queue,
             output.texture().clone(),
             self.thumbnails.clone(),
-        ));
+        );
+        #[cfg(target_arch = "wasm32")]
+        let surface = GpuTextureSurface::from_view(device, queue, output.clone());
+        let surface = Arc::new(surface);
         // Keep two alternating targets. Evicted snapshots still own their textures.
         if self.slots.len() == 2 {
             self.slots.remove(0);

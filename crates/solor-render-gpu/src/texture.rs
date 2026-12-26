@@ -1,15 +1,29 @@
-use anyhow::{Context, Result, ensure};
+#[cfg(not(target_arch = "wasm32"))]
+use anyhow::Context;
+use anyhow::{Result, ensure};
 use solor::{DisplayImage, ImageAsset, ImageSurface, raster::DeviceSize};
-use std::sync::{Arc, OnceLock, mpsc};
+use std::sync::Arc;
+#[cfg(not(target_arch = "wasm32"))]
+use std::sync::{OnceLock, mpsc};
 
 /// An immutable, premultiplied image sampled directly by renderers on the same device.
 /// Submit the producer's work first and publish a new surface for each changed frame.
+#[cfg(not(target_arch = "wasm32"))]
 pub struct GpuTextureSurface {
-    pub(crate) texture: wgpu::Texture,
-    pub(crate) device: wgpu::Device,
+    texture: wgpu::Texture,
+    device: wgpu::Device,
     queue: wgpu::Queue,
     pixels: OnceLock<Result<ImageAsset, String>>,
     thumbnail_pipeline: Arc<OnceLock<wgpu::ComputePipeline>>,
+}
+
+/// A premultiplied WebGPU snapshot sampled on its creating browser thread.
+/// Submit the producer's work first and publish a new surface for each changed frame.
+/// Use [crate::Renderer::capture] for asynchronous readback of a rendered frame.
+#[cfg(target_arch = "wasm32")]
+pub struct GpuTextureSurface {
+    resource: solor_io::web::BrowserResource<(wgpu::Device, wgpu::TextureView)>,
+    size: DeviceSize,
 }
 
 impl GpuTextureSurface {
@@ -34,7 +48,41 @@ impl GpuTextureSurface {
             "cannot sample {:?} as a filterable color texture",
             texture.format()
         );
-        Ok(Self::with_pipeline(device, queue, texture, Arc::default()))
+        #[cfg(not(target_arch = "wasm32"))]
+        let surface = Self::with_pipeline(device, queue, texture, Arc::default());
+        #[cfg(target_arch = "wasm32")]
+        let surface = Self::from_view(device, queue, texture.create_view(&Default::default()));
+        Ok(surface)
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+impl GpuTextureSurface {
+    pub(super) fn from_view(
+        device: &wgpu::Device,
+        _queue: &wgpu::Queue,
+        view: wgpu::TextureView,
+    ) -> Self {
+        let size = DeviceSize {
+            width: view.texture().width(),
+            height: view.texture().height(),
+        };
+        Self {
+            resource: solor_io::web::BrowserResource::new((device.clone(), view)),
+            size,
+        }
+    }
+
+    pub(super) fn view_on(&self, device: &wgpu::Device) -> Option<wgpu::TextureView> {
+        self.resource
+            .with(|(owner, view)| (owner == device).then(|| view.clone()))?
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl GpuTextureSurface {
+    pub(super) fn view_on(&self, device: &wgpu::Device) -> Option<wgpu::TextureView> {
+        (self.device == *device).then(|| self.texture.create_view(&Default::default()))
     }
 
     pub(crate) fn with_pipeline(
@@ -64,12 +112,25 @@ impl ImageSurface for GpuTextureSurface {
         Some(self)
     }
 
+    #[cfg(target_arch = "wasm32")]
+    fn dimensions(&self) -> DeviceSize {
+        self.size
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn readback(&self) -> Result<&ImageAsset> {
+        anyhow::bail!("WebGPU textures cannot be read back synchronously")
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
     fn dimensions(&self) -> DeviceSize {
         DeviceSize {
             width: self.texture.width(),
             height: self.texture.height(),
         }
     }
+
+    #[cfg(not(target_arch = "wasm32"))]
     fn readback(&self) -> Result<&ImageAsset> {
         self.pixels
             .get_or_init(|| {
@@ -80,6 +141,7 @@ impl ImageSurface for GpuTextureSurface {
             .map_err(|e| anyhow::anyhow!("{e}"))
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn readback_thumbnail(&self, size: DeviceSize) -> Result<Option<ImageAsset>> {
         ensure!(
             size.width > 0
@@ -92,6 +154,7 @@ impl ImageSurface for GpuTextureSurface {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl GpuTextureSurface {
     fn thumbnail(&self, encoder: &mut wgpu::CommandEncoder, size: wgpu::Extent3d) -> wgpu::Texture {
         let pipeline = self.thumbnail_pipeline.get_or_init(|| {
@@ -166,6 +229,6 @@ impl GpuTextureSurface {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 #[path = "../tests/unit/thumbnail.rs"]
 mod tests;

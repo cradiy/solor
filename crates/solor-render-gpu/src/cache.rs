@@ -129,7 +129,11 @@ impl Renderer {
             layers: self.layer_activity.stats(),
             canvases: self.canvas_activity.stats(),
             buffer_bytes: self.buffer_bytes(),
-            ..Default::default()
+            outputs: self.outputs.stats(),
+            backdrop: GpuTextureStats {
+                allocations: self.snapshot_allocations,
+                ..Default::default()
+            },
         };
         for layer in &self.layers {
             stats.layers.add(&layer.texture);
@@ -137,7 +141,6 @@ impl Renderer {
         for canvas in &self.canvas_targets {
             stats.canvases.add(&canvas.layer.texture);
         }
-        stats.backdrop.allocations = self.snapshot_allocations;
         if let Some(layer) = &self.backdrop_snapshot {
             stats.backdrop.add(&layer.texture);
         }
@@ -146,10 +149,6 @@ impl Renderer {
             if let Some(rows) = filter.rows_texture() {
                 stats.backdrop.add(rows);
             }
-        }
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            stats.outputs = self.outputs.stats();
         }
         stats
     }
@@ -216,7 +215,6 @@ impl Renderer {
         {
             filter.clear_rows();
         }
-        #[cfg(not(target_arch = "wasm32"))]
         self.outputs.trim(remaining);
     }
 }
