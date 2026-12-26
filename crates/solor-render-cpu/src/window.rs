@@ -85,7 +85,7 @@ impl CpuRenderer {
             },
             retained: None,
             prefix_spare: None,
-            caches: ViewCaches::new(pixel_budget),
+            caches: ViewCaches::new(pixel_budget, 512 * 1024),
         }
     }
 }

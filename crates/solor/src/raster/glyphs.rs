@@ -1,6 +1,7 @@
 //! Device-pixel outline masks shared by text renderers.
 use super::{Clip, RasterScale};
 use crate::{layout::Origin, text::Paragraph};
+use std::collections::{HashMap, VecDeque};
 use std::io::{Error, Result};
 /// Grayscale outline coverage and its offset from the glyph baseline.
 pub use swash::scale::image::{Content as GlyphContent, Image as GlyphMask};
@@ -8,7 +9,7 @@ use swash::{
     FontRef,
     scale::{ScaleContext, StrikeWith, outline::Outline},
 };
-use zeno::{Mask, Origin as MaskOrigin, Scratch, Vector};
+use zeno::{Bounds, Mask, Origin as MaskOrigin, Placement, Point, Scratch, Vector, Verb};
 
 /// Identity of a rasterized outline at one device size and baseline phase.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -29,8 +30,63 @@ pub struct GlyphRasterizer {
     context: ScaleContext,
     outline: Outline,
     scratch: Scratch,
+    outlines: OutlineCache,
 }
+
+struct CachedOutline {
+    points: Box<[Point]>,
+    verbs: Box<[Verb]>,
+    bounds: Bounds,
+}
+
+#[derive(Default)]
+struct OutlineCache {
+    entries: HashMap<GlyphKey, CachedOutline>,
+    order: VecDeque<(GlyphKey, usize)>,
+    remaining: usize,
+    budget: usize,
+}
+
+impl OutlineCache {
+    fn insert(&mut self, key: GlyphKey, points: &[Point], verbs: &[Verb], bounds: Bounds) {
+        let bytes = size_of_val(points)
+            + size_of_val(verbs)
+            + size_of::<(GlyphKey, CachedOutline)>()
+            + size_of::<(GlyphKey, usize)>();
+        if bytes > self.budget {
+            return;
+        }
+        while self.remaining < bytes {
+            let (oldest, size) = self.order.pop_front().expect("nonempty outline cache");
+            self.entries.remove(&oldest);
+            self.remaining += size;
+        }
+        self.entries.insert(
+            key,
+            CachedOutline {
+                points: points.into(),
+                verbs: verbs.into(),
+                bounds,
+            },
+        );
+        self.order.push_back((key, bytes));
+        self.remaining -= bytes;
+    }
+}
+
 impl GlyphRasterizer {
+    /// Retains scaled outlines across baseline phases within the given byte budget.
+    pub fn with_outline_cache(bytes: usize) -> Self {
+        Self {
+            outlines: OutlineCache {
+                remaining: bytes,
+                budget: bytes,
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+    }
+
     /// Visits glyphs in paint order with their device-space baseline and a mask producer
     /// that the renderer calls on a cache miss. The horizontal clip includes glyph overhang.
     pub fn visit(
@@ -118,32 +174,45 @@ impl GlyphRasterizer {
                     };
                     let mut rasterize = |mask: &mut GlyphMask| {
                         mask.clear();
-                        if scaler.scale_outline_into(glyph.id, &mut self.outline) {
-                            // Outline coordinates grow upward from the baseline.
-                            let offset = Vector::new(0., -f32::from(y_phase) / Y_PHASES as f32);
-                            let mut outline =
-                                Mask::with_scratch(self.outline.path(), &mut self.scratch);
-                            let mut pixels = None;
-                            outline
-                                .origin(MaskOrigin::BottomLeft)
-                                .offset(offset)
-                                .render_offset(offset)
-                                .inspect(|_, w, h| pixels = w.checked_mul(h));
-                            let bytes = pixels
-                                .ok_or_else(|| Error::other("glyph mask dimensions overflow"))?
-                                as usize;
-                            mask.data.try_reserve(bytes).map_err(Error::other)?;
-                            mask.data.resize(bytes, 0);
-                            mask.placement = outline.render_into(&mut mask.data, None);
-                            return Ok(());
-                        }
-                        if scaler.scale_color_bitmap_into(glyph.id, StrikeWith::BestFit, mask)
-                            || scaler.scale_bitmap_into(glyph.id, StrikeWith::BestFit, mask)
+                        let outline_key = GlyphKey { y_phase: 0, ..key };
+                        let (points, verbs, bounds) = if let Some(path) =
+                            self.outlines.entries.get(&outline_key)
                         {
-                            normalize_bitmap_mask(mask);
+                            (&*path.points, &*path.verbs, path.bounds)
+                        } else if scaler.scale_outline_into(glyph.id, &mut self.outline) {
+                            let points = self.outline.points();
+                            let verbs = self.outline.verbs();
+                            let bounds = self.outline.bounds();
+                            self.outlines.insert(outline_key, points, verbs, bounds);
+                            (points, verbs, bounds)
+                        } else {
+                            if scaler.scale_color_bitmap_into(glyph.id, StrikeWith::BestFit, mask)
+                                || scaler.scale_bitmap_into(glyph.id, StrikeWith::BestFit, mask)
+                            {
+                                normalize_bitmap_mask(mask);
+                            } else {
+                                mask.clear();
+                            }
                             return Ok(());
-                        }
-                        mask.clear();
+                        };
+                        // Outline coordinates grow upward from the baseline.
+                        let offset = Vector::new(0., -f32::from(y_phase) / Y_PHASES as f32);
+                        let (shift, placement) =
+                            Placement::compute(MaskOrigin::BottomLeft, offset, &bounds);
+                        let bytes = placement
+                            .width
+                            .checked_mul(placement.height)
+                            .ok_or_else(|| Error::other("glyph mask dimensions overflow"))?
+                            as usize;
+                        mask.data.try_reserve(bytes).map_err(Error::other)?;
+                        mask.data.resize(bytes, 0);
+                        Mask::with_scratch((points, verbs), &mut self.scratch)
+                            .origin(MaskOrigin::BottomLeft)
+                            .size(placement.width, placement.height)
+                            .offset(shift)
+                            .render_offset(offset)
+                            .render_into(&mut mask.data, None);
+                        mask.placement = placement;
                         Ok(())
                     };
                     visit(key, [glyph_x, baseline_y], &mut rasterize)?;

@@ -272,7 +272,7 @@ impl RepairIndex {
         } else {
             surface.clear_region(clip, background);
         }
-        let mut replay = caches.replay();
+        let mut replay = caches.replay(scale);
         for (i, block) in draws.chunks(step).enumerate().skip(start / step) {
             if let Some(Block::Measured(bounds)) = self.blocks.get(i)
                 && bounds.intersect(clip).empty()

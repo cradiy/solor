@@ -7,7 +7,10 @@ use solor::{
     Draw, Fill, Pixels, Transform2D, ViewFrame,
     layout::{Origin, Size},
     px,
-    raster::{BoxShadowGeometry, Damage, OpaqueLinearGradient, same_draw, shift_draws},
+    raster::{
+        BoxShadowGeometry, Damage, OpaqueLinearGradient, glyphs::GlyphRasterizer, same_draw,
+        shift_draws,
+    },
     style::Corners,
 };
 
@@ -219,6 +222,7 @@ pub(super) struct ViewCaches {
     pub(super) pixel_budget: Option<u64>,
     images: solor::ImageCache,
     glyphs: GlyphMasks,
+    rasterizer: GlyphRasterizer,
     svgs: crate::svg::SvgCache,
     snapshot: Option<SnapshotSurfaceCache>,
     shadows: shadow_cache::ShadowCache,
@@ -227,16 +231,17 @@ pub(super) struct ViewCaches {
 
 impl Default for ViewCaches {
     fn default() -> Self {
-        Self::new(Some(solor::raster::DEFAULT_CPU_PIXEL_BUDGET))
+        Self::new(Some(solor::raster::DEFAULT_CPU_PIXEL_BUDGET), 0)
     }
 }
 
 impl ViewCaches {
-    pub(super) fn new(pixel_budget: Option<u64>) -> Self {
+    pub(super) fn new(pixel_budget: Option<u64>, outline_bytes: usize) -> Self {
         Self {
             pixel_budget,
             images: Default::default(),
             glyphs: GlyphMasks::new(1024, 1024 * 1024),
+            rasterizer: GlyphRasterizer::with_outline_cache(outline_bytes),
             svgs: Default::default(),
             snapshot: None,
             shadows: shadow_cache::ShadowCache::default(),
@@ -297,21 +302,19 @@ struct Replay<'a> {
     pixel_budget: Option<u64>,
     images: &'a mut solor::ImageCache,
     svgs: &'a mut crate::svg::SvgCache,
-    masks: Option<&'a mut GlyphMasks>,
-    text: Option<TextRaster<'a>>,
+    text: TextRaster<'a>,
     snapshot: &'a mut Option<SnapshotSurfaceCache>,
     shadows: &'a mut shadow_cache::ShadowCache,
     backdrop_cache: &'a mut BackdropEffectCache,
 }
 
 impl ViewCaches {
-    fn replay(&mut self) -> Replay<'_> {
+    fn replay(&mut self, scale: RasterScale) -> Replay<'_> {
         Replay {
             pixel_budget: self.pixel_budget,
             images: &mut self.images,
             svgs: &mut self.svgs,
-            masks: Some(&mut self.glyphs),
-            text: None,
+            text: TextRaster::new(scale, (0, 0), Some(&mut self.glyphs), &mut self.rasterizer),
             snapshot: &mut self.snapshot,
             shadows: &mut self.shadows,
             backdrop_cache: &mut self.backdrop_cache,
@@ -510,7 +513,7 @@ impl Surface {
         clip: Clip,
         caches: &mut ViewCaches,
     ) {
-        self.replay_commands(draws, scale, clip, &mut caches.replay())
+        self.replay_commands(draws, scale, clip, &mut caches.replay(scale))
     }
 
     pub(super) fn copy_region(&mut self, src: &Surface, clip: Clip) {
@@ -1063,15 +1066,7 @@ impl Surface {
                     color,
                     ..
                 } => {
-                    let raster = match &mut replay.text {
-                        Some(raster) => raster,
-                        None => {
-                            replay
-                                .text
-                                .insert(TextRaster::new(scale, (0, 0), replay.masks.take()))
-                        }
-                    };
-                    raster.draw(
+                    replay.text.draw(
                         self,
                         *origin,
                         *allocated,

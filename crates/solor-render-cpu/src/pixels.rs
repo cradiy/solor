@@ -81,7 +81,8 @@ impl Surface {
                 .saturating_add(scale.edge(f64::from(frame.scroll_y))),
         );
         let viewport = Clip::canvas(size).intersect(clip);
-        let mut text = TextRaster::new(scale, origin, cache);
+        let mut glyphs = GlyphRasterizer::default();
+        let mut text = TextRaster::new(scale, origin, cache, &mut glyphs);
         for draw in &frame.draws {
             text.draw(
                 &mut surface,
@@ -276,7 +277,7 @@ fn divide_channel_pair(value: u32) -> u32 {
 }
 
 pub(super) struct TextRaster<'a> {
-    glyphs: GlyphRasterizer,
+    glyphs: &'a mut GlyphRasterizer,
     scratch: Image,
     scale: RasterScale,
     origin: (i64, i64),
@@ -288,9 +289,10 @@ impl<'a> TextRaster<'a> {
         scale: RasterScale,
         origin: (i64, i64),
         cache: Option<&'a mut GlyphMasks>,
+        glyphs: &'a mut GlyphRasterizer,
     ) -> Self {
         Self {
-            glyphs: GlyphRasterizer::default(),
+            glyphs,
             scratch: Image::new(),
             scale,
             origin,
