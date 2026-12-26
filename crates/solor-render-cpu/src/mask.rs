@@ -100,10 +100,6 @@ fn tint_row(row: &mut [[u8; 4]], mask: &[u8], ink: Rgba) {
 
 fn tint_pixels(row: &mut [[u8; 4]], mask: &[u8], ink: Rgba) {
     for (dst, &coverage) in row.iter_mut().zip(mask) {
-        match coverage {
-            0 => {}
-            255 if ink.alpha == 255 => *dst = [ink.red, ink.green, ink.blue, 255],
-            _ => blend(dst, ink, coverage),
-        }
+        blend(dst, ink, coverage);
     }
 }
