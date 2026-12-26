@@ -1155,6 +1155,21 @@ impl Renderer {
                             }
                             return Ok(());
                         }
+                        #[derive(Clone, Copy, Default)]
+                        struct GlyphQuad {
+                            page: usize,
+                            rect: [f32; 4],
+                            uv: [f32; 2],
+                        }
+                        let mut pending = [GlyphQuad::default(); 32];
+                        let mut len = 0;
+                        let mut right = i64::MIN;
+                        let mut flush = |glyphs: &mut [GlyphQuad]| {
+                            glyphs.sort_unstable_by_key(|g| g.page);
+                            for g in glyphs {
+                                emit(g.page, g.rect, [0.; 4], g.uv);
+                            }
+                        };
                         self.rasterizer.visit(
                             paragraph,
                             span.as_ref(),
@@ -1185,20 +1200,28 @@ impl Renderer {
                                 {
                                     return Ok(());
                                 }
-                                emit(
-                                    tile.page,
-                                    [
+                                // Only group disjoint masks. Overhangs, combining marks and
+                                // line breaks can move left and must retain paint order.
+                                if left < right || len == pending.len() {
+                                    flush(&mut pending[..len]);
+                                    len = 0;
+                                }
+                                right = left.saturating_add(i64::from(tile.size[0]));
+                                pending[len] = GlyphQuad {
+                                    page: tile.page,
+                                    rect: [
                                         left as f32,
                                         top as f32,
                                         tile.size[0] as f32,
                                         tile.size[1] as f32,
                                     ],
-                                    [0.; 4],
-                                    tile.uv.map(|v| v as f32),
-                                );
+                                    uv: tile.uv.map(|v| v as f32),
+                                };
+                                len += 1;
                                 Ok(())
                             },
                         )?;
+                        flush(&mut pending[..len]);
                     }
                     return Ok(());
                 }
