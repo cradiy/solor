@@ -363,14 +363,7 @@ impl<'a> TextRaster<'a> {
             document_clip,
             |key, [x, y], rasterize| {
                 let mask = match self.cache.as_deref_mut() {
-                    Some(cache) => cache.resolve(
-                        key.face,
-                        key.size_bits,
-                        key.glyph,
-                        key.y_phase,
-                        &mut self.scratch,
-                        rasterize,
-                    )?,
+                    Some(cache) => cache.resolve(key, &mut self.scratch, rasterize)?,
                     None => {
                         rasterize(&mut self.scratch)?;
                         &self.scratch

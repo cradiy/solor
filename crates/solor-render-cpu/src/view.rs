@@ -236,7 +236,7 @@ impl ViewCaches {
         Self {
             pixel_budget,
             images: Default::default(),
-            glyphs: GlyphMasks::new(64, 32 * 1024),
+            glyphs: GlyphMasks::new(1024, 1024 * 1024),
             svgs: Default::default(),
             snapshot: None,
             shadows: shadow_cache::ShadowCache::default(),

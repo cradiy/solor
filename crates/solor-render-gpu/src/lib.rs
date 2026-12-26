@@ -1422,6 +1422,7 @@ impl Renderer {
             passes: vec![layers::Pass::new(base_depth, base_load)],
         };
         self.record_draws(frame.draws(), size, scale, base_depth, &mut frame_data);
+        self.masks.flush(&self.queue);
         if backdrop {
             let vw = size.width as f32 / scale.0 as f32;
             let vh = size.height as f32 / scale.0 as f32;
