@@ -387,6 +387,7 @@ impl Renderer {
         scale: RasterScale,
         load: wgpu::LoadOp<wgpu::Color>,
     ) -> Result<()> {
+        let timer = frame.submission_timer();
         let mut encoder = self.device.create_command_encoder(&Default::default());
         self.record(
             Recording::Immediate(&mut encoder),
@@ -396,8 +397,17 @@ impl Renderer {
             scale,
             load,
         )?;
-        self.queue.submit([encoder.finish()]);
+        self.submit(encoder, timer);
         Ok(())
+    }
+
+    fn submit(
+        &self,
+        encoder: wgpu::CommandEncoder,
+        timer: solor::platform::SubmissionTimer<'_>,
+    ) -> wgpu::SubmissionIndex {
+        let commands = encoder.finish();
+        timer.submit(|| self.queue.submit([commands]))
     }
 
     /// Records UI into a caller-owned encoder. Submit it on this renderer's queue.

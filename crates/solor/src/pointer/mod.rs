@@ -18,7 +18,7 @@ pub use frame::PointerFrame;
 pub(crate) use frame::{GroupEvent, PaintEntry};
 pub(crate) use routing::PointerRouter;
 
-/// Lifecycle phase delivered to an ancestor [`Node::on_touch_pan`] coordinator.
+/// Lifecycle phase delivered to an ancestor [`crate::Node::on_touch_pan`] coordinator.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TouchPanPhase {
     /// Initial primary touch contact started inside this subtree.
@@ -31,7 +31,7 @@ pub enum TouchPanPhase {
     Cancel,
 }
 
-/// Touch gesture sample delivered to an ancestor [`Node::on_touch_pan`] coordinator.
+/// Touch gesture sample delivered to an ancestor [`crate::Node::on_touch_pan`] coordinator.
 #[derive(Clone, Copy, Debug)]
 pub struct TouchPanEvent {
     /// Current view-local pointer sample.
@@ -44,7 +44,7 @@ pub struct TouchPanEvent {
     pub delta: ScrollDelta,
 }
 
-/// Decision returned by an ancestor [`Node::on_touch_pan`] coordinator.
+/// Decision returned by an ancestor [`crate::Node::on_touch_pan`] coordinator.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TouchPanResponse {
     /// Yield this contact to children and built-in touch scrolling.

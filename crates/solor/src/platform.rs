@@ -14,6 +14,8 @@ mod mounted;
 mod navigation;
 mod notifications;
 mod popup;
+mod timing;
+pub use timing::{FrameTiming, SubmissionTimer, SubmissionTiming};
 mod tray;
 pub use app_menu::{
     AppMenu, AppMenuAction, AppMenuItem, AppMenuPresentation, AppMenuSubmenu, AppMenuToggle,

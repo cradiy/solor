@@ -232,6 +232,7 @@ impl FixedDraw {
 
 /// Commands in view-local logical coordinates and the matching pointer geometry.
 pub struct ViewFrame {
+    pub(crate) submission: Option<Rc<Cell<Option<crate::platform::SubmissionTiming>>>>,
     draws: Vec<Draw>,
     pointer: PointerFrame,
     next_frame: bool,
@@ -1260,6 +1261,7 @@ impl Ui {
         }
         instance.repaints.borrow_mut().dirty.clear();
         Ok(ViewFrame {
+            submission: None,
             fixed_edges: if pointer.group_events().is_empty() {
                 cache
                     .commands

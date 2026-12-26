@@ -339,3 +339,31 @@ fn offscreen_images_outlive_renderer_cache_eviction() -> Result<()> {
     assert_eq!(first.readback()?.pixels(), second.readback()?.pixels());
     Ok(())
 }
+
+#[test]
+#[ignore = "requires a GPU adapter"]
+fn offscreen_frame_reports_its_own_queue_submission() -> Result<()> {
+    use solor::platform::{UiWindow, WindowHandler};
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+    let adapter = pollster::block_on(instance.request_adapter(&Default::default()))?;
+    let (device, queue) = pollster::block_on(adapter.request_device(&Default::default()))?;
+    let renderer = Renderer::new(&device, &queue, wgpu::TextureFormat::Rgba8Unorm)?;
+    let mut window =
+        UiWindow::with_renderer(Ui::new(), component(|_| div().bg(rgb(0xff0000))), renderer)?;
+    let latest = Rc::new(std::cell::Cell::new(None));
+    let sink = latest.clone();
+    let _subscription = window
+        .context()
+        .observe_frame_timing(move |timing| sink.set(Some(timing)));
+    let size = DeviceSize {
+        width: 4,
+        height: 4,
+    }
+    .at_unit_scale();
+    let output = window.frame(size, RasterScale::ONE)?;
+    let timing = latest.take().unwrap();
+    let submission = timing.submission.unwrap();
+    assert!(timing.render >= submission.encode + submission.submit);
+    assert_eq!(output.readback()?.pixels(), &[[255, 0, 0, 255]; 16]);
+    Ok(())
+}

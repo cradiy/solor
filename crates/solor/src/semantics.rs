@@ -531,7 +531,7 @@ impl SyntheticNode {
 pub(crate) type ElementSemanticHook =
     fn(&crate::layout::Scene, NodeId, &mut SemanticContext<'_>) -> Result<()>;
 
-/// Context supplied to [`Element::semantics`](crate::Element::semantics) for enriching the
+/// Context supplied to [`Element::semantics`] for enriching the
 /// owner node or emitting synthetic child nodes.
 pub struct SemanticContext<'a> {
     owner: NodeId,

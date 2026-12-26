@@ -96,12 +96,13 @@ pub use solor::platform::{
     AppMenuToggle, ApplicationSender, AudioOutput, AudioOutputKind, AudioOutputState,
     BackdropCapabilities, BackdropFallback, BackdropMaterial, BackdropRegion, BevelProfile,
     ColorScheme, DragSourceWindowPolicy, FileFilter, FilePickerOptions, FramePacing, FrameRates,
-    FrameStats, GpuMemoryPolicy, HapticFeedback, InsetHandling, MemoryTrimLevel,
+    FrameStats, FrameTiming, GpuMemoryPolicy, HapticFeedback, InsetHandling, MemoryTrimLevel,
     PendingContentSize, PickerOptions, PopupAdjustment, PopupAnchor, PopupOptions, Renderer,
-    ResizeEdge, ScreenOrientation, SurfaceRect, SystemBarAppearance, SystemBarStyle, SystemDragEnd,
-    SystemDragEvent, SystemDragId, SystemDragOptions, SystemDragResponse, SystemDragSession,
-    ThermalState, TitleBarControls, WindowBackground, WindowContentSize, WindowControl,
-    WindowHandle, WindowInsets, WindowOptions, WindowState, WindowSubscription,
+    ResizeEdge, ScreenOrientation, SubmissionTiming, SurfaceRect, SystemBarAppearance,
+    SystemBarStyle, SystemDragEnd, SystemDragEvent, SystemDragId, SystemDragOptions,
+    SystemDragResponse, SystemDragSession, ThermalState, TitleBarControls, WindowBackground,
+    WindowContentSize, WindowControl, WindowHandle, WindowInsets, WindowOptions, WindowState,
+    WindowSubscription,
 };
 #[cfg(target_os = "linux")]
 pub use solor_linux::{

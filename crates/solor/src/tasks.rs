@@ -355,6 +355,7 @@ type UiCompletion = Box<dyn FnOnce(&mut Ui) -> Result<()>>;
 
 #[derive(Default)]
 pub(super) struct Tasks {
+    pub(super) frame_timings: crate::platform::WindowListeners<crate::platform::FrameTiming>,
     pub(super) clipboard: crate::clipboard::Clipboard,
     pub(super) primary_selection: OnceCell<crate::clipboard::Clipboard>,
     pub(super) completions: OnceCell<Rc<RefCell<Vec<UiCompletion>>>>,

@@ -1,4 +1,6 @@
-use super::{EventResponse, Presentation, WindowBackground, WindowEvent, WindowHandler};
+use super::{
+    EventResponse, Presentation, WindowBackground, WindowEvent, WindowHandler, timing::Measurement,
+};
 use crate::{
     Instant, Render, Ui, ViewFrame, ViewId, layout::Size, pointer::PointerFrame,
     raster::RasterScale,
@@ -41,6 +43,37 @@ pub struct FrameToken {
     text_selection: Option<(u64, crate::text::TextSelectionBounds)>,
 }
 
+impl FrameToken {
+    /// Matches this output to its [frame timing](super::FrameTiming::sequence) within the window.
+    pub fn sequence(&self) -> u64 {
+        self.sequence
+    }
+}
+
+struct RecordedFrame {
+    frame: ViewFrame,
+    token: FrameToken,
+    size: Size,
+    reset: bool,
+    measurement: Option<Measurement>,
+}
+
+impl RecordedFrame {
+    fn render<'a, R: ViewRenderer>(
+        self,
+        renderer: &'a mut R,
+        scale: RasterScale,
+        ui: &Ui,
+    ) -> Result<(<R::Target as Presentation>::Frame<'a>, FrameToken)> {
+        let start = self.measurement.as_ref().map(|_| Instant::now());
+        let output = renderer.render(self.frame, self.size, scale, self.reset)?;
+        if let Some((measurement, start)) = self.measurement.zip(start) {
+            measurement.finish(self.token.sequence, start, &ui.tasks.frame_timings);
+        }
+        Ok((output, self.token))
+    }
+}
+
 impl<R: ViewRenderer> UiWindow<R> {
     /// Mounts a root on a renderer owned by this window. The host delivers
     /// [`WindowEvent::KeyboardFocus`] when the window acquires or loses the keyboard.
@@ -66,9 +99,8 @@ impl<R: ViewRenderer> UiWindow<R> {
         size: Size,
         scale: RasterScale,
     ) -> Result<(<R::Target as Presentation>::Frame<'_>, FrameToken)> {
-        let (frame, token, reset) = self.record(size)?;
-        let output = self.renderer.render(frame, size, scale, reset)?;
-        Ok((output, token))
+        self.record(size)?
+            .render(&mut self.renderer, scale, &self.ui)
     }
 
     /// Publishes the matching input geometry. Returns false for an older frame.
@@ -84,10 +116,21 @@ impl<R: ViewRenderer> UiWindow<R> {
         Ok(true)
     }
 
-    fn record(&mut self, size: Size) -> Result<(ViewFrame, FrameToken, bool)> {
+    fn record(&mut self, size: Size) -> Result<RecordedFrame> {
+        let timed = !self.ui.tasks.frame_timings.is_empty();
+        let stamp = || timed.then(Instant::now);
+        let start = stamp();
         self.ui.flush()?;
-        self.ui.layout(self.view, size)?;
-        let frame = self.ui.record_frame(self.view)?;
+        let flushed = stamp();
+        let changes = self.ui.layout(self.view, size)?;
+        let laid_out = stamp();
+        let mut frame = self.ui.record_frame(self.view)?;
+        let measurement = match (start, flushed, laid_out) {
+            (Some(start), Some(flushed), Some(laid_out)) => Some(Measurement::record(
+                start, flushed, laid_out, changes, &mut frame,
+            )),
+            _ => None,
+        };
         let selection_session = self
             .text_input_session()
             .or_else(|| self.readonly_text_selection_session());
@@ -101,7 +144,13 @@ impl<R: ViewRenderer> UiWindow<R> {
             animate: frame.requests_animation_frame(),
             text_selection: selection_session.zip(frame.text_selection_bounds()),
         };
-        Ok((frame, token, reset))
+        Ok(RecordedFrame {
+            frame,
+            token,
+            size,
+            reset,
+            measurement,
+        })
     }
 
     /// Opens the application state for host-driven signal updates and tasks.
@@ -519,8 +568,9 @@ impl<R: ViewRenderer> WindowHandler<R::Target> for UiWindow<R> {
         size: Size,
         scale: RasterScale,
     ) -> Result<<R::Target as Presentation>::Frame<'_>> {
-        let (frame, token, reset) = self.record(size)?;
-        let output = self.renderer.render(frame, size, scale, reset)?;
+        let (output, token) = self
+            .record(size)?
+            .render(&mut self.renderer, scale, &self.ui)?;
         self.prepared = Some(token);
         Ok(output)
     }

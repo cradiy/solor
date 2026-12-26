@@ -17,6 +17,10 @@ impl<T> Default for WindowListeners<T> {
 }
 
 impl<T: Clone + 'static> WindowListeners<T> {
+    pub(super) fn is_empty(&self) -> bool {
+        self.0.get().is_none_or(|list| list.borrow().is_empty())
+    }
+
     /// Registers a listener and returns a subscription that unregisters on drop.
     pub fn observe(&self, listener: Box<dyn FnMut(T)>) -> WindowSubscription {
         let listeners = self.0.get_or_init(Rc::default);

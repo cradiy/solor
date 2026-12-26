@@ -1020,3 +1020,37 @@ fn variable_length_paint_between_fixed_siblings_matches_full_repaint() -> Result
     }
     Ok(())
 }
+
+#[test]
+fn frame_timing_tracks_render_attempts_independently_of_presentation() -> Result<()> {
+    let mut window = CpuWindow::mount(Ui::new(), component(|_| div().bg(rgb(0x114477))))?;
+    let size = Size {
+        width: px(40.),
+        height: px(40.),
+    };
+    let samples = Rc::new(std::cell::RefCell::new(Vec::new()));
+    let sink = samples.clone();
+    let subscription = window
+        .context()
+        .observe_frame_timing(move |s| sink.borrow_mut().push(s));
+
+    let (_, first) = window.prepare_frame(size, RasterScale::ONE)?;
+    let (_, latest) = window.prepare_frame(size, RasterScale::ONE)?;
+    let sequences = (first.sequence(), latest.sequence());
+    assert!(window.accept_frame(latest)?);
+    assert!(!window.accept_frame(first)?);
+    drop(subscription);
+    window.frame(size, RasterScale::ONE)?;
+
+    let samples = samples.borrow();
+    assert_eq!(samples.len(), 2);
+    assert_eq!((samples[0].sequence, samples[1].sequence), sequences);
+    assert!(samples[0].geometry_changes > 0);
+    assert_eq!(samples[1].geometry_changes, 0);
+    for sample in samples.iter() {
+        assert_eq!(sample.draw_count, 1);
+        assert!(sample.submission.is_none());
+        assert!(sample.total >= sample.flush + sample.layout + sample.record + sample.render);
+    }
+    Ok(())
+}

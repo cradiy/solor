@@ -326,6 +326,7 @@ impl GpuRenderHooks {
         let target = capture.as_ref().map_or(target, |c| c.target());
         let before = self.before.borrow().clone();
         let after = self.after.borrow().clone();
+        let timer = frame.submission_timer();
         let mut encoder = renderer.device.create_command_encoder(&Default::default());
         let format = renderer.format;
         let clear = wgpu::LoadOp::Clear(clear);
@@ -363,9 +364,9 @@ impl GpuRenderHooks {
             return Err(error);
         }
         if let Some(capture) = capture {
-            capture.finish(renderer, encoder);
+            capture.finish(renderer, encoder, timer);
         } else {
-            renderer.queue.submit([encoder.finish()]);
+            renderer.submit(encoder, timer);
         }
         Ok(())
     }
