@@ -655,6 +655,44 @@ fn painted_circle_matches_a_round_box_at_fractional_scale() -> Result<()> {
 }
 
 #[test]
+fn g2_fill_border_and_clipped_children_follow_the_same_contour() -> Result<()> {
+    let mut ui = Ui::new();
+    let view = ui.mount(component(|_| {
+        div()
+            .flex_row()
+            .child(div().size(px(48.)).rounded(px(24.)).bg(rgb(0)))
+            .child(div().size(px(48.)).rounded_g2(px(24.)).bg(rgb(0)))
+            .child(
+                div()
+                    .size(px(48.))
+                    .rounded_g2(px(24.))
+                    .overflow_hidden()
+                    .child(div().size(px(48.)).bg(rgb(0))),
+            )
+            .child(
+                div()
+                    .size(px(48.))
+                    .rounded_g2(px(24.))
+                    .border(px(4.))
+                    .border_dotted()
+                    .border_color(rgb(0)),
+            )
+    }))?;
+    let size = DeviceSize {
+        width: 192,
+        height: 48,
+    };
+    ui.layout(view, size.at_unit_scale())?;
+    let image = Surface::draw_view(&ui.record_frame(view)?, size, RasterScale::ONE)?;
+    assert_eq!(pixel(&image, 5, 5), [255; 4]);
+    for x in [48, 96, 144] {
+        assert_eq!(pixel(&image, x + 1, 1), [255; 4]);
+        assert_eq!(pixel(&image, x + 5, 5), [0, 0, 0, 255]);
+    }
+    Ok(())
+}
+
+#[test]
 fn fractional_rounded_edges_preserve_sample_coverage_at_each_corner() -> Result<()> {
     let mut ui = Ui::new();
     let view = ui.mount(component(|_| {

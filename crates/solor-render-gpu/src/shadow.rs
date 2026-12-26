@@ -35,6 +35,11 @@ pub(super) fn quad(
             1.,
             f32::from(geometry.inset),
         ],
-        [index as f32, geometry.blur as f32, 0., 0.],
+        [
+            index as f32,
+            geometry.blur as f32,
+            f32::from(geometry.base.curve == solor::CornerCurve::G2),
+            0.,
+        ],
     ])
 }

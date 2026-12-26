@@ -103,3 +103,56 @@ Start the task from the owning list/parent when it should continue after a row s
 ## Scroll behavior
 
 Attach `ListScrollHandle` with `.scroll_handle(&handle)` when controls outside the list need to seek. Use `scroll_to` for a row and alignment, `scroll_to_offset_px` for a logical pixel offset, or `scroll_to_percent(100.0)` for the end. `position()` becomes available after layout; `with_position_signal(cx)` provides a binding for live scroll indicators. Use `.follow_tail()` for log output and `.anchor_to_item()` for fixed-height feeds where inserting above the viewport should preserve the visible anchor. Variable-height lists already anchor by item. [Scroll API](https://github.com/cradiy/solor/blob/main/crates/solor/src/uniform_list/scroll.rs) · [Virtual list and scrollbar example](https://github.com/cradiy/solor/blob/main/crates/solor-gallery/src/lists.rs)
+
+## Route scroll remainders
+
+For a normal container use `.overflow_y_scroll().track_scroll(&handle)` with `solor::ScrollHandle`. For a virtual list use `.scroll_handle(&handle)` with `solor::ListScrollHandle`. To observe the actual position, keep the returned `Rc` from `handle.observe_position(ScrollAxis::Vertical, cx)` or `list_handle.observe_position(cx)` alive. Input deltas can exceed the distance the viewport can move.
+
+| Decision | Hook |
+| --- | --- |
+| Inspect or reduce incoming motion | `.on_scroll(...)` runs before the built-in viewport. A scrollable node continues by default. A listener without a viewport consumes by default. Call `cx.propagate()` to pass the available delta or `cx.propagate_remaining(part)?` to pass a signed subset on each axis. |
+| Keep excess inside this container | Call `cx.stop_propagation()` to prevent ancestor scrolling. Use `.on_scroll_remainder(...)` for decisions that depend on what is left after local scrolling. With no intervention, excess goes to the parent. |
+| Send excess to a sibling | Call `cx.forward_to(&target)?` in the remainder callback. It stops automatic propagation. Multiple calls consume the remainder in order. A custom `solor::pointer::ScrollTarget` returns the signed distance **used** by the target. |
+
+This two-pane example isolates wheel and finger drags. Only excess motion after release reaches the second pane. The framework drives each fling step.
+
+```rust
+use solor::{
+    ListScrollHandle, Render, Styled, component, div, pointer::ScrollPhase, px, text,
+    uniform_list,
+};
+
+fn panes() -> impl Render {
+    component(|_| {
+        let target = ListScrollHandle::new();
+        let rows = |label: &'static str| {
+            uniform_list(100usize, px(40.), move |i| {
+                div().h(px(40.)).child(text(format!("{label} {i}")))
+            })
+            .flex_1()
+        };
+        let right = rows("Notes").scroll_handle(&target);
+        let left = rows("Chapters").on_scroll_remainder(move |_, cx| {
+            if let ScrollPhase::Fling { .. } = cx.phase() {
+                cx.forward_to(&target)?;
+            } else {
+                cx.stop_propagation();
+            }
+            Ok(())
+        });
+        div()
+            .flex_row()
+            .items_stretch()
+            .w_full()
+            .h(px(320.))
+            .child(left)
+            .child(right)
+    })
+}
+```
+
+The target needs layout metrics to consume motion. `ScrollPhase::Fling { velocity }` reports logical pixels per second. Forward the available distance directly instead of multiplying velocity into a second fling. For competing drag directions see [gesture ownership](navigation.md#choose-who-owns-a-drag).
+
+Use `ui.set_touch_fling(config)?` for the application default. Override a subtree or list with `.touch_fling(TouchFlingConfig::disabled())` to keep direct dragging without momentum. To change damping alone, `.touch_fling_friction(value)` accepts a finite positive value or signal. Higher friction stops the fling sooner.
+
+[ScrollContext and phases](https://github.com/cradiy/solor/blob/main/crates/solor/src/pointer/mod.rs) · [Viewport handle](https://github.com/cradiy/solor/blob/main/crates/solor/src/pointer/scroll.rs) · [Handoff tests](https://github.com/cradiy/solor/blob/main/crates/solor/tests/pointer_input.rs)

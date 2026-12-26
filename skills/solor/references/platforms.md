@@ -121,6 +121,26 @@ Use `[package.metadata.solor.android.gradle]` when the application owns the Grad
 
 [Android package metadata](https://github.com/cradiy/solor/blob/main/crates/cargo-solor/src/android/app_config.rs) · [App-owned Gradle contract](https://github.com/cradiy/solor/blob/main/crates/cargo-solor/src/android/app_project.rs) · [Feature manifest declarations](https://github.com/cradiy/solor/blob/main/crates/solor-android/Cargo.toml)
 
+For a full-bleed page, choose `WindowOptions::inset_handling(InsetHandling::Application)`. Paint the background to the window edges and bind the content padding to `WindowInsets::effective()` on all four sides. It accounts for the larger of safe-area and IME coverage on each edge and subtracts space already consumed by the host. The default `InsetHandling::Host` lets the host size the viewport. `SystemBarStyle::Light` means light icons on a dark surface. See [Orbit](https://github.com/cradiy/solor/blob/main/crates/solor-gallery/examples/orbit/main.rs) and its [application-owned inset binding](https://github.com/cradiy/solor/blob/main/crates/solor-gallery/src/lib.rs).
+
+Solor's Activity registers predictive Back callbacks on API 34+ and a commit callback on API 33. Older versions use the Activity back action. Support commit-only input on every version. The text edit menu or visible keyboard can consume Back before page navigation. Verify cancellation and completion from both edges, then test Back at the root. [Android Back bridge](https://github.com/cradiy/solor/blob/main/crates/solor-android/android/src/main/kotlin/dev/solor/android/SystemBack.kt) · [Activity dispatch](https://github.com/cradiy/solor/blob/main/crates/solor-android/android/src/main/kotlin/dev/solor/android/SolorActivity.kt)
+
+## Check Android scrolling and fonts
+
+Test a release build on the selected device. In the Solor checkout, the following commands target Orbit. For an external app use the installed `solor` CLI and the app's own package, target and features. The managed runner uses `adb install -r` to update a compatible installation in place. If signing or version checks fail, inspect the package and signing identity before considering any action that would erase app data.
+
+```sh
+cargo solor android devices
+cargo solor run android -p solor-gallery --example orbit --device "$SERIAL" --release
+cargo solor run android -p solor-gallery --example orbit --device "$SERIAL" --release -F gpu
+```
+
+- Set `SERIAL` to the chosen device. With `solor-platform/gpu` enabled, Android prefers GPU and can fall back to CPU on initialization failure. Use `WindowOptions::renderer(Renderer::Cpu)` for a CPU control with the same features. Check the actual backend. The CLI's `--renderer` flag applies to Web.
+- Revisit the same list with the same data, scale and refresh rate. Compare the first pass with a warmed pass. Separate finger tracking, the first frames after release, sustained fling and the boundary. Inspect frame intervals and P95 alongside average FPS. Compare [virtualized rows and handoff](lists.md#route-scroll-remainders) before changing friction. A smooth drag followed by a hitch at release calls for inspecting frame timing at that boundary.
+- For CJK or mixed scripts, start with the system font. The bridge enumerates available files on API 29+ and asks Android's text shaper for a script and locale match on API 31+. Avoid hard-coded OEM paths and family names. Check the affected text, weight and locale on the target device.
+
+[Android runner](https://github.com/cradiy/solor/blob/main/crates/cargo-solor/src/android.rs) · [Renderer selection](https://github.com/cradiy/solor/blob/main/crates/solor-android/src/lib.rs) · [Touch timing](https://github.com/cradiy/solor/blob/main/crates/solor-android/src/bridge.rs) · [System fallback](https://github.com/cradiy/solor/blob/main/crates/solor/src/text/fonts/android.rs)
+
 ## Respond to system behavior
 
 | Need | Shared API and platform behavior |
@@ -132,7 +152,7 @@ Use `[package.metadata.solor.android.gradle]` when the application owns the Grad
 | System accent color | Read `WindowHandle::accent_color()` and subscribe with `observe_accent_color`. Supported on Android 12+ (Material You dynamic color), Linux (XDG Desktop Portal `org.freedesktop.appearance` `accent-color`) and macOS (`NSColor.controlAccentColor` / `NSSystemColorsDidChangeNotification`); other hosts report `None`. |
 | Safe-area and IME insets | Read `WindowHandle::insets()` and subscribe with `observe_insets`, then expose the live `Signal<WindowInsets>` to a widget subtree with `solor_widgets::provide_window_insets`. |
 | Android system bar contrast | Call `WindowHandle::set_system_bar_appearance(SystemBarAppearance)` on edge-to-edge Android windows so status and navigation bar icons match light or dark app surfaces. |
-| Android Back and overlays | `solor-android` checks `Ui::has_dismissible_overlay` and calls `Ui::dismiss_top_overlay` (LIFO) before finishing the Activity, syncing Android 13+ `OnBackInvokedCallback` registration automatically. |
+| Android Back and overlays | Use a [navigation stack](navigation.md) for retained history or [`.on_back`](navigation.md#preview-and-commit-back) for a custom router. The top overlay takes priority. |
 | Reduced motion | Read `WindowHandle::prefers_reduced_motion()` and subscribe with `observe_reduced_motion`. Use it when deciding whether to run decorative transitions or animations. |
 | Open an external link | Await `solor_platform::open_url` with an absolute HTTP or HTTPS URL. On Web, start the operation during user activation. |
 | Linux desktop panels and menus | Use the re-exported `layer_shell` and `popup` APIs. Anchor native menus to their parent window and pass the initiating input event when a grab is needed. |

@@ -59,7 +59,9 @@ use tasks::{TaskScope, Tasks};
 #[cfg(feature = "url")]
 pub use url::Url;
 mod assets;
+mod back;
 pub use assets::{AssetSource, Assets, ImageResource};
+pub use back::{BackEdge, BackEvent, BackGesture};
 mod capacity;
 mod clip;
 pub mod clipboard;
@@ -135,10 +137,10 @@ mod snapshot_transition;
 pub use element::{
     AnyElement, BlendMode, Bloom, BlurEdge, Children, CpuLayerEffect, CpuLayerPair,
     CpuSubtreeFilter, Div, Draw, Element, FillRule, FilterRegion, HostPrimitive, IntoElement,
-    Label, LayerShader, LineCap, LineJoin, Node, PaintContext, ParentElement, Pixelate,
-    ProgressiveBlur, RefreshMode, RefreshPolicy, Render, Stroke, StrokeDash, StrokeSide,
-    TextContent, alpha_mask, bloom, div, element, layer_pair, pixelate, progressive_blur,
-    subtree_filter, subtree_filter_with_params, text,
+    Label, LayerShader, LineCap, LineJoin, NavigationAction, NavigationStack, Node, PageDrag,
+    PaintContext, ParentElement, Pixelate, ProgressiveBlur, RefreshMode, RefreshPolicy, Render,
+    Stroke, StrokeDash, StrokeSide, TextContent, alpha_mask, bloom, div, element, layer_pair,
+    pixelate, progressive_blur, subtree_filter, subtree_filter_with_params, text,
 };
 pub use fill::{
     Checkerboard, ColorSpace, ColorStop, DiagonalStripes, Fill, Gradient, GradientColor,
@@ -157,7 +159,7 @@ pub use shared_string::SharedString;
 pub use snapshot_transition::{
     SnapshotTransition, SnapshotTransitionSpec, ease_out_cubic, snapshot_transition,
 };
-pub use style::{Style, StyleRefinement, Styled};
+pub use style::{CornerCurve, Style, StyleRefinement, Styled};
 pub use text::{TextRangeFragment, TextSelectionHandle, TextSelectionSnapshot};
 
 use element::{Child, Factory, Installation, MountedNode, Watch};
@@ -660,6 +662,7 @@ struct Instance {
     branches: BTreeMap<Path, Branch>,
     overlay_registrations: BTreeMap<Path, OverlayRegistration>,
     active_overlays: Vec<MountedOverlay>,
+    back: back::Routing,
     next_overlay_id: usize,
     lists: BTreeMap<Path, uniform_list::UpdateList>,
     list_handles: HashMap<NodeId, uniform_list::ListScrollHandle>,
@@ -912,16 +915,16 @@ impl Instance {
         Ok(self.scene.parent(id)?)
     }
 
+    fn back_overlay(&self) -> Option<&MountedOverlay> {
+        self.active_overlays
+            .iter()
+            .rev()
+            .find(|ov| ov.modal || (ov.dismiss_on_escape && ov.on_dismiss.is_some()))
+    }
+
     pub(crate) fn has_dismissible_overlay(&self) -> bool {
-        for ov in self.active_overlays.iter().rev() {
-            if ov.dismiss_on_escape {
-                return ov.on_dismiss.is_some();
-            }
-            if ov.modal {
-                return false;
-            }
-        }
-        false
+        self.back_overlay()
+            .is_some_and(|ov| ov.dismiss_on_escape && ov.on_dismiss.is_some())
     }
 
     pub(crate) fn dismiss_top_overlay_on_escape(
@@ -931,19 +934,9 @@ impl Instance {
         state: &mut Runtime<()>,
         request: &mut Option<FocusHandle>,
     ) -> Option<Result<()>> {
-        let mut target = None;
-        for (idx, ov) in self.active_overlays.iter().enumerate().rev() {
-            if ov.dismiss_on_escape {
-                target = Some(idx);
-                break;
-            }
-            if ov.modal {
-                return None;
-            }
-        }
-        let idx = target?;
-        let slot_node = self.active_overlays[idx].slot_node;
-        let handler = self.active_overlays[idx].on_dismiss.as_ref()?;
+        let overlay = self.back_overlay().filter(|ov| ov.dismiss_on_escape)?;
+        let slot_node = overlay.slot_node;
+        let handler = overlay.on_dismiss.clone()?;
         let body = self.bodies.get_mut(&slot_node)?;
         Some(handler(&mut Context {
             focus: Some(self.pointer.callback_focus(self.focused, request)),
@@ -1513,6 +1506,13 @@ impl Instance {
         scroll_handle: Option<ScrollHandle>,
         cx: &mut Attachment<'_>,
     ) -> Result<()> {
+        if self.bodies[&parent]
+            .handlers
+            .as_ref()
+            .is_some_and(|h| h.back.is_some())
+        {
+            self.back.nodes.push(parent);
+        }
         if let Some(handle) = self.bodies[&parent]
             .handlers
             .as_deref()
@@ -1956,6 +1956,9 @@ impl Instance {
             tracked.detach(cx.state);
         }
         self.pointer.retire(node.id);
+        if node.handlers.as_ref().is_some_and(|h| h.back.is_some()) {
+            self.back.nodes.retain(|&id| id != node.id);
+        }
         self.frame_handlers.remove(&node.id);
         self.transitions.remove(node.id);
         self.unobserve_paint(node.id, cx.state);
@@ -2309,6 +2312,7 @@ impl Ui {
             branches: BTreeMap::new(),
             overlay_registrations: BTreeMap::new(),
             active_overlays: Vec::new(),
+            back: back::Routing::default(),
             next_overlay_id: 0,
             lists: BTreeMap::new(),
             list_handles: HashMap::new(),
@@ -2438,10 +2442,9 @@ impl Ui {
                                 .get(&view)
                                 .is_some_and(|inst| inst.scene.geometry(owner).is_some());
                             if has_layout && (interactive || !spec.duration.is_zero()) {
-                                inner.capturing.set(true);
-                                let captured = self.record_subtree(view, owner);
-                                inner.capturing.set(false);
-                                let old_draws = captured?;
+                                let (old_draws, interrupted) = inner.capture(|composed| {
+                                    self.record_subtree(view, owner, composed)
+                                })?;
                                 let key = snapshot_transition::next_snapshot_key();
                                 let initial_eased = if interactive {
                                     0.0
@@ -2464,6 +2467,7 @@ impl Ui {
                                     Some(snapshot_transition::ActiveSnapshot {
                                         key,
                                         old_draws,
+                                        interrupted,
                                         spec,
                                         playback,
                                         linear: 0.0,

@@ -216,6 +216,44 @@ pub enum Transform {
     RotateDegrees(f32),
 }
 
+/// Profile joining the straight edges of a rounded box.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum CornerCurve {
+    /// Circular arcs.
+    #[default]
+    Circular,
+    /// Fourth-power superellipse with zero curvature at the straight edges.
+    G2,
+}
+
+impl CornerCurve {
+    /// Tests a point inside the corner square, measured from its outer vertex.
+    pub fn contains(self, x: f64, y: f64, radius: f64) -> bool {
+        if x >= radius || y >= radius {
+            return true;
+        }
+        let dx = radius - x;
+        let dy = radius - y;
+        match self {
+            Self::Circular => dx * dx + dy * dy <= radius * radius,
+            Self::G2 => dx.powi(4) + dy.powi(4) <= radius.powi(4),
+        }
+    }
+
+    /// Horizontal inset at a distance from a horizontal edge.
+    pub fn inset(self, rx: f64, ry: f64, dy: f64) -> f64 {
+        if dy >= ry {
+            return 0.;
+        }
+        let k = 1. - dy / ry;
+        let x = match self {
+            Self::Circular => (1. - k * k).sqrt(),
+            Self::G2 => (1. - k.powi(4)).sqrt().sqrt(),
+        };
+        rx * (1. - x)
+    }
+}
+
 /// Values at each corner of a box.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Corners<T> {

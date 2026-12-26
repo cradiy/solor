@@ -207,6 +207,7 @@ where
         row,
         style: StyleRefinement::default(),
         semantics: None,
+        scroll_remainder: None,
         touch_fling: None,
         touch_fling_friction: None,
     }
@@ -237,6 +238,7 @@ where
         measured: true,
         style: StyleRefinement::default(),
         semantics: None,
+        scroll_remainder: None,
         touch_fling: None,
         touch_fling_friction: None,
     }
@@ -255,6 +257,7 @@ pub struct VirtualList<K, F> {
     row: F,
     style: StyleRefinement,
     semantics: Option<Box<crate::semantics::NodeSemantics>>,
+    scroll_remainder: Option<crate::pointer::ScrollHandler>,
     touch_fling: Option<crate::style::Property<crate::TouchFlingConfig>>,
     touch_fling_friction: Option<crate::style::Property<f32>>,
 }
@@ -393,6 +396,19 @@ impl<K, F> VirtualList<K, F> {
         self
     }
 
+    /// Handles excess scroll distance at the list bounds, as in [`crate::Node::on_scroll_remainder`].
+    pub fn on_scroll_remainder(
+        mut self,
+        handler: impl Fn(
+            &crate::pointer::ScrollEvent,
+            &mut crate::pointer::ScrollContext<'_>,
+        ) -> Result<()>
+        + 'static,
+    ) -> Self {
+        self.scroll_remainder = Some(Box::new(handler));
+        self
+    }
+
     /// Overrides touch-fling momentum configuration for this virtual list.
     pub fn touch_fling(
         mut self,
@@ -488,6 +504,9 @@ where
                     y: px((delta - used) as f32),
                 })
             });
+            node.handlers
+                .get_or_insert_with(Default::default)
+                .scroll_remainder = self.scroll_remainder;
             *node.style() = self.style;
             node.semantics = self.semantics;
             if let Some(config) = self.touch_fling {

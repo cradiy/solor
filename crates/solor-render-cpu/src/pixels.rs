@@ -81,7 +81,8 @@ impl Surface {
                 .saturating_add(scale.edge(f64::from(frame.scroll_y))),
         );
         let viewport = Clip::canvas(size).intersect(clip);
-        let mut text = TextRaster::new(scale, origin, cache);
+        let mut glyphs = GlyphRasterizer::default();
+        let mut text = TextRaster::new(scale, origin, cache, &mut glyphs);
         for draw in &frame.draws {
             text.draw(
                 &mut surface,
@@ -198,15 +199,19 @@ impl Surface {
     }
 }
 
+const CHANNEL_PAIR: u32 = 0x00ff00ff;
+
+#[inline]
 pub(super) fn blend(pixel: &mut [u8; 4], color: solor::Rgba, coverage: u8) {
     let alpha = (u32::from(coverage) * u32::from(color.alpha) + 127) / 255;
-    for (channel, src) in pixel
-        .iter_mut()
-        .zip([color.red, color.green, color.blue, 255])
-    {
-        *channel =
-            ((u32::from(src) * alpha + u32::from(*channel) * (255 - alpha) + 127) / 255) as u8;
-    }
+    let src = u32::from_le_bytes([color.red, color.green, color.blue, 255]);
+    let dst = u32::from_le_bytes(*pixel);
+    let pair = |s, d| {
+        divide_channel_pair(
+            (s & CHANNEL_PAIR) * alpha + (d & CHANNEL_PAIR) * (255 - alpha) + 0x007f007f,
+        )
+    };
+    *pixel = (pair(src, dst) | (pair(src >> 8, dst >> 8) << 8)).to_le_bytes();
 }
 
 pub(super) fn blend_premultiplied(dst: &mut [u8; 4], src: [u8; 4]) {
@@ -234,7 +239,6 @@ pub(super) fn blend_solid_span(pixels: &mut [[u8; 4]], color: solor::Rgba, cover
         return;
     }
 
-    const CHANNEL_PAIR: u32 = 0x00ff00ff;
     let alpha = u32::from(alpha);
     let inverse = 255 - alpha;
     let source =
@@ -254,7 +258,7 @@ pub(super) fn blend_solid_span(pixels: &mut [[u8; 4]], color: solor::Rgba, cover
 pub(super) fn blend_masked_span(dst: &mut [[u8; 4]], src: &[[u8; 4]], mask: &[[u8; 4]]) {
     fn scale_pixel(pixel: [u8; 4], factor: u32) -> u32 {
         let rgba = u32::from_le_bytes(pixel);
-        let pair = |channels| divide_channel_pair((channels & 0x00ff00ff) * factor + 0x007f007f);
+        let pair = |channels| divide_channel_pair((channels & CHANNEL_PAIR) * factor + 0x007f007f);
         pair(rgba) | (pair(rgba >> 8) << 8)
     }
     for ((dst, &src), mask) in dst.iter_mut().zip(src).zip(mask) {
@@ -269,11 +273,11 @@ fn divide_channel_pair(value: u32) -> u32 {
     // Each 16-bit lane is at most 255 * 255 + 127. Dividing by 255
     // uses an exact bias and shift without a carry between lanes.
     let biased = value + 0x00010001;
-    ((biased + ((biased >> 8) & 0x00ff00ff)) >> 8) & 0x00ff00ff
+    ((biased + ((biased >> 8) & CHANNEL_PAIR)) >> 8) & CHANNEL_PAIR
 }
 
 pub(super) struct TextRaster<'a> {
-    glyphs: GlyphRasterizer,
+    glyphs: &'a mut GlyphRasterizer,
     scratch: Image,
     scale: RasterScale,
     origin: (i64, i64),
@@ -285,9 +289,10 @@ impl<'a> TextRaster<'a> {
         scale: RasterScale,
         origin: (i64, i64),
         cache: Option<&'a mut GlyphMasks>,
+        glyphs: &'a mut GlyphRasterizer,
     ) -> Self {
         Self {
-            glyphs: GlyphRasterizer::default(),
+            glyphs,
             scratch: Image::new(),
             scale,
             origin,
@@ -363,14 +368,7 @@ impl<'a> TextRaster<'a> {
             document_clip,
             |key, [x, y], rasterize| {
                 let mask = match self.cache.as_deref_mut() {
-                    Some(cache) => cache.resolve(
-                        key.face,
-                        key.size_bits,
-                        key.glyph,
-                        key.y_phase,
-                        &mut self.scratch,
-                        rasterize,
-                    )?,
+                    Some(cache) => cache.resolve(key, &mut self.scratch, rasterize)?,
                     None => {
                         rasterize(&mut self.scratch)?;
                         &self.scratch

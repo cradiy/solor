@@ -14,6 +14,7 @@ use jni::{
     sys::{JNI_FALSE, JNI_TRUE, jboolean, jfloat, jint, jlong},
 };
 use solor::{
+    BackEdge, BackEvent,
     keyboard::{Key, KeyEvent, KeyState, Modifiers, NamedKey},
     layout::Origin,
     platform::{
@@ -195,25 +196,20 @@ impl WakeHost {
         })
     }
 
-    fn sync_back_overlay(
-        &self,
-        env: &mut JNIEnv<'_>,
-        current: &mut bool,
-        active: bool,
-    ) -> Result<()> {
-        if *current == active {
-            return Ok(());
+    fn sync_back(&self, env: &mut JNIEnv<'_>, current: &mut bool, active: bool) -> Result<()> {
+        if *current != active {
+            scoped_jni(env, "updating Android Back handling", |env| {
+                env.call_method(
+                    self.view.as_obj(),
+                    "setBackEnabled",
+                    "(Z)V",
+                    &[JValue::Bool(active.into())],
+                )?;
+                Ok(())
+            })?;
+            *current = active;
         }
-        *current = active;
-        scoped_jni(env, "updating Android overlay back handling", |env| {
-            env.call_method(
-                self.view.as_obj(),
-                "setBackOverlayActive",
-                "(Z)V",
-                &[JValue::Bool(active.into())],
-            )?;
-            Ok(())
-        })
+        Ok(())
     }
 
     fn sync_pointer_icon(
@@ -348,10 +344,10 @@ pub fn initialize(vm: JavaVM, entry: fn() -> ExitCode) -> Result<()> {
         ),
         method("poll", "()Z", poll as *mut c_void),
         method("draw", "(J)J", draw as *mut c_void),
-        method("touch", "(IIFF)V", touch as *mut c_void),
+        method("touch", "(IIFFJ)V", touch as *mut c_void),
         method("mouse", "(IIIIFFFF)V", mouse as *mut c_void),
         method("key", "(Ljava/lang/String;IIIZZ)Z", key as *mut c_void),
-        method("back", "()Z", back as *mut c_void),
+        method("back", "(IIF)Z", back as *mut c_void),
         method("fileDrag", "(ZFF)Z", file_drop::hover as *mut c_void),
         method(
             "dropFiles",
@@ -497,7 +493,7 @@ extern "system" fn attach(
                     pointer_icon: Default::default(),
                     file_drop: Default::default(),
                     accessibility: Default::default(),
-                    back_overlay_active: false,
+                    back_enabled: false,
                 });
             }
             let session = current.as_mut().context("missing Android session")?;
@@ -661,22 +657,47 @@ fn load_system_fonts(env: &mut JNIEnv<'_>, view: &JObject<'_>) -> Result<()> {
     let default = env
         .call_method(view, "systemDefaultFont", "()Lkotlin/Pair;", &[])?
         .l()?;
-    let face = if default.is_null() {
-        None
-    } else {
-        let file = env
-            .call_method(&default, "getFirst", "()Ljava/lang/Object;", &[])?
-            .l()?;
-        let file = JString::from(file);
-        let path = PathBuf::from(String::from(env.get_string(&file)?));
-        let index = env
-            .call_method(&default, "getSecond", "()Ljava/lang/Object;", &[])?
-            .l()?;
-        let index = env.call_method(index, "intValue", "()I", &[])?.i()?;
-        Some((path, u32::try_from(index)?))
-    };
-    solor::text::Fonts::install_android_system_fonts(files, face);
+    let face = font_face(env, default)?;
+    solor::text::Fonts::install_android_system_fonts(files, face, match_script_font);
     Ok(())
+}
+
+fn match_script_font(script: &str, locale: &str) -> Option<(PathBuf, u32)> {
+    let window = services::current_window().ok()?;
+    window
+        .wake
+        .with_view("matching Android script font", |env, view| {
+            let script = env.new_string(script)?;
+            let locale = env.new_string(locale)?;
+            let face = env
+                .call_method(
+                    view,
+                    "systemScriptFont",
+                    "(Ljava/lang/String;Ljava/lang/String;)Lkotlin/Pair;",
+                    &[JValue::Object(&script), JValue::Object(&locale)],
+                )?
+                .l()?;
+            font_face(env, face)
+        })
+        .unwrap_or_else(|err| {
+            log::warn!("Android font match failed for {script}: {err:#}");
+            None
+        })
+}
+
+fn font_face(env: &mut JNIEnv<'_>, pair: JObject<'_>) -> Result<Option<(PathBuf, u32)>> {
+    if pair.is_null() {
+        return Ok(None);
+    }
+    let file = env
+        .call_method(&pair, "getFirst", "()Ljava/lang/Object;", &[])?
+        .l()?;
+    let path = PathBuf::from(String::from(env.get_string(&JString::from(file))?));
+    let index = env
+        .call_method(&pair, "getSecond", "()Ljava/lang/Object;", &[])?
+        .l()?;
+    let index = env.call_method(index, "intValue", "()I", &[])?.i()?;
+    Ok(Some((path, u32::try_from(index)?)))
 }
 
 extern "system" fn detach_surface(_: JNIEnv<'_>, _: JClass<'_>) {
@@ -808,7 +829,13 @@ extern "system" fn draw(mut env: JNIEnv<'_>, _: JClass<'_>, timestamp: jlong) ->
                 &mut session.animation_origin,
                 timestamp,
             )))?;
-            let animate = match ui.frame(session.size, session.scale)? {
+            let frame = ui.frame(session.size, session.scale)?;
+            session.life.wake.sync_back(
+                env,
+                &mut session.back_enabled,
+                ui.handles_back()? || session.life.close_guard.borrow().is_some(),
+            )?;
+            let animate = match frame {
                 super::AndroidFrame::Presented { animate } => {
                     ui.frame_submitted()?;
                     animate
@@ -838,11 +865,6 @@ extern "system" fn draw(mut env: JNIEnv<'_>, _: JClass<'_>, timestamp: jlong) ->
                     ui.pointer_cursor(mouse::CURSOR),
                 )?;
             }
-            session.life.wake.sync_back_overlay(
-                env,
-                &mut session.back_overlay_active,
-                ui.has_dismissible_overlay(),
-            )?;
             session.ime_geometry_ready = true;
             if animate {
                 return Ok(0);
@@ -862,6 +884,7 @@ extern "system" fn touch(
     id: jint,
     x: jfloat,
     y: jfloat,
+    timestamp: jlong,
 ) {
     call(&mut env, |_| {
         SESSION.with_borrow_mut(|session| {
@@ -884,7 +907,7 @@ extern "system" fn touch(
                     2 => PointerInput::Move(pointer),
                     _ => PointerInput::Cancel(pointer.id),
                 };
-                ui.event(WindowEvent::Pointer(event))?;
+                ui.pointer_at(event, elapsed(&mut session.animation_origin, timestamp))?;
             }
             Ok(())
         })
@@ -943,42 +966,53 @@ extern "system" fn mouse(
     });
 }
 
-extern "system" fn back(mut env: JNIEnv<'_>, _: JClass<'_>) -> jboolean {
+extern "system" fn back(
+    mut env: JNIEnv<'_>,
+    _: JClass<'_>,
+    phase: jint,
+    edge: jint,
+    progress: jfloat,
+) -> jboolean {
     call(&mut env, |env| {
-        let dismissed = SESSION.with_borrow_mut(|session| -> Result<bool> {
-            let Some(session) = session.as_mut() else {
+        let event = match phase {
+            0 => BackEvent::Started {
+                edge: match edge {
+                    0 => Some(BackEdge::Left),
+                    1 => Some(BackEdge::Right),
+                    _ => None,
+                },
+            },
+            1 => BackEvent::Progress {
+                progress: progress.clamp(0., 1.),
+            },
+            2 => BackEvent::Cancelled,
+            3 => BackEvent::Committed,
+            _ => return Ok(JNI_FALSE),
+        };
+        let handled = SESSION.with_borrow_mut(|session| -> Result<bool> {
+            let Some(session) = session.as_mut().filter(|s| s.life.open.get()) else {
                 return Ok(false);
             };
-            if !session.life.open.get() {
-                return Ok(false);
-            }
             let Some(ui) = &mut session.ui else {
                 return Ok(false);
             };
-            if ui.dismiss_top_overlay()? {
-                session.life.wake.sync_back_overlay(
-                    env,
-                    &mut session.back_overlay_active,
-                    ui.has_dismissible_overlay(),
-                )?;
-                session.life.wake.request();
-                return Ok(true);
-            }
-            Ok(false)
+            let handled = ui.dispatch_back(event)?;
+            session.life.wake.sync_back(
+                env,
+                &mut session.back_enabled,
+                ui.handles_back()? || session.life.close_guard.borrow().is_some(),
+            )?;
+            Ok(handled)
         })?;
-        if dismissed {
-            return Ok(JNI_FALSE);
+        if handled || event != BackEvent::Committed {
+            return Ok(handled.into());
         }
         let guard = SESSION.with_borrow(|session| {
             session
                 .as_ref()
-                .and_then(|session| session.life.close_guard.borrow().clone())
+                .and_then(|s| s.life.close_guard.borrow().clone())
         });
-        Ok(if guard.is_none_or(|guard| guard()) {
-            JNI_TRUE
-        } else {
-            JNI_FALSE
-        })
+        Ok(guard.is_some_and(|guard| !guard()).into())
     })
 }
 

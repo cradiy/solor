@@ -12,6 +12,7 @@ import android.graphics.PixelFormat
 import android.graphics.Typeface
 import android.graphics.fonts.SystemFonts
 import android.graphics.text.TextRunShaper
+import android.icu.lang.UScript
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -35,9 +36,9 @@ import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
 import android.view.inputmethod.InputMethodManager
 import android.widget.FrameLayout
-import android.window.OnBackInvokedCallback
-import android.window.OnBackInvokedDispatcher
+import android.view.WindowInsets
 import java.io.File
+import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.abs
 import org.xmlpull.v1.XmlPullParser
@@ -80,7 +81,7 @@ internal object Bridge {
     @JvmStatic external fun fullscreenChanged(fullscreen: Boolean)
     @JvmStatic external fun poll(): Boolean
     @JvmStatic external fun draw(timestamp: Long): Long
-    @JvmStatic external fun touch(action: Int, id: Int, x: Float, y: Float)
+    @JvmStatic external fun touch(action: Int, id: Int, x: Float, y: Float, timestamp: Long)
     @JvmStatic external fun mouse(action: Int, device: Int, buttons: Int, modifiers: Int, x: Float, y: Float, scrollX: Float, scrollY: Float)
     @JvmStatic external fun key(
         name: String?, character: Int, scanCode: Int, modifiers: Int, down: Boolean, repeat: Boolean
@@ -108,7 +109,7 @@ internal object Bridge {
     @JvmStatic external fun a11yHitTest(x: Float, y: Float): Int
     @JvmStatic external fun a11yPerformAction(virtualId: Int, action: Int, text: String?, num: Double, arg1: Int, arg2: Int): Boolean
     @JvmStatic external fun a11yDrainEvents(): IntArray
-    @JvmStatic external fun back(): Boolean
+    @JvmStatic external fun back(phase: Int, edge: Int, progress: Float): Boolean
     @JvmStatic external fun fileDrag(inside: Boolean, x: Float, y: Float): Boolean
     @JvmStatic external fun dropFiles(files: Array<AndroidDocument>): Boolean
     @JvmStatic external fun filePickerResult(token: Long, documents: Array<out Any>?, error: String?)
@@ -120,7 +121,6 @@ open class SolorActivity : Activity() {
     private var fullscreenHost: FullscreenHost? = null
     private var systemBarHost: SystemBarHost? = null
     private var windowInsetsHost: WindowInsetsHost? = null
-    private var closeGuardBackCallback: OnBackInvokedCallback? = null
     internal val systemNotifications by lazy { SystemNotifications(this) }
     internal val filePicker = FilePicker(this)
     internal val runtimePermissions = RuntimePermissions(this)
@@ -272,32 +272,7 @@ open class SolorActivity : Activity() {
 
     @Suppress("DEPRECATION", "OVERRIDE_DEPRECATION")
     override fun onBackPressed() {
-        if (view.dismissTextEditMenu()) return
-        if (!view.hasSession || Bridge.back()) {
-            super.onBackPressed()
-        } else {
-            view.requestFrame()
-        }
-    }
-
-    @Suppress("DEPRECATION")
-    internal fun updateBackIntercept(enabled: Boolean) {
-        if (Build.VERSION.SDK_INT < 33) return
-        val registered = closeGuardBackCallback
-        if (enabled && registered == null) {
-            val callback = object : OnBackInvokedCallback {
-                override fun onBackInvoked() {
-                    if (closeGuardBackCallback === this) onBackPressed()
-                }
-            }
-            onBackInvokedDispatcher.registerOnBackInvokedCallback(
-                OnBackInvokedDispatcher.PRIORITY_DEFAULT, callback,
-            )
-            closeGuardBackCallback = callback
-        } else if (!enabled && registered != null) {
-            closeGuardBackCallback = null
-            onBackInvokedDispatcher.unregisterOnBackInvokedCallback(registered)
-        }
+        if (!view.handleBack()) super.onBackPressed()
     }
 }
 
@@ -320,15 +295,16 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
     private val motionPreferences = MotionPreferences(activity.applicationContext.contentResolver, handler, ::reportReducedMotion)
     private val contacts = mutableSetOf<Int>()
     private var resumed = false
-    private var closeGuardEnabled = false
-    private var backOverlayActive = false
+    private val systemBack = SystemBack(activity, this)
+    private var backEnabled = false
     private var pendingFullscreen: Boolean? = null
     private var pendingReducedMotion: Boolean? = null
     private var latestInsets: IntArray? = null
     private var insetsDirty = false
     private var waitingForInsetLayout = false
     private var attached = false
-    private var queued = false
+    private enum class FrameRequest { IDLE, RESERVED, ONCE, CONTINUOUS }
+    private var queued = FrameRequest.IDLE
     private var imeSession = 0L
     private var readonlySelectionSession = 0L
     private var inputConnection: SolorInputConnection? = null
@@ -360,13 +336,16 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
         selectionChanged()
     }
     private val frame = Choreographer.FrameCallback { timestamp ->
-        queued = false
+        val continuous = queued == FrameRequest.CONTINUOUS
+        queued = FrameRequest.IDLE
         if (resumed && attached && !disposed) {
             if (waitingForInsetLayout && (isLayoutRequested || (parent as? View)?.isLayoutRequested == true)) {
                 requestFrame()
                 return@FrameCallback
             }
             waitingForInsetLayout = false
+            // Submitting a buffer can block past the next vsync request deadline.
+            if (continuous) queueFrame(FrameRequest.RESERVED)
             selectionHandles.beforeFrame(timestamp)
             val delay = Bridge.draw(timestamp)
             val updateSelection = imeSelectionDirty
@@ -375,8 +354,12 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
             accessibility.syncEvents()
             inputConnection?.updateCursorAnchor()
             selectionHandles.update()?.let { textEditMenu.update(it, selectionHandles.editorBounds()) }
-            if (delay == 0L || selectionHandles.needsScrollFrame()) requestFrame()
-            else if (delay > 0L) handler.postDelayed(delayedFrame, delay)
+            if (delay == 0L || selectionHandles.needsScrollFrame()) {
+                queueFrame(FrameRequest.CONTINUOUS)
+            } else {
+                if (queued == FrameRequest.RESERVED) stopFrames()
+                if (delay > 0L && queued == FrameRequest.IDLE) handler.postDelayed(delayedFrame, delay)
+            }
         }
     }
 
@@ -505,21 +488,34 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
         pointerIcon = if (type == PointerIcon.TYPE_ARROW) null else PointerIcon.getSystemIcon(context, type)
     }
 
-    private fun syncBackIntercept() {
-        activity.updateBackIntercept(resumed && (closeGuardEnabled || backOverlayActive))
-    }
+    private fun imeVisible() = Build.VERSION.SDK_INT >= 30 &&
+        rootWindowInsets?.isVisible(WindowInsets.Type.ime()) == true
 
-    fun enableCloseGuard() {
-        if (disposed) return
-        closeGuardEnabled = true
-        syncBackIntercept()
+    internal fun canPreviewBack() = !imeVisible() && !textEditMenu.isShowing()
+
+    internal fun handleBack(): Boolean {
+        if (!hasSession) return false
+        if (dismissTextEditMenu()) {
+            systemBack.cancel()
+            return true
+        }
+        if (imeVisible()) {
+            systemBack.cancel()
+            windowToken?.let { inputManager().hideSoftInputFromWindow(it, 0) }
+            return true
+        }
+        return systemBack.commit()
     }
 
     @Suppress("unused") // Called from Rust.
-    fun setBackOverlayActive(active: Boolean) {
-        if (disposed || backOverlayActive == active) return
-        backOverlayActive = active
+    fun setBackEnabled(enabled: Boolean) {
+        backEnabled = enabled
         syncBackIntercept()
+    }
+
+    internal fun syncBackIntercept() {
+        val active = resumed && attached && hasWindowFocus() && !disposed
+        systemBack.update(active && (backEnabled || textEditMenu.isShowing()))
     }
 
     fun hostActivity(): SolorActivity = activity
@@ -592,15 +588,30 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
             .mapNotNull { it.file?.absolutePath }.distinct().sorted().toTypedArray()
     }
 
-    fun systemDefaultFont(): Pair<String, Int>? {
-        if (Build.VERSION.SDK_INT >= 31) {
-            val paint = Paint().apply { typeface = Typeface.DEFAULT }
-            val glyphs = TextRunShaper.shapeTextRun("A", 0, 1, 0, 1, 0f, 0f, false, paint)
-            if (glyphs.glyphCount() == 0) return null
-            val face = glyphs.getFont(0)
-            return face.file?.absolutePath?.let { it to face.ttcIndex }
+    fun systemDefaultFont(): Pair<String, Int>? =
+        if (Build.VERSION.SDK_INT >= 31) matchFont(UScript.LATIN, null) else legacyDefaultFont()
+
+    fun systemScriptFont(script: String, locale: String): Pair<String, Int>? {
+        if (Build.VERSION.SDK_INT < 31) return null
+        val code = UScript.getCodeFromName(script)
+        if (code < 0) return null
+        return matchFont(code, Locale.forLanguageTag(locale.replace('_', '-')))
+    }
+
+    @android.annotation.TargetApi(31)
+    private fun matchFont(script: Int, locale: Locale?): Pair<String, Int>? {
+        val sample = UScript.getSampleString(script)
+        if (sample.isEmpty()) return null
+        val paint = Paint().apply {
+            typeface = Typeface.DEFAULT
+            if (locale != null) textLocale = locale
         }
-        return legacyDefaultFont()
+        val glyphs = TextRunShaper.shapeTextRun(
+            sample, 0, sample.length, 0, sample.length, 0f, 0f, false, paint,
+        )
+        if (glyphs.glyphCount() == 0 || glyphs.getGlyphId(0) == 0) return null
+        val face = glyphs.getFont(0)
+        return face.file?.absolutePath?.let { it to face.ttcIndex }
     }
 
     private fun legacyDefaultFont(): Pair<String, Int>? = runCatching {
@@ -631,23 +642,28 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
         }
     }.getOrNull()
 
-    internal fun requestFrame() {
+    internal fun requestFrame() = queueFrame(FrameRequest.ONCE)
+
+    private fun queueFrame(request: FrameRequest) {
+        if (!resumed || !attached || disposed) return
         handler.removeCallbacks(delayedFrame)
-        if (!queued && resumed && attached && !disposed) {
-            queued = true
-            choreographer.postFrameCallback(frame)
-        }
+        if (queued == FrameRequest.IDLE) choreographer.postFrameCallback(frame)
+        if (queued != FrameRequest.CONTINUOUS) queued = request
     }
 
     private fun stopFrames() {
         handler.removeCallbacks(delayedFrame)
         choreographer.removeFrameCallback(frame)
-        queued = false
+        queued = FrameRequest.IDLE
     }
 
     private fun focusChanged() {
         val active = resumed && attached && hasWindowFocus()
-        if (!active) mouse.reset()
+        if (!active) {
+            systemBack.cancel()
+            mouse.reset()
+        }
+        syncBackIntercept()
         if (hasSession) Bridge.active(active)
         syncIme()
     }
@@ -679,7 +695,6 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
         resumed = true
         motionPreferences.resume()
         accessibility.resume()
-        syncBackIntercept()
         focusChanged()
         wake()
     }
@@ -689,7 +704,6 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
         resumed = false
         motionPreferences.pause()
         accessibility.pause()
-        syncBackIntercept()
         cancelTouches()
         focusChanged()
         stopFrames()
@@ -705,8 +719,8 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
         if (usb.isInitialized()) usb.value.close()
         motionPreferences.pause()
         if (pointerIcon != null) pointerIcon = null
-        backOverlayActive = false
-        activity.updateBackIntercept(false)
+        systemBack.cancel()
+        systemBack.update(false)
         syncIme()
         stopFrames()
         if (hasSession) Bridge.destroy()
@@ -744,7 +758,7 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
     private fun cancelTouches() {
         tap = false
         handler.removeCallbacks(longPress)
-        for (id in contacts) Bridge.touch(3, id, 0f, 0f)
+        for (id in contacts) Bridge.touch(3, id, 0f, 0f, System.nanoTime())
         contacts.clear()
     }
 
@@ -788,7 +802,7 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
         }
     }
 
-    internal fun dismissTextEditMenu(): Boolean {
+    private fun dismissTextEditMenu(): Boolean {
         if (!textEditMenu.isShowing()) return false
         closeTextEditing()
         return true
@@ -919,6 +933,8 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
             return true
         }
         val index = event.actionIndex
+        val releasedDrag = event.actionMasked == MotionEvent.ACTION_UP && !tap
+        val timestamp = if (Build.VERSION.SDK_INT >= 34) event.eventTimeNanos else event.eventTime * 1_000_000L
         var showIme = false
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
@@ -932,12 +948,12 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
                 } else handler.removeCallbacks(longPress)
                 val id = event.getPointerId(index)
                 contacts.add(id)
-                Bridge.touch(0, id, event.getX(index), event.getY(index))
+                Bridge.touch(0, id, event.getX(index), event.getY(index), timestamp)
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> {
                 val id = event.getPointerId(index)
                 handler.removeCallbacks(longPress)
-                if (contacts.remove(id)) Bridge.touch(1, id, event.getX(index), event.getY(index))
+                if (contacts.remove(id)) Bridge.touch(1, id, event.getX(index), event.getY(index), timestamp)
                 showIme = tap && event.actionMasked == MotionEvent.ACTION_UP &&
                     abs(event.getX(index) - tapX) <= touchSlop && abs(event.getY(index) - tapY) <= touchSlop &&
                     Bridge.imeHit(event.getX(index), event.getY(index))
@@ -950,7 +966,7 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
                 }
                 for (i in 0 until event.pointerCount) {
                     val id = event.getPointerId(i)
-                    if (id in contacts) Bridge.touch(2, id, event.getX(i), event.getY(i))
+                    if (id in contacts) Bridge.touch(2, id, event.getX(i), event.getY(i), timestamp)
                 }
             }
             MotionEvent.ACTION_CANCEL -> cancelTouches()
@@ -967,7 +983,7 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
                 handler.postDelayed(longPress, ViewConfiguration.getLongPressTimeout().toLong())
             }
         }
-        requestFrame()
+        if (releasedDrag) queueFrame(FrameRequest.CONTINUOUS) else requestFrame()
         return true
     }
 }

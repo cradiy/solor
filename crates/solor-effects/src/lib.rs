@@ -29,5 +29,5 @@ pub use path_morph::PathMorph;
 mod transition;
 pub use transition::{
     BlindsWipe, CircularReveal, CrossFade, DirectionalWipe, PortalZoom, TransitionPreset,
-    WaveReveal,
+    WaveReveal, page_slide, page_slide_with_radius,
 };

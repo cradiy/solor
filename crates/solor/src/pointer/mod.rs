@@ -385,17 +385,83 @@ impl PointerDownContext<'_> {
         self.capture = true;
     }
 }
+
+/// Consumer for explicit scroll handoff. Return the signed distance actually used.
+pub trait ScrollTarget {
+    /// Apply up to the supplied distance on each axis.
+    fn consume_scroll(&self, delta: ScrollDelta, cx: &mut Context<'_>) -> Result<ScrollDelta>;
+}
+
+impl ScrollTarget for ScrollHandle {
+    fn consume_scroll(&self, delta: ScrollDelta, _: &mut Context<'_>) -> Result<ScrollDelta> {
+        self.scroll_by(delta)
+    }
+}
+
+impl ScrollTarget for crate::ListScrollHandle {
+    fn consume_scroll(&self, delta: ScrollDelta, cx: &mut Context<'_>) -> Result<ScrollDelta> {
+        Ok(ScrollDelta {
+            x: crate::px(0.),
+            y: crate::px(self.scroll_by_px(delta.y.get(), cx)? as f32),
+        })
+    }
+}
+
+/// Origin of the current scroll step.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ScrollPhase {
+    /// Host-provided scroll input, including trackpads.
+    Wheel,
+    /// A finger is moving on the surface.
+    Drag,
+    /// A decaying touch fling after release.
+    Fling {
+        /// End-of-step scroll velocity in logical pixels per second, in delta order.
+        velocity: [f32; 2],
+    },
+}
+
 /// State access and event routing during a scroll callback.
 pub struct ScrollContext<'a> {
     context: Context<'a>,
-    received: ScrollDelta,
-    remaining: ScrollDelta,
+    phase: ScrollPhase,
+    stopped: bool,
+    available: ScrollDelta,
+    remaining: Option<ScrollDelta>,
 }
 
 impl ScrollContext<'_> {
-    /// Passes the full delta to this element's viewport, then any remainder to its parent.
+    /// Whether this step came from the host, a finger, or a fling.
+    pub fn phase(&self) -> ScrollPhase {
+        self.phase
+    }
+
+    /// Prevents any excess from reaching an ancestor after local scrolling.
+    pub fn stop_propagation(&mut self) {
+        self.stopped = true;
+    }
+
+    /// Sends the available distance to a specific viewport instead of its ancestors.
+    /// Each call forwards only what earlier targets left unconsumed.
+    pub fn forward_to(&mut self, target: &impl ScrollTarget) -> Result<()> {
+        let delta = self.remaining.unwrap_or(self.available);
+        self.available = delta;
+        if delta != ScrollDelta::default() {
+            let used = target.consume_scroll(delta, &mut self.context)?;
+            let remaining = ScrollDelta {
+                x: delta.x - used.x,
+                y: delta.y - used.y,
+            };
+            self.propagate_remaining(remaining)?;
+            self.available = remaining;
+        }
+        self.stop_propagation();
+        Ok(())
+    }
+
+    /// Passes the available delta to this element's viewport, then any remainder to its parent.
     pub fn propagate(&mut self) {
-        self.remaining = self.received;
+        self.remaining = Some(self.available);
     }
 
     /// Forwards the unconsumed distance after this callback succeeds. Each signed component
@@ -406,10 +472,10 @@ impl ScrollContext<'_> {
             (received.get().min(0.0)..=received.get().max(0.0)).contains(&part.get())
         };
         anyhow::ensure!(
-            within(self.received.x, remaining.x) && within(self.received.y, remaining.y),
+            within(self.available.x, remaining.x) && within(self.available.y, remaining.y),
             "scroll remainder outside the received delta"
         );
-        self.remaining = remaining;
+        self.remaining = Some(remaining);
         Ok(())
     }
 }
@@ -425,11 +491,12 @@ type DownHandler = Box<dyn Fn(&PointerEvent, &mut PointerDownContext<'_>) -> Res
 type PositionHandler = Box<dyn Fn(&PointerEvent, &mut Context<'_>) -> Result<()>>;
 type FileDropHandler = Box<dyn Fn(&[std::path::PathBuf], &mut Context<'_>) -> Result<()>>;
 type FileHandleDropHandler = Box<dyn Fn(&[solor_io::FileHandle], &mut Context<'_>) -> Result<()>>;
-type ScrollHandler = Box<dyn Fn(&ScrollEvent, &mut ScrollContext<'_>) -> Result<()>>;
+pub(crate) type ScrollHandler = Box<dyn Fn(&ScrollEvent, &mut ScrollContext<'_>) -> Result<()>>;
 type CancelHandler = Box<dyn Fn(PointerId, &mut Context<'_>) -> Result<()>>;
 
 #[derive(Default)]
 pub(crate) struct Handlers {
+    pub(crate) back: Option<Box<crate::back::Handler>>,
     pub(crate) focus_handle: Option<crate::FocusHandle>,
     pub(crate) anchor_handle: Option<crate::AnchorHandle>,
     pub(crate) text_input: Option<crate::text::TextInputBinding>,
@@ -448,6 +515,7 @@ pub(crate) struct Handlers {
     pub(crate) context_menu: Option<PositionHandler>,
     moved: Option<PositionHandler>,
     scroll: Option<ScrollHandler>,
+    pub(crate) scroll_remainder: Option<ScrollHandler>,
     pub(crate) touch_pan: Option<TouchPanHandler>,
     pub(crate) touch_pan_exclude: bool,
     pub(crate) touch_fling: Option<TouchFlingOverride>,
@@ -629,6 +697,18 @@ impl<E: crate::Element> crate::Node<E> {
         handler: impl Fn(&ScrollEvent, &mut ScrollContext<'_>) -> Result<()> + 'static,
     ) -> Self {
         self.handlers.get_or_insert_with(Default::default).scroll = Some(Box::new(handler));
+        self
+    }
+
+    /// Handles excess distance after this viewport scrolls. It continues to
+    /// the parent unless the callback stops propagation or forwards it elsewhere.
+    pub fn on_scroll_remainder(
+        mut self,
+        handler: impl Fn(&ScrollEvent, &mut ScrollContext<'_>) -> Result<()> + 'static,
+    ) -> Self {
+        self.handlers
+            .get_or_insert_with(Default::default)
+            .scroll_remainder = Some(Box::new(handler));
         self
     }
 

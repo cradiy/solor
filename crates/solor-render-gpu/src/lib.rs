@@ -150,7 +150,10 @@ impl<'a> ClipTable<'a> {
                     shape.size.height,
                 ]
                 .map(physical),
-                [r.top_left, r.top_right, r.bottom_right, r.bottom_left].map(physical),
+                pack_radii(
+                    [r.top_left, r.top_right, r.bottom_right, r.bottom_left].map(physical),
+                    shape.corner_curve,
+                ),
             ]);
         }
         data[index][0][0] = f32::from_bits((index + 1) as u32);
@@ -180,6 +183,15 @@ struct Buffers {
     quads: wgpu::Buffer,
     stops: wgpu::Buffer,
     group: wgpu::BindGroup,
+}
+
+// The sign carries the curve in existing quad and clip records. A zero radius
+// has the same silhouette for both profiles.
+fn pack_radii(radii: [f32; 4], curve: solor::CornerCurve) -> [f32; 4] {
+    match curve {
+        solor::CornerCurve::Circular => radii,
+        solor::CornerCurve::G2 => radii.map(|r| -r),
+    }
 }
 
 fn rgba(color: Rgba) -> [f32; 4] {
@@ -356,6 +368,13 @@ impl Renderer {
             buffers: None,
             outputs: Default::default(),
         })
+    }
+
+    /// Align vertical text origins to half device pixels at 2x density and above
+    /// to reduce glyph atlas churn during scrolling.
+    pub fn with_half_pixel_text(mut self) -> Self {
+        self.rasterizer = self.rasterizer.with_half_pixel_text();
+        self
     }
 
     /// Clears the target and draws the frame in paint order.
@@ -907,6 +926,7 @@ impl Renderer {
                     origin,
                     size: extent,
                     corner_radii,
+                    corner_curve,
                     shadow,
                     clip,
                 } = cmd
@@ -917,7 +937,8 @@ impl Renderer {
                         *corner_radii,
                         *shadow,
                         scale,
-                    );
+                    )
+                    .with_curve(*corner_curve);
                     if let Some(quad) = shadow::quad(&geometry, clip.as_deref(), size, scale, stops)
                     {
                         let index = quads.len() as u32;
@@ -1023,8 +1044,11 @@ impl Renderer {
                                     device(clip.size.width),
                                     device(clip.size.height),
                                 ],
-                                [r.top_left, r.top_right, r.bottom_right, r.bottom_left]
-                                    .map(device),
+                                pack_radii(
+                                    [r.top_left, r.top_right, r.bottom_right, r.bottom_left]
+                                        .map(device),
+                                    clip.corner_curve,
+                                ),
                             )
                         });
                         if ink.is_none() {
@@ -1148,6 +1172,21 @@ impl Renderer {
                             }
                             return Ok(());
                         }
+                        #[derive(Clone, Copy, Default)]
+                        struct GlyphQuad {
+                            page: usize,
+                            rect: [f32; 4],
+                            uv: [f32; 2],
+                        }
+                        let mut pending = [GlyphQuad::default(); 32];
+                        let mut len = 0;
+                        let mut right = i64::MIN;
+                        let mut flush = |glyphs: &mut [GlyphQuad]| {
+                            glyphs.sort_unstable_by_key(|g| g.page);
+                            for g in glyphs {
+                                emit(g.page, g.rect, [0.; 4], g.uv);
+                            }
+                        };
                         self.rasterizer.visit(
                             paragraph,
                             span.as_ref(),
@@ -1178,20 +1217,28 @@ impl Renderer {
                                 {
                                     return Ok(());
                                 }
-                                emit(
-                                    tile.page,
-                                    [
+                                // Only group disjoint masks. Overhangs, combining marks and
+                                // line breaks can move left and must retain paint order.
+                                if left < right || len == pending.len() {
+                                    flush(&mut pending[..len]);
+                                    len = 0;
+                                }
+                                right = left.saturating_add(i64::from(tile.size[0]));
+                                pending[len] = GlyphQuad {
+                                    page: tile.page,
+                                    rect: [
                                         left as f32,
                                         top as f32,
                                         tile.size[0] as f32,
                                         tile.size[1] as f32,
                                     ],
-                                    [0.; 4],
-                                    tile.uv.map(|v| v as f32),
-                                );
+                                    uv: tile.uv.map(|v| v as f32),
+                                };
+                                len += 1;
                                 Ok(())
                             },
                         )?;
+                        flush(&mut pending[..len]);
                     }
                     return Ok(());
                 }
@@ -1262,17 +1309,17 @@ impl Renderer {
                         size,
                         clip,
                         corner_radii: r,
+                        corner_curve,
                         fill,
                     } => (
                         origin,
                         size,
                         clip,
-                        [
-                            r.top_left.get(),
-                            r.top_right.get(),
-                            r.bottom_right.get(),
-                            r.bottom_left.get(),
-                        ],
+                        pack_radii(
+                            [r.top_left, r.top_right, r.bottom_right, r.bottom_left]
+                                .map(solor::Pixels::get),
+                            *corner_curve,
+                        ),
                         fill,
                         Material::Brush,
                     ),
@@ -1422,6 +1469,7 @@ impl Renderer {
             passes: vec![layers::Pass::new(base_depth, base_load)],
         };
         self.record_draws(frame.draws(), size, scale, base_depth, &mut frame_data);
+        self.masks.flush(&self.queue);
         if backdrop {
             let vw = size.width as f32 / scale.0 as f32;
             let vh = size.height as f32 / scale.0 as f32;

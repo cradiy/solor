@@ -4,9 +4,16 @@ use std::ops::Range;
 
 // Keep the arc calculation out of the hot loop for rectangular fills.
 #[inline(never)]
-pub(super) fn corner_insets(radii: Corners<f64>, top: f64, bottom: f64) -> (f64, f64) {
+pub(super) fn corner_insets(
+    radii: Corners<f64>,
+    curve: solor::CornerCurve,
+    top: f64,
+    bottom: f64,
+) -> (f64, f64) {
     let inset = |radius: f64, distance: f64| {
-        if distance >= radius {
+        if curve == solor::CornerCurve::G2 {
+            curve.inset(radius, radius, distance)
+        } else if distance >= radius {
             0.0
         } else {
             radius - (distance * (2.0 * radius - distance)).sqrt()
@@ -26,6 +33,7 @@ pub(super) struct CornerMask {
     width: f64,
     height: f64,
     radii: Corners<f64>,
+    curve: solor::CornerCurve,
 }
 
 impl CornerMask {
@@ -37,6 +45,7 @@ impl CornerMask {
             width: device(clip.size.width),
             height: device(clip.size.height),
             radii: clip.radii.map(device),
+            curve: clip.corner_curve,
         }
     }
 
@@ -46,7 +55,7 @@ impl CornerMask {
         if top < 0. || bottom < 0. {
             return span.start..span.start;
         }
-        let (left_inset, right_inset) = corner_insets(self.radii, top, bottom);
+        let (left_inset, right_inset) = corner_insets(self.radii, self.curve, top, bottom);
         let left = (self.left + left_inset).ceil() as i64;
         let right = (self.left + self.width - right_inset).floor() as i64;
         let start = left.clamp(span.start, span.end);
@@ -69,6 +78,7 @@ impl CornerMask {
             self.height,
             row_height,
             self.radii,
+            self.curve,
         )
     }
 }

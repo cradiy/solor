@@ -47,6 +47,7 @@ impl MountedOutline {
             paint: Rc::new(BorderPaint {
                 styles: Edges::all(pattern),
                 radii: outer_radii(style.corner_radii, outset),
+                corner_curve: style.corner_curve,
                 ..BorderPaint::solid(width, color)
             }),
         })))

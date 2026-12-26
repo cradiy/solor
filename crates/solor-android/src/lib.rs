@@ -236,7 +236,7 @@ struct Session {
     pointer_icon: cursor::PointerIcon,
     file_drop: file_drop::FileDrop,
     accessibility: accessibility::Accessibility,
-    back_overlay_active: bool,
+    back_enabled: bool,
 }
 
 impl Session {
@@ -410,15 +410,7 @@ impl PlatformWindow for WindowLife {
     }
     fn set_close_guard(&self, handler: Rc<dyn Fn() -> bool>) {
         self.close_guard.replace(Some(handler));
-        if let Err(error) = self
-            .wake
-            .with_view("register Android Back handling", |env, view| {
-                env.call_method(view, "enableCloseGuard", "()V", &[])?;
-                Ok(())
-            })
-        {
-            log::error!("{error:#}");
-        }
+        self.wake.request();
     }
     fn close(&self) {
         if self.retire() {
@@ -491,6 +483,11 @@ fn mount_window<R: Render>(
     } else {
         Renderer::Cpu
     });
+    let cpu_renderer = || {
+        Box::new(
+            CpuRenderer::new(options.background, options.cpu_pixel_budget).with_half_pixel_text(),
+        )
+    };
     let backend = match requested {
         Renderer::Gpu => {
             #[cfg(feature = "gpu")]
@@ -527,10 +524,7 @@ fn mount_window<R: Render>(
                                 "Android GPU initialization failed, falling back to CPU renderer: {error:#}"
                             );
                             Backend::Cpu {
-                                renderer: Box::new(CpuRenderer::new(
-                                    options.background,
-                                    options.cpu_pixel_budget,
-                                )),
+                                renderer: cpu_renderer(),
                                 surface: Some(surface),
                                 needs_present: true,
                             }
@@ -542,10 +536,7 @@ fn mount_window<R: Render>(
                         "Android GPU requested without an active Surface; falling back to CPU renderer"
                     );
                     Backend::Cpu {
-                        renderer: Box::new(CpuRenderer::new(
-                            options.background,
-                            options.cpu_pixel_budget,
-                        )),
+                        renderer: cpu_renderer(),
                         surface: None,
                         needs_present: true,
                     }
@@ -561,10 +552,7 @@ fn mount_window<R: Render>(
             }
         }
         Renderer::Cpu => Backend::Cpu {
-            renderer: Box::new(CpuRenderer::new(
-                options.background,
-                options.cpu_pixel_budget,
-            )),
+            renderer: cpu_renderer(),
             surface: pending_surface,
             needs_present: true,
         },

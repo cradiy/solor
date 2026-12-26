@@ -59,6 +59,7 @@ impl ReplaySlot {
                 size,
                 fill: Fill::Solid(color),
                 corner_radii,
+                corner_curve,
             },
         ] = commands.as_ref()
         {
@@ -68,6 +69,7 @@ impl ReplaySlot {
                 size: *size,
                 fill: Fill::Solid(*color),
                 corner_radii: *corner_radii,
+                corner_curve: *corner_curve,
             });
         } else {
             draws.extend_from_slice(&commands);
@@ -82,6 +84,7 @@ struct ColorDraw {
     origin: Origin,
     size: Size,
     corner_radii: Corners<Pixels>,
+    corner_curve: crate::CornerCurve,
 }
 
 impl ColorDraw {
@@ -93,6 +96,7 @@ impl ColorDraw {
                 origin,
                 size,
                 corner_radii,
+                corner_curve,
                 ..
             },
         ] = draws
@@ -105,6 +109,7 @@ impl ColorDraw {
             origin: *origin,
             size: *size,
             corner_radii: *corner_radii,
+            corner_curve: *corner_curve,
         })
     }
 }
@@ -148,8 +153,8 @@ struct FixedDraw {
 
 enum FixedKind {
     Label(Rc<Paragraph>, Ink),
-    Solid(Rgba, Corners<Pixels>),
-    Brush(usize, Corners<Pixels>),
+    Solid(Rgba, Corners<Pixels>, crate::CornerCurve),
+    Brush(usize, Corners<Pixels>, crate::CornerCurve),
 }
 
 impl FixedDraw {
@@ -178,14 +183,15 @@ impl FixedDraw {
                     size,
                     fill,
                     corner_radii,
+                    corner_curve,
                 },
             ] => {
                 let kind = match fill {
-                    Fill::Solid(color) => FixedKind::Solid(*color, *corner_radii),
+                    Fill::Solid(color) => FixedKind::Solid(*color, *corner_radii, *corner_curve),
                     _ => {
                         let index = fills.len();
                         fills.push(fill.clone());
-                        FixedKind::Brush(index, *corner_radii)
+                        FixedKind::Brush(index, *corner_radii, *corner_curve)
                     }
                 };
                 (clip, origin, size, kind)
@@ -205,7 +211,7 @@ impl FixedDraw {
         let clip = self.clip.clone();
         let origin = self.origin;
         let size = self.size;
-        let (fill, corner_radii) = match &self.kind {
+        let (fill, corner_radii, corner_curve) = match &self.kind {
             FixedKind::Label(paragraph, color) => {
                 return Draw::Text {
                     clip,
@@ -217,8 +223,8 @@ impl FixedDraw {
                     color: color.clone(),
                 };
             }
-            FixedKind::Solid(color, radii) => (Fill::Solid(*color), *radii),
-            FixedKind::Brush(index, radii) => (fills[*index].clone(), *radii),
+            FixedKind::Solid(color, radii, curve) => (Fill::Solid(*color), *radii, *curve),
+            FixedKind::Brush(index, radii, curve) => (fills[*index].clone(), *radii, *curve),
         };
         Draw::Fill {
             clip,
@@ -226,6 +232,7 @@ impl FixedDraw {
             size,
             fill,
             corner_radii,
+            corner_curve,
         }
     }
 }
@@ -1151,6 +1158,7 @@ impl Ui {
                                     size: command.size,
                                     fill: Fill::Solid(value),
                                     corner_radii: command.corner_radii,
+                                    corner_curve: command.corner_curve,
                                 });
                             }
                         }
@@ -1285,9 +1293,13 @@ impl Ui {
         })
     }
 
-    /// Records the current laid-out descendants strictly inside a [`LayerPairRole::Owner`] node
-    /// in view coordinates, used to freeze a [`crate::SnapshotTransition`] before committing state.
-    pub(crate) fn record_subtree(&self, view: ViewId, owner: crate::NodeId) -> Result<Vec<Draw>> {
+    /// Captures the live subtree, optionally including its current transition.
+    pub(crate) fn record_subtree(
+        &self,
+        view: ViewId,
+        owner: crate::NodeId,
+        composed: bool,
+    ) -> Result<Vec<Draw>> {
         let instance = self.instance(view)?;
         let pointer = self.prepare_pointer_frame(view)?;
         let events = pointer.group_events();
@@ -1321,7 +1333,11 @@ impl Ui {
         if matches!(events.get(inner_start), Some((_, GroupEvent::PairInputs))) {
             inner_start += 1;
         }
-        let inner_events = &events[inner_start..close_event_idx];
+        let (first, inner_events) = if composed {
+            (open_paint_idx, &events[open_event_idx..=close_event_idx])
+        } else {
+            (open_paint_idx + 1, &events[inner_start..close_event_idx])
+        };
 
         let mut state = self.state.try_borrow_mut()?;
         let mut draws = Vec::new();
@@ -1335,7 +1351,7 @@ impl Ui {
             .paint_order()
             .enumerate()
             .take(close_paint_idx)
-            .skip(open_paint_idx + 1)
+            .skip(first)
         {
             groups.advance(index, instance, &mut draws);
             instance.paint_at(&entry, &mut state, &mut draws, None)?;

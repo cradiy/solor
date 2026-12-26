@@ -95,7 +95,7 @@ impl Surface {
                     at,
                     size,
                     &Fill::Image(fill),
-                    Corners::default(),
+                    (Corners::default(), Default::default()),
                     scale,
                     area,
                 )?;

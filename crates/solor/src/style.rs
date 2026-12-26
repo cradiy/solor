@@ -25,6 +25,8 @@ pub struct BorderPaint {
     pub styles: Edges<BorderStyle>,
     /// Outer corner radii in logical pixels.
     pub radii: Corners<Pixels>,
+    /// Profile of both border edges.
+    pub corner_curve: CornerCurve,
 }
 
 impl BorderPaint {
@@ -41,6 +43,7 @@ impl BorderPaint {
                 left: fill,
             },
             radii: Corners::default(),
+            corner_curve: CornerCurve::Circular,
         }
     }
 
@@ -291,6 +294,8 @@ pub struct Style {
     pub background: Option<Background>,
     /// Radius applied to background corners.
     pub corner_radii: Corners<Pixels>,
+    /// Profile of the rounded box.
+    pub corner_curve: CornerCurve,
     /// Resolved typography for this body.
     pub text: Typography,
 }
@@ -320,6 +325,8 @@ pub struct StyleRefinement {
     pub background: Option<Option<Background>>,
     /// Background corner-radius declaration.
     pub corner_radii: Corners<Option<AbsoluteLength>>,
+    /// Local corner profile.
+    pub corner_curve: Option<CornerCurve>,
     /// Inheritable typography overrides.
     pub text: TextStyleRefinement,
 }
@@ -381,6 +388,7 @@ impl Style {
                 fills,
                 styles,
                 radii: self.corner_radii,
+                corner_curve: self.corner_curve,
             })
         })
     }
@@ -400,6 +408,7 @@ impl Style {
                 self.$($field).+ = units.absolute(value);
             })+};
         }
+        self.corner_curve = later.corner_curve.unwrap_or(self.corner_curve);
         resolve!(
             padding.top,
             padding.right,
@@ -484,6 +493,7 @@ impl StyleRefinement {
             row_gap,
             column_gap,
             background,
+            corner_curve,
             corner_radii.top_left,
             corner_radii.top_right,
             corner_radii.bottom_right,

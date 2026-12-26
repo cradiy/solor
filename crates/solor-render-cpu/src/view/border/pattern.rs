@@ -11,17 +11,19 @@ pub(super) struct Pattern {
     end_radius: f64,
     marks: BorderMarks,
     dotted: bool,
+    curve: solor::CornerCurve,
 }
 
 impl Pattern {
     pub(super) fn new(
         side: usize,
         style: BorderStyle,
-        bounds: [f64; 4],
+        outer: &solor::raster::RoundedBox,
         widths: [f64; 4],
         radii: [f64; 4],
     ) -> Option<Self> {
         let width = widths[side];
+        let bounds = outer.bounds;
         let [left, top, right, bottom] = bounds;
         let length = if side.is_multiple_of(2) {
             right - left
@@ -46,6 +48,7 @@ impl Pattern {
             end_radius,
             marks,
             dotted: style == BorderStyle::Dotted,
+            curve: outer.curve,
         })
     }
 
@@ -73,20 +76,27 @@ impl Pattern {
         u
     }
 
+    fn corner_point(&self, arc: f64, radius: f64) -> (f64, f64) {
+        let (sin, cos) = (arc / radius).sin_cos();
+        let distance = match self.curve {
+            solor::CornerCurve::Circular => radius,
+            solor::CornerCurve::G2 => radius / (sin.powi(4) + cos.powi(4)).sqrt().sqrt(),
+        };
+        (distance * sin, distance * cos)
+    }
+
     fn mark_center(&self, s: f64) -> (f64, f64) {
         let half = self.width * 0.5;
         let r = self.start_radius;
         if r > half && s < r {
-            let radius = r - half;
-            let (sin, cos) = ((r - s) / radius).sin_cos();
-            return (r - radius * sin, r - radius * cos);
+            let (x, y) = self.corner_point(r - s, r - half);
+            return (r - x, r - y);
         }
         let r = self.end_radius;
         let tangent = self.length - r;
         if r > half && s > tangent {
-            let radius = r - half;
-            let (sin, cos) = ((s - tangent) / radius).sin_cos();
-            return (tangent + radius * sin, r - radius * cos);
+            let (x, y) = self.corner_point(s - tangent, r - half);
+            return (tangent + x, r - y);
         }
         (s, half)
     }

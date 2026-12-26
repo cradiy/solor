@@ -25,6 +25,7 @@ impl Blur {
             clip,
             radius,
             corner_radii,
+            corner_curve,
         } = draw
         else {
             unreachable!()
@@ -71,13 +72,16 @@ impl Blur {
                 size.width.get(),
                 size.height.get(),
             ],
-            [
-                corner_radii.top_left,
-                corner_radii.top_right,
-                corner_radii.bottom_right,
-                corner_radii.bottom_left,
-            ]
-            .map(solor::Pixels::get),
+            super::pack_radii(
+                [
+                    corner_radii.top_left,
+                    corner_radii.top_right,
+                    corner_radii.bottom_right,
+                    corner_radii.bottom_left,
+                ]
+                .map(solor::Pixels::get),
+                *corner_curve,
+            ),
             [output.left, output.top, output.right, output.bottom].map(|e| e as f32),
             params,
             [

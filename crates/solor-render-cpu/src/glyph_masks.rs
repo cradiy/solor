@@ -1,20 +1,14 @@
 //! A FIFO of grayscale outline masks keyed by face, device size, glyph and vertical subpixel position.
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::io::Result;
 
-use solor::raster::glyphs::GlyphMask as Image;
-
-struct Entry {
-    face: u64,
-    size_bits: u32,
-    glyph: u16,
-    y_phase: u8,
-    mask: Image,
-}
+use solor::raster::glyphs::{GlyphKey, GlyphMask as Image};
 
 /// FIFO cache bounded by entry count and allocated mask bytes.
 pub struct GlyphMasks {
-    entries: VecDeque<Entry>,
+    entries: VecDeque<(GlyphKey, Image)>,
+    positions: HashMap<GlyphKey, usize>,
+    first: usize,
     bytes: usize,
     max_entries: usize,
     max_bytes: usize,
@@ -29,6 +23,8 @@ impl GlyphMasks {
     pub fn new(max_entries: usize, max_bytes: usize) -> Self {
         Self {
             entries: VecDeque::new(),
+            positions: HashMap::new(),
+            first: 0,
             bytes: 0,
             max_entries,
             max_bytes,
@@ -40,6 +36,8 @@ impl GlyphMasks {
     /// Releases cached masks and their backing storage.
     pub fn release(&mut self) {
         self.entries = VecDeque::new();
+        self.positions = HashMap::new();
+        self.first = 0;
         self.bytes = 0;
     }
 
@@ -51,18 +49,13 @@ impl GlyphMasks {
     /// Borrows the resident mask or rasterizes it into the supplied scratch image.
     pub(crate) fn resolve<'a>(
         &'a mut self,
-        face: u64,
-        size_bits: u32,
-        glyph: u16,
-        y_phase: u8,
+        key: GlyphKey,
         scratch: &'a mut Image,
         render: impl FnOnce(&mut Image) -> Result<()>,
     ) -> Result<&'a Image> {
-        if let Some(index) = self.entries.iter().position(|e| {
-            e.face == face && e.size_bits == size_bits && e.glyph == glyph && e.y_phase == y_phase
-        }) {
+        if let Some(&position) = self.positions.get(&key) {
             self.hits = self.hits.saturating_add(1);
-            return Ok(&self.entries[index].mask);
+            return Ok(&self.entries[position.wrapping_sub(self.first)].1);
         }
         self.misses = self.misses.saturating_add(1);
         render(scratch)?;
@@ -79,21 +72,17 @@ impl GlyphMasks {
             return Ok(scratch);
         }
         while self.entries.len() >= self.max_entries || self.bytes > self.max_bytes - bytes {
-            let oldest = self
-                .entries
-                .pop_front()
-                .expect("a full budget has a resident entry");
-            self.bytes -= oldest.mask.data.capacity();
+            let (oldest, mask) = self.entries.pop_front().expect("nonempty glyph cache");
+            self.positions.remove(&oldest);
+            self.first = self.first.wrapping_add(1);
+            self.bytes -= mask.data.capacity();
         }
         self.bytes += bytes;
-        self.entries.push_back(Entry {
-            face,
-            size_bits,
-            glyph,
-            y_phase,
-            mask: std::mem::take(scratch),
-        });
-        Ok(&self.entries.back().unwrap().mask)
+        // Absolute FIFO positions keep lookups valid when the front is evicted.
+        self.positions
+            .insert(key, self.first.wrapping_add(self.entries.len()));
+        self.entries.push_back((key, std::mem::take(scratch)));
+        Ok(&self.entries.back().unwrap().1)
     }
 }
 

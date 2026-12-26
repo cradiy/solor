@@ -152,6 +152,42 @@ fn a_failed_row_mount_releases_partial_rows_and_can_be_retried() -> Result<()> {
 }
 
 #[test]
+fn fractional_row_repairs_match_full_replay() -> Result<()> {
+    use solor::platform::{ViewRenderer, WindowBackground};
+    use solor_render_cpu::{CpuRenderer, pixels::Surface};
+
+    let mut ui = Ui::new();
+    let view = ui.mount(component(|_| {
+        uniform_list(100, px(13.), |i| match i % 4 {
+            0 => div().bg(rgb(0x123456)),
+            1 => div().bg(solor::rgba(0x77665580)),
+            2 => div().rounded(px(4.)).bg(rgb(0x335544)),
+            _ => div().bg(rgb(0x987654)),
+        })
+    }))?;
+    let size = Size {
+        width: px(64.),
+        height: px(91.),
+    };
+    let scale = RasterScale(1.5);
+    let mut renderer = CpuRenderer::from(WindowBackground::Opaque);
+    for delta in [0., 0.5, 12.75, 20., -7.5] {
+        if delta != 0. {
+            ui.dispatch_pointer(view, wheel(delta))?;
+        }
+        ui.flush()?;
+        ui.layout(view, size)?;
+        let frame = ui.record_frame(view)?;
+        let reference = Surface::draw_view(&frame, scale.buffer_size(size)?, scale)?;
+        ui.accept_pointer_frame(ui.prepare_pointer_frame(view)?)?;
+        let repaired = renderer.render(frame, size, scale, false)?;
+        assert!(!repaired.damage.is_empty());
+        assert_eq!(repaired.rgba, reference.rgba);
+    }
+    Ok(())
+}
+
+#[test]
 fn a_signal_vec_color_edit_repairs_only_the_clicked_row() -> Result<()> {
     let mut window = CpuWindow::mount(
         Ui::new(),

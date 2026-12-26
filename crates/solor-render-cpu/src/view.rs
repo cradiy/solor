@@ -7,7 +7,10 @@ use solor::{
     Draw, Fill, Pixels, Transform2D, ViewFrame,
     layout::{Origin, Size},
     px,
-    raster::{BoxShadowGeometry, Damage, OpaqueLinearGradient, same_draw, shift_draws},
+    raster::{
+        BoxShadowGeometry, Damage, OpaqueLinearGradient, glyphs::GlyphRasterizer, same_draw,
+        shift_draws,
+    },
     style::Corners,
 };
 
@@ -219,6 +222,7 @@ pub(super) struct ViewCaches {
     pub(super) pixel_budget: Option<u64>,
     images: solor::ImageCache,
     glyphs: GlyphMasks,
+    pub(super) rasterizer: GlyphRasterizer,
     svgs: crate::svg::SvgCache,
     snapshot: Option<SnapshotSurfaceCache>,
     shadows: shadow_cache::ShadowCache,
@@ -227,16 +231,17 @@ pub(super) struct ViewCaches {
 
 impl Default for ViewCaches {
     fn default() -> Self {
-        Self::new(Some(solor::raster::DEFAULT_CPU_PIXEL_BUDGET))
+        Self::new(Some(solor::raster::DEFAULT_CPU_PIXEL_BUDGET), 0)
     }
 }
 
 impl ViewCaches {
-    pub(super) fn new(pixel_budget: Option<u64>) -> Self {
+    pub(super) fn new(pixel_budget: Option<u64>, outline_bytes: usize) -> Self {
         Self {
             pixel_budget,
             images: Default::default(),
-            glyphs: GlyphMasks::new(64, 32 * 1024),
+            glyphs: GlyphMasks::new(1024, 1024 * 1024),
+            rasterizer: GlyphRasterizer::with_outline_cache(outline_bytes),
             svgs: Default::default(),
             snapshot: None,
             shadows: shadow_cache::ShadowCache::default(),
@@ -297,21 +302,19 @@ struct Replay<'a> {
     pixel_budget: Option<u64>,
     images: &'a mut solor::ImageCache,
     svgs: &'a mut crate::svg::SvgCache,
-    masks: Option<&'a mut GlyphMasks>,
-    text: Option<TextRaster<'a>>,
+    text: TextRaster<'a>,
     snapshot: &'a mut Option<SnapshotSurfaceCache>,
     shadows: &'a mut shadow_cache::ShadowCache,
     backdrop_cache: &'a mut BackdropEffectCache,
 }
 
 impl ViewCaches {
-    fn replay(&mut self) -> Replay<'_> {
+    fn replay(&mut self, scale: RasterScale) -> Replay<'_> {
         Replay {
             pixel_budget: self.pixel_budget,
             images: &mut self.images,
             svgs: &mut self.svgs,
-            masks: Some(&mut self.glyphs),
-            text: None,
+            text: TextRaster::new(scale, (0, 0), Some(&mut self.glyphs), &mut self.rasterizer),
             snapshot: &mut self.snapshot,
             shadows: &mut self.shadows,
             backdrop_cache: &mut self.backdrop_cache,
@@ -510,7 +513,7 @@ impl Surface {
         clip: Clip,
         caches: &mut ViewCaches,
     ) {
-        self.replay_commands(draws, scale, clip, &mut caches.replay())
+        self.replay_commands(draws, scale, clip, &mut caches.replay(scale))
     }
 
     pub(super) fn copy_region(&mut self, src: &Surface, clip: Clip) {
@@ -923,6 +926,7 @@ impl Surface {
                     size,
                     fill,
                     corner_radii,
+                    corner_curve,
                     ..
                 } => {
                     #[cfg(any(
@@ -955,25 +959,40 @@ impl Surface {
                                     bottom: (top + rows as i64).min(bounds.bottom),
                                     ..bounds
                                 };
-                                self.fill_box(*origin, *size, &fill, *corner_radii, scale, band)?;
+                                self.fill_box(
+                                    *origin,
+                                    *size,
+                                    &fill,
+                                    (*corner_radii, *corner_curve),
+                                    scale,
+                                    band,
+                                )?;
                             }
                             return Ok(());
                         }
                     }
-                    self.fill_box(*origin, *size, &fill, *corner_radii, scale, bounds)?;
+                    self.fill_box(
+                        *origin,
+                        *size,
+                        &fill,
+                        (*corner_radii, *corner_curve),
+                        scale,
+                        bounds,
+                    )?;
                 }
                 Draw::BackdropBlur {
                     origin,
                     size,
                     radius,
                     corner_radii,
+                    corner_curve,
                     ..
                 } => {
                     backdrop::draw(
                         self,
                         *origin,
                         *size,
-                        *corner_radii,
+                        (*corner_radii, *corner_curve),
                         f64::from(*radius) * scale.0,
                         scale,
                         (clip, bounds),
@@ -991,11 +1010,13 @@ impl Surface {
                     origin,
                     size,
                     corner_radii,
+                    corner_curve,
                     shadow,
                     ..
                 } => {
                     let geometry =
-                        BoxShadowGeometry::new(*origin, *size, *corner_radii, *shadow, scale);
+                        BoxShadowGeometry::new(*origin, *size, *corner_radii, *shadow, scale)
+                            .with_curve(*corner_curve);
                     replay.shadows.draw(&geometry, self, bounds);
                 }
                 Draw::Border {
@@ -1063,15 +1084,7 @@ impl Surface {
                     color,
                     ..
                 } => {
-                    let raster = match &mut replay.text {
-                        Some(raster) => raster,
-                        None => {
-                            replay
-                                .text
-                                .insert(TextRaster::new(scale, (0, 0), replay.masks.take()))
-                        }
-                    };
-                    raster.draw(
+                    replay.text.draw(
                         self,
                         *origin,
                         *allocated,
@@ -1431,7 +1444,7 @@ impl Surface {
         origin: Origin,
         size: Size,
         fill: &Fill,
-        corner_radii: Corners<Pixels>,
+        (corner_radii, curve): (Corners<Pixels>, solor::CornerCurve),
         scale: RasterScale,
         clip: Clip,
     ) -> Result<()> {
@@ -1485,7 +1498,7 @@ impl Surface {
             let (from, to) = if row_height == 1.0 || matches!(brush, Brush::Solid(_)) {
                 let (inset_left, inset_right) =
                     if row_has_arcs && row_height == 1.0 && matches!(brush, Brush::Solid(_)) {
-                        corner_insets(radii, dy, height - dy - 1.0)
+                        corner_insets(radii, curve, dy, height - dy - 1.0)
                     } else if row_has_arcs {
                         let inset = top_radius.max(bottom_radius);
                         (inset, inset)
@@ -1549,7 +1562,7 @@ impl Surface {
                 for (x, pixel) in (start..).zip(edge) {
                     let dx = x as f64 - left;
                     let coverage = if row_has_arcs {
-                        coverage(dx, dy, width, height, row_height, radii)
+                        coverage(dx, dy, width, height, row_height, radii, curve)
                     } else {
                         rectangle_coverage(dx, width, row_height)
                     };
@@ -1947,6 +1960,7 @@ fn include_fill_change(
             origin,
             size,
             fill: old_fill,
+            corner_curve: old_curve,
             corner_radii,
             clip,
         },
@@ -1954,6 +1968,7 @@ fn include_fill_change(
             origin: at,
             size: extent,
             fill: new_fill,
+            corner_curve: new_curve,
             corner_radii: radii,
             clip: next_clip,
         },
@@ -1961,7 +1976,12 @@ fn include_fill_change(
     else {
         return Ok(false);
     };
-    if origin != at || size != extent || corner_radii != radii || clip != next_clip {
+    if origin != at
+        || size != extent
+        || corner_radii != radii
+        || old_curve != new_curve
+        || clip != next_clip
+    {
         return Ok(false);
     }
     let (Fill::CustomImage(previous), Fill::CustomImage(next)) = (old_fill, new_fill) else {
@@ -2561,6 +2581,7 @@ pub(super) fn coverage(
     height: f64,
     row_height: f64,
     radii: Corners<f64>,
+    curve: solor::CornerCurve,
 ) -> u8 {
     let right = width - x;
     let bottom = height - y;
@@ -2573,9 +2594,7 @@ pub(super) fn coverage(
         return rectangle_coverage(x, width, row_height);
     }
 
-    let inside_corner = |dx: f64, dy: f64, r: f64| {
-        dx >= r || dy >= r || (r - dx).powi(2) + (r - dy).powi(2) <= r * r
-    };
+    let inside_corner = |dx: f64, dy: f64, r: f64| curve.contains(dx, dy, r);
     // Moving inward along either axis can only increase corner coverage.
     // Test the extremes of the same sample grid before counting boundary samples.
     let all_corners = |left, top, right, bottom| {

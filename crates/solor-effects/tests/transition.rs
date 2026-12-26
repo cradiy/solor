@@ -167,3 +167,172 @@ fn portal_zoom_and_blinds_wipe_preserve_endpoints_and_spatial_structure() {
     // Last slat has delay=0.45 > 0.35 -> slat_t=0, so x=w-2 is still old (red).
     assert_eq!(blinds_mid[(h / 2 * w + w - 2) as usize], [255, 0, 0, 255]);
 }
+
+#[test]
+fn page_slide_reverses_the_same_layers_and_tracks_both_edges() {
+    use solor::{BackEdge, NavigationAction};
+    use solor_effects::page_slide;
+    let front: Vec<_> = (0..8).map(|x| [0, x, 0, 255]).collect();
+    let base: Vec<_> = (0..8).map(|x| [x, 0, 0, 255]).collect();
+    let push = page_slide(NavigationAction::Push);
+    let left = page_slide(NavigationAction::Pop {
+        edge: Some(BackEdge::Left),
+        interactive: true,
+    });
+    let mid = run_cpu(&push, &base, &front, 8, 1, 0.5);
+    assert_eq!(mid, run_cpu(&left, &front, &base, 8, 1, 0.5));
+    assert_eq!(&mid[4..], &front[..4]);
+    assert_eq!(&mid[..4], &base[1..5]);
+    let released = page_slide(NavigationAction::Pop {
+        edge: Some(BackEdge::Right),
+        interactive: false,
+    });
+    assert!(released.duration < left.duration);
+    assert_eq!(mid, run_cpu(&released, &front, &base, 8, 1, 0.5));
+
+    let mut cropped = test_region(6, 1);
+    cropped.offset[0] = 2.;
+    cropped.size.width = px(8.);
+    let mut out = [[0; 4]; 6];
+    left.cpu.unwrap().composite(
+        &front[2..],
+        &base[2..],
+        &mut out,
+        cropped,
+        [0.5, 0., 0., 0.],
+    );
+    assert_eq!(&out[..2], &base[3..5]);
+    assert_eq!(&out[2..4], &[[0; 4]; 2]);
+    assert_eq!(&out[4..], &front[2..4]);
+}
+
+#[test]
+fn right_edge_scales_around_the_center_then_fades_on_commit() {
+    use solor::{BackEdge, NavigationAction};
+    let spec = solor_effects::page_slide(NavigationAction::Pop {
+        edge: Some(BackEdge::Right),
+        interactive: true,
+    });
+    let front = vec![[240, 0, 0, 255]; 100 * 100];
+    let base = vec![[0, 0, 200, 255]; 100 * 100];
+    let render = |p| run_cpu(&spec, &front, &base, 100, 100, p);
+    assert_eq!(render(0.), front);
+    let preview = render(0.5);
+    assert_eq!(preview[606], [0, 0, 150, 255]);
+    assert_eq!(preview[1212], front[1212]);
+    for (x, y) in [(4, 50), (95, 50), (50, 4), (50, 95)] {
+        assert_eq!(preview[y * 100 + x], [0, 0, 150, 255]);
+    }
+    assert_eq!(preview[5050], front[5050]);
+    assert_eq!(render(0.75)[5050], [120, 0, 88, 255]);
+    assert_eq!(render(1.), base);
+}
+
+#[test]
+fn drag_radius_reveals_the_underlying_page_at_the_moving_corner() {
+    let action = solor::NavigationAction::Pop {
+        edge: None,
+        interactive: true,
+    };
+    let front = vec![[240, 0, 0, 255]; 100 * 100];
+    let base = vec![[0, 0, 200, 255]; 100 * 100];
+    for radius in [0., 24.] {
+        let spec = solor_effects::page_slide_with_radius(action, px(radius));
+        let out = run_cpu(&spec, &front, &base, 100, 100, 0.25);
+        assert_eq!(out[25], if radius == 0. { front[0] } else { out[24] });
+        assert_eq!(out[530], front[0]);
+    }
+}
+
+#[test]
+fn free_page_drag_exposes_two_sides_and_preserves_source_rows() {
+    let spec = solor_effects::page_slide(solor::NavigationAction::Pop {
+        edge: None,
+        interactive: true,
+    });
+    let front: Vec<_> = (0..16).map(|i| [i, 0, 0, 255]).collect();
+    let base = [[0, 0, 0, 255]; 16];
+    let mut out = base;
+    spec.cpu.unwrap().composite(
+        &front,
+        &base,
+        &mut out,
+        test_region(4, 4),
+        [0.5, -1., 0., 0.5],
+    );
+    assert_eq!(&out[..4], &base[..4]);
+    for row in 1..4 {
+        let start = row * 4;
+        assert_eq!(&out[start..start + 2], &front[start - 2..start]);
+        assert_eq!(&out[start + 2..start + 4], &base[..2]);
+    }
+}
+
+#[test]
+fn interrupted_navigation_resumes_from_the_composed_frame() -> anyhow::Result<()> {
+    use solor::{BackEdge, BackEvent, Styled, Ui, component, div, rgb};
+    use solor_render_cpu::pixels::Surface;
+    use std::time::Duration;
+
+    let mut ui = Ui::new();
+    let stack = ui
+        .context()
+        .navigation_stack_with_transition(0x0000c8, solor_effects::page_slide);
+    let view = ui.mount(component(move |_| {
+        stack.host(|color| div().flex_1().bg(rgb(*color)))
+    }))?;
+    let draw = |ui: &mut Ui| -> anyhow::Result<Vec<u8>> {
+        let size = DeviceSize {
+            width: 100,
+            height: 100,
+        };
+        ui.flush()?;
+        ui.layout(view, size.at_unit_scale())?;
+        let frame = ui.record_frame(view)?;
+        let pixels = Surface::draw_view(&frame, size, RasterScale::ONE)?.rgba;
+        ui.accept_pointer_frame(frame.into_pointer_frame())?;
+        Ok(pixels)
+    };
+    let start = BackEvent::Started {
+        edge: Some(BackEdge::Left),
+    };
+    draw(&mut ui)?;
+    stack.push(0xf00000, &mut ui.context())?;
+    draw(&mut ui)?;
+    for ms in [0, 50] {
+        ui.dispatch_frame(view, Duration::from_millis(ms))?;
+    }
+    let push = draw(&mut ui)?;
+    ui.dispatch_back(view, start)?;
+    assert!(draw(&mut ui)? == push);
+    ui.dispatch_back(view, BackEvent::Progress { progress: 0.5 })?;
+    draw(&mut ui)?;
+    ui.dispatch_back(view, BackEvent::Cancelled)?;
+    for ms in [100, 300] {
+        ui.dispatch_frame(view, Duration::from_millis(ms))?;
+        draw(&mut ui)?;
+    }
+    assert!(draw(&mut ui)? == push);
+    assert!(ui.record_frame(view)?.requests_animation_frame());
+    for ms in [600, 1000] {
+        ui.dispatch_frame(view, Duration::from_millis(ms))?;
+        draw(&mut ui)?;
+    }
+    assert!(
+        draw(&mut ui)?
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .all(|p| *p == [240, 0, 0, 255])
+    );
+    assert!(!ui.record_frame(view)?.requests_animation_frame());
+
+    ui.dispatch_back(view, start)?;
+    ui.dispatch_back(view, BackEvent::Progress { progress: 0.25 })?;
+    let preview = draw(&mut ui)?;
+    stack.replace(0x00e000, &mut ui.context())?;
+    assert!(draw(&mut ui)? == preview);
+    ui.dispatch_back(view, BackEvent::Committed)?;
+    assert_eq!(*stack.current(&ui.context())?, 0x00e000);
+    Ok(())
+}

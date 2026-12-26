@@ -12,6 +12,8 @@ use std::{
     io::{Error, Result},
 };
 
+const PAGE_SIDE: u32 = 512;
+
 #[derive(Clone, Copy)]
 pub(super) struct Tile {
     pub page: usize,
@@ -30,6 +32,37 @@ struct Page {
 }
 
 impl Page {
+    fn write(
+        &self,
+        queue: &wgpu::Queue,
+        uv: [u32; 2],
+        size: DeviceSize,
+        stride: u32,
+        pixels: &[u8],
+    ) {
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                origin: wgpu::Origin3d {
+                    x: uv[0],
+                    y: uv[1],
+                    z: 0,
+                },
+                ..self.texture.as_image_copy()
+            },
+            pixels,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(stride),
+                rows_per_image: None,
+            },
+            wgpu::Extent3d {
+                width: size.width,
+                height: size.height,
+                depth_or_array_layers: 1,
+            },
+        );
+    }
+
     fn allocate(&mut self, width: u32, height: u32) -> Option<[u32; 2]> {
         if width > self.texture.width() {
             return None;
@@ -74,11 +107,50 @@ struct TextKey {
 struct Pages {
     activity: super::cache::Activity,
     pages: VecDeque<Page>,
+    pending: UploadRegion,
     first_page: usize,
     bytes: u64,
 }
 
+#[derive(Default)]
+struct UploadRegion {
+    origin: [u32; 2],
+    width: u32,
+    pixels: Vec<u8>,
+}
+
+impl UploadRegion {
+    fn append(&mut self, uv: [u32; 2], size: DeviceSize, pixels: &[u8]) {
+        if self.width == 0 {
+            self.origin = uv;
+        }
+        let stride = PAGE_SIDE as usize;
+        let left = (uv[0] - self.origin[0]) as usize;
+        let top = (uv[1] - self.origin[1]) as usize;
+        let width = size.width as usize;
+        let len = stride * (top + size.height as usize);
+        if self.pixels.capacity() < len {
+            self.pixels
+                .reserve_exact(len.next_power_of_two() - self.pixels.len());
+        }
+        if self.pixels.len() < len {
+            self.pixels.resize(len, 0);
+        }
+        for (dest, src) in self.pixels[top * stride..]
+            .chunks_exact_mut(stride)
+            .zip(pixels.chunks_exact(width))
+        {
+            dest[left..left + width].copy_from_slice(src);
+        }
+        self.width = self.width.max((left + width) as u32);
+    }
+}
+
 impl Atlas {
+    pub(super) fn flush(&mut self, queue: &wgpu::Queue) {
+        self.storage.flush(queue);
+    }
+
     pub(super) fn stats(&self) -> (super::GpuTextureStats, usize) {
         (
             super::GpuTextureStats {
@@ -237,6 +309,23 @@ impl Atlas {
 }
 
 impl Pages {
+    fn flush(&mut self, queue: &wgpu::Queue) {
+        let region = &mut self.pending;
+        if region.width == 0 {
+            return;
+        }
+        let size = DeviceSize {
+            width: region.width,
+            height: region.pixels.len() as u32 / PAGE_SIDE,
+        };
+        self.pages
+            .back()
+            .unwrap()
+            .write(queue, region.origin, size, PAGE_SIDE, &region.pixels);
+        region.width = 0;
+        region.pixels.clear();
+    }
+
     fn upload(
         &mut self,
         device: &wgpu::Device,
@@ -252,11 +341,16 @@ impl Pages {
             .pages
             .back_mut()
             .and_then(|page| page.allocate(size.width, size.height));
+        // A partial first row has live tiles to its left. Flush before wrapping
+        // to x=0 so the upload rectangle never overwrites those older tiles.
+        if pos.is_none_or(|uv| uv[0] < self.pending.origin[0]) {
+            self.flush(queue);
+        }
         let uv = match pos {
             Some(pos) => pos,
             None => {
-                let width = size.width.max(512);
-                let height = size.height.max(512);
+                let width = size.width.max(PAGE_SIDE);
+                let height = size.height.max(PAGE_SIDE);
                 let texture = device.create_texture(&wgpu::TextureDescriptor {
                     label: Some("Solor mask atlas"),
                     size: wgpu::Extent3d {
@@ -287,27 +381,11 @@ impl Pages {
         };
         let page = self.pages.back_mut().unwrap();
         page.tile_count += 1;
-        queue.write_texture(
-            wgpu::TexelCopyTextureInfo {
-                origin: wgpu::Origin3d {
-                    x: uv[0],
-                    y: uv[1],
-                    z: 0,
-                },
-                ..page.texture.as_image_copy()
-            },
-            pixels,
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(size.width),
-                rows_per_image: None,
-            },
-            wgpu::Extent3d {
-                width: size.width,
-                height: size.height,
-                depth_or_array_layers: 1,
-            },
-        );
+        if page.texture.width() == PAGE_SIDE && page.texture.height() == PAGE_SIDE {
+            self.pending.append(uv, size, pixels);
+        } else {
+            page.write(queue, uv, size, size.width, pixels);
+        }
         Ok(Tile {
             page: self.first_page + self.pages.len() - 1,
             uv,

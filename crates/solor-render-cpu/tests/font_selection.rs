@@ -30,6 +30,32 @@ const SIZE: DeviceSize = DeviceSize {
 };
 
 #[test]
+fn retained_outlines_match_fresh_text_across_baselines_and_scales() -> Result<()> {
+    use solor::platform::{ViewRenderer, WindowBackground};
+    use solor_render_cpu::CpuRenderer;
+
+    let mut ui = Ui::with_font(std::fs::read(fixture())?)?;
+    let top = ui.context().signal(px(0.));
+    let view = ui.mount(component(move |_| {
+        div().pt(top).child(text("A中").text_size(px(22.)))
+    }))?;
+    let size = SIZE.at_unit_scale();
+    let mut renderer = CpuRenderer::from(WindowBackground::Opaque);
+    for scale in [RasterScale::ONE, RasterScale(1.5), RasterScale::ONE] {
+        for offset in [0., 0.25, 0.75, 1.125] {
+            ui.context().set(top, px(offset))?;
+            ui.flush()?;
+            ui.layout(view, size)?;
+            let frame = ui.record_frame(view)?;
+            let fresh = Surface::draw_view(&frame, scale.buffer_size(size)?, scale)?;
+            let retained = renderer.render(frame, size, scale, false)?;
+            assert!(retained.rgba == fresh.rgba, "{scale:?} at {offset}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn registered_file_provides_glyphs_after_ui_is_dropped() -> Result<()> {
     let mut fonts = Fonts::empty();
     assert!(fonts.add_font(vec![0; 32]).is_err());

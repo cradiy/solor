@@ -3280,18 +3280,28 @@ fn compare_host_text(
             sink: &mut TextMaskSink<'_>,
         ) -> io::Result<()> {
             self.0.set(self.0.get() + 1);
-            let bounds = scale
-                .bounds(
-                    origin,
-                    Size {
-                        width: px(12.),
-                        height: px(8.),
-                    },
-                )
-                .intersect(clip);
-            let len = (bounds.right - bounds.left) * (bounds.bottom - bounds.top);
-            if len > 0 {
-                sink(bounds, &vec![160; len as usize])?;
+            for (x, y, w, h, alpha) in [
+                (0., 0., 10., 6., 160),
+                (10., 0., 6., 10., 210),
+                (0., 6., 10., 10., 90),
+            ] {
+                let at = Origin {
+                    x: origin.x + px(x),
+                    y: origin.y + px(y),
+                };
+                let bounds = scale
+                    .bounds(
+                        at,
+                        Size {
+                            width: px(w),
+                            height: px(h),
+                        },
+                    )
+                    .intersect(clip);
+                if !bounds.empty() {
+                    let len = (bounds.right - bounds.left) * (bounds.bottom - bounds.top);
+                    sink(bounds, &vec![alpha; len as usize])?;
+                }
             }
             Ok(())
         }
@@ -3311,12 +3321,15 @@ fn compare_host_text(
     };
     ui.layout(view, size)?;
     let frame = ui.record_frame(view)?;
-    for scale in [RasterScale::ONE, RasterScale(1.5)] {
+    // Wrap a partially occupied row, then check the original masks after a page change.
+    renderer.trim_cache();
+    for (scale, misses) in [(1., 1), (1.5, 1), (24., 1), (32., 1), (1., 0)] {
+        let scale = RasterScale(scale);
         let physical = scale.buffer_size(size)?;
         let before = calls.get();
         let first = pixels(device, queue, renderer, &frame, physical, scale)?;
         let cached = pixels(device, queue, renderer, &frame, physical, scale)?;
-        assert_eq!(calls.get(), before + 1);
+        assert_eq!(calls.get(), before + misses);
         assert_eq!(first, cached);
         let cpu = Surface::draw_view(&frame, physical, scale)?;
         assert!(cpu.rgba.iter().any(|byte| *byte != 255));

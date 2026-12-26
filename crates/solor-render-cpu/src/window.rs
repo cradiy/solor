@@ -85,8 +85,15 @@ impl CpuRenderer {
             },
             retained: None,
             prefix_spare: None,
-            caches: ViewCaches::new(pixel_budget),
+            caches: ViewCaches::new(pixel_budget, 512 * 1024),
         }
+    }
+
+    /// Align text origins to half device pixels at 2x density and above.
+    /// This bounds vertical mask variants during scrolling without changing layout.
+    pub fn with_half_pixel_text(mut self) -> Self {
+        self.caches.rasterizer = self.caches.rasterizer.with_half_pixel_text();
+        self
     }
 }
 impl ViewRenderer for CpuRenderer {

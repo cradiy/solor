@@ -643,6 +643,7 @@ pub trait Styled: Sized {
     }
     /// Sets the radius of the background corners.
     fn rounded(mut self, radius: impl Into<Property<AbsoluteLength>>) -> Self {
+        self.style().corner_curve = Some(CornerCurve::Circular);
         declare_edges!(
             self.style(),
             radius.into(),
@@ -650,6 +651,12 @@ pub trait Styled: Sized {
             [top_left, top_right, bottom_right, bottom_left]
         );
         self
+    }
+    /// Sets continuous-curvature corners on the box and its rounded overflow clip.
+    fn rounded_g2(self, radius: impl Into<Property<AbsoluteLength>>) -> Self {
+        let mut rounded = self.rounded(radius);
+        rounded.style().corner_curve = Some(CornerCurve::G2);
+        rounded
     }
     /// Sets the inherited foreground paint for text and monochrome SVGs.
     fn text_color(mut self, color: impl Into<Foreground>) -> Self {

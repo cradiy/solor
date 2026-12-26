@@ -1,5 +1,7 @@
 //! Composition, conversion at attachment, and retained element behavior.
 mod bloom;
+mod navigation;
+pub use navigation::{NavigationAction, NavigationStack, PageDrag};
 mod pixelate;
 mod progressive_blur;
 pub use pixelate::{Pixelate, pixelate};
@@ -688,6 +690,8 @@ pub enum Draw {
         radius: Pixels,
         /// Fitted radii of the output mask.
         corner_radii: Corners<Pixels>,
+        /// Profile applied to the fitted radii.
+        corner_curve: crate::CornerCurve,
     },
     /// Consecutive stretched regions of one shared bitmap in paint order.
     ImageBatch {
@@ -708,8 +712,10 @@ pub enum Draw {
         size: Size,
         /// Color or gradient covering the rectangle.
         fill: Fill,
-        /// Circular radii in logical pixels, fitted to the fill bounds.
+        /// Corner radii in logical pixels, fitted to the fill bounds.
         corner_radii: Corners<Pixels>,
+        /// Profile applied to the fitted radii.
+        corner_curve: crate::CornerCurve,
     },
     /// Paints a single inner or outer shadow of a rounded border box.
     Shadow {
@@ -721,6 +727,8 @@ pub enum Draw {
         size: Size,
         /// Fitted corner radii of the unshifted box.
         corner_radii: Corners<Pixels>,
+        /// Profile applied to the fitted radii.
+        corner_curve: crate::CornerCurve,
         /// Layer parameters in logical pixels.
         shadow: crate::style::BoxShadow<Pixels>,
     },
@@ -834,6 +842,7 @@ pub struct PaintContext<'a> {
     /// Assigned content area after removing padding.
     pub size: Size,
     corner_radii: Corners<Pixels>,
+    corner_curve: crate::CornerCurve,
     text_color: &'a Foreground,
     commands: &'a mut Vec<Draw>,
     // Only extend the last image recorded in this scope. A nested scope may roll back.
@@ -1087,6 +1096,11 @@ impl<'paint> PaintContext<'paint> {
     /// The element's current corner radii fitted to the local drawing size.
     pub fn corner_radii(&self) -> Corners<Pixels> {
         self.corner_radii.fit_to(self.size)
+    }
+
+    /// Profile used by the styled element's background and border.
+    pub fn corner_curve(&self) -> crate::CornerCurve {
+        self.corner_curve
     }
 
     /// Returns this element's content box in view-local logical pixels.
@@ -1831,6 +1845,17 @@ impl<'paint> PaintContext<'paint> {
         self.record_fill(self.origin, size, fill.into(), Corners::default());
     }
 
+    fn record_image_fill(&mut self, fill: Fill) {
+        self.commands.push(Draw::Fill {
+            clip: self.clip.clone(),
+            origin: self.origin,
+            size: self.size,
+            fill,
+            corner_radii: self.corner_radii(),
+            corner_curve: self.corner_curve,
+        });
+    }
+
     fn record_fill(
         &mut self,
         origin: Origin,
@@ -1844,6 +1869,7 @@ impl<'paint> PaintContext<'paint> {
             size,
             fill,
             corner_radii,
+            corner_curve: crate::CornerCurve::Circular,
         });
     }
 }
@@ -2046,6 +2072,7 @@ pub(super) struct MountedNode {
     pub(super) text_style: InheritedText,
     text_color: Foreground,
     pub(crate) corner_radii: Corners<Pixels>,
+    pub(crate) corner_curve: crate::CornerCurve,
     backdrop_blur: Pixels,
     background: Option<Box<MountedBackground>>,
     border: Option<Rc<crate::style::BorderPaint>>,
@@ -2472,6 +2499,7 @@ impl MountedNode {
             text_style: mounted.text,
             text_color: style.text.color,
             corner_radii: style.corner_radii,
+            corner_curve: style.corner_curve,
             backdrop_blur: mounted.backdrop_blur,
             background: mounted.background,
             border: mounted.border,
@@ -2548,6 +2576,7 @@ impl MountedNode {
             text_style: InheritedText::default(),
             text_color: Foreground::Fixed(crate::Rgba::new(0, 0, 0, 0).into()),
             corner_radii: Corners::default(),
+            corner_curve: Default::default(),
             backdrop_blur: px(0.0),
             background: None,
             border: None,
@@ -2589,6 +2618,7 @@ impl MountedNode {
                     self.scroll_axes.viewport(size),
                     size,
                     self.corner_radii,
+                    self.corner_curve,
                 )?;
                 (&local_clips, Origin::default())
             }
@@ -2603,6 +2633,7 @@ impl MountedNode {
             size,
             text_color: &self.text_color,
             corner_radii: self.corner_radii,
+            corner_curve: self.corner_curve,
             commands,
             image_run_end: 0,
             next_frame: false,
@@ -2622,12 +2653,14 @@ impl MountedNode {
                 size,
                 radius: self.backdrop_blur,
                 corner_radii: self.corner_radii.fit_to(size),
+                corner_curve: self.corner_curve,
             });
         }
         if let Some(shadows) = &self.shadows {
             shadows.record(
                 false,
                 self.corner_radii,
+                self.corner_curve,
                 size,
                 &clips.inherited,
                 cx.commands,
@@ -2655,10 +2688,18 @@ impl MountedNode {
                 size,
                 fill,
                 corner_radii: self.corner_radii.fit_to(size),
+                corner_curve: self.corner_curve,
             });
         }
         if let Some(shadows) = &self.shadows {
-            shadows.record(true, self.corner_radii, size, &clips.inherited, cx.commands);
+            shadows.record(
+                true,
+                self.corner_radii,
+                self.corner_curve,
+                size,
+                &clips.inherited,
+                cx.commands,
+            );
         }
         if let Some(paint) = &self.border
             && paint.visible_fills().iter().any(Option::is_some)

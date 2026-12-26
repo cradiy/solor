@@ -462,7 +462,7 @@ impl ImageBody {
             }
         }
         image.placement = self.placement;
-        cx.record_fill(cx.origin, cx.size, image.into(), cx.corner_radii());
+        cx.record_image_fill(image.into());
         Ok(())
     }
 
@@ -624,7 +624,7 @@ impl Element for ImageBody {
             ImageContent::Custom(image) => {
                 let mut image = image.clone();
                 image.placement = self.placement;
-                cx.record_fill(cx.origin, cx.size, image.into(), cx.corner_radii());
+                cx.record_image_fill(image.into());
                 Ok(())
             }
             ImageContent::Bitmap(image) => self.paint_bitmap(cx, image),
@@ -645,7 +645,7 @@ impl Element for ImageBody {
             ImageContent::File(file, _) => {
                 let mut file = file.clone();
                 file.placement = self.placement;
-                cx.record_fill(cx.origin, cx.size, file.into(), cx.corner_radii());
+                cx.record_image_fill(file.into());
                 Ok(())
             }
             ImageContent::Svg(asset, preserve_colors) => {
@@ -659,6 +659,7 @@ impl Element for ImageBody {
                                 .context("invalid SVG clip origin")?,
                             size: cx.size,
                             radii: cx.corner_radii(),
+                            corner_curve: cx.corner_curve(),
                         }))
                     } else {
                         None

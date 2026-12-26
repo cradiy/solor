@@ -113,7 +113,7 @@ pub(super) fn draw(
     surface: &mut Surface,
     origin: Origin,
     size: Size,
-    radii: Corners<Pixels>,
+    (radii, curve): (Corners<Pixels>, solor::CornerCurve),
     radius: f64,
     scale: RasterScale,
     (layer, output): (Clip, Clip),
@@ -161,7 +161,7 @@ pub(super) fn draw(
             |y, blurred| {
                 let dy = y as f64 - top;
                 let row_height = ((dy + 1.).min(h) - dy.max(0.)).clamp(0., 1.);
-                let mask = coverage(x as f64 - left, dy, w, h, row_height, radii);
+                let mask = coverage(x as f64 - left, dy, w, h, row_height, radii, curve);
                 let dest = &mut pixels[y as usize * stride + x as usize];
                 if mask == 255 {
                     *dest = blurred;

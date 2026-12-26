@@ -745,7 +745,10 @@ impl crate::Instance {
         node.border = border;
         node.outline = outline;
         node.text_color = style.text.color;
-        let rounded_clip_changed = clip.x && clip.y && node.corner_radii != radii;
+        let rounded_clip_changed = clip.x
+            && clip.y
+            && (node.corner_radii != radii || node.corner_curve != style.corner_curve);
+        node.corner_curve = style.corner_curve;
         node.corner_radii = style.corner_radii;
         node.set_corner_radii(radii);
         for (property, timing, current) in colors.into_iter().flatten() {

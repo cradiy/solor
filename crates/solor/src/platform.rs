@@ -1415,13 +1415,13 @@ pub trait WindowHandler<T: Presentation> {
         Ok(false)
     }
 
-    /// Reports whether this window currently displays an overlay dismissible by Escape or system back.
-    fn has_dismissible_overlay(&self) -> bool {
-        false
+    /// Whether the host should intercept system Back for this window.
+    fn handles_back(&self) -> Result<bool> {
+        Ok(false)
     }
 
-    /// Dismisses the topmost dismissible overlay, returning `Ok(true)` if one handled the request.
-    fn dismiss_top_overlay(&mut self) -> Result<bool> {
+    /// Delivers a Back gesture or button press. Return false to allow the host action.
+    fn dispatch_back(&mut self, _event: crate::BackEvent) -> Result<bool> {
         Ok(false)
     }
 
