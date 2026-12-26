@@ -1,6 +1,7 @@
 //! Win32 desktop windows with CPU presentation.
 #![cfg(target_os = "windows")]
 
+mod clipboard;
 mod ime;
 mod input;
 mod keyboard;
@@ -156,6 +157,7 @@ impl WindowsApplication {
         window.schedule.set(options.frame_pacing);
         let handle = window.handle();
         let mut handler = build(handle.clone())?;
+        handler.set_clipboard(Rc::new(clipboard::WindowClipboard(Rc::downgrade(&window))));
         handler.set_window_resizable(options.resizable)?;
         if window.is_open() {
             window.native.show();

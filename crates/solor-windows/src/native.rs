@@ -165,7 +165,7 @@ struct Messages {
 }
 
 pub(super) struct NativeWindow {
-    hwnd: HWND,
+    pub(super) hwnd: HWND,
     messages: Rc<Messages>,
     resizable: bool,
     refresh: Duration,
