@@ -1,6 +1,7 @@
 //! Win32 desktop windows with CPU presentation.
 #![cfg(target_os = "windows")]
 
+mod ime;
 mod input;
 mod keyboard;
 mod native;
@@ -249,6 +250,12 @@ struct Mounted {
 }
 
 impl Mounted {
+    fn ime_session(&self) -> Option<u64> {
+        self.handler
+            .text_input_session()
+            .filter(|_| self.handler.text_input_ime_enabled())
+    }
+
     fn dispatch(&mut self, event: WindowEvent) -> Result<()> {
         let w = &self.window;
         let is_frame = matches!(event, WindowEvent::FrameReady(_));
@@ -272,6 +279,11 @@ impl Mounted {
             match event {
                 Event::Close => w.request_close(),
                 Event::Input(event) => self.dispatch(event)?,
+                Event::Ime(session, edit) => {
+                    if self.ime_session() == Some(session) {
+                        self.dispatch(WindowEvent::TextInput(edit))?;
+                    }
+                }
             }
         }
         if !w.is_open() {
@@ -285,6 +297,11 @@ impl Mounted {
         self.handler.poll_tasks(waker)?;
         if !w.is_open() || w.native.minimized() {
             return Ok(None);
+        }
+        if let Some(previous) = w.native.ime_session(self.ime_session())
+            && self.handler.text_input_session() == Some(previous)
+        {
+            self.dispatch(WindowEvent::TextInput(ime::cancel_preedit()))?;
         }
         w.native.cursor(self.handler.pointer_cursor(input::MOUSE));
         let now = Instant::now();
@@ -312,6 +329,7 @@ impl Mounted {
         let animate = frame.request_callback;
         w.native.present(frame, expected, repaint)?;
         self.handler.frame_submitted()?;
+        w.native.ime_caret(self.handler.caret_bounds());
         w.native.cursor(self.handler.pointer_cursor(input::MOUSE));
         self.last_frame = Some(now);
         if animate || w.dirty.get() {

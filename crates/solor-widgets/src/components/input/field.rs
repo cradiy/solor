@@ -163,18 +163,17 @@ fn handle_text_input_event(
 ) -> Result<bool> {
     match event {
         TextInputEvent::Commit(raw) => {
-            if *cx.read(cfg.edit_blocked)? {
-                if cx.read(cfg.state)?.preedit().is_some() {
-                    cx.update_in_place(cfg.state, TextInputState::cancel_preedit)?;
+            if !*cx.read(cfg.edit_blocked)? {
+                cfg.preferred_x.set(None);
+                if raw.is_empty() {
+                    apply_committed_edit(cx, cfg, false, |s| s.commit(""))?;
+                } else {
+                    insert_text(cx, cfg, raw, false)?;
                 }
-                return Ok(true);
             }
-            cfg.preferred_x.set(None);
-            let sanitized = sanitize_for_mode(raw, cfg.multiline);
-            let state = cx.read(cfg.state)?;
-            let bounded =
-                clamp_insertion(state.text(), state.selection(), &sanitized, cfg.max_length);
-            apply_committed_edit(cx, cfg, false, |s| s.commit(&bounded))?;
+            if cx.read(cfg.state)?.preedit().is_some() {
+                cx.update_in_place(cfg.state, TextInputState::cancel_preedit)?;
+            }
             Ok(true)
         }
         TextInputEvent::DeleteSurrounding { before, after } => {
@@ -1346,7 +1345,7 @@ impl Render for TextInput {
             })
             .expect("edit_blocked");
 
-        let key_cfg = KeyHandlerConfig {
+        let key_cfg = Rc::new(KeyHandlerConfig {
             state: state_sig,
             multiline: false,
             disabled_prop: self.disabled.clone(),
@@ -1356,7 +1355,7 @@ impl Render for TextInput {
             preferred_x: Rc::clone(&preferred_x),
             on_change: self.on_change.clone(),
             on_submit: self.on_submit.clone(),
-        };
+        });
 
         let timing_duration = if reduced_motion {
             Duration::ZERO
@@ -1459,7 +1458,7 @@ impl Render for TextInput {
                 Ok(())
             })
             .on_text_input({
-                let key_cfg = key_cfg.clone();
+                let key_cfg = Rc::clone(&key_cfg);
                 move |event, cx| {
                     handle_text_input_event(event, cx, &key_cfg, is_password, ime_enabled)
                 }
@@ -1928,7 +1927,7 @@ impl Render for TextArea {
             })
             .expect("edit_blocked");
 
-        let key_cfg = KeyHandlerConfig {
+        let key_cfg = Rc::new(KeyHandlerConfig {
             state: state_sig,
             multiline: true,
             disabled_prop: self.disabled.clone(),
@@ -1938,7 +1937,7 @@ impl Render for TextArea {
             preferred_x: Rc::clone(&preferred_x),
             on_change: self.on_change.clone(),
             on_submit: self.on_submit.clone(),
-        };
+        });
 
         let timing_duration = if reduced_motion {
             Duration::ZERO
@@ -2008,7 +2007,7 @@ impl Render for TextArea {
                 Ok(())
             })
             .on_text_input({
-                let key_cfg = key_cfg.clone();
+                let key_cfg = Rc::clone(&key_cfg);
                 move |event, cx| {
                     handle_text_input_event(event, cx, &key_cfg, false, textarea_ime_enabled)
                 }

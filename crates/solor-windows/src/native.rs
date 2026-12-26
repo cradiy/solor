@@ -21,6 +21,7 @@ use solor::{
     px,
     raster::{DeviceSize, RasterFrame, RasterScale},
     style::Cursor,
+    text::{CaretBounds, TextInputEvent},
 };
 use windows_sys::{
     Win32::{
@@ -30,12 +31,19 @@ use windows_sys::{
             LibraryLoader::GetModuleHandleW,
             Threading::{CreateEventW, SetEvent},
         },
-        UI::{HiDpi::*, Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
+        UI::{
+            HiDpi::*,
+            Input::{
+                Ime::{ISC_SHOWUICOMPOSITIONWINDOW, ImmAssociateContextEx},
+                KeyboardAndMouse::*,
+            },
+            WindowsAndMessaging::*,
+        },
     },
     core::w,
 };
 
-use crate::input::Input;
+use crate::{ime::Ime, input::Input};
 
 const CLASS: *const u16 = w!("Solor.Window");
 
@@ -139,6 +147,7 @@ impl Drop for Pump {
 
 pub(super) enum Event {
     Input(WindowEvent),
+    Ime(u64, TextInputEvent),
     Close,
 }
 
@@ -150,6 +159,7 @@ struct Messages {
     queue: RefCell<VecDeque<Event>>,
     repaint: Cell<bool>,
     input: Input,
+    ime: Ime,
     min: Option<Size>,
     max: Option<Size>,
 }
@@ -231,10 +241,12 @@ impl NativeWindow {
             if hwnd.is_null() {
                 return Err(io::Error::last_os_error().into());
             }
+            ImmAssociateContextEx(hwnd, null_mut(), 0);
             let messages = Rc::new(Messages {
                 queue: RefCell::default(),
                 repaint: Cell::new(true),
                 input: Input::default(),
+                ime: Ime::default(),
                 min: options.min_size,
                 max: options.max_size,
             });
@@ -290,6 +302,14 @@ impl NativeWindow {
 
     pub(super) fn cursor(&self, cursor: Cursor) {
         self.messages.input.cursor(cursor);
+    }
+
+    pub(super) fn ime_session(&self, session: Option<u64>) -> Option<u64> {
+        self.messages.ime.sync(self.hwnd, session)
+    }
+
+    pub(super) fn ime_caret(&self, bounds: Option<CaretBounds>) {
+        self.messages.ime.caret(self.hwnd, bounds);
     }
 
     pub(super) fn show(&self) {
@@ -486,7 +506,29 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
     // arguments. Pointer-valued parameters are used only during this call.
     unsafe {
         if let Some(m) = messages {
+            let send_ime =
+                |session, event| m.queue.borrow_mut().push_back(Event::Ime(session, event));
             match msg {
+                WM_IME_SETCONTEXT => {
+                    return DefWindowProcW(
+                        hwnd,
+                        msg,
+                        wp,
+                        lp & !(ISC_SHOWUICOMPOSITIONWINDOW as isize),
+                    );
+                }
+                WM_IME_STARTCOMPOSITION => {
+                    m.ime.start(hwnd);
+                    return 0;
+                }
+                WM_IME_COMPOSITION => {
+                    m.ime.composition(hwnd, lp as u32, send_ime);
+                    return 0;
+                }
+                WM_IME_ENDCOMPOSITION => {
+                    m.ime.end(send_ime);
+                    return 0;
+                }
                 WM_CLOSE => {
                     m.queue.borrow_mut().push_back(Event::Close);
                     return 0;
