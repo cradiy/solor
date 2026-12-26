@@ -3726,3 +3726,102 @@ fn gpu_canvas_composites_local_passes_in_order_across_resizes() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+#[ignore = "requires a GPU adapter"]
+fn cached_canvases_follow_content_and_survive_eviction_and_failed_draws() -> Result<()> {
+    use solor_render_gpu::{GpuCanvasFrame, GpuPaintExt, cached_gpu_canvas};
+    use std::{cell::Cell, rc::Rc};
+
+    fn clear(frame: GpuCanvasFrame<'_>, color: wgpu::Color) {
+        let mut attachment = frame.color_attachment();
+        attachment.ops.load = wgpu::LoadOp::Clear(color);
+        frame
+            .encoder
+            .begin_render_pass(&wgpu::RenderPassDescriptor {
+                color_attachments: &[Some(attachment)],
+                ..Default::default()
+            });
+    }
+
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+    let adapter = pollster::block_on(instance.request_adapter(&Default::default()))?;
+    let (device, queue) = pollster::block_on(adapter.request_device(&Default::default()))?;
+    let mut renderer = Renderer::new(&device, &queue, wgpu::TextureFormat::Rgba8Unorm)?;
+    let mut ui = Ui::new();
+    let revision = ui.context().signal(0u64);
+    let selected = ui.context().signal(false);
+    let passes = Rc::new(Cell::new(0));
+    let draws = passes.clone();
+    let fail = Rc::new(Cell::new(false));
+    let fail_once = fail.clone();
+    let view = ui.mount(component(move |_| {
+        div()
+            .bg(rgb(0))
+            .child(
+                cached_gpu_canvas(revision, move |frame| {
+                    draws.set(draws.get() + 1);
+                    clear(frame, wgpu::Color::RED);
+                    anyhow::ensure!(!fail_once.replace(false), "intentional canvas failure");
+                    Ok(())
+                })
+                .absolute()
+                .size(px(8.)),
+            )
+            .child(div().absolute().left(px(8.)).size(px(8.)).paint(move |cx| {
+                let active = *cx.read(selected)?;
+                cx.paint_gpu_cached(move |frame| {
+                    clear(
+                        frame,
+                        if active {
+                            wgpu::Color::GREEN
+                        } else {
+                            wgpu::Color::BLUE
+                        },
+                    );
+                    Ok(())
+                })
+            }))
+    }))?;
+    let logical = Size {
+        width: px(16.),
+        height: px(8.),
+    };
+    let draw = |ui: &mut Ui, renderer: &mut Renderer, scale: RasterScale| -> Result<_> {
+        ui.flush()?;
+        ui.layout(view, logical)?;
+        let size = scale.buffer_size(logical)?;
+        let frame = ui.record_frame(view)?;
+        let pixels = pixels(&device, &queue, renderer, &frame, size, scale)?;
+        let row = pixels.as_chunks::<4>().0;
+        Ok((row[2], row[size.width as usize - 3]))
+    };
+    let red = [255, 0, 0, 255];
+    let green = [0, 255, 0, 255];
+    let scale = RasterScale::ONE;
+    assert_eq!(
+        draw(&mut ui, &mut renderer, scale)?,
+        (red, [0, 0, 255, 255])
+    );
+    ui.context().set(selected, true)?;
+    assert_eq!(draw(&mut ui, &mut renderer, scale)?, (red, green));
+    assert_eq!(passes.get(), 1);
+
+    fail.set(true);
+    ui.context().set(revision, 1)?;
+    assert_eq!(
+        draw(&mut ui, &mut renderer, scale)?,
+        ([0, 0, 0, 255], green)
+    );
+    assert_eq!(draw(&mut ui, &mut renderer, scale)?, (red, green));
+    assert_eq!(passes.get(), 3);
+
+    // The device extent still rounds to 8x8, but the callback observes a new scale.
+    let scale = RasterScale(1.01);
+    assert_eq!(draw(&mut ui, &mut renderer, scale)?, (red, green));
+    assert_eq!(passes.get(), 4);
+    renderer.trim_cache();
+    assert_eq!(draw(&mut ui, &mut renderer, scale)?, (red, green));
+    assert_eq!(passes.get(), 5);
+    Ok(())
+}

@@ -113,7 +113,7 @@ pub use solor_render_gpu::{GpuAdapter, GpuRequirements};
 #[cfg(feature = "gpu")]
 pub use solor_render_gpu::{
     GpuCacheBudget, GpuCacheStats, GpuCanvasFrame, GpuFrame, GpuPaintExt, GpuStage,
-    GpuTextureStats, GpuWindowExt, WindowGpuContext, gpu_canvas,
+    GpuTextureStats, GpuWindowExt, WindowGpuContext, cached_gpu_canvas, gpu_canvas,
 };
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 pub use solor_web::{WebView, register_web_font};

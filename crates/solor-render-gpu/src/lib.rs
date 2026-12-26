@@ -10,7 +10,7 @@ mod brush;
 mod cache;
 pub use cache::{GpuCacheBudget, GpuCacheStats, GpuTextureStats};
 mod canvas;
-pub use canvas::{GpuCanvasFrame, GpuPaintExt, gpu_canvas};
+pub use canvas::{GpuCanvasFrame, GpuPaintExt, cached_gpu_canvas, gpu_canvas};
 #[cfg(target_os = "linux")]
 pub mod dma_buf;
 mod effect;
@@ -66,7 +66,7 @@ pub struct Renderer {
     backdrop_snapshot: Option<layers::Layer>,
     backdrop: Option<backdrop::Filter>,
     layers: Vec<layers::Layer>,
-    canvas_targets: Vec<layers::Layer>,
+    canvas_targets: Vec<canvas::Target>,
     underline: Option<wgpu::RenderPipeline>,
     images: Images,
     masks: masks::Atlas,
@@ -434,6 +434,13 @@ impl Renderer {
     }
 
     fn clear_captures(&mut self) {
+        for target in &mut self.canvas_targets {
+            target.invalidate();
+        }
+        self.clear_layer_captures();
+    }
+
+    fn clear_layer_captures(&mut self) {
         for layer in &mut self.layers {
             layer.capture = None;
         }
@@ -1476,7 +1483,7 @@ impl Renderer {
                 })
         });
         if reallocated_reused_layer {
-            self.clear_captures();
+            self.clear_layer_captures();
             frame_data =
                 self.build_frame_data(frame, size, scale, load, window_recording, backdrop);
             sizes = compute_sizes(&frame_data.passes);

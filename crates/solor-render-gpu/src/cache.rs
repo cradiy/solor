@@ -93,7 +93,7 @@ impl Renderer {
             stats.layers.add(&layer.texture);
         }
         for canvas in &self.canvas_targets {
-            stats.canvases.add(&canvas.texture);
+            stats.canvases.add(&canvas.layer.texture);
         }
         if let Some(layer) = &self.backdrop_snapshot {
             stats.backdrop.add(&layer.texture);
@@ -151,13 +151,18 @@ impl Renderer {
 
     pub(super) fn trim_targets(&mut self, mut remaining: u64) {
         // Layer and canvas slots are indexed by depth and paint order.
-        for slots in [&mut self.layers, &mut self.canvas_targets] {
-            let keep = slots
-                .iter()
-                .take_while(|layer| reserve(&mut remaining, &layer.texture))
-                .count();
-            slots.truncate(keep);
-        }
+        let layers = self
+            .layers
+            .iter()
+            .take_while(|layer| reserve(&mut remaining, &layer.texture))
+            .count();
+        self.layers.truncate(layers);
+        let canvases = self
+            .canvas_targets
+            .iter()
+            .take_while(|canvas| reserve(&mut remaining, &canvas.layer.texture))
+            .count();
+        self.canvas_targets.truncate(canvases);
         if let Some(layer) = &self.backdrop_snapshot
             && !reserve(&mut remaining, &layer.texture)
         {

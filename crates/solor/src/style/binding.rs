@@ -134,6 +134,7 @@ exact!(
     PointerEvents,
     BorderStyle,
     u16,
+    u64,
     FontStyle,
     TextAlign,
     WhiteSpace,
