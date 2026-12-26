@@ -31,7 +31,7 @@ use solor::{
 
 pub use file_picker::{select_directories, select_files, select_save_path};
 use native::{Event, NativeWindow};
-pub use shell::open_url;
+pub use shell::{open_file_with_system, open_url};
 
 type ErrorHandler = Rc<dyn Fn(WindowHandle, &anyhow::Error)>;
 

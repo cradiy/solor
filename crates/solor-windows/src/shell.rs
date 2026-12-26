@@ -1,5 +1,7 @@
 #![allow(unsafe_code)]
 
+use std::{io, path::Path};
+
 use anyhow::{Context, Result, ensure};
 use futures_channel::oneshot;
 use windows::{
@@ -25,21 +27,34 @@ pub async fn open_url(url: &str) -> Result<()> {
         "expected an HTTP or HTTPS URL"
     );
     let url = HSTRING::from(url);
+    run(move |owner| open(owner, &url).context("Windows could not open the URL")).await
+}
+
+/// Opens the original local file with its registered Windows application.
+pub async fn open_file_with_system(path: &Path) -> Result<()> {
+    let path = std::path::absolute(path)?;
     run(move |owner| {
-        let mut request = SHELLEXECUTEINFOW {
-            cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
-            fMask: SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI,
-            hwnd: owner.unwrap_or_default(),
-            lpVerb: w!("open"),
-            lpFile: PCWSTR(url.as_ptr()),
-            nShow: SW_SHOWNORMAL,
-            ..Default::default()
-        };
-        // SAFETY: The STA and UTF-16 target stay alive until the Shell finishes
-        // dispatching the request. This thread has no message pump after return.
-        unsafe { ShellExecuteExW(&mut request) }.context("Windows could not open the URL")
+        if !path.metadata()?.is_file() {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "expected a file").into());
+        }
+        open(owner, &HSTRING::from(path.as_path())).context("Windows could not open the file")
     })
     .await
+}
+
+fn open(owner: Option<HWND>, target: &HSTRING) -> windows::core::Result<()> {
+    let mut request = SHELLEXECUTEINFOW {
+        cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
+        fMask: SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI,
+        hwnd: owner.unwrap_or_default(),
+        lpVerb: w!("open"),
+        lpFile: PCWSTR(target.as_ptr()),
+        nShow: SW_SHOWNORMAL,
+        ..Default::default()
+    };
+    // SAFETY: The STA and UTF-16 target stay alive until the Shell finishes
+    // dispatching the request. This thread has no message pump after return.
+    unsafe { ShellExecuteExW(&mut request) }
 }
 
 // Shell handlers and modal dialogs can block. Keep them off the UI thread and shared I/O pool.
