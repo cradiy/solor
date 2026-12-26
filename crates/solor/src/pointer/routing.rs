@@ -2,6 +2,7 @@
 use std::{
     cell::{OnceCell, RefCell},
     collections::HashMap,
+    time::Duration,
 };
 
 use crate::state::Runtime;
@@ -9,10 +10,11 @@ use anyhow::{Context as _, ensure};
 
 use super::{
     Handlers, PointerButton, PointerDownContext, PointerEvent, PointerFrame, PointerId,
-    PointerInput, PointerSample, PointerVelocityTracker, ScrollContext, ScrollDelta, ScrollEvent,
-    TouchPanEvent, TouchPanPhase, TouchPanResponse,
+    PointerInput, PointerSample, ScrollContext, ScrollDelta, ScrollEvent, TouchPanEvent,
+    TouchPanPhase, TouchPanResponse,
     frame::{CachedGeometry, Recipients},
     hover::HoverChange,
+    velocity::MotionSamples,
 };
 use crate::{
     Context, Instance, Instant, NodeId, Result, Ui, ViewId, WindowControl,
@@ -36,18 +38,20 @@ struct TouchScroll {
     id: PointerId,
     start: crate::layout::Origin,
     last: crate::layout::Origin,
-    motion: PointerVelocityTracker,
+    motion: MotionSamples,
+    start_time: Instant,
     active: bool,
     last_consumer: Option<NodeId>,
 }
 
 impl TouchScroll {
-    fn new(id: PointerId, start: crate::layout::Origin, now: Instant) -> Self {
+    fn new(id: PointerId, start: crate::layout::Origin, time: Option<Duration>) -> Self {
         Self {
             id,
             start,
             last: start,
-            motion: PointerVelocityTracker::new(start, now),
+            motion: MotionSamples::new(start, time.unwrap_or_default()),
+            start_time: Instant::now(),
             active: false,
             last_consumer: None,
         }
@@ -55,7 +59,7 @@ impl TouchScroll {
 
     fn release_velocity(
         &self,
-        now: Instant,
+        now: Duration,
         config: super::TouchFlingConfig,
     ) -> Option<(f32, f32)> {
         if !config.enabled {
@@ -221,6 +225,7 @@ impl PointerRouter {
 
 // The callback can change signals, but structural reconciliation occurs only at flush.
 struct Delivery<'a> {
+    sample_time: Option<Duration>,
     consumed: bool,
     focus_request: Option<crate::FocusHandle>,
     touch_fling: super::TouchFlingConfig,
@@ -1042,8 +1047,11 @@ impl Delivery<'_> {
                     && !self.instance.blocked_by_modal(id)
             })
         {
-            self.instance.pointer.touch_scroll =
-                Some(TouchScroll::new(sample.id, sample.position, Instant::now()));
+            self.instance.pointer.touch_scroll = Some(TouchScroll::new(
+                sample.id,
+                sample.position,
+                self.sample_time,
+            ));
         }
         Ok(window_control)
     }
@@ -1206,7 +1214,7 @@ impl Delivery<'_> {
         if let Some(mut ts) = self.instance.pointer.touch_scroll
             && ts.id == sample.id
         {
-            let now = Instant::now();
+            let now = self.sample_time.unwrap_or_else(|| ts.start_time.elapsed());
             if !ts.active {
                 let travel_x = (sample.position.x - ts.start.x).get();
                 let travel_y = (sample.position.y - ts.start.y).get();
@@ -1401,7 +1409,7 @@ impl Delivery<'_> {
             && ts.id == sample.id
         {
             self.instance.pointer.touch_scroll = None;
-            let now = Instant::now();
+            let now = self.sample_time.unwrap_or_else(|| ts.start_time.elapsed());
             if !ts.active {
                 let travel_x = (sample.position.x - ts.start.x).get();
                 let travel_y = (sample.position.y - ts.start.y).get();
@@ -1440,7 +1448,7 @@ impl Delivery<'_> {
                         },
                         vx,
                         vy,
-                        last_frame: None,
+                        last_frame: self.sample_time,
                         config,
                     });
                 }
@@ -1591,11 +1599,10 @@ impl Delivery<'_> {
             Some(prev) => now.saturating_sub(prev).as_secs_f32().clamp(0.0, 0.05),
             None => 1.0 / 60.0,
         };
-        fling.last_frame = Some(now);
         if dt <= 0.0 {
-            self.instance.pointer.touch_fling = Some(fling);
             return Ok(());
         }
+        fling.last_frame = Some(now);
         let k = fling.config.friction_per_sec;
         let decay = (-k * dt).exp();
         let factor = (1.0 - decay) / k;
@@ -1659,6 +1666,7 @@ impl Ui {
             .get_mut(&view)
             .context("pointer view is no longer mounted")?;
         let mut delivery = Delivery {
+            sample_time: None,
             consumed: false,
             focus_request: None,
             touch_fling: self.touch_fling,
@@ -2527,7 +2535,8 @@ impl Ui {
         view: ViewId,
         input: PointerInput,
     ) -> Result<Option<WindowControl>> {
-        self.route_pointer(view, input).map(|(control, _)| control)
+        self.route_pointer(view, input, None)
+            .map(|(control, _)| control)
     }
 
     pub(crate) fn dispatch_embedded_scroll(
@@ -2536,7 +2545,7 @@ impl Ui {
         sample: PointerSample,
         delta: ScrollDelta,
     ) -> Result<bool> {
-        self.route_pointer(view, PointerInput::Scroll(sample, delta))
+        self.route_pointer(view, PointerInput::Scroll(sample, delta), None)
             .map(|(_, consumed)| consumed)
     }
 
@@ -2544,8 +2553,10 @@ impl Ui {
         &mut self,
         view: ViewId,
         input: PointerInput,
+        time: Option<Duration>,
     ) -> Result<(Option<WindowControl>, bool)> {
         self.with_pointer_delivery(view, |delivery| {
+            delivery.sample_time = time;
             input.validate()?;
             if matches!(input, PointerInput::Scroll(_, d) if d == ScrollDelta::default()) {
                 return Ok((None, false));

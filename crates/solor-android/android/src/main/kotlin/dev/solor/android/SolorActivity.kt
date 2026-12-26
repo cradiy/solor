@@ -82,7 +82,7 @@ internal object Bridge {
     @JvmStatic external fun fullscreenChanged(fullscreen: Boolean)
     @JvmStatic external fun poll(): Boolean
     @JvmStatic external fun draw(timestamp: Long): Long
-    @JvmStatic external fun touch(action: Int, id: Int, x: Float, y: Float)
+    @JvmStatic external fun touch(action: Int, id: Int, x: Float, y: Float, timestamp: Long)
     @JvmStatic external fun mouse(action: Int, device: Int, buttons: Int, modifiers: Int, x: Float, y: Float, scrollX: Float, scrollY: Float)
     @JvmStatic external fun key(
         name: String?, character: Int, scanCode: Int, modifiers: Int, down: Boolean, repeat: Boolean
@@ -761,7 +761,7 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
     private fun cancelTouches() {
         tap = false
         handler.removeCallbacks(longPress)
-        for (id in contacts) Bridge.touch(3, id, 0f, 0f)
+        for (id in contacts) Bridge.touch(3, id, 0f, 0f, System.nanoTime())
         contacts.clear()
     }
 
@@ -936,6 +936,7 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
             return true
         }
         val index = event.actionIndex
+        val timestamp = if (Build.VERSION.SDK_INT >= 34) event.eventTimeNanos else event.eventTime * 1_000_000L
         var showIme = false
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
@@ -949,12 +950,12 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
                 } else handler.removeCallbacks(longPress)
                 val id = event.getPointerId(index)
                 contacts.add(id)
-                Bridge.touch(0, id, event.getX(index), event.getY(index))
+                Bridge.touch(0, id, event.getX(index), event.getY(index), timestamp)
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> {
                 val id = event.getPointerId(index)
                 handler.removeCallbacks(longPress)
-                if (contacts.remove(id)) Bridge.touch(1, id, event.getX(index), event.getY(index))
+                if (contacts.remove(id)) Bridge.touch(1, id, event.getX(index), event.getY(index), timestamp)
                 showIme = tap && event.actionMasked == MotionEvent.ACTION_UP &&
                     abs(event.getX(index) - tapX) <= touchSlop && abs(event.getY(index) - tapY) <= touchSlop &&
                     Bridge.imeHit(event.getX(index), event.getY(index))
@@ -967,7 +968,7 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
                 }
                 for (i in 0 until event.pointerCount) {
                     val id = event.getPointerId(i)
-                    if (id in contacts) Bridge.touch(2, id, event.getX(i), event.getY(i))
+                    if (id in contacts) Bridge.touch(2, id, event.getX(i), event.getY(i), timestamp)
                 }
             }
             MotionEvent.ACTION_CANCEL -> cancelTouches()

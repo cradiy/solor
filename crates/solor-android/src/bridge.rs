@@ -348,7 +348,7 @@ pub fn initialize(vm: JavaVM, entry: fn() -> ExitCode) -> Result<()> {
         ),
         method("poll", "()Z", poll as *mut c_void),
         method("draw", "(J)J", draw as *mut c_void),
-        method("touch", "(IIFF)V", touch as *mut c_void),
+        method("touch", "(IIFFJ)V", touch as *mut c_void),
         method("mouse", "(IIIIFFFF)V", mouse as *mut c_void),
         method("key", "(Ljava/lang/String;IIIZZ)Z", key as *mut c_void),
         method("back", "()Z", back as *mut c_void),
@@ -887,6 +887,7 @@ extern "system" fn touch(
     id: jint,
     x: jfloat,
     y: jfloat,
+    timestamp: jlong,
 ) {
     call(&mut env, |_| {
         SESSION.with_borrow_mut(|session| {
@@ -909,7 +910,7 @@ extern "system" fn touch(
                     2 => PointerInput::Move(pointer),
                     _ => PointerInput::Cancel(pointer.id),
                 };
-                ui.event(WindowEvent::Pointer(event))?;
+                ui.pointer_at(event, elapsed(&mut session.animation_origin, timestamp))?;
             }
             Ok(())
         })

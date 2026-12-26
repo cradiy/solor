@@ -43,6 +43,58 @@ fn click(window: &mut CpuWindow, p: PointerSample) -> Result<()> {
 }
 
 #[test]
+fn batched_touch_samples_start_fling_on_the_display_clock() -> Result<()> {
+    use std::time::Duration;
+
+    let handle = solor::ScrollHandle::new();
+    let scroll = handle.clone();
+    let mut window = CpuWindow::mount(
+        Ui::new(),
+        component(move |_| {
+            div()
+                .size(px(120.))
+                .overflow_y_scroll()
+                .track_scroll(&scroll)
+                .child(div().min_h(px(800.)))
+        }),
+    )?;
+    let size = Size {
+        width: px(120.),
+        height: px(120.),
+    };
+    let submit = |window: &mut CpuWindow| -> Result<()> {
+        window.frame(size, RasterScale::ONE)?;
+        window.frame_submitted()
+    };
+    submit(&mut window)?;
+    let touch = |y| PointerSample {
+        kind: PointerKind::Touch,
+        ..mouse(60., y)
+    };
+    let ms = Duration::from_millis;
+    window.pointer_at(
+        PointerInput::Down(touch(100.), PointerButton::Primary),
+        ms(100),
+    )?;
+    window.pointer_at(PointerInput::Move(touch(80.)), ms(120))?;
+    window.pointer_at(
+        PointerInput::Up(touch(70.), PointerButton::Primary),
+        ms(130),
+    )?;
+    let mut distance = |t| -> Result<f32> {
+        window.event(WindowEvent::FrameReady(ms(t)))?;
+        submit(&mut window)?;
+        Ok(handle.metrics().unwrap().offset.y.get() - 30.)
+    };
+    let first = distance(138)?;
+    assert!((7.5..8.).contains(&first), "{first}");
+    assert_eq!(distance(136)?, first);
+    let second = distance(146)?;
+    assert!((15.0..16.).contains(&second), "{second}");
+    Ok(())
+}
+
+#[test]
 fn embedded_scroll_reports_partial_consumption_and_yields_at_the_edge() -> Result<()> {
     let mut window = CpuWindow::mount(
         Ui::new(),

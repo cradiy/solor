@@ -92,6 +92,37 @@ impl<R: ViewRenderer> UiWindow<R> {
         })
     }
 
+    /// Dispatches a pointer sample using the same monotonic timeline as
+    /// [`WindowEvent::FrameReady`]. Supply timestamps for the entire gesture.
+    pub fn pointer_at(
+        &mut self,
+        input: crate::pointer::PointerInput,
+        time: std::time::Duration,
+    ) -> Result<EventResponse> {
+        let response = self.pointer_event(input, Some(time))?;
+        // Release can precede the frame callback even if the last drag frame
+        // did not request animation. Advance from the sample on that callback.
+        if matches!(input, crate::pointer::PointerInput::Up(..)) {
+            self.animate |= self.ui.instances[&self.view].pointer.has_active_fling();
+        }
+        Ok(response)
+    }
+
+    fn pointer_event(
+        &mut self,
+        input: crate::pointer::PointerInput,
+        time: Option<std::time::Duration>,
+    ) -> Result<EventResponse> {
+        let (window_control, consumed) = self.ui.route_pointer(self.view, input, time)?;
+        Ok(EventResponse {
+            window_control,
+            consumed,
+            redraw: self
+                .next_redraw()
+                .is_some_and(|deadline| deadline <= Instant::now()),
+        })
+    }
+
     /// Renders an output for a host that can have multiple frames in flight.
     /// Pair each output with its token until presentation on the UI thread.
     pub fn prepare_frame(
@@ -533,10 +564,7 @@ impl<R: ViewRenderer> WindowHandler<R::Target> for UiWindow<R> {
             WindowEvent::TextInput(edit) => {
                 response.consumed = self.ui.dispatch_text_input(self.view, edit)?;
             }
-            WindowEvent::Pointer(input) => {
-                (response.window_control, response.consumed) =
-                    self.ui.route_pointer(self.view, input)?;
-            }
+            WindowEvent::Pointer(input) => return self.pointer_event(input, None),
             WindowEvent::KeyboardFocus(active) => {
                 self.ui.set_window_keyboard_focus(self.view, active)?;
             }

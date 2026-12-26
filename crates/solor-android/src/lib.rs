@@ -491,6 +491,11 @@ fn mount_window<R: Render>(
     } else {
         Renderer::Cpu
     });
+    let cpu_renderer = || {
+        Box::new(
+            CpuRenderer::new(options.background, options.cpu_pixel_budget).with_half_pixel_text(),
+        )
+    };
     let backend = match requested {
         Renderer::Gpu => {
             #[cfg(feature = "gpu")]
@@ -527,10 +532,7 @@ fn mount_window<R: Render>(
                                 "Android GPU initialization failed, falling back to CPU renderer: {error:#}"
                             );
                             Backend::Cpu {
-                                renderer: Box::new(CpuRenderer::new(
-                                    options.background,
-                                    options.cpu_pixel_budget,
-                                )),
+                                renderer: cpu_renderer(),
                                 surface: Some(surface),
                                 needs_present: true,
                             }
@@ -542,10 +544,7 @@ fn mount_window<R: Render>(
                         "Android GPU requested without an active Surface; falling back to CPU renderer"
                     );
                     Backend::Cpu {
-                        renderer: Box::new(CpuRenderer::new(
-                            options.background,
-                            options.cpu_pixel_budget,
-                        )),
+                        renderer: cpu_renderer(),
                         surface: None,
                         needs_present: true,
                     }
@@ -561,10 +560,7 @@ fn mount_window<R: Render>(
             }
         }
         Renderer::Cpu => Backend::Cpu {
-            renderer: Box::new(CpuRenderer::new(
-                options.background,
-                options.cpu_pixel_budget,
-            )),
+            renderer: cpu_renderer(),
             surface: pending_surface,
             needs_present: true,
         },

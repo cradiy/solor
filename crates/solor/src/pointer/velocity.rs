@@ -8,24 +8,50 @@ const MIN_INTERVAL: Duration = Duration::from_millis(2);
 /// Estimates one contact's velocity from a short history of positions.
 #[derive(Clone, Copy, Debug)]
 pub struct PointerVelocityTracker {
-    samples: [(Origin, Instant); 4],
-    len: usize,
+    start: Instant,
+    samples: MotionSamples,
 }
 
 impl PointerVelocityTracker {
     /// Starts tracking at pointer down.
     pub fn new(position: Origin, at: Instant) -> Self {
         Self {
-            samples: [(position, at); 4],
-            len: 1,
+            start: at,
+            samples: MotionSamples::new(position, Duration::ZERO),
         }
     }
 
     /// Records a movement in the same coordinate space as the initial press.
     pub fn record(&mut self, position: Origin, at: Instant) {
+        self.samples
+            .record(position, at.saturating_duration_since(self.start));
+    }
+
+    /// Returns `[x, y]` in logical pixels per second, or zero when samples are
+    /// too close in time or motion has stopped for more than 100 ms.
+    pub fn velocity(&self, now: Instant) -> [f32; 2] {
+        self.samples
+            .velocity(now.saturating_duration_since(self.start))
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) struct MotionSamples {
+    samples: [(Origin, Duration); 4],
+    len: usize,
+}
+
+impl MotionSamples {
+    pub(super) fn new(position: Origin, at: Duration) -> Self {
+        Self {
+            samples: [(position, at); 4],
+            len: 1,
+        }
+    }
+
+    pub(super) fn record(&mut self, position: Origin, at: Duration) {
         // Coalesce bursts without evicting the last usable time interval.
-        if self.len > 1 && at.saturating_duration_since(self.samples[self.len - 2].1) < MIN_INTERVAL
-        {
+        if self.len > 1 && at.saturating_sub(self.samples[self.len - 2].1) < MIN_INTERVAL {
             self.samples[self.len - 1] = (position, at);
             return;
         }
@@ -37,15 +63,13 @@ impl PointerVelocityTracker {
         self.samples[self.len - 1] = (position, at);
     }
 
-    /// Returns `[x, y]` in logical pixels per second, or zero when samples are
-    /// too close in time or motion has stopped for more than 100 ms.
-    pub fn velocity(&self, now: Instant) -> [f32; 2] {
+    pub(super) fn velocity(&self, now: Duration) -> [f32; 2] {
         let (last, end) = self.samples[self.len - 1];
-        if now.saturating_duration_since(end) > STALE_AFTER {
+        if now.saturating_sub(end) > STALE_AFTER {
             return [0.; 2];
         }
         for &(first, start) in &self.samples[..self.len - 1] {
-            let elapsed = end.saturating_duration_since(start);
+            let elapsed = end.saturating_sub(start);
             if (MIN_INTERVAL..=SAMPLE_WINDOW).contains(&elapsed) {
                 let dt = elapsed.as_secs_f32();
                 return [(last.x - first.x).get() / dt, (last.y - first.y).get() / dt];
