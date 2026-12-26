@@ -2,6 +2,7 @@
 #![cfg(target_os = "windows")]
 
 mod clipboard;
+mod file_picker;
 mod ime;
 mod input;
 mod keyboard;
@@ -25,6 +26,7 @@ use solor::{
     raster::Rgba8,
 };
 
+pub use file_picker::{select_directories, select_files, select_save_path};
 use native::{Event, NativeWindow};
 
 type ErrorHandler = Rc<dyn Fn(WindowHandle, &anyhow::Error)>;

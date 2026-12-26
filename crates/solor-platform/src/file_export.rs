@@ -7,7 +7,7 @@ use std::io::{Error, ErrorKind};
 /// poll during user activation. The browser may create or truncate the destination.
 pub async fn pick_save_file(suggested_name: &str) -> Result<Option<FileHandle>> {
     validate_name(suggested_name)?;
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
     {
         Ok(crate::system::select_save_path(suggested_name)
             .await?
@@ -24,6 +24,7 @@ pub async fn pick_save_file(suggested_name: &str) -> Result<Option<FileHandle>> 
     #[cfg(not(any(
         target_os = "linux",
         target_os = "macos",
+        target_os = "windows",
         target_os = "android",
         all(target_arch = "wasm32", target_os = "unknown")
     )))]
@@ -56,7 +57,12 @@ fn validate_name(suggested_name: &str) -> Result<()> {
     Ok(())
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos", target_os = "android"))]
+#[cfg(any(
+    target_os = "linux",
+    target_os = "macos",
+    target_os = "windows",
+    target_os = "android"
+))]
 async fn export(suggested_name: &str, contents: Vec<u8>) -> Result<bool> {
     use solor_io::WriteOptions;
 
@@ -82,6 +88,7 @@ async fn export(suggested_name: &str, contents: Vec<u8>) -> Result<bool> {
 #[cfg(not(any(
     target_os = "linux",
     target_os = "macos",
+    target_os = "windows",
     target_os = "android",
     all(target_arch = "wasm32", target_os = "unknown")
 )))]

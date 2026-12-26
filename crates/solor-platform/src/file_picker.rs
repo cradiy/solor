@@ -83,14 +83,14 @@ pub async fn pick_directory(options: PickerOptions) -> Result<Option<LocationHan
     select_directory(options, false).await
 }
 
-/// Chooses directories on Linux or macOS. Cancelling returns an empty list.
+/// Chooses directories on Linux, macOS, or Windows. Cancelling returns an empty list.
 /// Other targets return an unsupported error.
 pub async fn pick_directories(options: PickerOptions) -> Result<Vec<LocationHandle>> {
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
     {
         select_local_directories(options, true).await
     }
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
     {
         let _ = options;
         Err(std::io::Error::new(
@@ -126,7 +126,7 @@ async fn select_directory(
     {
         solor_android::pick_directory(options, writable).await
     }
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
     {
         let _ = writable;
         Ok(select_local_directories(options, false).await?.pop())
@@ -134,6 +134,7 @@ async fn select_directory(
     #[cfg(not(any(
         target_os = "linux",
         target_os = "macos",
+        target_os = "windows",
         target_os = "android",
         all(target_arch = "wasm32", target_os = "unknown")
     )))]
@@ -147,7 +148,7 @@ async fn select_directory(
     }
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 async fn select_local_directories(
     options: PickerOptions,
     multiple: bool,

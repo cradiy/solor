@@ -1,5 +1,5 @@
 //! Validate picker options before dispatching a desktop dialog.
-#![cfg(any(target_os = "linux", target_os = "macos"))]
+#![cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 
 use solor_platform::{
     FilePickerOptions, PickerOptions, pick_directories, pick_directory, pick_file,

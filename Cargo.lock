@@ -4134,7 +4134,9 @@ name = "solor-windows"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "futures-channel",
  "solor",
+ "windows 0.61.3",
  "windows-sys 0.101.0",
 ]
 
