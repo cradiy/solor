@@ -210,7 +210,7 @@ pub(super) struct Presenter {
     config: wgpu::SurfaceConfiguration,
     configured: bool,
     hardware: Rc<Hardware>,
-    fills: Renderer,
+    fills: Rc<std::cell::RefCell<Renderer>>,
     pub(super) hooks: Rc<GpuRenderHooks>,
     watch: GpuDeviceWatch,
     pacing: FramePacing,
@@ -410,7 +410,11 @@ impl Presenter {
             }
             WindowBackground::Opaque => wgpu::Color::WHITE,
         };
-        let fills = Renderer::new(&hardware.device, &hardware.queue, config.format)?;
+        let fills = hooks.bind_renderer(Renderer::new(
+            &hardware.device,
+            &hardware.queue,
+            config.format,
+        )?);
         Ok(Self {
             surface,
             instance,
@@ -469,7 +473,7 @@ impl ViewRenderer for Presenter {
             Acquisition::Validation => bail!("GPU surface acquisition failed validation"),
         };
         let drawn = self.hooks.draw(
-            &mut self.fills,
+            &mut *self.fills.try_borrow_mut()?,
             &frame,
             &texture.texture.create_view(&Default::default()),
             size,

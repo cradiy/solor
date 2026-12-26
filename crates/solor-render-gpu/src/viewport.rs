@@ -158,7 +158,11 @@ impl ViewRenderer for Renderer {
         let size = scale.buffer_size(size)?;
         let output = self.outputs.acquire(&self.device, size, self.format)?;
         self.draw(&frame, &output, size, scale, wgpu::Color::TRANSPARENT)?;
-        Ok(self.outputs.publish(&self.device, &self.queue, output))
+        let image = self.outputs.publish(&self.device, &self.queue, output);
+        if let Some(bytes) = self.cache_budget.target_bytes {
+            self.trim_targets(bytes);
+        }
+        Ok(image)
     }
 }
 
@@ -169,6 +173,19 @@ pub(super) struct Outputs {
 }
 
 impl Outputs {
+    pub(super) fn stats(&self) -> super::GpuTextureStats {
+        let mut stats = super::GpuTextureStats::default();
+        for (view, _) in &self.slots {
+            stats.add(view.texture());
+        }
+        stats
+    }
+
+    pub(super) fn trim(&mut self, mut remaining: u64) {
+        self.slots
+            .retain(|(view, _)| super::cache::reserve(&mut remaining, view.texture()));
+    }
+
     fn acquire(
         &mut self,
         device: &wgpu::Device,

@@ -7,6 +7,8 @@ mod backdrop;
 mod bloom;
 mod border;
 mod brush;
+mod cache;
+pub use cache::{GpuCacheBudget, GpuCacheStats, GpuTextureStats};
 mod canvas;
 pub use canvas::{GpuCanvasFrame, GpuPaintExt, gpu_canvas};
 #[cfg(target_os = "linux")]
@@ -47,6 +49,7 @@ use wgpu::{BufferUsages, ShaderStages, TextureFormat};
 
 /// Pipelines and upload buffers for one device and SDR render-target format.
 pub struct Renderer {
+    cache_budget: GpuCacheBudget,
     device: wgpu::Device,
     queue: wgpu::Queue,
     format: TextureFormat,
@@ -331,6 +334,7 @@ impl Renderer {
             layers: Vec::new(),
             canvas_targets: Vec::new(),
             masks: Default::default(),
+            cache_budget: Default::default(),
             rasterizer: Default::default(),
             images,
             files: Default::default(),
@@ -444,7 +448,7 @@ impl Renderer {
         if external || result.is_err() {
             self.clear_captures();
         }
-        self.masks.trim();
+        self.enforce_cache_budget();
         self.trim_pair_pipelines();
         self.effects.retain_mut(|p| std::mem::take(&mut p.used));
         result

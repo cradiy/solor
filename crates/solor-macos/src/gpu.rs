@@ -66,7 +66,7 @@ pub(crate) struct Presenter {
     trace: bool,
     adapter: wgpu::Adapter,
     pub(crate) watch: GpuDeviceWatch,
-    fills: Renderer,
+    fills: Rc<std::cell::RefCell<Renderer>>,
     clear: wgpu::Color,
 }
 
@@ -229,7 +229,7 @@ impl Presenter {
             .context("surface requires an unsupported color format")?;
         let (alpha_mode, clear) = select_alpha_mode(background, &caps.alpha_modes)?;
         config.alpha_mode = alpha_mode;
-        let fills = Renderer::new(device, queue, config.format)?;
+        let fills = hooks.bind_renderer(Renderer::new(device, queue, config.format)?);
         Ok(Self {
             shared: shared.clone(),
             background,
@@ -293,7 +293,7 @@ impl ViewRenderer for Presenter {
             Acquisition::Validation => bail!("GPU surface acquisition failed validation"),
         };
         let drawn = self.hooks.draw(
-            &mut self.fills,
+            &mut *self.fills.try_borrow_mut()?,
             &frame,
             &texture.texture.create_view(&Default::default()),
             size,

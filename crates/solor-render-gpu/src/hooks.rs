@@ -1,4 +1,4 @@
-use super::{Recording, Renderer, readback::WindowCaptures};
+use super::{GpuCacheBudget, GpuCacheStats, Recording, Renderer, readback::WindowCaptures};
 use anyhow::{Context, Result};
 use solor::{
     ViewFrame,
@@ -6,8 +6,8 @@ use solor::{
     raster::{DeviceSize, RasterScale},
 };
 use std::{
-    cell::RefCell,
-    rc::Rc,
+    cell::{Cell, RefCell},
+    rc::{Rc, Weak},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -68,6 +68,16 @@ pub trait GpuWindowExt {
     /// Shared handles once the GPU presenter is ready. WebGPU starts asynchronously.
     fn gpu_context(&self) -> Option<WindowGpuContext>;
 
+    /// Returns None when the renderer is unavailable or currently encoding.
+    fn gpu_cache_stats(&self) -> Option<GpuCacheStats>;
+
+    /// Sets retention limits for this window, including replacement renderers.
+    fn set_gpu_cache_budget(&self, budget: GpuCacheBudget) -> Result<()>;
+
+    /// Releases retained textures and draw buffers without requesting a frame.
+    /// Call between draws, outside GPU callbacks.
+    fn trim_gpu_cache(&self) -> Result<()>;
+
     /// Receives the current device when ready, then `None` on loss and a new
     /// context after recovery. Rebuild device-owned resources before the next draw.
     /// The listener runs on the UI thread and remains active across replacements.
@@ -94,6 +104,33 @@ pub trait GpuWindowExt {
 impl GpuWindowExt for WindowHandle {
     fn gpu_context(&self) -> Option<WindowGpuContext> {
         self.renderer_context::<GpuRenderHooks>()?.current()
+    }
+
+    fn gpu_cache_stats(&self) -> Option<GpuCacheStats> {
+        let hooks = self.renderer_context::<GpuRenderHooks>()?;
+        let renderer = hooks.renderer.borrow().upgrade()?;
+        Some(renderer.try_borrow().ok()?.cache_stats())
+    }
+
+    fn set_gpu_cache_budget(&self, budget: GpuCacheBudget) -> Result<()> {
+        let hooks = self
+            .renderer_context::<GpuRenderHooks>()
+            .context("cache budgets require a GPU window")?;
+        if let Some(renderer) = hooks.renderer.borrow().upgrade() {
+            renderer.try_borrow_mut()?.set_cache_budget(budget);
+        }
+        hooks.cache_budget.set(budget);
+        Ok(())
+    }
+
+    fn trim_gpu_cache(&self) -> Result<()> {
+        let hooks = self
+            .renderer_context::<GpuRenderHooks>()
+            .context("cache trimming requires a GPU window")?;
+        if let Some(renderer) = hooks.renderer.borrow().upgrade() {
+            renderer.try_borrow_mut()?.trim_cache();
+        }
+        Ok(())
     }
 
     fn observe_gpu_context(
@@ -180,6 +217,8 @@ type Callback = Rc<RefCell<dyn FnMut(GpuFrame<'_>) -> Result<()>>>;
 
 /// Per-window application passes. Registration changes take effect on the next draw.
 pub struct GpuRenderHooks {
+    renderer: RefCell<Weak<RefCell<Renderer>>>,
+    cache_budget: Cell<GpuCacheBudget>,
     context: RefCell<Option<(WindowGpuContext, GpuDeviceWatch)>>,
     listeners: WindowListeners<Option<WindowGpuContext>>,
     captures: WindowCaptures,
@@ -192,6 +231,8 @@ impl GpuRenderHooks {
     /// Creates the hooks for one target. The host schedules a redraw when a stage changes.
     pub fn new(redraw: impl Fn() + 'static) -> Rc<Self> {
         Rc::new(Self {
+            renderer: Default::default(),
+            cache_budget: Default::default(),
             context: Default::default(),
             listeners: Default::default(),
             captures: Default::default(),
@@ -209,6 +250,14 @@ impl GpuRenderHooks {
             .map(|(context, _)| context.clone())
     }
 
+    /// Connects a presenter-owned renderer to this window's cache controls.
+    pub fn bind_renderer(&self, mut renderer: Renderer) -> Rc<RefCell<Renderer>> {
+        renderer.set_cache_budget(self.cache_budget.get());
+        let renderer = Rc::new(RefCell::new(renderer));
+        self.renderer.replace(Rc::downgrade(&renderer));
+        renderer
+    }
+
     /// Publishes the device after its presenter and surface are ready.
     pub fn attach(&self, context: WindowGpuContext, watch: GpuDeviceWatch) {
         self.context.replace(Some((context.clone(), watch)));
@@ -222,6 +271,7 @@ impl GpuRenderHooks {
             .borrow_mut()
             .take_if(|(_, watch)| watch.is_lost());
         if lost.is_some() {
+            self.renderer.replace(Weak::new());
             self.captures.reset();
             self.listeners.notify(None);
         }

@@ -130,6 +130,14 @@ pub(super) struct Filter {
 }
 
 impl Filter {
+    pub(super) fn rows_texture(&self) -> Option<&wgpu::Texture> {
+        self.rows.as_ref().map(|rows| rows.view.texture())
+    }
+
+    pub(super) fn clear_rows(&mut self) {
+        self.rows = None;
+    }
+
     pub fn new(
         device: &wgpu::Device,
         bindings: &wgpu::BindGroupLayout,

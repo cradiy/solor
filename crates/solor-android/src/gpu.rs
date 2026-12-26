@@ -261,7 +261,7 @@ pub(crate) struct GpuPresenter {
     device: wgpu::Device,
     queue: wgpu::Queue,
     hooks: Rc<GpuRenderHooks>,
-    fills: Renderer,
+    fills: Rc<std::cell::RefCell<Renderer>>,
     format: wgpu::TextureFormat,
     background: WindowBackground,
     prefer_transparent: bool,
@@ -381,6 +381,7 @@ impl GpuPresenter {
         };
 
         let watch = solor_render_gpu::GpuDeviceWatch::new(&device, wake.clone());
+        let fills = hooks.bind_renderer(fills);
         hooks.attach(
             WindowGpuContext {
                 adapter: adapter.clone(),
@@ -570,7 +571,7 @@ impl GpuPresenter {
         };
         let view = texture.texture.create_view(&Default::default());
         let drawn = self.hooks.draw(
-            &mut self.fills,
+            &mut *self.fills.try_borrow_mut()?,
             frame,
             &view,
             physical,

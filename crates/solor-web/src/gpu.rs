@@ -89,6 +89,7 @@ impl Startup {
             device_error.store(true, Ordering::Relaxed);
             log::error!("WebGPU rendering failed: {error}");
         }));
+        let renderer = hooks.bind_renderer(self.renderer);
         hooks.attach(
             WindowGpuContext {
                 adapter: self.adapter,
@@ -106,7 +107,7 @@ impl Startup {
             configured: false,
             device: self.device,
             queue: self.queue,
-            renderer: self.renderer,
+            renderer,
             clear,
             failed,
         })
@@ -121,7 +122,7 @@ pub(super) struct Presenter {
     configured: bool,
     device: wgpu::Device,
     queue: wgpu::Queue,
-    renderer: Renderer,
+    renderer: Rc<std::cell::RefCell<Renderer>>,
     clear: wgpu::Color,
     failed: Arc<AtomicBool>,
 }
@@ -167,7 +168,7 @@ impl Presenter {
             Acquisition::Validation => bail!("could not acquire the WebGPU canvas texture"),
         };
         let drawn = self.hooks.draw(
-            &mut self.renderer,
+            &mut *self.renderer.try_borrow_mut()?,
             &frame,
             &texture.texture.create_view(&Default::default()),
             size,

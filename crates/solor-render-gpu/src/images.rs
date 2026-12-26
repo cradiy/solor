@@ -363,6 +363,19 @@ fn surface_texture<'a>(
 }
 
 impl Images {
+    pub(super) fn stats(&self) -> super::GpuTextureStats {
+        let mut stats = super::GpuTextureStats::default();
+        for texture in self.resident.values() {
+            stats.add(&texture.pixels);
+        }
+        stats
+    }
+
+    pub(super) fn trim(&mut self, mut remaining: u64) {
+        self.resident
+            .retain(|_, texture| super::cache::reserve(&mut remaining, &texture.pixels));
+    }
+
     pub(super) fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Self {
         Self {
             sampler: ImageSampler::new(device, queue, Default::default()),

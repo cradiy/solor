@@ -78,19 +78,29 @@ struct Pages {
 }
 
 impl Atlas {
-    pub(super) fn trim(&mut self) {
-        const BYTE_BUDGET: u64 = 4 * 1024 * 1024;
+    pub(super) fn stats(&self) -> (super::GpuTextureStats, usize) {
+        (
+            super::GpuTextureStats {
+                count: self.storage.pages.len(),
+                bytes: self.storage.bytes,
+            },
+            self.entries.len(),
+        )
+    }
+
+    pub(super) fn trim(&mut self, budget: u64) {
+        const SCRATCH_BUDGET: u64 = 4 * 1024 * 1024;
         const ENTRY_BUDGET: usize = 16 * 1024;
-        if self.scratch.data.capacity() as u64 > BYTE_BUDGET {
+        if self.scratch.data.capacity() as u64 > SCRATCH_BUDGET {
             self.scratch = GlyphMask::default();
         }
-        if self.storage.bytes <= BYTE_BUDGET
+        if self.storage.bytes <= budget
             && self.entries.len() + self.svgs.len() + self.platform_text.len() <= ENTRY_BUDGET
         {
             return;
         }
         let mut count: usize = self.storage.pages.iter().map(|page| page.tile_count).sum();
-        while self.storage.bytes > BYTE_BUDGET || count > ENTRY_BUDGET {
+        while self.storage.bytes > budget || count > ENTRY_BUDGET {
             let page = self.storage.pages.pop_front().unwrap();
             self.storage.bytes -=
                 u64::from(page.texture.width()) * u64::from(page.texture.height());

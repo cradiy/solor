@@ -210,7 +210,7 @@ fn capture_matches_presented_backdrop_without_surface_copy_support() -> Result<(
     let hooks = GpuRenderHooks::new(|| {});
     let host: Rc<dyn PlatformWindow> = Rc::new(Host(hooks.clone()));
     let window = WindowHandle::new(Rc::downgrade(&host));
-    let mut renderer = Renderer::new(&device, &queue, format)?;
+    let renderer = hooks.bind_renderer(Renderer::new(&device, &queue, format)?);
     let mut scene = Renderer::new(&device, &queue, format)?;
     let mut ui = Ui::new();
     let view = ui.mount(component(|_| {
@@ -253,14 +253,17 @@ fn capture_matches_presented_backdrop_without_surface_copy_support() -> Result<(
     let frame = ui.record_frame(view)?;
     let capture = window.capture_gpu_frame();
     let other = window.capture_gpu_frame();
-    hooks.draw(
-        &mut renderer,
-        &frame,
-        &target,
-        size,
-        RasterScale(1.),
-        wgpu::Color::WHITE,
-    )?;
+    let draw = || {
+        hooks.draw(
+            &mut renderer.borrow_mut(),
+            &frame,
+            &target,
+            size,
+            RasterScale(1.),
+            wgpu::Color::WHITE,
+        )
+    };
+    draw()?;
     let shot = pollster::block_on(capture)?;
     assert_eq!(shot.pixels(), pollster::block_on(other)?.pixels());
     let displayed = DisplayImage::from(GpuTextureSurface::new(&device, &queue, texture)?);
@@ -271,5 +274,68 @@ fn capture_matches_presented_backdrop_without_surface_copy_support() -> Result<(
     let [r, g, b, _] = shot.pixels()[5 * 35 + 26];
     assert!(b > r && b > g, "glass over the blue scene: {r} {g} {b}");
     assert_eq!(shot.pixels()[8 * 35 + 32], [0, 0, 255, 255]);
+
+    let stats = window.gpu_cache_stats().unwrap();
+    assert!(stats.backdrop.bytes > 0 && stats.buffer_bytes > 0);
+    window.trim_gpu_cache()?;
+    assert_eq!(window.gpu_cache_stats().unwrap().total_bytes(), 0);
+    window.set_gpu_cache_budget(solor_render_gpu::GpuCacheBudget {
+        target_bytes: Some(0),
+        ..Default::default()
+    })?;
+    let capture = window.capture_gpu_frame();
+    draw()?;
+    assert_eq!(shot.pixels(), pollster::block_on(capture)?.pixels());
+    let stats = window.gpu_cache_stats().unwrap();
+    assert_eq!(stats.total_bytes(), stats.buffer_bytes);
+    assert!(stats.buffer_bytes > 0);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires a GPU adapter"]
+fn offscreen_images_outlive_renderer_cache_eviction() -> Result<()> {
+    use solor::platform::ViewRenderer;
+    use solor_render_gpu::GpuCacheBudget;
+
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+    let adapter = pollster::block_on(instance.request_adapter(&Default::default()))?;
+    let (device, queue) = pollster::block_on(adapter.request_device(&Default::default()))?;
+    let mut renderer = Renderer::new(&device, &queue, wgpu::TextureFormat::Rgba8Unorm)?;
+    let size = DeviceSize {
+        width: 64,
+        height: 32,
+    }
+    .at_unit_scale();
+    let mut ui = Ui::with_font(
+        include_bytes!("../../../fixtures/fonts/NotoSansCJKsc-fixture.otf").to_vec(),
+    )?;
+    let asset = ImageAsset::from_rgba8(2, 2, vec![255; 16])?;
+    let view = ui.mount(component(move |_| {
+        div()
+            .w_full()
+            .h_full()
+            .child(image(asset).size(px(8.)))
+            .child(solor::text("Ag"))
+    }))?;
+    ui.layout(view, size)?;
+    let frame = ui.record_frame(view)?;
+    let first = renderer.render(frame, size, RasterScale(1.), false)?;
+    let stats = renderer.cache_stats();
+    assert_eq!(stats.images.bytes, 16);
+    assert_eq!(stats.outputs.bytes, 64 * 32 * 4);
+    assert!(stats.glyph_entries > 0 && stats.masks.bytes > 0);
+    renderer.set_cache_budget(GpuCacheBudget {
+        image_bytes: Some(16),
+        mask_bytes: Some(0),
+        target_bytes: Some(0),
+        buffer_bytes: Some(0),
+    });
+    assert_eq!(renderer.cache_stats().total_bytes(), 16);
+    let second = renderer.render(ui.record_frame(view)?, size, RasterScale(1.), false)?;
+    assert_eq!(renderer.cache_stats().total_bytes(), 16);
+    renderer.trim_cache();
+    assert_eq!(renderer.cache_stats().total_bytes(), 0);
+    assert_eq!(first.readback()?.pixels(), second.readback()?.pixels());
     Ok(())
 }
