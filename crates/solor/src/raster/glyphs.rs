@@ -31,6 +31,7 @@ pub struct GlyphRasterizer {
     outline: Outline,
     scratch: Scratch,
     outlines: OutlineCache,
+    half_pixel_text: bool,
 }
 
 struct CachedOutline {
@@ -75,6 +76,12 @@ impl OutlineCache {
 }
 
 impl GlyphRasterizer {
+    /// Align vertical text origins to half device pixels at 2x density and above.
+    pub fn with_half_pixel_text(mut self) -> Self {
+        self.half_pixel_text = true;
+        self
+    }
+
     /// Retains scaled outlines across baseline phases within the given byte budget.
     pub fn with_outline_cache(bytes: usize) -> Self {
         Self {
@@ -93,7 +100,7 @@ impl GlyphRasterizer {
         &mut self,
         paragraph: &Paragraph,
         span: Option<&crate::text::GlyphSpan>,
-        at: Origin,
+        mut at: Origin,
         scale: RasterScale,
         bounds: Clip,
         mut visit: impl FnMut(
@@ -103,6 +110,10 @@ impl GlyphRasterizer {
         ) -> Result<()>,
     ) -> Result<()> {
         const Y_PHASES: i64 = 32;
+        if self.half_pixel_text && scale.0 >= 2. {
+            let steps = scale.0 * 2.;
+            at.y = crate::px(((f64::from(at.y) * steps).round() / steps) as f32);
+        }
         let factor = scale.0 as f32;
         let lines = match span {
             Some(s) => std::slice::from_ref(

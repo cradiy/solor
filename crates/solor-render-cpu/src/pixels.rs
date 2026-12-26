@@ -82,7 +82,7 @@ impl Surface {
         );
         let viewport = Clip::canvas(size).intersect(clip);
         let mut glyphs = GlyphRasterizer::default();
-        let mut text = TextRaster::new(scale, origin, cache, &mut glyphs, false);
+        let mut text = TextRaster::new(scale, origin, cache, &mut glyphs);
         for draw in &frame.draws {
             text.draw(
                 &mut surface,
@@ -278,7 +278,6 @@ fn divide_channel_pair(value: u32) -> u32 {
 
 pub(super) struct TextRaster<'a> {
     glyphs: &'a mut GlyphRasterizer,
-    half_pixel_text: bool,
     scratch: Image,
     scale: RasterScale,
     origin: (i64, i64),
@@ -291,11 +290,9 @@ impl<'a> TextRaster<'a> {
         origin: (i64, i64),
         cache: Option<&'a mut GlyphMasks>,
         glyphs: &'a mut GlyphRasterizer,
-        half_pixel_text: bool,
     ) -> Self {
         Self {
             glyphs,
-            half_pixel_text: half_pixel_text && scale.0 >= 2.,
             scratch: Image::new(),
             scale,
             origin,
@@ -362,11 +359,6 @@ impl<'a> TextRaster<'a> {
                     &mut paint,
                 )
             });
-        }
-        let mut at = at;
-        if self.half_pixel_text {
-            let steps = scale.0 * 2.;
-            at.y = solor::px(((f64::from(at.y) * steps).round() / steps) as f32);
         }
         self.glyphs.visit(
             paragraph,

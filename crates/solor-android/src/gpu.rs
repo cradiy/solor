@@ -379,7 +379,7 @@ impl GpuPresenter {
         );
 
         let fills = match Renderer::new(&device, &queue, format) {
-            Ok(fills) => fills,
+            Ok(fills) => fills.with_half_pixel_text(),
             Err(error) => {
                 drop(surface);
                 return Err((error, native));

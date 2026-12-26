@@ -358,6 +358,13 @@ impl Renderer {
         })
     }
 
+    /// Align vertical text origins to half device pixels at 2x density and above
+    /// to reduce glyph atlas churn during scrolling.
+    pub fn with_half_pixel_text(mut self) -> Self {
+        self.rasterizer = self.rasterizer.with_half_pixel_text();
+        self
+    }
+
     /// Clears the target and draws the frame in paint order.
     pub fn draw(
         &mut self,
