@@ -269,6 +269,8 @@ impl RepairIndex {
         {
             surface.copy_region(snap_surface, clip);
             start = count;
+        } else if self.backdrop_inputs.is_empty() && self.blocks.is_empty() {
+            surface.clear_uncovered_rows(clip, background, &draws[start..], scale)?;
         } else {
             surface.clear_region(clip, background);
         }
@@ -291,6 +293,48 @@ impl RepairIndex {
 }
 
 impl Surface {
+    // Without backdrop sampling, opaque fills can initialize whole scanlines
+    // during replay. Only the gaps and fractional edges need a separate clear.
+    fn clear_uncovered_rows(
+        &mut self,
+        mut remaining: Clip,
+        background: [u8; 4],
+        draws: &[Draw],
+        scale: RasterScale,
+    ) -> Result<()> {
+        for draw in draws {
+            let Draw::Fill { origin, size, .. } = draw else {
+                continue;
+            };
+            let top = f64::from(origin.y) * scale.0;
+            let bottom = top + f64::from(size.height) * scale.0;
+            let clipped = super::clip_to_content(remaining, draw.content_clip(), scale);
+            let band = Clip {
+                top: clipped.top.max(top.ceil() as i64),
+                bottom: clipped.bottom.min(bottom.floor() as i64),
+                ..remaining
+            };
+            if band.empty() || opaque_cover(draw, scale, band)?.is_none() {
+                continue;
+            }
+            if remaining.top < band.top {
+                self.clear_region(
+                    Clip {
+                        bottom: band.top,
+                        ..remaining
+                    },
+                    background,
+                );
+            }
+            remaining.top = band.bottom;
+            if remaining.empty() {
+                return Ok(());
+            }
+        }
+        self.clear_region(remaining, background);
+        Ok(())
+    }
+
     pub(crate) fn clear_region(&mut self, clip: Clip, background: [u8; 4]) {
         let stride = self.size.width as usize * 4;
         let start = clip.top as usize * stride + clip.left as usize * 4;
