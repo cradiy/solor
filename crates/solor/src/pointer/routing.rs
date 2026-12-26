@@ -1232,18 +1232,19 @@ impl Delivery<'_> {
             context,
             phase,
             stopped: false,
-            received: delta,
-            remaining: if after || built_in {
-                delta
-            } else {
-                ScrollDelta::default()
-            },
+            available: delta,
+            remaining: None,
         };
         callback.as_ref().expect("registered scroll listener")(
             &ScrollEvent { pointer, delta },
             &mut cx,
         )?;
-        Ok((cx.remaining, cx.stopped))
+        let default = if after || built_in {
+            delta
+        } else {
+            ScrollDelta::default()
+        };
+        Ok((cx.remaining.unwrap_or(default), cx.stopped))
     }
 
     fn drag_scroll(

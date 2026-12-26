@@ -3032,3 +3032,55 @@ fn boundary_can_isolate_drag_and_forward_only_fling_to_a_sibling() -> Result<()>
     assert_eq!(outer.metrics().unwrap().offset.y, px(0.));
     Ok(())
 }
+
+#[test]
+fn successive_scroll_targets_share_one_remainder() -> Result<()> {
+    use solor::{
+        ScrollHandle,
+        pointer::{PointerInput::Scroll, ScrollDelta},
+    };
+    let mut ui = Ui::new();
+    let handles = [
+        ScrollHandle::new(),
+        ScrollHandle::new(),
+        ScrollHandle::new(),
+    ];
+    let [first, second, third] = handles.clone();
+    let view = ui.mount(component(move |_| {
+        let column = |handle: &ScrollHandle, height| {
+            div()
+                .w(px(30.))
+                .h(px(40.))
+                .overflow_y_scroll()
+                .track_scroll(handle)
+                .child(div().h(px(height)).flex_shrink(0.))
+        };
+        let next = column(&second, 55.);
+        let last = column(&third, 90.);
+        div()
+            .flex_row()
+            .child(column(&first, 50.).on_scroll_remainder(move |_, cx| {
+                cx.forward_to(&second)?;
+                cx.forward_to(&third)
+            }))
+            .child(next)
+            .child(last)
+    }))?;
+    accept(&mut ui, view, 100.)?;
+    ui.dispatch_pointer(
+        view,
+        Scroll(
+            sample(1, 10., 10.),
+            ScrollDelta {
+                x: px(0.),
+                y: px(40.),
+            },
+        ),
+    )?;
+    accept(&mut ui, view, 100.)?;
+    assert_eq!(
+        handles.map(|h| h.metrics().unwrap().offset.y.get()),
+        [10., 15., 15.]
+    );
+    Ok(())
+}

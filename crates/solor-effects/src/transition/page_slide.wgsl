@@ -17,7 +17,7 @@ fn compose(uv: vec2f, params: vec4f, size: vec2f) -> vec4f {
     let shift = 1. - travel;
     let behind = uv + vec2f(select(shift * 0.25, 0., free), 0.);
     var color: vec4f;
-    if back { color = sample_second(behind); }
+    if back { color = sample_second(vec2f(min(behind.x, 1. - layer_texel_size().x * 0.5), behind.y)); }
     else { color = sample_first(behind); }
     return mix(vec4f(color.rgb * (1. - 0.15 * shift), color.a), top, coverage);
 }

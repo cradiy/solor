@@ -51,7 +51,7 @@ pub(crate) struct BackDrag {
     pub offset: crate::layout::Origin,
 }
 
-type Callback = Box<dyn Fn(BackEvent, Option<BackDrag>, &mut Context<'_>) -> Result<()>>;
+type Callback = Box<dyn Fn(BackEvent, Option<BackDrag>, bool, &mut Context<'_>) -> Result<()>>;
 
 pub(crate) struct Handler {
     enabled: Property<bool>,
@@ -68,14 +68,16 @@ impl<E: Element> Node<E> {
         enabled: impl Into<Property<bool>>,
         handler: impl Fn(BackEvent, &mut Context<'_>) -> Result<()> + 'static,
     ) -> Self {
-        self.on_back_with_swipe(enabled.into(), None, move |event, _, cx| handler(event, cx))
+        self.on_back_with_swipe(enabled.into(), None, move |event, _, _, cx| {
+            handler(event, cx)
+        })
     }
 
     pub(crate) fn on_back_with_swipe(
         mut self,
         enabled: Property<bool>,
         swipe: Option<crate::PageDrag>,
-        handler: impl Fn(BackEvent, Option<BackDrag>, &mut Context<'_>) -> Result<()> + 'static,
+        handler: impl Fn(BackEvent, Option<BackDrag>, bool, &mut Context<'_>) -> Result<()> + 'static,
     ) -> Self {
         self.handlers.get_or_insert_with(Default::default).back = Some(Box::new(Handler {
             enabled,
@@ -168,6 +170,8 @@ impl Ui {
         let state = self.state.get_mut();
         let current = instance.back_target(state)?;
         let preview = &mut instance.back.preview;
+        let finishes_preview =
+            preview.is_some() && matches!(event, BackEvent::Committed | BackEvent::Cancelled);
         let captured = match event {
             BackEvent::Started { .. } => {
                 *preview = Some(current);
@@ -209,6 +213,7 @@ impl Ui {
                     (handler.callback)(
                         event,
                         drag,
+                        finishes_preview,
                         &mut Context {
                             focus: Some(
                                 instance

@@ -2442,10 +2442,9 @@ impl Ui {
                                 .get(&view)
                                 .is_some_and(|inst| inst.scene.geometry(owner).is_some());
                             if has_layout && (interactive || !spec.duration.is_zero()) {
-                                inner.capturing.set(true);
-                                let captured = self.record_subtree(view, owner);
-                                inner.capturing.set(false);
-                                let old_draws = captured?;
+                                let (old_draws, interrupted) = inner.capture(|composed| {
+                                    self.record_subtree(view, owner, composed)
+                                })?;
                                 let key = snapshot_transition::next_snapshot_key();
                                 let initial_eased = if interactive {
                                     0.0
@@ -2468,6 +2467,7 @@ impl Ui {
                                     Some(snapshot_transition::ActiveSnapshot {
                                         key,
                                         old_draws,
+                                        interrupted,
                                         spec,
                                         playback,
                                         linear: 0.0,

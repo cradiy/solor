@@ -124,14 +124,56 @@ fn same_route_has_distinct_state_and_stale_back_cannot_pop_a_replacement() -> Re
     Ok(())
 }
 
+const FADE: &str = "fn compose(uv: vec2f, p: vec4f, size: vec2f) -> vec4f {
+        return mix(sample_first(uv), sample_second(uv), p.x);
+    }";
+
+#[test]
+fn old_back_release_cannot_pop_a_page_restored_by_a_later_pop() -> Result<()> {
+    use solor::{Draw, Fill, SnapshotTransitionSpec, rgb};
+    use std::time::Duration;
+
+    let mut ui = Ui::new();
+    let stack = ui
+        .context()
+        .navigation_stack_with_transition(0x112233, |_| {
+            SnapshotTransitionSpec::new(FADE, Duration::from_millis(200))
+        });
+    stack.push(0x778899, &mut ui.context())?;
+    let view = ui.mount(component(move |_| {
+        stack.host(|color| div().flex_1().bg(rgb(*color)))
+    }))?;
+    submit(&mut ui, view)?;
+    ui.dispatch_back(
+        view,
+        BackEvent::Started {
+            edge: Some(BackEdge::Left),
+        },
+    )?;
+    ui.dispatch_back(view, BackEvent::Progress { progress: 0.25 })?;
+    submit(&mut ui, view)?;
+    stack.push(0x334455, &mut ui.context())?;
+    submit(&mut ui, view)?;
+    stack.pop(&mut ui.context())?;
+    submit(&mut ui, view)?;
+    ui.dispatch_back(view, BackEvent::Committed)?;
+    for ms in [0, 300] {
+        ui.dispatch_frame(view, Duration::from_millis(ms))?;
+        submit(&mut ui, view)?;
+    }
+    assert_eq!(*stack.current(&ui.context())?, 0x778899);
+    assert!(matches!(ui.record_frame(view)?.draws(),
+        [Draw::Fill { fill: Fill::Solid(c), .. }] if *c == rgb(0x778899)));
+    ui.dispatch_back(view, BackEvent::Committed)?;
+    assert_eq!(*stack.current(&ui.context())?, 0x112233);
+    Ok(())
+}
+
 #[test]
 fn predictive_back_previews_without_popping_and_resumes_from_the_finger() -> Result<()> {
     use solor::{Draw, Fill, SnapshotTransitionSpec, rgb};
     use std::time::Duration;
     let mut ui = Ui::new();
-    const FADE: &str = "fn compose(uv: vec2f, p: vec4f, size: vec2f) -> vec4f {
-        return mix(sample_first(uv), sample_second(uv), p.x);
-    }";
     let stack = ui
         .context()
         .navigation_stack_with_transition(0x112233, |_| {
@@ -171,6 +213,9 @@ fn predictive_back_previews_without_popping_and_resumes_from_the_finger() -> Res
     };
     for (commit, interrupt) in [(false, false), (false, true), (true, false)] {
         assert!(ui.dispatch_back(view, start)?);
+        if commit {
+            pair(&mut ui, 0x778899, 0x112233, 0.25)?;
+        }
         ui.dispatch_back(view, BackEvent::Progress { progress: 1.0 })?;
         pair(&mut ui, 0x778899, 0x112233, 0.5)?;
         assert_eq!(

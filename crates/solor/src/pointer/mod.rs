@@ -426,8 +426,8 @@ pub struct ScrollContext<'a> {
     context: Context<'a>,
     phase: ScrollPhase,
     stopped: bool,
-    received: ScrollDelta,
-    remaining: ScrollDelta,
+    available: ScrollDelta,
+    remaining: Option<ScrollDelta>,
 }
 
 impl ScrollContext<'_> {
@@ -442,20 +442,26 @@ impl ScrollContext<'_> {
     }
 
     /// Sends the available distance to a specific viewport instead of its ancestors.
-    /// Subsequent fling steps continue only while some viewport consumes motion.
+    /// Each call forwards only what earlier targets left unconsumed.
     pub fn forward_to(&mut self, target: &impl ScrollTarget) -> Result<()> {
-        let used = target.consume_scroll(self.received, &mut self.context)?;
-        self.propagate_remaining(ScrollDelta {
-            x: self.received.x - used.x,
-            y: self.received.y - used.y,
-        })?;
+        let delta = self.remaining.unwrap_or(self.available);
+        self.available = delta;
+        if delta != ScrollDelta::default() {
+            let used = target.consume_scroll(delta, &mut self.context)?;
+            let remaining = ScrollDelta {
+                x: delta.x - used.x,
+                y: delta.y - used.y,
+            };
+            self.propagate_remaining(remaining)?;
+            self.available = remaining;
+        }
         self.stop_propagation();
         Ok(())
     }
 
-    /// Passes the full delta to this element's viewport, then any remainder to its parent.
+    /// Passes the available delta to this element's viewport, then any remainder to its parent.
     pub fn propagate(&mut self) {
-        self.remaining = self.received;
+        self.remaining = Some(self.available);
     }
 
     /// Forwards the unconsumed distance after this callback succeeds. Each signed component
@@ -466,10 +472,10 @@ impl ScrollContext<'_> {
             (received.get().min(0.0)..=received.get().max(0.0)).contains(&part.get())
         };
         anyhow::ensure!(
-            within(self.received.x, remaining.x) && within(self.received.y, remaining.y),
+            within(self.available.x, remaining.x) && within(self.available.y, remaining.y),
             "scroll remainder outside the received delta"
         );
-        self.remaining = remaining;
+        self.remaining = Some(remaining);
         Ok(())
     }
 }

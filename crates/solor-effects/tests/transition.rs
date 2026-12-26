@@ -267,3 +267,72 @@ fn free_page_drag_exposes_two_sides_and_preserves_source_rows() {
         assert_eq!(&out[start + 2..start + 4], &base[..2]);
     }
 }
+
+#[test]
+fn interrupted_navigation_resumes_from_the_composed_frame() -> anyhow::Result<()> {
+    use solor::{BackEdge, BackEvent, Styled, Ui, component, div, rgb};
+    use solor_render_cpu::pixels::Surface;
+    use std::time::Duration;
+
+    let mut ui = Ui::new();
+    let stack = ui
+        .context()
+        .navigation_stack_with_transition(0x0000c8, solor_effects::page_slide);
+    let view = ui.mount(component(move |_| {
+        stack.host(|color| div().flex_1().bg(rgb(*color)))
+    }))?;
+    let draw = |ui: &mut Ui| -> anyhow::Result<Vec<u8>> {
+        let size = DeviceSize {
+            width: 100,
+            height: 100,
+        };
+        ui.flush()?;
+        ui.layout(view, size.at_unit_scale())?;
+        let frame = ui.record_frame(view)?;
+        let pixels = Surface::draw_view(&frame, size, RasterScale::ONE)?.rgba;
+        ui.accept_pointer_frame(frame.into_pointer_frame())?;
+        Ok(pixels)
+    };
+    let start = BackEvent::Started {
+        edge: Some(BackEdge::Left),
+    };
+    draw(&mut ui)?;
+    stack.push(0xf00000, &mut ui.context())?;
+    draw(&mut ui)?;
+    for ms in [0, 50] {
+        ui.dispatch_frame(view, Duration::from_millis(ms))?;
+    }
+    let push = draw(&mut ui)?;
+    ui.dispatch_back(view, start)?;
+    assert!(draw(&mut ui)? == push);
+    ui.dispatch_back(view, BackEvent::Progress { progress: 0.5 })?;
+    draw(&mut ui)?;
+    ui.dispatch_back(view, BackEvent::Cancelled)?;
+    for ms in [100, 300] {
+        ui.dispatch_frame(view, Duration::from_millis(ms))?;
+        draw(&mut ui)?;
+    }
+    assert!(draw(&mut ui)? == push);
+    assert!(ui.record_frame(view)?.requests_animation_frame());
+    for ms in [600, 1000] {
+        ui.dispatch_frame(view, Duration::from_millis(ms))?;
+        draw(&mut ui)?;
+    }
+    assert!(
+        draw(&mut ui)?
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .all(|p| *p == [240, 0, 0, 255])
+    );
+    assert!(!ui.record_frame(view)?.requests_animation_frame());
+
+    ui.dispatch_back(view, start)?;
+    ui.dispatch_back(view, BackEvent::Progress { progress: 0.25 })?;
+    let preview = draw(&mut ui)?;
+    stack.replace(0x00e000, &mut ui.context())?;
+    assert!(draw(&mut ui)? == preview);
+    ui.dispatch_back(view, BackEvent::Committed)?;
+    assert_eq!(*stack.current(&ui.context())?, 0x00e000);
+    Ok(())
+}

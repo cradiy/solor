@@ -48,6 +48,7 @@ pub enum NavigationAction {
 struct Gesture {
     edge: Option<BackEdge>,
     duration: Duration,
+    start: f32,
     preview_limit: f32,
 }
 
@@ -97,7 +98,7 @@ impl Context<'_> {
     ) -> NavigationStack<R> {
         let mut stack = self.navigation_stack(root);
         let motion = Motion {
-            snapshot: SnapshotTransition::new(self),
+            snapshot: SnapshotTransition::create(self, true),
             effect: Box::new(effect),
             visible: self.signal(stack.top(self).expect("new stack has a root")),
             gesture: Cell::new(None),
@@ -194,6 +195,7 @@ impl<R: 'static> NavigationStack<R> {
             return Ok(());
         };
         let motion = cx.read(handle)?.clone();
+        motion.gesture.take();
         let top = self.top(cx)?;
         let visible = motion.visible;
         motion
@@ -205,8 +207,13 @@ impl<R: 'static> NavigationStack<R> {
         self,
         event: BackEvent,
         drag: Option<crate::back::BackDrag>,
+        finishes_preview: bool,
         cx: &mut Context<'_>,
     ) -> Result<()> {
+        // A stack mutation ends the preview even if it later restores the same top page.
+        if finishes_preview && cx.read(self.preview)?.is_none() {
+            return Ok(());
+        }
         let preview = match event {
             BackEvent::Started { edge } => Some(BackGesture {
                 edge,
@@ -281,7 +288,9 @@ impl<R: 'static> NavigationStack<R> {
                 let host = snapshot_transition(snapshot, content).on_back_with_swipe(
                     self.can_pop(),
                     self.drag_back,
-                    move |event, drag, cx| self.back(event, drag, cx),
+                    move |event, drag, finishes_preview, cx| {
+                        self.back(event, drag, finishes_preview, cx)
+                    },
                 );
                 (host.into_element().0)(target, cx, units)
             })))
@@ -316,7 +325,9 @@ impl<R: 'static> NavigationStack<R> {
                     slot = slot.on_back_with_swipe(
                         self.can_pop(),
                         self.drag_back,
-                        move |event, drag, cx| self.back(event, drag, cx),
+                        move |event, drag, finishes_preview, cx| {
+                            self.back(event, drag, finishes_preview, cx)
+                        },
                     );
                 }
                 slot.child(content)
@@ -341,6 +352,7 @@ impl<R: 'static> Motion<R> {
                 let mut gesture = Gesture {
                     edge,
                     duration: Duration::ZERO,
+                    start: 0.,
                     preview_limit: 1.,
                 };
                 let follow = match edge {
@@ -360,7 +372,7 @@ impl<R: 'static> Motion<R> {
                         // During rollback the live subtree is still the destination.
                         // Recapturing it would put the same page on both sides.
                         if *cx.read(visible)? == previous && self.snapshot.is_active() {
-                            self.snapshot.replay_interactive(cx, spec)?;
+                            gesture.start = self.snapshot.replay_interactive(cx, spec)?;
                         } else {
                             self.snapshot
                                 .start_interactive(cx, spec, move |cx| cx.set(visible, previous))?;
@@ -377,7 +389,8 @@ impl<R: 'static> Motion<R> {
                 {
                     self.snapshot.set_drag_progress(
                         cx,
-                        progress.clamp(0., 1.) * gesture.preview_limit,
+                        gesture.start
+                            + progress.clamp(0., 1.) * (gesture.preview_limit - gesture.start),
                         direction,
                     )?;
                 }

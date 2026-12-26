@@ -1293,9 +1293,13 @@ impl Ui {
         })
     }
 
-    /// Records the current laid-out descendants strictly inside a [`LayerPairRole::Owner`] node
-    /// in view coordinates, used to freeze a [`crate::SnapshotTransition`] before committing state.
-    pub(crate) fn record_subtree(&self, view: ViewId, owner: crate::NodeId) -> Result<Vec<Draw>> {
+    /// Captures the live subtree, optionally including its current transition.
+    pub(crate) fn record_subtree(
+        &self,
+        view: ViewId,
+        owner: crate::NodeId,
+        composed: bool,
+    ) -> Result<Vec<Draw>> {
         let instance = self.instance(view)?;
         let pointer = self.prepare_pointer_frame(view)?;
         let events = pointer.group_events();
@@ -1329,7 +1333,11 @@ impl Ui {
         if matches!(events.get(inner_start), Some((_, GroupEvent::PairInputs))) {
             inner_start += 1;
         }
-        let inner_events = &events[inner_start..close_event_idx];
+        let (first, inner_events) = if composed {
+            (open_paint_idx, &events[open_event_idx..=close_event_idx])
+        } else {
+            (open_paint_idx + 1, &events[inner_start..close_event_idx])
+        };
 
         let mut state = self.state.try_borrow_mut()?;
         let mut draws = Vec::new();
@@ -1343,7 +1351,7 @@ impl Ui {
             .paint_order()
             .enumerate()
             .take(close_paint_idx)
-            .skip(open_paint_idx + 1)
+            .skip(first)
         {
             groups.advance(index, instance, &mut draws);
             instance.paint_at(&entry, &mut state, &mut draws, None)?;

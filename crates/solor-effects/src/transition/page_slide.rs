@@ -184,6 +184,8 @@ fn slide(
         fg.start.max((left + full - radius).floor() as usize)..fg.end,
     ];
     let base_offset = (shift + 0.5).floor() as usize;
+    // The trailing corners can reveal pixels beyond the parallax-shifted page.
+    let last_column = ((full - region.offset[0] as f32).round() as usize).saturating_sub(1);
     let row_delta = (0.5 - dy).floor() as isize;
     for (y, (row, base)) in out
         .chunks_exact_mut(width)
@@ -207,7 +209,10 @@ fn slide(
                 let local_x = x as f32 + 0.5 - left;
                 let coverage = corner_coverage(local_x.min(full - local_x), inset_y, radius);
                 if coverage < 1. {
-                    let mut behind = base.get(x + base_offset).copied().unwrap_or_default();
+                    let mut behind = base
+                        .get((x + base_offset).min(last_column))
+                        .copied()
+                        .unwrap_or_default();
                     for c in &mut behind[..3] {
                         *c = (f32::from(*c) * brightness + 0.5) as u8;
                     }

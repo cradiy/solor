@@ -183,15 +183,61 @@ pub(crate) enum TransitionPlayback {
 pub(crate) struct ActiveSnapshot {
     pub key: u64,
     pub old_draws: Vec<Draw>,
+    pub interrupted: Option<Box<Interrupted>>,
     pub spec: SnapshotTransitionSpec,
     pub playback: TransitionPlayback,
     pub linear: f32,
     pub eased: f32,
 }
 
+// Only the playback state needs to survive a cancelled interruption. The frozen
+// layer already contains the earlier source commands.
+pub(crate) struct Interrupted {
+    spec: SnapshotTransitionSpec,
+    linear: f32,
+    eased: f32,
+}
+
+impl ActiveSnapshot {
+    fn resume(mut self) -> Option<Self> {
+        let previous = self.interrupted.take()?;
+        let Draw::LayerPair {
+            inputs: [source, _],
+            snapshot_key: Some(key),
+            ..
+        } = self.old_draws.pop()?
+        else {
+            return None;
+        };
+        let duration = previous
+            .spec
+            .duration
+            .mul_f32(1. - previous.linear.clamp(0., 1.));
+        if duration.is_zero() {
+            return None;
+        }
+        Some(Self {
+            key,
+            old_draws: source,
+            interrupted: None,
+            playback: TransitionPlayback::Timed {
+                from: previous.eased,
+                to: 1.,
+                duration,
+                started_at: crate::Instant::now(),
+                start_time: None,
+                rollback: None,
+            },
+            spec: previous.spec,
+            linear: previous.linear,
+            eased: previous.eased,
+        })
+    }
+}
+
 pub(crate) struct SnapshotInner {
     pub mounted: Cell<bool>,
-    pub capturing: Cell<bool>,
+    pub navigation: bool,
     pub pending: RefCell<Option<PendingAction>>,
     pub active: RefCell<Option<ActiveSnapshot>>,
     pub warm_shaders: RefCell<Vec<LayerShader>>,
@@ -199,6 +245,61 @@ pub(crate) struct SnapshotInner {
     pub active_sig: Signal<bool>,
     pub animating_sig: Signal<bool>,
     pub progress_sig: Signal<f32>,
+}
+
+impl SnapshotInner {
+    pub(crate) fn capture(
+        &self,
+        record: impl FnOnce(bool) -> Result<Vec<Draw>>,
+    ) -> Result<(Vec<Draw>, Option<Box<Interrupted>>)> {
+        // Keep only one interrupted composition. Repeated retargets at progress
+        // zero share the same source instead of building a recursive layer tree.
+        let mut guard = self.active.borrow_mut();
+        if self.navigation
+            && let Some(active) = guard.as_mut()
+        {
+            if active.interrupted.is_some() && active.linear == 0. && active.eased == 0. {
+                return Ok((
+                    std::mem::take(&mut active.old_draws),
+                    active.interrupted.take(),
+                ));
+            }
+            if active.interrupted.is_none() {
+                let previous = Box::new(Interrupted {
+                    spec: active.spec.clone(),
+                    linear: active.linear,
+                    eased: active.eased,
+                });
+                drop(guard);
+                return Ok((record(true)?, Some(previous)));
+            }
+        }
+        drop(guard);
+        Ok((record(false)?, None))
+    }
+
+    fn rollback(
+        &self,
+        cx: &mut Context<'_>,
+        rollback: impl FnOnce(&mut Context<'_>) -> Result<()>,
+    ) -> Result<()> {
+        let resumed = self.active.take().and_then(ActiveSnapshot::resume);
+        if let Some(active) = resumed {
+            cx.update_in_place(self.progress_sig, |value| *value = active.linear)?;
+            *self.active.borrow_mut() = Some(active);
+            cx.set(self.animating_sig, true)?;
+        } else {
+            cx.set(self.animating_sig, false)?;
+            cx.set(self.active_sig, false)?;
+            cx.set(self.progress_sig, 0.)?;
+        }
+        rollback(cx)?;
+        if self.mounted.get() {
+            *self.pending.borrow_mut() = Some(PendingAction::SnapOnly);
+            cx.update(self.trigger, |rev| *rev = rev.wrapping_add(1))?;
+        }
+        Ok(())
+    }
 }
 
 /// Retained controller driving [`snapshot_transition`] for a mounted subtree.
@@ -218,10 +319,14 @@ impl Eq for SnapshotTransition {}
 impl SnapshotTransition {
     /// Creates a new transition controller scoped to `cx`.
     pub fn new(cx: &mut Context<'_>) -> Self {
+        Self::create(cx, false)
+    }
+
+    pub(crate) fn create(cx: &mut Context<'_>, navigation: bool) -> Self {
         Self {
             inner: Rc::new(SnapshotInner {
                 mounted: Cell::new(false),
-                capturing: Cell::new(false),
+                navigation,
                 pending: RefCell::new(None),
                 active: RefCell::new(None),
                 warm_shaders: RefCell::new(Vec::new()),
@@ -293,12 +398,25 @@ impl SnapshotTransition {
     pub(crate) fn replay_interactive(
         &self,
         cx: &mut Context<'_>,
-        spec: SnapshotTransitionSpec,
-    ) -> Result<()> {
-        if let Some(active) = self.inner.active.borrow_mut().as_mut() {
-            active.spec = spec;
-        }
-        self.set_progress(cx, 0.)
+        mut spec: SnapshotTransitionSpec,
+    ) -> Result<f32> {
+        let mut guard = self.inner.active.borrow_mut();
+        let Some(active) = guard.as_mut() else {
+            return Ok(0.);
+        };
+        let start = if active.spec.shader == spec.shader {
+            spec.direction = active.spec.direction;
+            active.eased.clamp(0., spec.back_preview_limit)
+        } else {
+            0.
+        };
+        active.spec = spec;
+        active.playback = TransitionPlayback::Interactive;
+        active.linear = start;
+        active.eased = start;
+        cx.set(self.inner.animating_sig, false)?;
+        cx.update_in_place(self.inner.progress_sig, |progress| *progress = start)?;
+        Ok(start)
     }
 
     /// Updates progress directly during an interactive transition (e.g. from a pointer drag).
@@ -380,16 +498,7 @@ impl SnapshotTransition {
     ) -> Result<()> {
         if duration.is_zero() || self.inner.active.borrow().is_none() {
             *self.inner.pending.borrow_mut() = None;
-            *self.inner.active.borrow_mut() = None;
-            cx.set(self.inner.animating_sig, false)?;
-            cx.set(self.inner.progress_sig, 0.0)?;
-            cx.set(self.inner.active_sig, false)?;
-            rollback(cx)?;
-            if self.inner.mounted.get() {
-                *self.inner.pending.borrow_mut() = Some(PendingAction::SnapOnly);
-                cx.update(self.inner.trigger, |rev| *rev = rev.wrapping_add(1))?;
-            }
-            return Ok(());
+            return self.inner.rollback(cx, rollback);
         }
         {
             let mut guard = self.inner.active.borrow_mut();
@@ -530,23 +639,20 @@ pub fn snapshot_transition(controller: SnapshotTransition, content: impl IntoEle
                         if u >= 1.0 {
                             finished_target = Some(*to);
                             rollback = pending_rollback.take();
-                            *guard = None;
+                            if rollback.is_none() {
+                                *guard = None;
+                            }
                         }
                         linear
                     }
                 }
             };
-            if let Some(target) = finished_target {
+            if let Some(rollback) = rollback {
+                inner_frame.rollback(cx, rollback)?;
+            } else if let Some(target) = finished_target {
                 cx.set(progress_sig, target)?;
                 cx.set(animating_sig, false)?;
                 cx.set(active_sig, false)?;
-                if let Some(rollback) = rollback {
-                    rollback(cx)?;
-                    if inner_frame.mounted.get() {
-                        *inner_frame.pending.borrow_mut() = Some(PendingAction::SnapOnly);
-                        cx.update(inner_frame.trigger, |rev| *rev = rev.wrapping_add(1))?;
-                    }
-                }
             } else {
                 cx.set(progress_sig, next_linear)?;
             }
@@ -557,9 +663,6 @@ pub fn snapshot_transition(controller: SnapshotTransition, content: impl IntoEle
             // interactive scrub, and Idle <-> Active transition.
             let _ = cx.read(active_sig)?;
             let _ = *cx.read(progress_sig)?;
-            if inner_paint.capturing.get() {
-                return Ok(());
-            }
             let guard = inner_paint.active.borrow();
             let Some(active) = guard.as_ref() else {
                 return Ok(());
