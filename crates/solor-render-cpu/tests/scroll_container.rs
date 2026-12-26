@@ -43,7 +43,7 @@ fn click(window: &mut CpuWindow, p: PointerSample) -> Result<()> {
 }
 
 #[test]
-fn batched_touch_samples_start_fling_on_the_display_clock() -> Result<()> {
+fn batched_and_resampled_touch_gestures_start_fling_on_the_display_clock() -> Result<()> {
     use std::time::Duration;
 
     let handle = solor::ScrollHandle::new();
@@ -91,6 +91,27 @@ fn batched_touch_samples_start_fling_on_the_display_clock() -> Result<()> {
     assert_eq!(distance(136)?, first);
     let second = distance(146)?;
     assert!((15.0..16.).contains(&second), "{second}");
+
+    // A new drag moves 10 px per frame, sampled 5 ms before display.
+    let before = handle.metrics().unwrap().offset.y.get();
+    window.pointer_at(
+        PointerInput::Down(touch(100.), PointerButton::Primary),
+        ms(200),
+    )?;
+    window.pointer_at(PointerInput::Move(touch(90.)), ms(210))?;
+    window.pointer_at(PointerInput::Move(touch(80.)), ms(220))?;
+    window.event(WindowEvent::FrameReady(ms(225)))?;
+    submit(&mut window)?;
+    window.pointer_at(
+        PointerInput::Up(touch(76.), PointerButton::Primary),
+        ms(226),
+    )?;
+    for (time, expected) in [(235, 30.), (245, 40.)] {
+        window.event(WindowEvent::FrameReady(ms(time)))?;
+        submit(&mut window)?;
+        let travel = handle.metrics().unwrap().offset.y.get() - before;
+        assert!((travel - expected).abs() < 0.5, "{travel}");
+    }
     Ok(())
 }
 

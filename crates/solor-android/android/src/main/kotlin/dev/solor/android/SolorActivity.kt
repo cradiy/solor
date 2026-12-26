@@ -945,6 +945,7 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
             return true
         }
         val index = event.actionIndex
+        val releasedDrag = event.actionMasked == MotionEvent.ACTION_UP && !tap
         val timestamp = if (Build.VERSION.SDK_INT >= 34) event.eventTimeNanos else event.eventTime * 1_000_000L
         var showIme = false
         when (event.actionMasked) {
@@ -994,7 +995,7 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
                 handler.postDelayed(longPress, ViewConfiguration.getLongPressTimeout().toLong())
             }
         }
-        requestFrame()
+        if (releasedDrag) queueFrame(FrameRequest.CONTINUOUS) else requestFrame()
         return true
     }
 }

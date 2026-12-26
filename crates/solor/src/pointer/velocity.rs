@@ -63,6 +63,17 @@ impl MotionSamples {
         self.samples[self.len - 1] = (position, at);
     }
 
+    pub(super) fn last_interval(&self) -> Option<(Duration, Duration)> {
+        if self.len < 3 {
+            return None;
+        }
+        let end = self.samples[self.len - 1].1;
+        let interval = end.checked_sub(self.samples[self.len - 2].1)?;
+        (MIN_INTERVAL..=SAMPLE_WINDOW)
+            .contains(&interval)
+            .then_some((end, interval))
+    }
+
     pub(super) fn velocity(&self, now: Duration) -> [f32; 2] {
         let (last, end) = self.samples[self.len - 1];
         if now.saturating_sub(end) > STALE_AFTER {

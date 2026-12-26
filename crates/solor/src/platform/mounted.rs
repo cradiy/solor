@@ -572,9 +572,14 @@ impl<R: ViewRenderer> WindowHandler<R::Target> for UiWindow<R> {
                 response.consumed = self.ui.route_key(self.view, &event, true)?
                     == crate::keyboard::KeyDispatch::Consumed;
             }
-            WindowEvent::FrameReady(time) if std::mem::take(&mut self.animate) => {
-                self.ui.dispatch_frame(self.view, time)?;
-                response.redraw = true;
+            WindowEvent::FrameReady(time) => {
+                if let Some(instance) = self.ui.instances.get_mut(&self.view) {
+                    instance.pointer.mark_drag_frame(time);
+                }
+                if std::mem::take(&mut self.animate) {
+                    self.ui.dispatch_frame(self.view, time)?;
+                    response.redraw = true;
+                }
             }
             _ => {}
         }

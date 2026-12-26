@@ -39,6 +39,7 @@ struct TouchScroll {
     start: crate::layout::Origin,
     last: crate::layout::Origin,
     motion: MotionSamples,
+    drag_frame: Option<Duration>,
     start_time: Instant,
     active: bool,
     last_consumer: Option<NodeId>,
@@ -50,11 +51,42 @@ impl TouchScroll {
             id,
             start,
             last: start,
+            drag_frame: None,
             motion: MotionSamples::new(start, time.unwrap_or_default()),
             start_time: Instant::now(),
             active: false,
             last_consumer: None,
         }
+    }
+
+    // Resampled moves can trail the display clock. The final contact already
+    // scrolls by delta, so only integrate the rest of the first frame.
+    fn aligned_release(&self, now: Duration, delta: ScrollDelta) -> Option<Duration> {
+        let frame = self.drag_frame?;
+        let (end, interval) = self.motion.last_interval()?;
+        let lag = frame.checked_sub(end)?;
+        if lag.is_zero() || lag > interval || now.checked_sub(end)? > interval + lag {
+            return None;
+        }
+
+        let [vx, vy] = self.motion.velocity(now);
+        let dx = -delta.x.get();
+        let dy = -delta.y.get();
+        let speed_squared = vx * vx + vy * vy;
+        if speed_squared == 0. || !speed_squared.is_finite() {
+            return None;
+        }
+        let seconds = ((dx * vx + dy * vy) / speed_squared).max(0.);
+        if seconds > interval.as_secs_f32()
+            || (dx - vx * seconds).hypot(dy - vy * seconds) > TOUCH_SCROLL_SLOP_PX
+        {
+            return None;
+        }
+        Some(
+            frame
+                .checked_add(Duration::from_secs_f32(seconds))?
+                .max(now),
+        )
     }
 
     fn release_velocity(
@@ -142,6 +174,14 @@ pub(crate) struct PointerRouter {
 }
 
 impl PointerRouter {
+    pub(crate) fn mark_drag_frame(&mut self, time: Duration) {
+        if let Some(scroll) = &mut self.touch_scroll
+            && scroll.active
+        {
+            scroll.drag_frame.get_or_insert(time);
+        }
+    }
+
     pub(crate) fn has_active_fling(&self) -> bool {
         self.touch_fling.is_some()
     }
@@ -1214,6 +1254,7 @@ impl Delivery<'_> {
         if let Some(mut ts) = self.instance.pointer.touch_scroll
             && ts.id == sample.id
         {
+            ts.drag_frame = None;
             let now = self.sample_time.unwrap_or_else(|| ts.start_time.elapsed());
             if !ts.active {
                 let travel_x = (sample.position.x - ts.start.x).get();
@@ -1424,9 +1465,13 @@ impl Delivery<'_> {
                     x: ts.last.x - sample.position.x,
                     y: ts.last.y - sample.position.y,
                 };
+                let aligned = self
+                    .sample_time
+                    .and_then(|at| ts.aligned_release(at, delta));
                 if delta != ScrollDelta::default() {
-                    ts.motion.record(sample.position, now);
-                    ts.last = sample.position;
+                    if aligned.is_none() {
+                        ts.motion.record(sample.position, now);
+                    }
                     let anchor = PointerSample {
                         position: ts.start,
                         ..sample
@@ -1448,7 +1493,7 @@ impl Delivery<'_> {
                         },
                         vx,
                         vy,
-                        last_frame: self.sample_time,
+                        last_frame: aligned.or(self.sample_time),
                         config,
                     });
                 }
