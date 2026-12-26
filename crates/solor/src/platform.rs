@@ -25,8 +25,8 @@ pub use backdrop::{
     BackdropCapabilities, BackdropFallback, BackdropMaterial, BackdropRegion, BevelProfile,
 };
 pub use drag::{
-    DragSourceWindowPolicy, PlatformDragSession, SystemDragEnd, SystemDragEvent, SystemDragId,
-    SystemDragOptions, SystemDragResponse, SystemDragSession,
+    DragSourceWindowPolicy, FileDrag, PlatformDragSession, SystemDragEnd, SystemDragEvent,
+    SystemDragId, SystemDragOptions, SystemDragResponse, SystemDragSession,
 };
 pub use file_picker::{FileFilter, FilePickerOptions, PickerOptions};
 #[doc(hidden)]
@@ -507,6 +507,12 @@ pub trait PlatformWindow: std::any::Any {
     /// Observes action IDs activated from a globally presented application menu on the UI thread.
     fn observe_app_menu_actions(&self, _listener: Box<dyn FnMut(String)>) -> WindowSubscription {
         WindowSubscription::default()
+    }
+    /// Offers absolute local paths to a native copy target.
+    fn drag_files(&self, _paths: Vec<std::path::PathBuf>) -> FileDrag {
+        Box::pin(std::future::ready(Err(
+            std::io::ErrorKind::Unsupported.into()
+        )))
     }
     /// Registers a UI-thread handler for in-process native cross-window drag events targeting this window.
     fn set_system_drag_handler(

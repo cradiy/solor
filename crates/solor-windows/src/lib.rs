@@ -2,6 +2,7 @@
 #![cfg(target_os = "windows")]
 
 mod clipboard;
+mod file_drag;
 mod file_drop;
 mod file_picker;
 mod ime;
@@ -85,6 +86,13 @@ impl WindowsApplication {
                         failure.get_or_insert(error);
                     }
                 }
+                let drag = mounted.window.file_drag.take();
+                if let Some(drag) = drag {
+                    // The Shell runs a nested loop and can hit-test this same window.
+                    let source = mounted.window.clone();
+                    drop(mounted);
+                    drag.run(&source);
+                }
             }
             windows.retain(|w| w.mounted.borrow().window.is_open());
             if !runtime.windows.borrow().is_empty() || !runtime.inboxes.borrow().is_empty() {
@@ -154,6 +162,7 @@ impl WindowsApplication {
             open: Cell::new(true),
             dirty: Cell::new(true),
             guard: RefCell::default(),
+            file_drag: RefCell::default(),
             state: Cell::default(),
             listeners: WindowListeners::default(),
             schedule: FrameSchedule::default(),
@@ -183,6 +192,7 @@ struct Window {
     open: Cell<bool>,
     dirty: Cell<bool>,
     guard: RefCell<Option<Rc<dyn Fn() -> bool>>>,
+    file_drag: RefCell<Option<file_drag::Request>>,
     state: Cell<WindowState>,
     listeners: WindowListeners<WindowState>,
     schedule: FrameSchedule,
@@ -243,6 +253,10 @@ impl PlatformWindow for Window {
 
     fn set_title(&self, title: &str) -> std::io::Result<()> {
         self.native.set_title(title)
+    }
+
+    fn drag_files(&self, paths: Vec<std::path::PathBuf>) -> solor::platform::FileDrag {
+        file_drag::request(self, paths)
     }
 
     fn activate(&self) {
