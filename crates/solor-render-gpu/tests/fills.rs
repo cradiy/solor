@@ -3584,18 +3584,7 @@ fn unsupported_draws_and_failed_gpu_image_uploads_do_not_hide_other_draws() -> R
     Ok(())
 }
 
-#[test]
-#[ignore = "requires a GPU adapter"]
-fn gpu_canvas_composites_local_passes_in_order_across_resizes() -> Result<()> {
-    use solor::style::Transform;
-    use solor_render_gpu::{GpuPaintExt, gpu_canvas};
-    use std::rc::Rc;
-
-    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
-    let adapter = pollster::block_on(instance.request_adapter(&Default::default()))?;
-    let (device, queue) = pollster::block_on(adapter.request_device(&Default::default()))?;
-    let format = wgpu::TextureFormat::Rgba8Unorm;
-    let mut renderer = Renderer::new(&device, &queue, format)?;
+fn red_canvas_pipeline(device: &wgpu::Device, format: wgpu::TextureFormat) -> wgpu::RenderPipeline {
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: None,
         source: wgpu::ShaderSource::Wgsl(
@@ -3609,7 +3598,7 @@ fn gpu_canvas_composites_local_passes_in_order_across_resizes() -> Result<()> {
             .into(),
         ),
     });
-    let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: None,
         layout: None,
         vertex: wgpu::VertexState {
@@ -3629,7 +3618,22 @@ fn gpu_canvas_composites_local_passes_in_order_across_resizes() -> Result<()> {
         multisample: Default::default(),
         multiview_mask: None,
         cache: None,
-    });
+    })
+}
+
+#[test]
+#[ignore = "requires a GPU adapter"]
+fn gpu_canvas_composites_local_passes_in_order_across_resizes() -> Result<()> {
+    use solor::style::Transform;
+    use solor_render_gpu::{GpuPaintExt, gpu_canvas};
+    use std::rc::Rc;
+
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+    let adapter = pollster::block_on(instance.request_adapter(&Default::default()))?;
+    let (device, queue) = pollster::block_on(adapter.request_device(&Default::default()))?;
+    let format = wgpu::TextureFormat::Rgba8Unorm;
+    let mut renderer = Renderer::new(&device, &queue, format)?;
+    let pipeline = red_canvas_pipeline(&device, format);
     let mut ui = Ui::new();
     let blue = ui.context().signal(false);
     let view = ui.mount(component(move |_| {
@@ -3823,5 +3827,92 @@ fn cached_canvases_follow_content_and_survive_eviction_and_failed_draws() -> Res
     renderer.trim_cache();
     assert_eq!(draw(&mut ui, &mut renderer, scale)?, (red, green));
     assert_eq!(passes.get(), 5);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires a GPU adapter"]
+fn canvas_damage_clips_draws_and_clears_only_the_invalid_region() -> Result<()> {
+    use solor::raster::Clip;
+    use solor_render_gpu::cached_gpu_canvas;
+
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+    let adapter = pollster::block_on(instance.request_adapter(&Default::default()))?;
+    let (device, queue) = pollster::block_on(adapter.request_device(&Default::default()))?;
+    let format = wgpu::TextureFormat::Rgba8Unorm;
+    let mut renderer = Renderer::new(&device, &queue, format)?;
+    let pipeline = red_canvas_pipeline(&device, format);
+    let mut ui = Ui::new();
+    let revision = ui.context().signal(0u64);
+    let size = DeviceSize {
+        width: 8,
+        height: 6,
+    };
+    let view = ui.mount(component(move |_| {
+        cached_gpu_canvas(revision, move |mut frame| {
+            let version = frame.revision.unwrap();
+            let rect = match version {
+                1 => Clip {
+                    left: -2,
+                    top: 1,
+                    right: 6,
+                    bottom: 5,
+                },
+                3 => Clip {
+                    left: 9,
+                    top: 0,
+                    right: 16,
+                    bottom: 6,
+                },
+                _ => Clip {
+                    left: 2,
+                    top: 2,
+                    right: 4,
+                    bottom: 4,
+                },
+            };
+            if let Some((_, mut pass)) = frame.begin_update(rect)
+                && version != 0
+                && version != 2
+            {
+                pass.set_pipeline(&pipeline);
+                pass.draw(0..3, 0..1);
+            }
+            Ok(())
+        })
+        .w_full()
+        .h_full()
+    }))?;
+    for version in [0, 1, 2, 3, 5] {
+        ui.context().set(revision, version)?;
+        ui.flush()?;
+        ui.layout(view, size.at_unit_scale())?;
+        let frame = ui.record_frame(view)?;
+        let output = pixels_with_clear(
+            &device,
+            &queue,
+            &mut renderer,
+            &frame,
+            size,
+            RasterScale::ONE,
+            wgpu::Color::TRANSPARENT,
+        )?;
+        for (i, pixel) in output.as_chunks::<4>().0.iter().enumerate() {
+            let (x, y) = (i % 8, i / 8);
+            let patch = x < 6 && (1..5).contains(&y);
+            let hole = (2..4).contains(&x) && (2..4).contains(&y);
+            let red = match version {
+                0 => false,
+                1 => patch,
+                2 | 3 => patch && !hole,
+                _ => true,
+            };
+            assert_eq!(
+                *pixel,
+                if red { [255, 0, 0, 255] } else { [0; 4] },
+                "revision {version} at {x},{y}"
+            );
+        }
+    }
     Ok(())
 }

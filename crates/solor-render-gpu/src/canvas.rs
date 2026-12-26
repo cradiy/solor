@@ -3,11 +3,11 @@ use anyhow::{Context, Result, ensure};
 use solor::{
     Div, PaintContext, div,
     layout::{Origin, Size},
-    raster::{DeviceSize, RasterScale},
+    raster::{Clip, DeviceSize, RasterScale},
     style::Property,
 };
 use std::{
-    cell::RefCell,
+    cell::{OnceCell, RefCell},
     rc::{Rc, Weak},
 };
 
@@ -21,6 +21,7 @@ pub fn gpu_canvas(render: impl FnMut(GpuCanvasFrame<'_>) -> Result<()> + 'static
 
 /// Reuses a canvas while its content revision, size and scale stay unchanged.
 /// Pass a signal to invalidate it on edits, or a constant for static content.
+/// Increment the revision by one per edit to use [GpuCanvasFrame::begin_update].
 /// The callback must also be able to rebuild the texture after cache eviction.
 pub fn cached_gpu_canvas(
     revision: impl Into<Property<u64>>,
@@ -68,8 +69,8 @@ impl GpuPaintExt for PaintContext<'_> {
 }
 
 /// A canvas-local target on the renderer's device. Encode into the supplied
-/// encoder and leave submission to Solor. Initialize the entire target each draw
-/// with premultiplied display colors. Do not retain the target across draws.
+/// encoder and leave submission to Solor. Draw premultiplied display colors.
+/// Do not retain the target across draws.
 pub struct GpuCanvasFrame<'a> {
     /// Device owning the target and application pipelines.
     pub device: &'a wgpu::Device,
@@ -87,10 +88,64 @@ pub struct GpuCanvasFrame<'a> {
     pub logical_size: Size,
     /// Device pixels per logical pixel.
     pub scale: RasterScale,
+    /// Requested content version for a cached canvas.
+    pub revision: Option<u64>,
+    /// Last valid version in this texture for the same canvas, logical size and scale.
+    pub previous_revision: Option<u64>,
+    clear: &'a OnceCell<wgpu::RenderPipeline>,
 }
 
 impl<'a> GpuCanvasFrame<'a> {
-    /// Color attachment for the first pass, cleared to transparent black.
+    /// Begins the first pass with a scissor in device pixels from the canvas's top left.
+    /// Supply the bounds of all changes since the preceding revision. Repaint the
+    /// returned region, which starts transparent and expands to the whole canvas
+    /// when the preceding revision is unavailable. An empty intersection needs no pass.
+    pub fn begin_update(&mut self, damage: Clip) -> Option<(Clip, wgpu::RenderPass<'_>)> {
+        let full = Clip::canvas(self.size);
+        let region = match (self.previous_revision, self.revision) {
+            (Some(previous), Some(current)) if previous.checked_add(1) == Some(current) => {
+                damage.intersect(full)
+            }
+            _ => full,
+        };
+        if region.empty() {
+            return None;
+        }
+        let mut color = self.color_attachment();
+        if region != full {
+            color.ops.load = wgpu::LoadOp::Load;
+        }
+        let mut pass = self.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("Solor canvas update"),
+            color_attachments: &[Some(color)],
+            ..Default::default()
+        });
+        if region != full {
+            pass.set_scissor_rect(
+                region.left as u32,
+                region.top as u32,
+                (region.right - region.left) as u32,
+                (region.bottom - region.top) as u32,
+            );
+            // Attachment clears ignore the scissor. Replace only the damaged pixels.
+            let clear = self.clear.get_or_init(|| {
+                let layout = self.device.create_pipeline_layout(&Default::default());
+                super::module_pipeline(
+                    self.device,
+                    &layout,
+                    self.format,
+                    include_str!("canvas_clear.wgsl").into(),
+                    "solor_",
+                    None,
+                )
+            });
+            pass.set_pipeline(clear);
+            pass.draw(0..3, 0..1);
+        }
+        Some((region, pass))
+    }
+
+    /// Color attachment for a full repaint, cleared to transparent black.
     pub fn color_attachment(&self) -> wgpu::RenderPassColorAttachment<'a> {
         wgpu::RenderPassColorAttachment {
             view: self.target,
@@ -124,13 +179,12 @@ impl Target {
         self.content = None;
     }
 
-    fn matches(&self, request: &Request, scale: RasterScale) -> bool {
-        self.content.as_ref().is_some_and(|content| {
-            request.revision == Some(content.revision)
-                && std::ptr::addr_eq(content.owner.as_ptr(), Rc::as_ptr(&request.render))
-                && content.logical_size == request.logical_size
-                && content.scale == scale
-        })
+    fn previous_revision(&self, request: &Request, scale: RasterScale) -> Option<u64> {
+        let content = self.content.as_ref()?;
+        (std::ptr::addr_eq(content.owner.as_ptr(), Rc::as_ptr(&request.render))
+            && content.logical_size == request.logical_size
+            && content.scale == scale)
+            .then_some(content.revision)
     }
 }
 
@@ -235,7 +289,8 @@ impl Renderer {
                 let slot = used;
                 used += 1;
                 let target = &mut self.canvas_targets[slot];
-                if target.matches(request, scale) {
+                let previous_revision = target.previous_revision(request, scale);
+                if previous_revision.is_some() && previous_revision == request.revision {
                     request.target = Some(slot);
                     continue;
                 }
@@ -249,6 +304,9 @@ impl Renderer {
                     size,
                     logical_size: request.logical_size,
                     scale,
+                    revision: request.revision,
+                    previous_revision,
+                    clear: &self.canvas_clear,
                 };
                 match request
                     .render
