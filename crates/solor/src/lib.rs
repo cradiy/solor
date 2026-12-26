@@ -61,7 +61,7 @@ pub use url::Url;
 mod assets;
 mod back;
 pub use assets::{AssetSource, Assets, ImageResource};
-pub use back::{BackEdge, BackEvent};
+pub use back::{BackEdge, BackEvent, BackGesture};
 mod capacity;
 mod clip;
 pub mod clipboard;
@@ -137,10 +137,10 @@ mod snapshot_transition;
 pub use element::{
     AnyElement, BlendMode, Bloom, BlurEdge, Children, CpuLayerEffect, CpuLayerPair,
     CpuSubtreeFilter, Div, Draw, Element, FillRule, FilterRegion, HostPrimitive, IntoElement,
-    Label, LayerShader, LineCap, LineJoin, NavigationStack, Node, PaintContext, ParentElement,
-    Pixelate, ProgressiveBlur, RefreshMode, RefreshPolicy, Render, Stroke, StrokeDash, StrokeSide,
-    TextContent, alpha_mask, bloom, div, element, layer_pair, pixelate, progressive_blur,
-    subtree_filter, subtree_filter_with_params, text,
+    Label, LayerShader, LineCap, LineJoin, NavigationAction, NavigationStack, Node, PageDrag,
+    PaintContext, ParentElement, Pixelate, ProgressiveBlur, RefreshMode, RefreshPolicy, Render,
+    Stroke, StrokeDash, StrokeSide, TextContent, alpha_mask, bloom, div, element, layer_pair,
+    pixelate, progressive_blur, subtree_filter, subtree_filter_with_params, text,
 };
 pub use fill::{
     Checkerboard, ColorSpace, ColorStop, DiagonalStripes, Fill, Gradient, GradientColor,
@@ -159,7 +159,7 @@ pub use shared_string::SharedString;
 pub use snapshot_transition::{
     SnapshotTransition, SnapshotTransitionSpec, ease_out_cubic, snapshot_transition,
 };
-pub use style::{Style, StyleRefinement, Styled};
+pub use style::{CornerCurve, Style, StyleRefinement, Styled};
 pub use text::{TextRangeFragment, TextSelectionHandle, TextSelectionSnapshot};
 
 use element::{Child, Factory, Installation, MountedNode, Watch};

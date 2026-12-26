@@ -92,6 +92,7 @@ impl Layers {
                     width: px(clip.right - clip.left),
                     height: px(clip.bottom - clip.top),
                 },
+                corner_curve: Default::default(),
                 corner_radii: Default::default(),
                 fill: cutout.clone(),
             };
@@ -123,6 +124,7 @@ fn candidates(frame: &ViewFrame, size: Size, scale: RasterScale) -> Vec<Candidat
             size,
             fill: Fill::Image(image),
             corner_radii,
+            ..
         } = draw
         else {
             continue;

@@ -33,10 +33,29 @@ pub enum BackEvent {
     Committed,
 }
 
-type Callback = Box<dyn Fn(BackEvent, &mut Context<'_>) -> Result<()>>;
+/// An active interactive Back preview, ending at commit or cancellation.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BackGesture {
+    /// Starting edge reported by the system, if any.
+    pub edge: Option<BackEdge>,
+    /// Fraction of the preview, from zero to one.
+    pub progress: f32,
+    /// Signed displacement from touch-down in logical pixels. System Back
+    /// gestures can report progress without exposing a pointer position.
+    pub offset: Option<crate::layout::Origin>,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct BackDrag {
+    pub direction: [f32; 2],
+    pub offset: crate::layout::Origin,
+}
+
+type Callback = Box<dyn Fn(BackEvent, Option<BackDrag>, &mut Context<'_>) -> Result<()>>;
 
 pub(crate) struct Handler {
     enabled: Property<bool>,
+    pub(crate) swipe: Option<crate::PageDrag>,
     callback: Callback,
 }
 
@@ -45,12 +64,22 @@ impl<E: Element> Node<E> {
     /// mounted enabled handler wins after overlays. Disable it at the navigation root
     /// to let the host perform its default Back action.
     pub fn on_back(
-        mut self,
+        self,
         enabled: impl Into<Property<bool>>,
         handler: impl Fn(BackEvent, &mut Context<'_>) -> Result<()> + 'static,
     ) -> Self {
+        self.on_back_with_swipe(enabled.into(), None, move |event, _, cx| handler(event, cx))
+    }
+
+    pub(crate) fn on_back_with_swipe(
+        mut self,
+        enabled: Property<bool>,
+        swipe: Option<crate::PageDrag>,
+        handler: impl Fn(BackEvent, Option<BackDrag>, &mut Context<'_>) -> Result<()> + 'static,
+    ) -> Self {
         self.handlers.get_or_insert_with(Default::default).back = Some(Box::new(Handler {
-            enabled: enabled.into(),
+            enabled,
+            swipe,
             callback: Box::new(handler),
         }));
         self
@@ -72,6 +101,10 @@ pub(super) struct Routing {
 }
 
 impl Instance {
+    pub(crate) fn can_swipe_back(&self, owner: NodeId, state: &Runtime<()>) -> Result<bool> {
+        Ok(self.back.preview.is_none() && self.back_target(state)? == Target::Handler(owner))
+    }
+
     fn back_target(&self, state: &Runtime<()>) -> Result<Target> {
         if let Some(overlay) = self.back_overlay() {
             return Ok(
@@ -110,6 +143,23 @@ impl Ui {
 
     /// Delivers a system Back event. A committed event returns false at the navigation root.
     pub fn dispatch_back(&mut self, view: ViewId, event: BackEvent) -> Result<bool> {
+        if matches!(event, BackEvent::Started { .. } | BackEvent::Committed)
+            && let Some(id) = self
+                .instances
+                .get_mut(&view)
+                .and_then(|instance| instance.pointer.interrupt_back_swipe(event))
+        {
+            self.dispatch_pointer(view, crate::pointer::PointerInput::Cancel(id))?;
+        }
+        self.route_back(view, event, None)
+    }
+
+    pub(crate) fn route_back(
+        &mut self,
+        view: ViewId,
+        event: BackEvent,
+        drag: Option<BackDrag>,
+    ) -> Result<bool> {
         self.flush()?;
         let instance = self
             .instances
@@ -158,6 +208,7 @@ impl Ui {
                     let mut request = None;
                     (handler.callback)(
                         event,
+                        drag,
                         &mut Context {
                             focus: Some(
                                 instance

@@ -13,13 +13,15 @@ fn nearest_mark(u: f32, marks: vec4f) -> f32 {
     return marks.x + index * marks.y;
 }
 
-fn circle_point(arc: f32, r: f32, half_width: f32) -> vec2f {
+fn corner_point(arc: f32, r: f32, half_width: f32, g2: bool) -> vec2f {
     let radius = r - half_width;
     let angle = arc / radius;
-    return radius * vec2f(sin(angle), cos(angle));
+    let dir = vec2f(sin(angle), cos(angle));
+    if g2 { return dir * (radius / sqrt(length(dir * dir))); }
+    return radius * dir;
 }
 
-fn curve_mark(uv: vec2f, length: f32, width: f32, radii: vec2f, marks: vec4f) -> bool {
+fn curve_mark(uv: vec2f, length: f32, width: f32, radii: vec2f, marks: vec4f, g2: bool) -> bool {
     let half_width = width * 0.5;
     let tangent = length - radii.y;
     var along = uv.x;
@@ -32,21 +34,21 @@ fn curve_mark(uv: vec2f, length: f32, width: f32, radii: vec2f, marks: vec4f) ->
     if marks.w == 1. { return abs(along - mark) <= width; }
     var center = vec2f(mark, half_width);
     if radii.x > half_width && mark < radii.x {
-        center = vec2f(radii.x) - circle_point(radii.x - mark, radii.x, half_width);
+        center = vec2f(radii.x) - corner_point(radii.x - mark, radii.x, half_width, g2);
     } else if radii.y > half_width && mark > tangent {
-        center = vec2f(tangent, radii.y) + vec2f(1., -1.) * circle_point(mark - tangent, radii.y, half_width);
+        center = vec2f(tangent, radii.y) + vec2f(1., -1.) * corner_point(mark - tangent, radii.y, half_width, g2);
     }
     let delta = uv - center;
     return dot(delta, delta) <= half_width * half_width;
 }
 
-fn curve_ink(side: u32, xs: vec2f, y: f32, size: vec2f, width: f32, radii: vec2f, marks: vec4f) -> f32 {
+fn curve_ink(side: u32, xs: vec2f, y: f32, size: vec2f, width: f32, radii: vec2f, marks: vec4f, g2: bool) -> f32 {
     if xs.x >= xs.y { return 0.; }
     let length = size[side % 2u];
     var hits = 0u;
     for (var i = 0u; i < 4u; i++) {
         let x = mix(xs.x, xs.y, (f32(i) + 0.5) * 0.25);
-        hits += u32(curve_mark(edge_uv(side, vec2f(x, y), size), length, width, radii, marks));
+        hits += u32(curve_mark(edge_uv(side, vec2f(x, y), size), length, width, radii, marks, g2));
     }
     return (xs.y - xs.x) * f32(hits) * 0.25;
 }
@@ -63,7 +65,7 @@ fn straight_ink(us: vec2f, chord: f32, marks: vec4f) -> f32 {
     return ink.y - ink.x;
 }
 
-fn pattern_ink(side: u32, xs: vec2f, y: f32, size: vec2f, width: f32, radii: vec2f, marks: vec4f) -> f32 {
+fn pattern_ink(side: u32, xs: vec2f, y: f32, size: vec2f, width: f32, radii: vec2f, marks: vec4f, g2: bool) -> f32 {
     let span = xs.y - xs.x;
     if span <= 0. { return 0.; }
     if marks.w == 0. { return span; }
@@ -81,9 +83,9 @@ fn pattern_ink(side: u32, xs: vec2f, y: f32, size: vec2f, width: f32, radii: vec
         let us = select(size.x - mid.yx, mid, side == 0u);
         let dy = uv.y - half_width;
         let chord = select(width, sqrt(max(0., half_width * half_width - dy * dy)), marks.w == 2.);
-        return curve_ink(side, vec2f(xs.x, mid.x), y, size, width, radii, marks)
+        return curve_ink(side, vec2f(xs.x, mid.x), y, size, width, radii, marks, g2)
              + straight_ink(us, chord, marks)
-             + curve_ink(side, vec2f(mid.y, xs.y), y, size, width, radii, marks);
+             + curve_ink(side, vec2f(mid.y, xs.y), y, size, width, radii, marks, g2);
     }
     if side % 2u != 0u && uv.x >= straight.x && uv.x <= straight.y {
         let d = abs(uv.x - nearest_mark(uv.x, marks));
@@ -92,18 +94,18 @@ fn pattern_ink(side: u32, xs: vec2f, y: f32, size: vec2f, width: f32, radii: vec
         let center = select(half_width, size.x - half_width, side == 1u);
         return max(0., min(xs.y, center + chord) - max(xs.x, center - chord));
     }
-    return curve_ink(side, xs, y, size, width, radii, marks);
+    return curve_ink(side, xs, y, size, width, radii, marks, g2);
 }
 
-fn box_span(y: f32, box: vec4f, rx: vec4f, ry: vec4f) -> vec2f {
+fn box_span(y: f32, box: vec4f, rx: vec4f, ry: vec4f, g2: bool) -> vec2f {
     if y < box.y || y >= box.w || box.x >= box.z { return vec2f(0.); }
     let top = y - box.y;
     let bottom = box.w - y;
-    return vec2f(box.x + max(inset(rx.x, ry.x, top), inset(rx.w, ry.w, bottom)),
-                 box.z - max(inset(rx.y, ry.y, top), inset(rx.z, ry.z, bottom)));
+    return vec2f(box.x + max(inset(rx.x, ry.x, top, g2), inset(rx.w, ry.w, bottom, g2)),
+                 box.z - max(inset(rx.y, ry.y, top, g2), inset(rx.z, ry.z, bottom, g2)));
 }
 
-fn border_coverage(pixel: vec2f, size: vec2f, w: vec4f, r: vec4f, inner: vec4f, rx: vec4f, ry: vec4f, index: u32) -> vec4f {
+fn border_coverage(pixel: vec2f, size: vec2f, w: vec4f, r: vec4f, inner: vec4f, rx: vec4f, ry: vec4f, index: u32, g2: bool) -> vec4f {
     let tr = solor_stops[index];
     let bl = solor_stops[index + 1u];
     let marks = array(tr.color, tr.segment, bl.color, bl.segment);
@@ -119,7 +121,7 @@ fn border_coverage(pixel: vec2f, size: vec2f, w: vec4f, r: vec4f, inner: vec4f, 
             let y = (low + high) * 0.5;
             let weight = high - low;
             low = high;
-            let outer = box_span(y, vec4f(0., 0., size), r, r);
+            let outer = box_span(y, vec4f(0., 0., size), r, r, g2);
             let left = max(outer.x, pixel.x);
             let right = min(outer.y, pixel.x + 1.);
             if left >= right { continue; }
@@ -128,7 +130,7 @@ fn border_coverage(pixel: vec2f, size: vec2f, w: vec4f, r: vec4f, inner: vec4f, 
             let depth = min(upper, lower);
             let a = clamp(min(w.w * depth, split), left, right);
             let b = clamp(max(size.x - w.y * depth, split), left, right);
-            let hole = box_span(y, inner, rx, ry);
+            let hole = box_span(y, inner, rx, ry, g2);
             let sides = array(3u, select(2u, 0u, upper <= lower), 1u);
             let points = vec4f(left, a, b, right);
             for (var i = 0u; i < 3u; i++) {
@@ -138,10 +140,10 @@ fn border_coverage(pixel: vec2f, size: vec2f, w: vec4f, r: vec4f, inner: vec4f, 
                 let radii = vec2f(r[side], r[(side + 1u) % 4u]);
                 var ink: f32;
                 if hole.x >= hole.y || xs.y <= hole.x || xs.x >= hole.y {
-                    ink = pattern_ink(side, xs, y, size, w[side], radii, marks[side]);
+                    ink = pattern_ink(side, xs, y, size, w[side], radii, marks[side], g2);
                 } else {
-                    ink = pattern_ink(side, vec2f(xs.x, hole.x), y, size, w[side], radii, marks[side])
-                        + pattern_ink(side, vec2f(hole.y, xs.y), y, size, w[side], radii, marks[side]);
+                    ink = pattern_ink(side, vec2f(xs.x, hole.x), y, size, w[side], radii, marks[side], g2)
+                        + pattern_ink(side, vec2f(hole.y, xs.y), y, size, w[side], radii, marks[side], g2);
                 }
                 areas[side] += weight * ink;
             }

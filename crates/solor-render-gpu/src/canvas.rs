@@ -204,7 +204,10 @@ impl PartialEq for Canvas {
 
 fn record(cx: &mut PaintContext<'_>, render: Callback, revision: Option<u64>) -> Result<()> {
     let r = cx.corner_radii();
-    let radii = [r.top_left, r.top_right, r.bottom_right, r.bottom_left].map(|r| r.get());
+    let radii = super::pack_radii(
+        [r.top_left, r.top_right, r.bottom_right, r.bottom_left].map(|r| r.get()),
+        cx.corner_curve(),
+    );
     cx.draw_host(
         Origin::default(),
         cx.size,

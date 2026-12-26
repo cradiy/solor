@@ -5,12 +5,14 @@ use crate::{
     style::{BoxShadow, Corners},
 };
 
-/// Axis-aligned device-space box with elliptical corners.
+/// Axis-aligned device-space box with rounded corners.
 pub struct RoundedBox {
     /// Left, top, right, and bottom edges.
     pub bounds: [f64; 4],
     /// Horizontal and vertical radii, clockwise from the top left.
     pub corners: [[f64; 2]; 4],
+    /// Corner profile shared by all four corners.
+    pub curve: crate::CornerCurve,
 }
 
 impl RoundedBox {
@@ -20,14 +22,7 @@ impl RoundedBox {
         if y < t || y >= b || l >= r {
             return None;
         }
-        let inset = |[rx, ry]: [f64; 2], dy: f64| {
-            if dy >= ry {
-                0.0
-            } else {
-                let k = 1.0 - dy / ry;
-                rx * (1.0 - (1.0 - k * k).sqrt())
-            }
-        };
+        let inset = |[rx, ry]: [f64; 2], dy: f64| self.curve.inset(rx, ry, dy);
         let [tl, tr, br, bl] = self.corners;
         let start = l + inset(tl, y - t).max(inset(bl, b - y));
         let end = r - inset(tr, y - t).max(inset(br, b - y));
@@ -90,6 +85,7 @@ impl BoxShadowGeometry {
         Self {
             base: RoundedBox {
                 bounds: [l, t, l + w, t + h],
+                curve: crate::CornerCurve::Circular,
                 corners: radii.map(|v| [v, v]),
             },
             caster: RoundedBox {
@@ -99,12 +95,20 @@ impl BoxShadowGeometry {
                     l + dx + w + spread,
                     t + dy + h + spread,
                 ],
+                curve: crate::CornerCurve::Circular,
                 corners: expanded.map(|v| [v, v]),
             },
             blur: dev(shadow.blur),
             color: shadow.color,
             inset: shadow.inset,
         }
+    }
+
+    /// Applies a profile to the silhouette and the spread-adjusted caster.
+    pub fn with_curve(mut self, curve: crate::CornerCurve) -> Self {
+        self.base.curve = curve;
+        self.caster.curve = curve;
+        self
     }
 
     /// Device-pixel bounds outside which the shadow cannot paint.

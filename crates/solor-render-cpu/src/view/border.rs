@@ -208,6 +208,7 @@ pub(super) fn include_fill_changes(
         || paint.widths != next.widths
         || paint.styles != next.styles
         || paint.radii != next.radii
+        || paint.corner_curve != next.corner_curve
     {
         return Ok(false);
     }
@@ -259,10 +260,12 @@ impl Surface {
             radii.bottom_left,
         ];
         let outer = RoundedBox {
+            curve: paint.corner_curve,
             bounds: [left, top, right, bottom],
             corners: radii.map(|v| [v, v]),
         };
         let inner = RoundedBox {
+            curve: paint.corner_curve,
             bounds: [left + l, top + t, right - r, bottom - b],
             corners: std::array::from_fn(|i| {
                 let (x, y) = [(l, t), (r, t), (r, b), (l, b)][i];
@@ -329,8 +332,7 @@ impl Surface {
         };
         let mut events = Vec::with_capacity(64);
         let widths = [t, r, b, l];
-        let patterns =
-            std::array::from_fn(|i| Pattern::new(i, styles[i], outer.bounds, widths, radii));
+        let patterns = std::array::from_fn(|i| Pattern::new(i, styles[i], &outer, widths, radii));
         let ring = Ring {
             patterns,
             outer,

@@ -7,7 +7,7 @@ use std::{ops::Range, rc::Rc};
 
 #[derive(PartialEq)]
 enum Mask<'a> {
-    Box(Size, &'a solor::style::Corners<Pixels>),
+    Box(Size, &'a solor::style::Corners<Pixels>, solor::CornerCurve),
     Glyphs(
         Size,
         *const solor::text::Paragraph,
@@ -36,7 +36,7 @@ impl Geometry<'_> {
             Mask::Stroke(contours, width, _) => {
                 crate::polyline::paint_box(self.origin, contours, width)?
             }
-            Mask::Box(size, _)
+            Mask::Box(size, ..)
             | Mask::Glyphs(size, ..)
             | Mask::Svg(size, ..)
             | Mask::Wave(size) => (self.origin, size),
@@ -55,8 +55,14 @@ fn shader_paint(draw: &Draw) -> Option<(Geometry<'_>, &ShaderFill)> {
             size,
             clip,
             corner_radii,
+            corner_curve,
             fill: Fill::Shader(shader),
-        } => (origin, clip, Mask::Box(*size, corner_radii), shader),
+        } => (
+            origin,
+            clip,
+            Mask::Box(*size, corner_radii, *corner_curve),
+            shader,
+        ),
         Draw::Text {
             origin,
             size,

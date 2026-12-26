@@ -926,6 +926,7 @@ impl Surface {
                     size,
                     fill,
                     corner_radii,
+                    corner_curve,
                     ..
                 } => {
                     #[cfg(any(
@@ -958,25 +959,40 @@ impl Surface {
                                     bottom: (top + rows as i64).min(bounds.bottom),
                                     ..bounds
                                 };
-                                self.fill_box(*origin, *size, &fill, *corner_radii, scale, band)?;
+                                self.fill_box(
+                                    *origin,
+                                    *size,
+                                    &fill,
+                                    (*corner_radii, *corner_curve),
+                                    scale,
+                                    band,
+                                )?;
                             }
                             return Ok(());
                         }
                     }
-                    self.fill_box(*origin, *size, &fill, *corner_radii, scale, bounds)?;
+                    self.fill_box(
+                        *origin,
+                        *size,
+                        &fill,
+                        (*corner_radii, *corner_curve),
+                        scale,
+                        bounds,
+                    )?;
                 }
                 Draw::BackdropBlur {
                     origin,
                     size,
                     radius,
                     corner_radii,
+                    corner_curve,
                     ..
                 } => {
                     backdrop::draw(
                         self,
                         *origin,
                         *size,
-                        *corner_radii,
+                        (*corner_radii, *corner_curve),
                         f64::from(*radius) * scale.0,
                         scale,
                         (clip, bounds),
@@ -994,11 +1010,13 @@ impl Surface {
                     origin,
                     size,
                     corner_radii,
+                    corner_curve,
                     shadow,
                     ..
                 } => {
                     let geometry =
-                        BoxShadowGeometry::new(*origin, *size, *corner_radii, *shadow, scale);
+                        BoxShadowGeometry::new(*origin, *size, *corner_radii, *shadow, scale)
+                            .with_curve(*corner_curve);
                     replay.shadows.draw(&geometry, self, bounds);
                 }
                 Draw::Border {
@@ -1426,7 +1444,7 @@ impl Surface {
         origin: Origin,
         size: Size,
         fill: &Fill,
-        corner_radii: Corners<Pixels>,
+        (corner_radii, curve): (Corners<Pixels>, solor::CornerCurve),
         scale: RasterScale,
         clip: Clip,
     ) -> Result<()> {
@@ -1480,7 +1498,7 @@ impl Surface {
             let (from, to) = if row_height == 1.0 || matches!(brush, Brush::Solid(_)) {
                 let (inset_left, inset_right) =
                     if row_has_arcs && row_height == 1.0 && matches!(brush, Brush::Solid(_)) {
-                        corner_insets(radii, dy, height - dy - 1.0)
+                        corner_insets(radii, curve, dy, height - dy - 1.0)
                     } else if row_has_arcs {
                         let inset = top_radius.max(bottom_radius);
                         (inset, inset)
@@ -1544,7 +1562,7 @@ impl Surface {
                 for (x, pixel) in (start..).zip(edge) {
                     let dx = x as f64 - left;
                     let coverage = if row_has_arcs {
-                        coverage(dx, dy, width, height, row_height, radii)
+                        coverage(dx, dy, width, height, row_height, radii, curve)
                     } else {
                         rectangle_coverage(dx, width, row_height)
                     };
@@ -1942,6 +1960,7 @@ fn include_fill_change(
             origin,
             size,
             fill: old_fill,
+            corner_curve: old_curve,
             corner_radii,
             clip,
         },
@@ -1949,6 +1968,7 @@ fn include_fill_change(
             origin: at,
             size: extent,
             fill: new_fill,
+            corner_curve: new_curve,
             corner_radii: radii,
             clip: next_clip,
         },
@@ -1956,7 +1976,12 @@ fn include_fill_change(
     else {
         return Ok(false);
     };
-    if origin != at || size != extent || corner_radii != radii || clip != next_clip {
+    if origin != at
+        || size != extent
+        || corner_radii != radii
+        || old_curve != new_curve
+        || clip != next_clip
+    {
         return Ok(false);
     }
     let (Fill::CustomImage(previous), Fill::CustomImage(next)) = (old_fill, new_fill) else {
@@ -2556,6 +2581,7 @@ pub(super) fn coverage(
     height: f64,
     row_height: f64,
     radii: Corners<f64>,
+    curve: solor::CornerCurve,
 ) -> u8 {
     let right = width - x;
     let bottom = height - y;
@@ -2568,9 +2594,7 @@ pub(super) fn coverage(
         return rectangle_coverage(x, width, row_height);
     }
 
-    let inside_corner = |dx: f64, dy: f64, r: f64| {
-        dx >= r || dy >= r || (r - dx).powi(2) + (r - dy).powi(2) <= r * r
-    };
+    let inside_corner = |dx: f64, dy: f64, r: f64| curve.contains(dx, dy, r);
     // Moving inward along either axis can only increase corner coverage.
     // Test the extremes of the same sample grid before counting boundary samples.
     let all_corners = |left, top, right, bottom| {

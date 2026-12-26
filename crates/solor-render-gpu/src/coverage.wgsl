@@ -1,4 +1,6 @@
-fn solor_rounded_coverage(local: vec2f, size: vec2f, radii: vec4f, scale: f32) -> f32 {
+fn solor_rounded_coverage(local: vec2f, size: vec2f, packed: vec4f, scale: f32) -> f32 {
+    let g2 = any(packed < vec4f(0.));
+    let radii = abs(packed);
     let far = size - local;
     let corners = array(local,vec2f(far.x,local.y),far,vec2f(local.x,far.y));
     let half_pixel = 0.5 / scale;
@@ -8,7 +10,14 @@ fn solor_rounded_coverage(local: vec2f, size: vec2f, radii: vec4f, scale: f32) -
         let r = radii[i];
         let c = corners[i];
         if r > 0. && all(c - half_pixel < vec2f(r)) { touches_corner = true; }
-        if all(c < vec2f(r)) { dist = min(dist, r - length(vec2f(r)-c)); }
+        if all(c < vec2f(r)) {
+            let d = vec2f(r)-c;
+            if g2 {
+                dist = min(dist, r - sqrt(length(d * d)));
+            } else {
+                dist = min(dist, r - length(d));
+            }
+        }
     }
     let pixel_min = local * scale - 0.5;
     let pixel_max = pixel_min + 1.0;
@@ -30,7 +39,9 @@ fn solor_rounded_coverage(local: vec2f, size: vec2f, radii: vec4f, scale: f32) -
                     let distances = array(a, vec2f(b.x, a.y), b, vec2f(a.x, b.y));
                     for (var i = 0u; i < 4u; i++) {
                         let inset = max(vec2f(radii[i]) - distances[i], vec2f(0.));
-                        hit = hit && dot(inset, inset) <= radii[i] * radii[i];
+                        let d = select(inset, inset * inset, g2);
+                        let r = select(radii[i], radii[i] * radii[i], g2);
+                        hit = hit && dot(d, d) <= r * r;
                     }
                     inside += u32(hit);
                 }

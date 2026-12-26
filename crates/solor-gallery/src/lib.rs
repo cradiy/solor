@@ -430,7 +430,8 @@ fn bind_native_controls_inset(cx: &mut Context<'_>, window: &WindowHandle) -> Si
     traffic_light_inset
 }
 
-fn bind_window_insets(cx: &mut Context<'_>, window: &WindowHandle) -> Signal<WindowInsets> {
+/// Tracks system bars, cutouts and keyboard insets for a mounted gallery view.
+pub fn bind_window_insets(cx: &mut Context<'_>, window: &WindowHandle) -> Signal<WindowInsets> {
     #[derive(Default)]
     struct InsetSync {
         insets: WindowInsets,

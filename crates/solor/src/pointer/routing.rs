@@ -1,4 +1,6 @@
 //! Synchronous direct delivery to live nodes from accepted hit geometry.
+mod swipe;
+
 use std::{
     cell::{OnceCell, RefCell},
     collections::HashMap,
@@ -10,14 +12,14 @@ use anyhow::{Context as _, ensure};
 
 use super::{
     Handlers, PointerButton, PointerDownContext, PointerEvent, PointerFrame, PointerId,
-    PointerInput, PointerSample, ScrollContext, ScrollDelta, ScrollEvent, TouchPanEvent,
-    TouchPanPhase, TouchPanResponse,
+    PointerInput, PointerSample, ScrollContext, ScrollDelta, ScrollEvent, ScrollPhase,
+    TouchPanEvent, TouchPanPhase, TouchPanResponse,
     frame::{CachedGeometry, Recipients},
     hover::HoverChange,
     velocity::MotionSamples,
 };
 use crate::{
-    Context, Instance, Instant, NodeId, Result, Ui, ViewId, WindowControl,
+    Context, Instance, Instant, NodeId, Result, ScrollAxis, Ui, ViewId, WindowControl,
     platform::{SurfaceRect, TextInputScrollBounds},
     text::{TextInputAction, TextInputState, TextSystem},
 };
@@ -35,6 +37,8 @@ const TOUCH_SCROLL_SLOP_PX: f32 = 8.0;
 
 #[derive(Clone, Copy)]
 struct TouchScroll {
+    target: NodeId,
+    axis: Option<ScrollAxis>,
     id: PointerId,
     start: crate::layout::Origin,
     last: crate::layout::Origin,
@@ -46,8 +50,15 @@ struct TouchScroll {
 }
 
 impl TouchScroll {
-    fn new(id: PointerId, start: crate::layout::Origin, time: Option<Duration>) -> Self {
+    fn new(
+        target: NodeId,
+        id: PointerId,
+        start: crate::layout::Origin,
+        time: Option<Duration>,
+    ) -> Self {
         Self {
+            target,
+            axis: None,
             id,
             start,
             last: start,
@@ -56,6 +67,39 @@ impl TouchScroll {
             start_time: Instant::now(),
             active: false,
             last_consumer: None,
+        }
+    }
+
+    fn activate(&mut self, position: crate::layout::Origin, instance: &Instance) -> bool {
+        if self.active {
+            return false;
+        }
+        let x = (position.x - self.start.x).get().abs();
+        let y = (position.y - self.start.y).get().abs();
+        if x.hypot(y) < TOUCH_SCROLL_SLOP_PX {
+            return false;
+        }
+        self.active = true;
+        if instance.list_handles.contains_key(&self.target)
+            || instance.bodies.get(&self.target).is_some_and(|body| {
+                let axes = body.scroll_axes;
+                axes.x != axes.y || axes.wheel == super::scroll::WheelPolicy::DominantAxis
+            })
+        {
+            self.axis = Some(if x > y {
+                ScrollAxis::Horizontal
+            } else {
+                ScrollAxis::Vertical
+            });
+        }
+        true
+    }
+
+    fn project(&self, [x, y]: [f32; 2]) -> [f32; 2] {
+        match self.axis {
+            Some(ScrollAxis::Horizontal) => [x, 0.],
+            Some(ScrollAxis::Vertical) => [0., y],
+            None => [x, y],
         }
     }
 
@@ -97,7 +141,7 @@ impl TouchScroll {
         if !config.enabled {
             return None;
         }
-        let [dx, dy] = self.motion.velocity(now);
+        let [dx, dy] = self.project(self.motion.velocity(now));
         let vx = (-dx).clamp(-config.max_velocity, config.max_velocity);
         let vy = (-dy).clamp(-config.max_velocity, config.max_velocity);
         let speed = vx.hypot(vy);
@@ -107,6 +151,7 @@ impl TouchScroll {
 
 #[derive(Clone, Copy)]
 struct ActiveTouchFling {
+    target: NodeId,
     sample: PointerSample,
     vx: f32,
     vy: f32,
@@ -168,6 +213,7 @@ pub(crate) struct PointerRouter {
     last_text_click: Option<TextClickStreak>,
     pub(crate) scope_anchor: Option<(NodeId, NodeId, usize)>,
     touch_pan: Option<ActiveTouchPan>,
+    back_swipe: Option<swipe::Swipe>,
     touch_scroll: Option<TouchScroll>,
     touch_fling: Option<ActiveTouchFling>,
     pub(super) hover: super::hover::Hover,
@@ -266,6 +312,8 @@ impl PointerRouter {
 // The callback can change signals, but structural reconciliation occurs only at flush.
 struct Delivery<'a> {
     sample_time: Option<Duration>,
+    back_events: [Option<crate::BackEvent>; 2],
+    back_drag: Option<crate::back::BackDrag>,
     consumed: bool,
     focus_request: Option<crate::FocusHandle>,
     touch_fling: super::TouchFlingConfig,
@@ -883,7 +931,7 @@ impl Delivery<'_> {
             .filter(|id| self.instance.is_pointer_active(*id)))
     }
 
-    fn invoke_touch_pan(
+    fn invoke_custom_pan(
         &mut self,
         owner: NodeId,
         event: TouchPanEvent,
@@ -894,10 +942,10 @@ impl Delivery<'_> {
         let Some((handlers, mut cx)) = self.handlers(owner) else {
             return Ok(TouchPanResponse::Ignore);
         };
-        let Some(handler) = &handlers.touch_pan else {
-            return Ok(TouchPanResponse::Ignore);
-        };
-        handler(&event, &mut cx)
+        if let Some(handler) = &handlers.touch_pan {
+            return handler(&event, &mut cx);
+        }
+        Ok(TouchPanResponse::Ignore)
     }
 
     fn down(
@@ -1037,9 +1085,7 @@ impl Delivery<'_> {
             && self.instance.pointer.touch_pan.is_none()
             && self.instance.pointer.capture(sample.id).is_none()
             && !self.instance.pointer.has_text_drag(sample.id)
-            && let Some(pan_owner) = self
-                .instance
-                .hit_recipient(sample.position, |r| r.touch_pan)
+            && let Some(pan_owner) = self.touch_pan_target(sample)?
         {
             match self.invoke_touch_pan(
                 pan_owner,
@@ -1082,12 +1128,11 @@ impl Delivery<'_> {
             && self.instance.pointer.touch_scroll.is_none()
             && self.instance.pointer.capture(sample.id).is_none()
             && !self.instance.pointer.has_text_drag(sample.id)
-            && self.instance.hit_scroll(sample.position).is_some_and(|id| {
-                self.instance.bodies.get(&id).is_some_and(|b| !b.inert)
-                    && !self.instance.blocked_by_modal(id)
-            })
+            && let Some(target) = self.instance.hit_scroll(sample.position)
+            && !self.instance.blocked_by_modal(target)
         {
             self.instance.pointer.touch_scroll = Some(TouchScroll::new(
+                target,
                 sample.id,
                 sample.position,
                 self.sample_time,
@@ -1097,51 +1142,49 @@ impl Delivery<'_> {
     }
 
     fn scroll(&mut self, sample: PointerSample, delta: ScrollDelta) -> Result<ScrollDelta> {
-        let vertical_input = delta.x == crate::px(0.0);
-        self.scroll_inner(sample, delta, vertical_input)
+        let Some(owner) = self.instance.hit_scroll(sample.position) else {
+            return Ok(delta);
+        };
+        self.scroll_inner(owner, sample, delta, ScrollPhase::Wheel)
             .map(|(remaining, _)| remaining)
     }
 
     fn scroll_inner(
         &mut self,
+        mut owner: NodeId,
         sample: PointerSample,
         mut delta: ScrollDelta,
-        vertical_input: bool,
+        phase: ScrollPhase,
     ) -> Result<(ScrollDelta, Option<NodeId>)> {
-        let Some(mut owner) = self.instance.hit_scroll(sample.position).filter(|id| {
-            self.instance.bodies.get(id).is_some_and(|b| !b.inert)
-                && !self.instance.blocked_by_modal(*id)
-        }) else {
-            return Ok((delta, None));
-        };
+        let vertical_input = phase == ScrollPhase::Wheel && delta.x == crate::px(0.);
         let mut consumer = None;
-        loop {
-            let before = delta;
-            let frame = self
+        if self.instance.blocked_by_modal(owner) {
+            return Ok((delta, None));
+        }
+        while let Some(frame) = self.instance.pointer.frame.as_ref() {
+            let Some(body) = self
                 .instance
-                .pointer
-                .frame
-                .as_ref()
-                .expect("accepted scroll hit");
-            let parent = frame.scroll_parent(owner);
+                .bodies
+                .get(&owner)
+                .filter(|b| b.visible && !b.inert)
+            else {
+                break;
+            };
             let viewport = frame.scroll_viewport(owner);
-            if viewport.is_none_or(|v| v.listener) {
-                let pointer = self.event(owner, sample, None)?;
-                let built_in =
-                    self.instance.bodies[&owner].scroll_axes != super::ScrollAxes::default();
-                let (handlers, context) = self.handlers(owner).expect("live scroll ancestor");
-                let scroll = handlers.scroll.as_ref().expect("accepted scroll listener");
-                let mut cx = ScrollContext {
-                    context,
-                    received: delta,
-                    remaining: if built_in {
-                        delta
-                    } else {
-                        ScrollDelta::default()
-                    },
-                };
-                scroll(&ScrollEvent { pointer, delta }, &mut cx)?;
-                delta = cx.remaining;
+            let parent = frame.scroll_parent(owner);
+            let listener = body.handlers.as_ref().is_some_and(|h| h.scroll.is_some());
+            let remainder = body
+                .handlers
+                .as_ref()
+                .is_some_and(|h| h.scroll_remainder.is_some());
+            // A drag stays on its original branch even when content passes under the finger.
+            if viewport.is_none() && (!listener || frame.event(owner, sample, None).is_none()) {
+                break;
+            }
+            let before = delta;
+            let mut stopped = false;
+            if listener {
+                (delta, stopped) = self.scroll_callback(owner, sample, delta, phase, false)?;
             }
             if let Some(viewport) = viewport
                 && delta != ScrollDelta::default()
@@ -1154,27 +1197,79 @@ impl Delivery<'_> {
                     self.state,
                 )?;
             }
+            if remainder && !stopped && delta != ScrollDelta::default() {
+                (delta, stopped) = self.scroll_callback(owner, sample, delta, phase, true)?;
+            }
             if consumer.is_none() && delta != before {
                 consumer = Some(owner);
             }
-            if delta == ScrollDelta::default() {
+            if stopped || delta == ScrollDelta::default() {
                 break;
             }
-            let Some(parent) = parent else {
-                break;
-            };
-            owner = parent;
+            let Some(next) = parent else { break };
+            owner = next;
         }
         Ok((delta, consumer))
     }
 
-    fn record_touch_scroll_consumer(&mut self, id: PointerId, consumer: Option<NodeId>) {
-        if let Some(consumer) = consumer
-            && let Some(active) = self.instance.pointer.touch_scroll.as_mut()
-            && active.id == id
-        {
-            active.last_consumer = Some(consumer);
+    fn scroll_callback(
+        &mut self,
+        owner: NodeId,
+        sample: PointerSample,
+        delta: ScrollDelta,
+        phase: ScrollPhase,
+        after: bool,
+    ) -> Result<(ScrollDelta, bool)> {
+        let pointer = self.event(owner, sample, None)?;
+        let built_in = self.instance.bodies[&owner].scroll_axes != super::ScrollAxes::default();
+        let (handlers, context) = self.handlers(owner).expect("live scroll listener");
+        let callback = if after {
+            &handlers.scroll_remainder
+        } else {
+            &handlers.scroll
+        };
+        let mut cx = ScrollContext {
+            context,
+            phase,
+            stopped: false,
+            received: delta,
+            remaining: if after || built_in {
+                delta
+            } else {
+                ScrollDelta::default()
+            },
+        };
+        callback.as_ref().expect("registered scroll listener")(
+            &ScrollEvent { pointer, delta },
+            &mut cx,
+        )?;
+        Ok((cx.remaining, cx.stopped))
+    }
+
+    fn drag_scroll(
+        &mut self,
+        ts: &mut TouchScroll,
+        sample: PointerSample,
+        delta: ScrollDelta,
+    ) -> Result<()> {
+        let [x, y] = ts.project([delta.x.get(), delta.y.get()]);
+        if x != 0. || y != 0. {
+            let anchor = PointerSample {
+                position: ts.start,
+                ..sample
+            };
+            let (_, consumer) = self.scroll_inner(
+                ts.target,
+                anchor,
+                ScrollDelta {
+                    x: crate::px(x),
+                    y: crate::px(y),
+                },
+                ScrollPhase::Drag,
+            )?;
+            ts.last_consumer = consumer.or(ts.last_consumer);
         }
+        Ok(())
     }
 
     fn resolve_touch_fling_config(
@@ -1256,50 +1351,22 @@ impl Delivery<'_> {
         {
             ts.drag_frame = None;
             let now = self.sample_time.unwrap_or_else(|| ts.start_time.elapsed());
-            if !ts.active {
-                let travel_x = (sample.position.x - ts.start.x).get();
-                let travel_y = (sample.position.y - ts.start.y).get();
-                if travel_x.hypot(travel_y) >= TOUCH_SCROLL_SLOP_PX {
-                    ts.active = true;
-                    self.consumed = true;
-                    ts.motion.record(sample.position, now);
-                    let delta = ScrollDelta {
-                        x: ts.last.x - sample.position.x,
-                        y: ts.last.y - sample.position.y,
-                    };
-                    ts.last = sample.position;
-                    self.instance.pointer.touch_scroll = Some(ts);
-                    self.cancel_presses_only(sample.id)?;
-                    if delta != ScrollDelta::default() {
-                        let anchor = PointerSample {
-                            position: ts.start,
-                            ..sample
-                        };
-                        let (_, consumer) = self.scroll_inner(anchor, delta, false)?;
-                        self.record_touch_scroll_consumer(sample.id, consumer);
-                    }
-                    return Ok(());
-                }
-                ts.motion.record(sample.position, now);
-                ts.last = sample.position;
-                self.instance.pointer.touch_scroll = Some(ts);
-            } else {
+            let started = ts.activate(sample.position, self.instance);
+            let delta = ScrollDelta {
+                x: ts.last.x - sample.position.x,
+                y: ts.last.y - sample.position.y,
+            };
+            ts.motion.record(sample.position, now);
+            ts.last = sample.position;
+            if started {
+                self.cancel_presses_only(sample.id)?;
+            }
+            if ts.active {
                 self.consumed = true;
-                let delta = ScrollDelta {
-                    x: ts.last.x - sample.position.x,
-                    y: ts.last.y - sample.position.y,
-                };
-                ts.motion.record(sample.position, now);
-                ts.last = sample.position;
-                self.instance.pointer.touch_scroll = Some(ts);
-                if delta != ScrollDelta::default() {
-                    let anchor = PointerSample {
-                        position: ts.start,
-                        ..sample
-                    };
-                    let (_, consumer) = self.scroll_inner(anchor, delta, false)?;
-                    self.record_touch_scroll_consumer(sample.id, consumer);
-                }
+                self.drag_scroll(&mut ts, sample, delta)?;
+            }
+            self.instance.pointer.touch_scroll = Some(ts);
+            if ts.active {
                 return Ok(());
             }
         }
@@ -1451,13 +1518,8 @@ impl Delivery<'_> {
         {
             self.instance.pointer.touch_scroll = None;
             let now = self.sample_time.unwrap_or_else(|| ts.start_time.elapsed());
-            if !ts.active {
-                let travel_x = (sample.position.x - ts.start.x).get();
-                let travel_y = (sample.position.y - ts.start.y).get();
-                if travel_x.hypot(travel_y) >= TOUCH_SCROLL_SLOP_PX {
-                    ts.active = true;
-                    self.cancel_presses_only(sample.id)?;
-                }
+            if ts.activate(sample.position, self.instance) {
+                self.cancel_presses_only(sample.id)?;
             }
             if ts.active {
                 self.consumed = true;
@@ -1472,21 +1534,13 @@ impl Delivery<'_> {
                     if aligned.is_none() {
                         ts.motion.record(sample.position, now);
                     }
-                    let anchor = PointerSample {
-                        position: ts.start,
-                        ..sample
-                    };
-                    let (_, consumer) = self.scroll_inner(anchor, delta, false)?;
-                    if let Some(consumer) = consumer {
-                        ts.last_consumer = Some(consumer);
-                    }
+                    self.drag_scroll(&mut ts, sample, delta)?;
                 }
-                let target = ts
-                    .last_consumer
-                    .or_else(|| self.instance.hit_scroll(ts.start));
+                let target = ts.last_consumer.or(Some(ts.target));
                 let config = self.resolve_touch_fling_config(target)?;
                 if let Some((vx, vy)) = ts.release_velocity(now, config) {
                     self.instance.pointer.touch_fling = Some(ActiveTouchFling {
+                        target: ts.target,
                         sample: PointerSample {
                             position: ts.start,
                             ..sample
@@ -1660,7 +1714,14 @@ impl Delivery<'_> {
             y: crate::px(dy),
         };
         let (remaining, _) = if delta != ScrollDelta::default() {
-            self.scroll_inner(fling.sample, delta, false)?
+            self.scroll_inner(
+                fling.target,
+                fling.sample,
+                delta,
+                ScrollPhase::Fling {
+                    velocity: [fling.vx, fling.vy],
+                },
+            )?
         } else {
             (delta, None)
         };
@@ -1712,6 +1773,8 @@ impl Ui {
             .context("pointer view is no longer mounted")?;
         let mut delivery = Delivery {
             sample_time: None,
+            back_events: [None; 2],
+            back_drag: None,
             consumed: false,
             focus_request: None,
             touch_fling: self.touch_fling,
@@ -1727,6 +1790,11 @@ impl Ui {
             delivery.engine,
             delivery.tasks,
         );
+        // Flush the preview capture before applying the first drag sample.
+        let drag = delivery.back_drag;
+        for event in delivery.back_events.into_iter().flatten() {
+            self.route_back(view, event, drag)?;
+        }
         Ok(result)
     }
 

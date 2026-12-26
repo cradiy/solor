@@ -5,6 +5,9 @@
 //! (compatible with `solor-render-cpu`).
 use std::{sync::OnceLock, time::Duration};
 
+mod page_slide;
+pub use page_slide::{page_slide, page_slide_with_radius};
+
 use solor::{CpuLayerPair, FilterRegion, LayerShader, SnapshotTransitionSpec, ease_out_cubic};
 
 const CIRCULAR_REVEAL_WGSL: &str = include_str!("transition/circular_reveal.wgsl");

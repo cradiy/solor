@@ -34,7 +34,7 @@ pub fn ease_out_cubic(t: f32) -> f32 {
 }
 
 type EasingFn = Rc<dyn Fn(f32) -> f32>;
-type ParamsFn = Rc<dyn Fn(f32, f32) -> [f32; 4]>;
+type ParamsFn = Rc<dyn Fn(f32, f32, Option<[f32; 2]>) -> [f32; 4]>;
 
 /// Configuration for a single [`SnapshotTransition`] run.
 #[derive(Clone)]
@@ -49,8 +49,10 @@ pub struct SnapshotTransitionSpec {
     pub easing: fn(f32) -> f32,
     /// Extra shader parameters packed into `params[1..4]` (while `params[0]` is eased progress).
     pub params: [f32; 3],
+    pub(crate) back_preview_limit: f32,
     easing_fn: Option<EasingFn>,
     params_fn: Option<ParamsFn>,
+    direction: Option<[f32; 2]>,
 }
 
 impl SnapshotTransitionSpec {
@@ -62,14 +64,25 @@ impl SnapshotTransitionSpec {
             duration,
             easing: ease_out_cubic,
             params: [0.5, 0.5, 0.0],
+            back_preview_limit: 1.,
             easing_fn: None,
             params_fn: None,
+            direction: None,
         }
     }
 
     /// Attaches an equivalent CPU compositor for software-rendered views.
     pub fn with_cpu(mut self, cpu: CpuLayerPair) -> Self {
         self.cpu = Some(cpu);
+        self
+    }
+
+    /// Limits the portion of this transition scrubbed by a navigation Back gesture.
+    /// The remaining portion plays only on commit. Defaults to the full range.
+    pub fn back_preview_limit(mut self, limit: f32) -> Self {
+        if limit.is_finite() {
+            self.back_preview_limit = limit.clamp(0., 1.);
+        }
         self
     }
 
@@ -112,7 +125,17 @@ impl SnapshotTransitionSpec {
 
     /// Supplies a dynamic per-frame uniform evaluator receiving `(linear_progress, eased_progress)`
     /// and returning the full `[f32; 4]` `params` vector passed to both GPU WGSL and CPU compositors.
-    pub fn with_params_fn(mut self, eval: impl Fn(f32, f32) -> [f32; 4] + 'static) -> Self {
+    pub fn with_params_fn(self, eval: impl Fn(f32, f32) -> [f32; 4] + 'static) -> Self {
+        self.with_motion_params_fn(move |linear, eased, _| eval(linear, eased))
+    }
+
+    /// As `with_params_fn`, with an optional page drag direction. Multiply the
+    /// direction by eased progress for the current offset in viewport fractions.
+    /// On release the direction stays fixed through completion or rollback.
+    pub fn with_motion_params_fn(
+        mut self,
+        eval: impl Fn(f32, f32, Option<[f32; 2]>) -> [f32; 4] + 'static,
+    ) -> Self {
         self.params_fn = Some(Rc::new(eval));
         self
     }
@@ -127,7 +150,7 @@ impl SnapshotTransitionSpec {
 
     pub(crate) fn eval_params(&self, linear: f32, eased: f32) -> [f32; 4] {
         if let Some(custom) = &self.params_fn {
-            custom(linear, eased)
+            custom(linear, eased, self.direction)
         } else {
             [eased, self.params[0], self.params[1], self.params[2]]
         }
@@ -267,16 +290,42 @@ impl SnapshotTransition {
         cx.update(self.inner.trigger, |rev| *rev = rev.wrapping_add(1))
     }
 
+    pub(crate) fn replay_interactive(
+        &self,
+        cx: &mut Context<'_>,
+        spec: SnapshotTransitionSpec,
+    ) -> Result<()> {
+        if let Some(active) = self.inner.active.borrow_mut().as_mut() {
+            active.spec = spec;
+        }
+        self.set_progress(cx, 0.)
+    }
+
     /// Updates progress directly during an interactive transition (e.g. from a pointer drag).
     ///
     /// Switches any timed playback into interactive scrubbing mode at `progress` and requests an
     /// on-demand repaint without starting a frame loop. No-op when idle.
     pub fn set_progress(&self, cx: &mut Context<'_>, progress: f32) -> Result<()> {
+        self.set_drag_progress(cx, progress, None)
+    }
+
+    pub(crate) fn set_drag_progress(
+        &self,
+        cx: &mut Context<'_>,
+        progress: f32,
+        direction: Option<[f32; 2]>,
+    ) -> Result<()> {
         {
             let mut guard = self.inner.active.borrow_mut();
             let Some(active) = guard.as_mut() else {
                 return Ok(());
             };
+            if active.spec.direction != direction {
+                active.spec.direction = direction;
+                if active.linear == progress {
+                    cx.notify(self.inner.progress_sig)?;
+                }
+            }
             active.playback = TransitionPlayback::Interactive;
             active.linear = progress;
             active.eased = progress;

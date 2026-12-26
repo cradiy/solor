@@ -30,6 +30,7 @@ impl PaintContext<'_> {
                 origin,
                 size,
                 corner_radii: radii.fit_to(size),
+                corner_curve: crate::CornerCurve::Circular,
                 shadow,
             });
         }
@@ -98,6 +99,7 @@ impl Shadows {
         &self,
         inset: bool,
         radii: Corners<Pixels>,
+        corner_curve: crate::CornerCurve,
         size: Size,
         clip: &Option<Arc<ContentClip>>,
         draws: &mut Vec<Draw>,
@@ -109,6 +111,7 @@ impl Shadows {
                 origin: Origin::default(),
                 size,
                 corner_radii,
+                corner_curve,
                 shadow,
             });
         }

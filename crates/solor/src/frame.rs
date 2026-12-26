@@ -59,6 +59,7 @@ impl ReplaySlot {
                 size,
                 fill: Fill::Solid(color),
                 corner_radii,
+                corner_curve,
             },
         ] = commands.as_ref()
         {
@@ -68,6 +69,7 @@ impl ReplaySlot {
                 size: *size,
                 fill: Fill::Solid(*color),
                 corner_radii: *corner_radii,
+                corner_curve: *corner_curve,
             });
         } else {
             draws.extend_from_slice(&commands);
@@ -82,6 +84,7 @@ struct ColorDraw {
     origin: Origin,
     size: Size,
     corner_radii: Corners<Pixels>,
+    corner_curve: crate::CornerCurve,
 }
 
 impl ColorDraw {
@@ -93,6 +96,7 @@ impl ColorDraw {
                 origin,
                 size,
                 corner_radii,
+                corner_curve,
                 ..
             },
         ] = draws
@@ -105,6 +109,7 @@ impl ColorDraw {
             origin: *origin,
             size: *size,
             corner_radii: *corner_radii,
+            corner_curve: *corner_curve,
         })
     }
 }
@@ -148,8 +153,8 @@ struct FixedDraw {
 
 enum FixedKind {
     Label(Rc<Paragraph>, Ink),
-    Solid(Rgba, Corners<Pixels>),
-    Brush(usize, Corners<Pixels>),
+    Solid(Rgba, Corners<Pixels>, crate::CornerCurve),
+    Brush(usize, Corners<Pixels>, crate::CornerCurve),
 }
 
 impl FixedDraw {
@@ -178,14 +183,15 @@ impl FixedDraw {
                     size,
                     fill,
                     corner_radii,
+                    corner_curve,
                 },
             ] => {
                 let kind = match fill {
-                    Fill::Solid(color) => FixedKind::Solid(*color, *corner_radii),
+                    Fill::Solid(color) => FixedKind::Solid(*color, *corner_radii, *corner_curve),
                     _ => {
                         let index = fills.len();
                         fills.push(fill.clone());
-                        FixedKind::Brush(index, *corner_radii)
+                        FixedKind::Brush(index, *corner_radii, *corner_curve)
                     }
                 };
                 (clip, origin, size, kind)
@@ -205,7 +211,7 @@ impl FixedDraw {
         let clip = self.clip.clone();
         let origin = self.origin;
         let size = self.size;
-        let (fill, corner_radii) = match &self.kind {
+        let (fill, corner_radii, corner_curve) = match &self.kind {
             FixedKind::Label(paragraph, color) => {
                 return Draw::Text {
                     clip,
@@ -217,8 +223,8 @@ impl FixedDraw {
                     color: color.clone(),
                 };
             }
-            FixedKind::Solid(color, radii) => (Fill::Solid(*color), *radii),
-            FixedKind::Brush(index, radii) => (fills[*index].clone(), *radii),
+            FixedKind::Solid(color, radii, curve) => (Fill::Solid(*color), *radii, *curve),
+            FixedKind::Brush(index, radii, curve) => (fills[*index].clone(), *radii, *curve),
         };
         Draw::Fill {
             clip,
@@ -226,6 +232,7 @@ impl FixedDraw {
             size,
             fill,
             corner_radii,
+            corner_curve,
         }
     }
 }
@@ -1151,6 +1158,7 @@ impl Ui {
                                     size: command.size,
                                     fill: Fill::Solid(value),
                                     corner_radii: command.corner_radii,
+                                    corner_curve: command.corner_curve,
                                 });
                             }
                         }

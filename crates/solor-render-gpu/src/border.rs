@@ -62,7 +62,12 @@ pub(super) fn quad(
         bounds,
         widths,
         [size.width as f32, size.height as f32, scale.0 as f32, 0.],
-        [paints_start, gradient_mask as f32, pattern_index, 0.],
+        [
+            paints_start,
+            gradient_mask as f32,
+            pattern_index,
+            f32::from(paint.corner_curve == solor::CornerCurve::G2),
+        ],
     ];
     Ok((
         quad,

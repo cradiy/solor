@@ -1,7 +1,8 @@
-// Horizontal inset of an elliptical corner at distance dy from the box edge.
-fn inset(rx: f32, ry: f32, dy: f32) -> f32 {
+// Horizontal inset of a rounded corner at distance dy from the box edge.
+fn inset(rx: f32, ry: f32, dy: f32, g2: bool) -> f32 {
     if dy >= ry || ry <= 0. { return 0.; }
     let k = 1. - dy / ry;
+    if g2 { return rx * (1. - sqrt(sqrt(max(0., 1. - k*k*k*k)))); }
     return rx * (1. - sqrt(max(0., 1. - k*k)));
 }
 
@@ -27,7 +28,7 @@ fn edge_color(paint: vec4f, coverage: f32, gradient: bool, local: vec2f, size: v
     let ry = max(r - w.xxzz, vec4f(0.));
     if all(pixel >= inner.xy + vec2f(max(rx.x, rx.w), max(ry.x, ry.y))) &&
        all(pixel + 1. <= inner.zw - vec2f(max(rx.y, rx.z), max(ry.z, ry.w))) { discard; }
-    let cover = border_coverage(pixel, size, w, r, inner, rx, ry, u32(q.ramp.z));
+    let cover = border_coverage(pixel, size, w, r, inner, rx, ry, u32(q.ramp.z), q.ramp.w != 0.);
     let index = u32(q.ramp.x);
     let tr = solor_stops[index];
     let bl = solor_stops[index + 1u];

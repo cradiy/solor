@@ -14,6 +14,7 @@ struct Run {
 
 #[derive(PartialEq)]
 struct MaskKey {
+    curve: solor::CornerCurve,
     base: [f64; 4],
     caster: [f64; 4],
     base_corners: [[f64; 2]; 4],
@@ -35,6 +36,7 @@ impl MaskKey {
             base: relative(geometry.base.bounds),
             caster: relative(geometry.caster.bounds),
             base_corners: geometry.base.corners,
+            curve: geometry.base.curve,
             caster_corners: geometry.caster.corners,
             blur: geometry.blur,
             inset: geometry.inset,

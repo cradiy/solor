@@ -150,7 +150,10 @@ impl<'a> ClipTable<'a> {
                     shape.size.height,
                 ]
                 .map(physical),
-                [r.top_left, r.top_right, r.bottom_right, r.bottom_left].map(physical),
+                pack_radii(
+                    [r.top_left, r.top_right, r.bottom_right, r.bottom_left].map(physical),
+                    shape.corner_curve,
+                ),
             ]);
         }
         data[index][0][0] = f32::from_bits((index + 1) as u32);
@@ -180,6 +183,15 @@ struct Buffers {
     quads: wgpu::Buffer,
     stops: wgpu::Buffer,
     group: wgpu::BindGroup,
+}
+
+// The sign carries the curve in existing quad and clip records. A zero radius
+// has the same silhouette for both profiles.
+fn pack_radii(radii: [f32; 4], curve: solor::CornerCurve) -> [f32; 4] {
+    match curve {
+        solor::CornerCurve::Circular => radii,
+        solor::CornerCurve::G2 => radii.map(|r| -r),
+    }
 }
 
 fn rgba(color: Rgba) -> [f32; 4] {
@@ -914,6 +926,7 @@ impl Renderer {
                     origin,
                     size: extent,
                     corner_radii,
+                    corner_curve,
                     shadow,
                     clip,
                 } = cmd
@@ -924,7 +937,8 @@ impl Renderer {
                         *corner_radii,
                         *shadow,
                         scale,
-                    );
+                    )
+                    .with_curve(*corner_curve);
                     if let Some(quad) = shadow::quad(&geometry, clip.as_deref(), size, scale, stops)
                     {
                         let index = quads.len() as u32;
@@ -1030,8 +1044,11 @@ impl Renderer {
                                     device(clip.size.width),
                                     device(clip.size.height),
                                 ],
-                                [r.top_left, r.top_right, r.bottom_right, r.bottom_left]
-                                    .map(device),
+                                pack_radii(
+                                    [r.top_left, r.top_right, r.bottom_right, r.bottom_left]
+                                        .map(device),
+                                    clip.corner_curve,
+                                ),
                             )
                         });
                         if ink.is_none() {
@@ -1292,17 +1309,17 @@ impl Renderer {
                         size,
                         clip,
                         corner_radii: r,
+                        corner_curve,
                         fill,
                     } => (
                         origin,
                         size,
                         clip,
-                        [
-                            r.top_left.get(),
-                            r.top_right.get(),
-                            r.bottom_right.get(),
-                            r.bottom_left.get(),
-                        ],
+                        pack_radii(
+                            [r.top_left, r.top_right, r.bottom_right, r.bottom_left]
+                                .map(solor::Pixels::get),
+                            *corner_curve,
+                        ),
                         fill,
                         Material::Brush,
                     ),

@@ -90,7 +90,9 @@ impl LocalRecipients {
             }
             if handlers.touch_pan_exclude {
                 self.touch_pan = None;
-            } else if handlers.touch_pan.is_some() {
+            } else if handlers.touch_pan.is_some()
+                || handlers.back.as_ref().is_some_and(|h| h.swipe.is_some())
+            {
                 self.touch_pan = Some(key);
             }
             if handlers.file_drop.is_some() || handlers.file_handle_drop.is_some() {
@@ -337,6 +339,7 @@ pub(super) struct ScrollViewport {
     pub limit: Size,
     pub wheel: super::scroll::WheelPolicy,
     pub listener: bool,
+    pub remainder: bool,
     vertical_bounds: [crate::Pixels; 2],
 }
 
@@ -1126,7 +1129,7 @@ impl PointerFrame {
         while self
             .scroll_viewports
             .get(&owner)
-            .is_some_and(|v| !v.listener && v.limit == Size::default())
+            .is_some_and(|v| !v.listener && !v.remainder && v.limit == Size::default())
         {
             owner = *self.geometry.scroll_parents.get(&owner)?;
         }
@@ -1753,6 +1756,7 @@ impl CachedGeometry {
                 body.scroll_axes.viewport(area.size),
                 area.size,
                 body.corner_radii,
+                body.corner_curve,
             )?);
         }
         for owner in &mut self.clip_owners[first..] {
@@ -2013,6 +2017,10 @@ impl HitGeometry {
                             limit,
                             wheel: body.scroll_axes.wheel,
                             listener: scroll_listener,
+                            remainder: body
+                                .handlers
+                                .as_ref()
+                                .is_some_and(|h| h.scroll_remainder.is_some()),
                             vertical_bounds: [
                                 origin.y,
                                 origin.y + body.scroll_axes.viewport(area.size).height,
@@ -2329,6 +2337,7 @@ impl ClipBuilder {
             body.scroll_axes.viewport(area.size),
             area.size,
             body.corner_radii,
+            body.corner_curve,
         )?;
         let parent = match inherited {
             ClipSlot::Child(index) if !self.owners[index].blocked => Some(index),

@@ -167,6 +167,7 @@ fn reusable_input_accepts_backdrop_effects_and_rejects_host_primitives() {
             height: px(40.0),
         },
         fill: Fill::Solid(rgb(0x112233)),
+        corner_curve: Default::default(),
         corner_radii: Corners::default(),
     };
     let pure_group = Draw::Group {

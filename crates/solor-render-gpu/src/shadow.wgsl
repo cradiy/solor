@@ -1,11 +1,14 @@
-struct BoxShape { bounds: vec4f, radii: vec4f }
+struct BoxShape { bounds: vec4f, radii: vec4f, g2: bool }
 
 fn chord(box: BoxShape, y: f32) -> vec2f {
     let b = box.bounds;
     if y < b.y || y >= b.w || b.x >= b.z { return vec2f(0.); }
     let dy = vec4f(y - b.y, y - b.y, b.w - y, b.w - y);
     let d = max(box.radii - dy, vec4f(0.));
-    let inset = box.radii - sqrt(max((box.radii - d) * (box.radii + d), vec4f(0.)));
+    let r = select(box.radii, box.radii * box.radii, box.g2);
+    let v = select(d, d * d, box.g2);
+    let axis = sqrt(max((r - v) * (r + v), vec4f(0.)));
+    let inset = box.radii - select(axis, sqrt(axis), box.g2);
     return vec2f(b.x + max(inset.x, inset.w), b.z - max(inset.y, inset.z));
 }
 
@@ -83,8 +86,8 @@ fn band_area(x: vec2f, ys: vec2f, base: vec2f, hard: vec2f, caster: BoxShape, bl
     let q = solor_quads[v.index];
     if any(frame_point < q.rect.xy) || any(frame_point >= q.rect.xy + q.rect.zw) { discard; }
     let data = solor_stops[u32(q.ramp.x)];
-    let caster = BoxShape(data.color, data.segment);
-    let base = BoxShape(q.clip, q.radii);
+    let caster = BoxShape(data.color, data.segment, q.ramp.z != 0.);
+    let base = BoxShape(q.clip, q.radii, q.ramp.z != 0.);
     let blur = q.ramp.y;
     let inset = q.viewport.w != 0.;
     let p = floor(frame_point);

@@ -1577,6 +1577,27 @@ fn rounded_overflow_routes_only_visible_hits_after_a_radius_change() -> Result<(
 }
 
 #[test]
+fn g2_overflow_routes_child_hits_up_to_the_continuous_corner() -> Result<()> {
+    let mut ui = Ui::new();
+    let hit = ui.context().signal(false);
+    let view = ui.mount(component(|_| {
+        div()
+            .size(px(32.))
+            .rounded_g2(px(16.))
+            .overflow_hidden()
+            .child(div().size(px(32.)).on_click(move |cx| cx.set(hit, true)))
+    }))?;
+    accept(&mut ui, view, 40.)?;
+    for (d, expected) in [(1., false), (3.5, true)] {
+        let point = sample(1, d, d);
+        ui.dispatch_pointer(view, Down(point, Primary))?;
+        ui.dispatch_pointer(view, Up(point, Primary))?;
+        assert_eq!(*ui.context().read(hit)?, expected);
+    }
+    Ok(())
+}
+
+#[test]
 fn captured_batch_row_keeps_viewport_cursor_even_after_scrolling_out() -> Result<()> {
     use solor::style::Cursor;
 
@@ -2906,5 +2927,108 @@ fn uniform_list_forwards_touch_fling_overrides() -> Result<()> {
     )?;
     assert!(!started);
     assert!((disabled_handle.position().expect("position").offset_px - 60.0).abs() <= 1.0);
+    Ok(())
+}
+
+#[test]
+fn horizontal_drag_stays_on_axis_through_release_and_fling() -> Result<()> {
+    let mut ui = Ui::new();
+    let outer = solor::ScrollHandle::new();
+    let inner = solor::ScrollHandle::new();
+    let view = ui.mount(component({
+        let outer = outer.clone();
+        let inner = inner.clone();
+        move |_| {
+            div()
+                .w(px(120.))
+                .h(px(120.))
+                .overflow_y_scroll()
+                .track_scroll(&outer)
+                .child(
+                    div()
+                        .w(px(120.))
+                        .h(px(120.))
+                        .flex_shrink(0.)
+                        .overflow_x_scroll()
+                        .track_scroll(&inner)
+                        .child(div().min_w(px(1600.)).h(px(120.)).flex_shrink(0.)),
+                )
+                .child(div().h(px(1000.)).flex_shrink(0.))
+        }
+    }))?;
+    let size = Size {
+        width: px(120.),
+        height: px(120.),
+    };
+    prepare_view(&mut ui, view, size)?;
+    let (started, _) =
+        flick_and_measure_fling(&mut ui, view, size, (110., 110.), (75., 102.), (26., 36.))?;
+    assert!(started);
+    assert!(inner.metrics().unwrap().offset.x > px(84.));
+    assert_eq!(outer.metrics().unwrap().offset.y, px(0.));
+    Ok(())
+}
+
+#[test]
+fn boundary_can_isolate_drag_and_forward_only_fling_to_a_sibling() -> Result<()> {
+    use solor::pointer::ScrollPhase;
+    let mut ui = Ui::new();
+    let outer = solor::ScrollHandle::new();
+    let source = solor::ScrollHandle::new();
+    let target = solor::ScrollHandle::new();
+    let view = ui.mount(component({
+        let outer = outer.clone();
+        let source = source.clone();
+        let target = target.clone();
+        move |_| {
+            let sibling = target.clone();
+            div()
+                .w(px(240.))
+                .h(px(120.))
+                .overflow_y_scroll()
+                .track_scroll(&outer)
+                .child(
+                    div()
+                        .h(px(120.))
+                        .flex_row()
+                        .flex_shrink(0.)
+                        .child(
+                            div()
+                                .size(px(120.))
+                                .overflow_y_scroll()
+                                .track_scroll(&source)
+                                .on_scroll_remainder(move |_, cx| {
+                                    if let ScrollPhase::Fling { velocity } = cx.phase() {
+                                        assert!(velocity[1] > 0.);
+                                        cx.forward_to(&sibling)?;
+                                    } else {
+                                        cx.stop_propagation();
+                                    }
+                                    Ok(())
+                                })
+                                .child(div().h(px(165.)).flex_shrink(0.)),
+                        )
+                        .child(
+                            div()
+                                .size(px(120.))
+                                .overflow_y_scroll()
+                                .track_scroll(&target)
+                                .child(div().h(px(240.)).flex_shrink(0.)),
+                        ),
+                )
+                .child(div().h(px(1000.)).flex_shrink(0.))
+        }
+    }))?;
+    let size = Size {
+        width: px(240.),
+        height: px(120.),
+    };
+    prepare_view(&mut ui, view, size)?;
+    let (started, frames) =
+        flick_and_measure_fling(&mut ui, view, size, (80., 110.), (80., 70.), (80., 15.))?;
+    assert!(started && frames < 300);
+    assert_eq!(source.metrics().unwrap().offset.y, px(45.));
+    assert_eq!(target.metrics().unwrap().offset.y, px(120.));
+    assert_eq!(outer.metrics().unwrap().offset.y, px(0.));
     Ok(())
 }

@@ -30,6 +30,8 @@ pub struct RoundedClip {
     pub size: Size,
     /// Outer radii fitted to the box.
     pub radii: crate::style::Corners<Pixels>,
+    /// Corner profile used for drawing and hit testing.
+    pub corner_curve: crate::CornerCurve,
 }
 
 /// One rounded viewport and its shared ancestor clips.
@@ -83,7 +85,7 @@ impl RoundedClip {
         .into_iter()
         .all(|(dx, dy, radius)| {
             let r = f64::from(radius);
-            dx >= r || dy >= r || (dx - r).powi(2) + (dy - r).powi(2) <= r * r
+            self.corner_curve.contains(dx, dy, r)
         })
     }
 }
@@ -163,6 +165,7 @@ impl OverflowClip {
         viewport: Size,
         size: Size,
         radii: crate::style::Corners<Pixels>,
+        corner_curve: crate::CornerCurve,
     ) -> Result<NodeClips> {
         let content = if self.x || self.y {
             let mut clip = inherited.as_deref().cloned().unwrap_or_default();
@@ -178,6 +181,7 @@ impl OverflowClip {
                         origin,
                         size,
                         radii: radii.fit_to(size),
+                        corner_curve,
                     },
                     parent: clip.rounded,
                 }));

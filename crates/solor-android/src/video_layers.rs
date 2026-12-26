@@ -183,6 +183,7 @@ fn placements(
             origin,
             size,
             corner_radii,
+            ..
         } = draw
         else {
             continue;
@@ -250,6 +251,7 @@ fn cutout(rect: Clip, scale: RasterScale) -> Draw {
             width: logical(rect.right - rect.left),
             height: logical(rect.bottom - rect.top),
         },
+        corner_curve: Default::default(),
         corner_radii: Default::default(),
         fill: solor_render_cpu::underlay::fill(),
     }
@@ -274,6 +276,7 @@ fn gpu_cutout(rect: Clip, scale: RasterScale) -> Draw {
                 width: logical(rect.right - rect.left),
                 height: logical(rect.bottom - rect.top),
             },
+            corner_curve: Default::default(),
             corner_radii: Default::default(),
             fill: solor::Rgba::new(255, 255, 255, 255).into(),
         }],

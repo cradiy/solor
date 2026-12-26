@@ -471,6 +471,7 @@ impl FrameCaret {
                     size,
                     clip: clip.clone(),
                     fill: self.selection_color.into(),
+                    corner_curve: Default::default(),
                     corner_radii: Default::default(),
                 });
             }
@@ -524,6 +525,7 @@ impl FrameCaret {
             origin: bounds.origin,
             size: bounds.size,
             fill: caret_fill,
+            corner_curve: Default::default(),
             corner_radii: Default::default(),
         });
         if !self.selected.is_empty() && self.selection_color.alpha != 0 {
