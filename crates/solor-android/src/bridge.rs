@@ -661,22 +661,47 @@ fn load_system_fonts(env: &mut JNIEnv<'_>, view: &JObject<'_>) -> Result<()> {
     let default = env
         .call_method(view, "systemDefaultFont", "()Lkotlin/Pair;", &[])?
         .l()?;
-    let face = if default.is_null() {
-        None
-    } else {
-        let file = env
-            .call_method(&default, "getFirst", "()Ljava/lang/Object;", &[])?
-            .l()?;
-        let file = JString::from(file);
-        let path = PathBuf::from(String::from(env.get_string(&file)?));
-        let index = env
-            .call_method(&default, "getSecond", "()Ljava/lang/Object;", &[])?
-            .l()?;
-        let index = env.call_method(index, "intValue", "()I", &[])?.i()?;
-        Some((path, u32::try_from(index)?))
-    };
-    solor::text::Fonts::install_android_system_fonts(files, face);
+    let face = font_face(env, default)?;
+    solor::text::Fonts::install_android_system_fonts(files, face, match_script_font);
     Ok(())
+}
+
+fn match_script_font(script: &str, locale: &str) -> Option<(PathBuf, u32)> {
+    let window = services::current_window().ok()?;
+    window
+        .wake
+        .with_view("matching Android script font", |env, view| {
+            let script = env.new_string(script)?;
+            let locale = env.new_string(locale)?;
+            let face = env
+                .call_method(
+                    view,
+                    "systemScriptFont",
+                    "(Ljava/lang/String;Ljava/lang/String;)Lkotlin/Pair;",
+                    &[JValue::Object(&script), JValue::Object(&locale)],
+                )?
+                .l()?;
+            font_face(env, face)
+        })
+        .unwrap_or_else(|err| {
+            log::warn!("Android font match failed for {script}: {err:#}");
+            None
+        })
+}
+
+fn font_face(env: &mut JNIEnv<'_>, pair: JObject<'_>) -> Result<Option<(PathBuf, u32)>> {
+    if pair.is_null() {
+        return Ok(None);
+    }
+    let file = env
+        .call_method(&pair, "getFirst", "()Ljava/lang/Object;", &[])?
+        .l()?;
+    let path = PathBuf::from(String::from(env.get_string(&JString::from(file))?));
+    let index = env
+        .call_method(&pair, "getSecond", "()Ljava/lang/Object;", &[])?
+        .l()?;
+    let index = env.call_method(index, "intValue", "()I", &[])?.i()?;
+    Ok(Some((path, u32::try_from(index)?)))
 }
 
 extern "system" fn detach_surface(_: JNIEnv<'_>, _: JClass<'_>) {

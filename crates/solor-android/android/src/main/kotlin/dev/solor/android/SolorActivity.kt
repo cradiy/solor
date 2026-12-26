@@ -12,6 +12,7 @@ import android.graphics.PixelFormat
 import android.graphics.Typeface
 import android.graphics.fonts.SystemFonts
 import android.graphics.text.TextRunShaper
+import android.icu.lang.UScript
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -38,6 +39,7 @@ import android.widget.FrameLayout
 import android.window.OnBackInvokedCallback
 import android.window.OnBackInvokedDispatcher
 import java.io.File
+import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.abs
 import org.xmlpull.v1.XmlPullParser
@@ -592,15 +594,30 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
             .mapNotNull { it.file?.absolutePath }.distinct().sorted().toTypedArray()
     }
 
-    fun systemDefaultFont(): Pair<String, Int>? {
-        if (Build.VERSION.SDK_INT >= 31) {
-            val paint = Paint().apply { typeface = Typeface.DEFAULT }
-            val glyphs = TextRunShaper.shapeTextRun("A", 0, 1, 0, 1, 0f, 0f, false, paint)
-            if (glyphs.glyphCount() == 0) return null
-            val face = glyphs.getFont(0)
-            return face.file?.absolutePath?.let { it to face.ttcIndex }
+    fun systemDefaultFont(): Pair<String, Int>? =
+        if (Build.VERSION.SDK_INT >= 31) matchFont(UScript.LATIN, null) else legacyDefaultFont()
+
+    fun systemScriptFont(script: String, locale: String): Pair<String, Int>? {
+        if (Build.VERSION.SDK_INT < 31) return null
+        val code = UScript.getCodeFromName(script)
+        if (code < 0) return null
+        return matchFont(code, Locale.forLanguageTag(locale.replace('_', '-')))
+    }
+
+    @android.annotation.TargetApi(31)
+    private fun matchFont(script: Int, locale: Locale?): Pair<String, Int>? {
+        val sample = UScript.getSampleString(script)
+        if (sample.isEmpty()) return null
+        val paint = Paint().apply {
+            typeface = Typeface.DEFAULT
+            if (locale != null) textLocale = locale
         }
-        return legacyDefaultFont()
+        val glyphs = TextRunShaper.shapeTextRun(
+            sample, 0, sample.length, 0, sample.length, 0f, 0f, false, paint,
+        )
+        if (glyphs.glyphCount() == 0 || glyphs.getGlyphId(0) == 0) return null
+        val face = glyphs.getFont(0)
+        return face.file?.absolutePath?.let { it to face.ttcIndex }
     }
 
     private fun legacyDefaultFont(): Pair<String, Int>? = runCatching {
