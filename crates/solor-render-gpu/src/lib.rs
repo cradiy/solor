@@ -7,6 +7,8 @@ mod backdrop;
 mod bloom;
 mod border;
 mod brush;
+mod canvas;
+pub use canvas::{GpuCanvasFrame, GpuPaintExt, gpu_canvas};
 #[cfg(target_os = "linux")]
 pub mod dma_buf;
 mod effect;
@@ -61,6 +63,7 @@ pub struct Renderer {
     backdrop_snapshot: Option<layers::Layer>,
     backdrop: Option<backdrop::Filter>,
     layers: Vec<layers::Layer>,
+    canvas_targets: Vec<layers::Layer>,
     underline: Option<wgpu::RenderPipeline>,
     images: Images,
     masks: masks::Atlas,
@@ -98,6 +101,7 @@ enum Material {
     Underline,
     Effect(usize),
     Image(usize),
+    Canvas(usize),
     ImagePath(usize),
     Mask {
         page: usize,
@@ -158,6 +162,7 @@ struct FrameData {
     quads: Vec<[[f32; 4]; 6]>,
     stops: Vec<[[f32; 4]; 2]>,
     images: FrameImages,
+    canvases: Vec<canvas::Request>,
     passes: Vec<layers::Pass>,
 }
 
@@ -324,6 +329,7 @@ impl Renderer {
             capture_blit: Default::default(),
             backdrop_snapshot: None,
             layers: Vec::new(),
+            canvas_targets: Vec::new(),
             masks: Default::default(),
             rasterizer: Default::default(),
             images,
@@ -825,6 +831,7 @@ impl Renderer {
                 quads,
                 stops,
                 images: frame_images,
+                canvases,
                 passes,
             } = frame;
             let active_pass = passes.last_mut().expect("active paint pass");
@@ -1172,6 +1179,39 @@ impl Renderer {
                     batch(batches, material, clip_id, index..index + 1);
                     return Ok(());
                 }
+                if let Draw::Host {
+                    origin,
+                    size: extent,
+                    clip,
+                    primitive,
+                } = cmd
+                {
+                    let Some(bounds) =
+                        visible_bounds(*origin, *extent, clip.as_deref(), size, scale)
+                    else {
+                        return Ok(());
+                    };
+                    let (request, radii) =
+                        canvas::Request::record(primitive, *extent, scale, &self.device)?;
+                    let [w, h] = [extent.width.get(), extent.height.get()];
+                    let index = quads.len() as u32;
+                    quads.push([
+                        [origin.x.get(), origin.y.get(), w, h],
+                        radii,
+                        bounds,
+                        [0., 0., w, h],
+                        [size.width as f32, size.height as f32, scale.0 as f32, 0.],
+                        request.source(),
+                    ]);
+                    batch(
+                        batches,
+                        Material::Canvas(canvases.len()),
+                        clip_id,
+                        index..index + 1,
+                    );
+                    canvases.push(request);
+                    return Ok(());
+                }
                 let underline_fill;
                 let (origin, extent, clip, radii, fill, mut material) = match cmd {
                     Draw::Fill {
@@ -1335,6 +1375,7 @@ impl Renderer {
             quads: Vec::new(),
             stops: vec![[[0.; 4]; 2]],
             images: FrameImages::default(),
+            canvases: Vec::new(),
             passes: vec![layers::Pass::new(base_depth, base_load)],
         };
         self.record_draws(frame.draws(), size, scale, base_depth, &mut frame_data);
@@ -1430,6 +1471,7 @@ impl Renderer {
             quads,
             mut stops,
             images: frame_images,
+            mut canvases,
             mut passes,
         } = frame_data;
         for pass in &mut passes {
@@ -1599,7 +1641,6 @@ impl Renderer {
                 group,
             });
         }
-        let buffers = self.buffers.as_ref().unwrap();
         if let Recording::Window(encoder, before) = &mut recording {
             // Render the scene straight into the readable root when UI effects need it.
             before(
@@ -1611,6 +1652,15 @@ impl Renderer {
                 },
             )?;
         }
+        if !canvases.is_empty() || !self.canvas_targets.is_empty() {
+            let encoder = match &mut recording {
+                Recording::Immediate(encoder)
+                | Recording::Window(encoder, _)
+                | Recording::External(encoder) => encoder,
+            };
+            self.encode_canvases(encoder, scale, &passes, &mut canvases);
+        }
+        let buffers = self.buffers.as_ref().unwrap();
         let encoder = match recording {
             Recording::Immediate(encoder) | Recording::Window(encoder, _) => {
                 self.queue.write_buffer(&buffers.quads, 0, quad_bytes);
@@ -1875,6 +1925,13 @@ impl Renderer {
                                 effect::Target::Path,
                             )
                         }));
+                        pass.set_bind_group(1, group, &[]);
+                    }
+                    Material::Canvas(i) => {
+                        let Some(group) = canvases[i].binding(&self.canvas_targets) else {
+                            continue;
+                        };
+                        pass.set_pipeline(&self.image_pipeline);
                         pass.set_bind_group(1, group, &[]);
                     }
                     Material::Image(i) => {

@@ -3583,3 +3583,146 @@ fn unsupported_draws_and_failed_gpu_image_uploads_do_not_hide_other_draws() -> R
     assert_eq!(row[20], [0, 255, 0, 255]);
     Ok(())
 }
+
+#[test]
+#[ignore = "requires a GPU adapter"]
+fn gpu_canvas_composites_local_passes_in_order_across_resizes() -> Result<()> {
+    use solor::style::Transform;
+    use solor_render_gpu::{GpuPaintExt, gpu_canvas};
+    use std::rc::Rc;
+
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+    let adapter = pollster::block_on(instance.request_adapter(&Default::default()))?;
+    let (device, queue) = pollster::block_on(adapter.request_device(&Default::default()))?;
+    let format = wgpu::TextureFormat::Rgba8Unorm;
+    let mut renderer = Renderer::new(&device, &queue, format)?;
+    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: None,
+        source: wgpu::ShaderSource::Wgsl(
+            r#"
+            @vertex fn vertex(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
+                let p = array(vec2f(-1,-1), vec2f(3,-1), vec2f(-1,3));
+                return vec4f(p[i], 0, 1);
+            }
+            @fragment fn fragment() -> @location(0) vec4f { return vec4f(1, 0, 0, 1); }
+        "#
+            .into(),
+        ),
+    });
+    let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: None,
+        layout: None,
+        vertex: wgpu::VertexState {
+            module: &shader,
+            entry_point: None,
+            compilation_options: Default::default(),
+            buffers: &[],
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: &shader,
+            entry_point: None,
+            compilation_options: Default::default(),
+            targets: &[Some(format.into())],
+        }),
+        primitive: Default::default(),
+        depth_stencil: None,
+        multisample: Default::default(),
+        multiview_mask: None,
+        cache: None,
+    });
+    let mut ui = Ui::new();
+    let blue = ui.context().signal(false);
+    let view = ui.mount(component(move |_| {
+        div()
+            .bg(rgb(0))
+            .child(
+                div()
+                    .absolute()
+                    .left(px(2.))
+                    .top(px(2.))
+                    .size(px(20.))
+                    .overflow_hidden()
+                    .child(
+                        gpu_canvas(move |frame| {
+                            assert_eq!(frame.size, frame.scale.buffer_size(frame.logical_size)?);
+                            assert_eq!(frame.logical_size.width, px(24.));
+                            let mut pass =
+                                frame
+                                    .encoder
+                                    .begin_render_pass(&wgpu::RenderPassDescriptor {
+                                        color_attachments: &[Some(frame.color_attachment())],
+                                        ..Default::default()
+                                    });
+                            pass.set_pipeline(&pipeline);
+                            pass.draw(0..3, 0..1);
+                            Ok(())
+                        })
+                        .absolute()
+                        .w(px(24.))
+                        .h(px(16.))
+                        .rounded(px(6.))
+                        .opacity(0.5)
+                        .transform(Rc::from([Transform::Translate(
+                            px(2.).into(),
+                            px(0.).into(),
+                        )])),
+                    ),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .left(px(10.))
+                    .top(px(6.))
+                    .size(px(6.))
+                    .paint(move |cx| {
+                        let blue = *cx.read(blue)?;
+                        cx.paint_gpu(move |frame| {
+                            let mut color = frame.color_attachment();
+                            color.ops.load = wgpu::LoadOp::Clear(if blue {
+                                wgpu::Color::BLUE
+                            } else {
+                                wgpu::Color::GREEN
+                            });
+                            frame
+                                .encoder
+                                .begin_render_pass(&wgpu::RenderPassDescriptor {
+                                    color_attachments: &[Some(color)],
+                                    ..Default::default()
+                                });
+                            Ok(())
+                        })
+                    }),
+            )
+    }))?;
+    let logical = Size {
+        width: px(32.),
+        height: px(24.),
+    };
+    for (factor, changed) in [(1., false), (1., true), (1.5, true), (2., false)] {
+        ui.context().set(blue, changed)?;
+        ui.flush()?;
+        ui.layout(view, logical)?;
+        let frame = ui.record_frame(view)?;
+        let scale = RasterScale(factor);
+        let size = scale.buffer_size(logical)?;
+        let output = pixels(&device, &queue, &mut renderer, &frame, size, scale)?;
+        let at = |x: f64, y: f64| {
+            output.as_chunks::<4>().0
+                [(scale.edge(y) * i64::from(size.width) + scale.edge(x)) as usize]
+        };
+        assert_eq!(at(4., 2.), [0, 0, 0, 255]);
+        assert_eq!(at(3., 10.), [0, 0, 0, 255]);
+        assert_eq!(at(6., 10.), [128, 0, 0, 255]);
+        assert_eq!(
+            at(12., 8.),
+            if changed {
+                [0, 0, 255, 255]
+            } else {
+                [0, 255, 0, 255]
+            }
+        );
+        assert_eq!(at(20., 10.), [128, 0, 0, 255]);
+        assert_eq!(at(23., 10.), [0, 0, 0, 255]);
+    }
+    Ok(())
+}

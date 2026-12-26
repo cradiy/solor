@@ -110,7 +110,9 @@ pub use solor_linux::{
 #[cfg(all(any(target_os = "linux", target_os = "macos"), feature = "gpu"))]
 pub use solor_render_gpu::{GpuAdapter, GpuRequirements};
 #[cfg(feature = "gpu")]
-pub use solor_render_gpu::{GpuFrame, GpuStage, GpuWindowExt, WindowGpuContext};
+pub use solor_render_gpu::{
+    GpuCanvasFrame, GpuFrame, GpuPaintExt, GpuStage, GpuWindowExt, WindowGpuContext, gpu_canvas,
+};
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 pub use solor_web::{WebView, register_web_font};
 
