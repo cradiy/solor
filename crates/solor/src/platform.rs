@@ -5,7 +5,7 @@ mod backdrop;
 pub mod channel;
 pub use channel::ApplicationSender;
 mod drag;
-#[cfg(any(target_os = "linux", target_os = "android"))]
+#[cfg(any(target_os = "linux", target_os = "android", target_os = "windows"))]
 #[doc(hidden)]
 pub mod evdev;
 mod file_picker;

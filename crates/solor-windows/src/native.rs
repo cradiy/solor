@@ -1,0 +1,542 @@
+//! Native calls stay on the window thread. Only the event handle crosses threads.
+#![allow(unsafe_code)]
+
+use std::{
+    cell::{Cell, RefCell},
+    collections::{HashMap, VecDeque},
+    io,
+    os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
+    ptr::{null, null_mut},
+    rc::{Rc, Weak},
+    sync::Arc,
+    task::{Wake, Waker},
+    time::Duration,
+};
+
+use anyhow::{Result, ensure};
+use solor::{
+    Instant, ResizeEdge,
+    layout::Size,
+    platform::{WindowControl, WindowEvent, WindowOptions, WindowState},
+    px,
+    raster::{DeviceSize, RasterFrame, RasterScale},
+    style::Cursor,
+};
+use windows_sys::{
+    Win32::{
+        Foundation::*,
+        Graphics::Gdi::*,
+        System::{
+            LibraryLoader::GetModuleHandleW,
+            Threading::{CreateEventW, SetEvent},
+        },
+        UI::{HiDpi::*, Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
+    },
+    core::w,
+};
+
+use crate::input::Input;
+
+const CLASS: *const u16 = w!("Solor.Window");
+
+struct Signal(OwnedHandle);
+
+impl Wake for Signal {
+    fn wake(self: Arc<Self>) {
+        self.wake_by_ref();
+    }
+
+    fn wake_by_ref(self: &Arc<Self>) {
+        // SAFETY: The Arc owns this auto-reset event throughout the call.
+        unsafe {
+            SetEvent(self.0.as_raw_handle());
+        }
+    }
+}
+
+pub(super) struct Pump {
+    signal: Arc<Signal>,
+    previous: DPI_AWARENESS_CONTEXT,
+}
+
+impl Pump {
+    pub(super) fn new() -> io::Result<Self> {
+        // SAFETY: No borrowed class data escapes registration. The window procedure
+        // and the UTF-16 class name have static lifetime. The event is uniquely owned.
+        unsafe {
+            let class = WNDCLASSW {
+                lpfnWndProc: Some(procedure),
+                hInstance: GetModuleHandleW(null()),
+                lpszClassName: CLASS,
+                hCursor: LoadCursorW(null_mut(), IDC_ARROW),
+                ..Default::default()
+            };
+            if RegisterClassW(&class) == 0 && GetLastError() != ERROR_CLASS_ALREADY_EXISTS {
+                return Err(io::Error::last_os_error());
+            }
+            let handle = CreateEventW(null(), 0, 0, null());
+            if handle.is_null() {
+                return Err(io::Error::last_os_error());
+            }
+            let signal = Arc::new(Signal(OwnedHandle::from_raw_handle(handle)));
+            let previous = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+            if previous.is_null() {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(Self { signal, previous })
+        }
+    }
+
+    pub(super) fn waker(&self) -> Waker {
+        self.signal.clone().into()
+    }
+
+    pub(super) fn dispatch(&self) -> bool {
+        let mut msg = MSG::default();
+        // SAFETY: Only dispatch complete messages removed from this thread's queue.
+        unsafe {
+            for _ in 0..64 {
+                if PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) == 0 {
+                    break;
+                }
+                if msg.message == WM_QUIT {
+                    return false;
+                }
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        }
+        true
+    }
+
+    pub(super) fn wait(&self, deadline: Option<Instant>) -> io::Result<()> {
+        let timeout = deadline.map_or(u32::MAX, |at| {
+            at.saturating_duration_since(Instant::now())
+                .as_nanos()
+                .div_ceil(1_000_000)
+                .min(u128::from(u32::MAX - 1)) as u32
+        });
+        let handle = self.signal.0.as_raw_handle();
+        // SAFETY: The wait borrows one live event and returns before its owner drops.
+        if unsafe {
+            MsgWaitForMultipleObjectsEx(1, &handle, timeout, QS_ALLINPUT, MWMO_INPUTAVAILABLE)
+        } == WAIT_FAILED
+        {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+}
+
+impl Drop for Pump {
+    fn drop(&mut self) {
+        // SAFETY: The pump is thread-affine and outlives its windows.
+        unsafe {
+            SetThreadDpiAwarenessContext(self.previous);
+        }
+    }
+}
+
+pub(super) enum Event {
+    Input(WindowEvent),
+    Close,
+}
+
+thread_local! {
+    static WINDOWS: RefCell<HashMap<HWND, Weak<Messages>>> = RefCell::default();
+}
+
+struct Messages {
+    queue: RefCell<VecDeque<Event>>,
+    repaint: Cell<bool>,
+    input: Input,
+    min: Option<Size>,
+    max: Option<Size>,
+}
+
+pub(super) struct NativeWindow {
+    hwnd: HWND,
+    messages: Rc<Messages>,
+    resizable: bool,
+    refresh: Duration,
+}
+
+fn style(decorations: bool, resizable: bool) -> u32 {
+    if !decorations {
+        WS_POPUP
+    } else if resizable {
+        WS_OVERLAPPEDWINDOW
+    } else {
+        WS_OVERLAPPEDWINDOW & !(WS_THICKFRAME | WS_MAXIMIZEBOX)
+    }
+}
+
+fn title_string(title: &str) -> io::Result<Vec<u16>> {
+    if title.contains('\0') {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    Ok(title.encode_utf16().chain([0]).collect())
+}
+
+fn outer_size(size: Size, dpi: u32, style: u32, ex: u32) -> Result<POINT> {
+    let pixels = RasterScale(f64::from(dpi) / 96.).buffer_size(size)?;
+    let mut rect = RECT {
+        right: pixels.width.try_into()?,
+        bottom: pixels.height.try_into()?,
+        ..Default::default()
+    };
+    // SAFETY: Win32 writes only the supplied rectangle.
+    if unsafe { AdjustWindowRectExForDpi(&mut rect, style, 0, ex, dpi) } == 0 {
+        return Err(io::Error::last_os_error().into());
+    }
+    Ok(POINT {
+        x: rect
+            .right
+            .checked_sub(rect.left)
+            .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?,
+        y: rect
+            .bottom
+            .checked_sub(rect.top)
+            .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?,
+    })
+}
+
+impl NativeWindow {
+    pub(super) fn new(options: &WindowOptions<'_>) -> Result<Self> {
+        let title = title_string(options.title)?;
+        let style = style(options.native_decorations, options.resizable);
+        let ex = if options.always_on_top {
+            WS_EX_TOPMOST
+        } else {
+            0
+        };
+        // SAFETY: The class is registered by the pump. Creation copies the title;
+        // no pointer to Rust state is passed through the native message queue.
+        unsafe {
+            let size = outer_size(options.size, GetDpiForSystem(), style, ex)?;
+            let hwnd = CreateWindowExW(
+                ex,
+                CLASS,
+                title.as_ptr(),
+                style,
+                CW_USEDEFAULT,
+                CW_USEDEFAULT,
+                size.x,
+                size.y,
+                null_mut(),
+                null_mut(),
+                GetModuleHandleW(null()),
+                null(),
+            );
+            if hwnd.is_null() {
+                return Err(io::Error::last_os_error().into());
+            }
+            let messages = Rc::new(Messages {
+                queue: RefCell::default(),
+                repaint: Cell::new(true),
+                input: Input::default(),
+                min: options.min_size,
+                max: options.max_size,
+            });
+            WINDOWS.with_borrow_mut(|all| all.insert(hwnd, Rc::downgrade(&messages)));
+            let dc = GetDC(hwnd);
+            let hz = if dc.is_null() {
+                0
+            } else {
+                let hz = GetDeviceCaps(dc, VREFRESH as i32);
+                ReleaseDC(hwnd, dc);
+                hz
+            };
+            let refresh = Duration::from_secs_f64(1. / if hz > 1 { f64::from(hz) } else { 60. });
+            let window = Self {
+                hwnd,
+                messages,
+                resizable: options.resizable,
+                refresh,
+            };
+            let actual = outer_size(options.size, GetDpiForWindow(hwnd), style, ex)?;
+            if SetWindowPos(
+                hwnd,
+                null_mut(),
+                0,
+                0,
+                actual.x,
+                actual.y,
+                SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
+            ) == 0
+            {
+                return Err(io::Error::last_os_error().into());
+            }
+            Ok(window)
+        }
+    }
+
+    pub(super) fn refresh_interval(&self) -> Duration {
+        self.refresh
+    }
+
+    pub(super) fn pending(&self) -> bool {
+        !self.messages.queue.borrow().is_empty()
+            || (self.messages.repaint.get() && !self.minimized())
+    }
+
+    pub(super) fn next_event(&self) -> Option<Event> {
+        self.messages.queue.borrow_mut().pop_front()
+    }
+
+    pub(super) fn repaint(&self) -> bool {
+        self.messages.repaint.replace(false)
+    }
+
+    pub(super) fn cursor(&self, cursor: Cursor) {
+        self.messages.input.cursor(cursor);
+    }
+
+    pub(super) fn show(&self) {
+        // SAFETY: All HWND operations borrow the owning window on its UI thread.
+        unsafe {
+            ShowWindow(self.hwnd, SW_SHOWNORMAL);
+        }
+    }
+
+    pub(super) fn activate(&self) {
+        // SAFETY: The window is live and owned by this thread.
+        unsafe {
+            if self.minimized() {
+                ShowWindow(self.hwnd, SW_RESTORE);
+            }
+            SetForegroundWindow(self.hwnd);
+        }
+    }
+
+    pub(super) fn set_title(&self, title: &str) -> io::Result<()> {
+        let title = title_string(title)?;
+        // SAFETY: The terminated string lives until the synchronous call returns.
+        if unsafe { SetWindowTextW(self.hwnd, title.as_ptr()) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
+    pub(super) fn minimized(&self) -> bool {
+        // SAFETY: This only queries the owned handle.
+        unsafe { IsIconic(self.hwnd) != 0 }
+    }
+
+    pub(super) fn state(&self) -> WindowState {
+        // SAFETY: These only query the current thread and its window.
+        unsafe {
+            WindowState {
+                active: GetActiveWindow() == self.hwnd,
+                maximized: IsZoomed(self.hwnd) != 0,
+                fullscreen: false,
+            }
+        }
+    }
+
+    pub(super) fn control(&self, control: WindowControl) {
+        let hwnd = self.hwnd;
+        // SAFETY: The system may re-enter the procedure. No message queue
+        // borrow is held across these calls, including the modal sizing loop.
+        unsafe {
+            match control {
+                WindowControl::Minimize => {
+                    ShowWindow(hwnd, SW_MINIMIZE);
+                }
+                WindowControl::ToggleMaximize if self.resizable => {
+                    ShowWindow(
+                        hwnd,
+                        if IsZoomed(hwnd) != 0 {
+                            SW_RESTORE
+                        } else {
+                            SW_MAXIMIZE
+                        },
+                    );
+                }
+                WindowControl::ToggleDecorations => {
+                    let old = GetWindowLongW(hwnd, GWL_STYLE) as u32;
+                    let frame = style(old & WS_CAPTION == 0, self.resizable);
+                    SetWindowLongW(
+                        hwnd,
+                        GWL_STYLE,
+                        ((old & !(WS_OVERLAPPEDWINDOW | WS_POPUP)) | frame) as i32,
+                    );
+                    SetWindowPos(
+                        hwnd,
+                        null_mut(),
+                        0,
+                        0,
+                        0,
+                        0,
+                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+                    );
+                }
+                WindowControl::Drag | WindowControl::Resize(_) => {
+                    let hit = match control {
+                        WindowControl::Resize(edge) if self.resizable => match edge {
+                            ResizeEdge::Top => HTTOP,
+                            ResizeEdge::TopRight => HTTOPRIGHT,
+                            ResizeEdge::Right => HTRIGHT,
+                            ResizeEdge::BottomRight => HTBOTTOMRIGHT,
+                            ResizeEdge::Bottom => HTBOTTOM,
+                            ResizeEdge::BottomLeft => HTBOTTOMLEFT,
+                            ResizeEdge::Left => HTLEFT,
+                            ResizeEdge::TopLeft => HTTOPLEFT,
+                        },
+                        WindowControl::Drag => HTCAPTION,
+                        _ => return,
+                    };
+                    if GetCapture() == hwnd {
+                        ReleaseCapture();
+                    }
+                    SendMessageW(
+                        hwnd,
+                        WM_NCLBUTTONDOWN,
+                        hit as usize,
+                        GetMessagePos() as isize,
+                    );
+                }
+                _ => {}
+            }
+        }
+    }
+
+    pub(super) fn dimensions(&self) -> Result<Option<(Size, RasterScale)>> {
+        let mut rect = RECT::default();
+        // SAFETY: The destination is a writable rectangle and HWND is live.
+        unsafe {
+            if GetClientRect(self.hwnd, &mut rect) == 0 {
+                return Err(io::Error::last_os_error().into());
+            }
+            if rect.right <= 0 || rect.bottom <= 0 {
+                return Ok(None);
+            }
+            let scale = RasterScale(f64::from(GetDpiForWindow(self.hwnd)) / 96.);
+            let size = Size {
+                width: px((f64::from(rect.right) / scale.0) as f32),
+                height: px((f64::from(rect.bottom) / scale.0) as f32),
+            };
+            Ok(Some((size, scale)))
+        }
+    }
+
+    pub(super) fn present(
+        &self,
+        frame: RasterFrame<'_>,
+        expected: DeviceSize,
+        repaint: bool,
+    ) -> Result<()> {
+        frame.validate(expected)?;
+        if !repaint && frame.damage.is_empty() {
+            return Ok(());
+        }
+        let size = frame.size;
+        let header = BITMAPV4HEADER {
+            bV4Size: size_of::<BITMAPV4HEADER>() as u32,
+            bV4Width: size.width.try_into()?,
+            bV4Height: -i32::try_from(size.height)?,
+            bV4Planes: 1,
+            bV4BitCount: 32,
+            bV4V4Compression: BI_BITFIELDS,
+            bV4RedMask: 0xff,
+            bV4GreenMask: 0xff00,
+            bV4BlueMask: 0xff0000,
+            ..Default::default()
+        };
+        // SAFETY: The validated top-down RGBA slice covers every scanline.
+        // GDI reads the extended header by its size and borrows both inputs
+        // synchronously. Release the DC before returning, including on failure.
+        unsafe {
+            let dc = GetDC(self.hwnd);
+            ensure!(!dc.is_null(), "cannot acquire the window device context");
+            let rows = SetDIBitsToDevice(
+                dc,
+                0,
+                0,
+                size.width,
+                size.height,
+                0,
+                0,
+                0,
+                size.height,
+                frame.rgba.as_ptr().cast(),
+                (&raw const header).cast(),
+                DIB_RGB_COLORS,
+            );
+            ReleaseDC(self.hwnd, dc);
+            ensure!(rows != 0, "GDI failed to present the window");
+        }
+        Ok(())
+    }
+}
+
+impl Drop for NativeWindow {
+    fn drop(&mut self) {
+        WINDOWS.with_borrow_mut(|all| all.remove(&self.hwnd));
+        // SAFETY: Exactly one owner destroys the HWND on its creating thread.
+        unsafe {
+            DestroyWindow(self.hwnd);
+        }
+    }
+}
+
+unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    let messages = WINDOWS.with_borrow(|all| all.get(&hwnd).and_then(Weak::upgrade));
+    // SAFETY: Win32 supplies the matching live HWND and message-specific
+    // arguments. Pointer-valued parameters are used only during this call.
+    unsafe {
+        if let Some(m) = messages {
+            match msg {
+                WM_CLOSE => {
+                    m.queue.borrow_mut().push_back(Event::Close);
+                    return 0;
+                }
+                WM_PAINT => {
+                    ValidateRect(hwnd, null());
+                    m.repaint.set(true);
+                    return 0;
+                }
+                WM_SIZE => m.repaint.set(true),
+                WM_DPICHANGED if lp != 0 => {
+                    let rect = *(lp as *const RECT);
+                    SetWindowPos(
+                        hwnd,
+                        null_mut(),
+                        rect.left,
+                        rect.top,
+                        rect.right - rect.left,
+                        rect.bottom - rect.top,
+                        SWP_NOZORDER | SWP_NOACTIVATE,
+                    );
+                    m.repaint.set(true);
+                    return 0;
+                }
+                WM_GETMINMAXINFO if lp != 0 => {
+                    let dpi = GetDpiForWindow(hwnd);
+                    let style = GetWindowLongW(hwnd, GWL_STYLE) as u32;
+                    let ex = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+                    let limits = lp as *mut MINMAXINFO;
+                    if let Some(min) = m.min
+                        && let Ok(p) = outer_size(min, dpi, style, ex)
+                    {
+                        (*limits).ptMinTrackSize = p;
+                    }
+                    if let Some(max) = m.max
+                        && let Ok(p) = outer_size(max, dpi, style, ex)
+                    {
+                        (*limits).ptMaxTrackSize = p;
+                    }
+                    return 0;
+                }
+                _ => {
+                    if let Some(result) = m.input.message(hwnd, msg, wp, lp, |event| {
+                        m.queue.borrow_mut().push_back(Event::Input(event))
+                    }) {
+                        return result;
+                    }
+                }
+            }
+        }
+        DefWindowProcW(hwnd, msg, wp, lp)
+    }
+}

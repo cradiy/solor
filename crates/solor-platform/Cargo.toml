@@ -43,6 +43,10 @@ solor-android.workspace = true
 solor-linux.workspace = true
 solor-render-cpu.workspace = true
 
+[target.'cfg(target_os = "windows")'.dependencies]
+solor-windows.workspace = true
+solor-render-cpu.workspace = true
+
 [target.'cfg(target_os = "macos")'.dependencies]
 solor-macos.workspace = true
 solor-render-cpu.workspace = true

@@ -4021,6 +4021,7 @@ dependencies = [
  "solor-render-gpu",
  "solor-tui",
  "solor-web",
+ "solor-windows",
  "url",
 ]
 
@@ -4126,6 +4127,15 @@ dependencies = [
  "solor-neutral",
  "solor-platform",
  "solor-render-cpu",
+]
+
+[[package]]
+name = "solor-windows"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "solor",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]

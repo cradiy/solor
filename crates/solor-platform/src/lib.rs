@@ -85,8 +85,9 @@ pub mod android {
 
 #[cfg_attr(target_os = "linux", path = "linux.rs")]
 #[cfg_attr(target_os = "macos", path = "macos.rs")]
+#[cfg_attr(target_os = "windows", path = "windows.rs")]
 #[cfg_attr(
-    not(any(target_os = "linux", target_os = "macos")),
+    not(any(target_os = "linux", target_os = "macos", target_os = "windows")),
     path = "unsupported.rs"
 )]
 mod system;
@@ -296,8 +297,8 @@ pub fn observe_app_lifecycle(
     }
 }
 
-/// Opens an absolute HTTP or HTTPS URL with the system handler on desktop and
-/// Android, or in a new tab on Web. On Web, first poll during user activation.
+/// Opens an absolute HTTP or HTTPS URL with the system handler on Linux, macOS
+/// and Android, or in a new tab on Web. On Web, first poll during user activation.
 /// Returns an error if the platform rejects the request.
 pub async fn open_url(url: &str) -> Result<()> {
     use std::io::{Error, ErrorKind};
@@ -432,14 +433,14 @@ impl Application {
         capacity: usize,
         receive: impl FnMut(&Application, T) + 'static,
     ) -> Result<ApplicationSender<T>> {
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
         {
             let app = self.clone();
             let mut receive = receive;
             self.windows
                 .channel(capacity, move |_, msg| receive(&app, msg))
         }
-        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
         {
             let _ = (capacity, receive);
             match self.windows {}
