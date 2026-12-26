@@ -43,8 +43,4 @@ impl Host {
     }
 }
 
-pub(super) use solor_windows::{select_directories, select_files, select_save_path};
-
-pub(super) async fn open_url(_: &str) -> Result<()> {
-    Err(std::io::Error::from(std::io::ErrorKind::Unsupported).into())
-}
+pub(super) use solor_windows::{open_url, select_directories, select_files, select_save_path};

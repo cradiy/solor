@@ -9,6 +9,7 @@ mod ime;
 mod input;
 mod keyboard;
 mod native;
+mod shell;
 
 use std::{
     cell::{Cell, RefCell},
@@ -30,6 +31,7 @@ use solor::{
 
 pub use file_picker::{select_directories, select_files, select_save_path};
 use native::{Event, NativeWindow};
+pub use shell::open_url;
 
 type ErrorHandler = Rc<dyn Fn(WindowHandle, &anyhow::Error)>;
 

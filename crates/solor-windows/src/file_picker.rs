@@ -6,8 +6,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use anyhow::{Context, Result, ensure};
-use futures_channel::oneshot;
+use anyhow::{Result, ensure};
 use solor::platform::{FileFilter, FilePickerOptions, PickerOptions};
 use windows::{
     Win32::{
@@ -17,10 +16,8 @@ use windows::{
     },
     core::{HRESULT, HSTRING, PCWSTR, w},
 };
-use windows_sys::Win32::{
-    System::Threading::GetCurrentThreadId,
-    UI::{Input::KeyboardAndMouse::GetActiveWindow, WindowsAndMessaging::GetWindowThreadProcessId},
-};
+
+use super::shell;
 
 const ALL_FILES: COMDLG_FILTERSPEC = COMDLG_FILTERSPEC {
     pszName: w!("All files"),
@@ -45,7 +42,7 @@ async fn select_paths(
     directories: bool,
     multiple: bool,
 ) -> Result<Vec<PathBuf>> {
-    run_dialog(move |owner| {
+    shell::run(move |owner| {
         let patterns: Vec<_> = filters
             .iter()
             .map(|filter| {
@@ -110,7 +107,7 @@ async fn select_paths(
 pub async fn select_save_path(suggested_name: &str) -> Result<Option<PathBuf>> {
     ensure!(!suggested_name.contains('\0'), "invalid file name");
     let name = suggested_name.to_owned();
-    run_dialog(move |owner| {
+    shell::run(move |owner| {
         // SAFETY: All interfaces are created and released on the initialized STA.
         unsafe {
             let dialog: IFileSaveDialog =
@@ -149,46 +146,5 @@ fn show(dialog: &IFileDialog, owner: Option<HWND>) -> Result<bool> {
         Ok(()) => Ok(true),
         Err(error) if error.code() == HRESULT::from_win32(ERROR_CANCELLED.0) => Ok(false),
         Err(error) => Err(error.into()),
-    }
-}
-
-// Show runs a modal message loop. Keep it off both the UI thread and the shared I/O pool.
-async fn run_dialog<T: Send + 'static>(
-    run: impl FnOnce(Option<HWND>) -> Result<T> + Send + 'static,
-) -> Result<T> {
-    // SAFETY: Both calls query the invoking thread. HWND is an opaque OS identifier.
-    let (owner, thread) = unsafe { (GetActiveWindow() as usize, GetCurrentThreadId()) };
-    let work = move || {
-        // SAFETY: This fresh thread owns the apartment until all dialog interfaces drop.
-        unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()? };
-        let _apartment = Apartment;
-        let owner = if owner == 0 {
-            None
-        } else {
-            let hwnd = HWND(owner as _);
-            // SAFETY: The OS checks the handle without borrowing window state.
-            ensure!(
-                unsafe { GetWindowThreadProcessId(hwnd.0, std::ptr::null_mut()) } == thread,
-                "picker window closed"
-            );
-            Some(hwnd)
-        };
-        run(owner)
-    };
-    let (tx, rx) = oneshot::channel();
-    std::thread::Builder::new()
-        .name("solor-file-picker".into())
-        .spawn(move || {
-            let _ = tx.send(work());
-        })?;
-    rx.await.context("Windows file picker stopped")?
-}
-
-struct Apartment;
-
-impl Drop for Apartment {
-    fn drop(&mut self) {
-        // SAFETY: Paired with one successful CoInitializeEx on this thread.
-        unsafe { CoUninitialize() }
     }
 }
