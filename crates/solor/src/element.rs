@@ -942,6 +942,17 @@ impl<'paint> PaintContext<'paint> {
             .shape_text_runs(content, typography, runs, query)
     }
 
+    /// Shapes a [`crate::text::StyledText`] snapshot into a [`crate::text::StyledParagraph`]
+    /// using this UI's fonts and shared paragraph cache.
+    pub fn shape_styled_text(
+        &self,
+        content: &crate::text::StyledText,
+        typography: &crate::style::Typography,
+        query: Query,
+    ) -> Result<crate::text::StyledParagraph> {
+        content.layout_with(&self.text_shaper(), typography, query)
+    }
+
     /// Draws shaped glyphs at the local origin. The size bounds the ink and clips the glyphs.
     pub fn draw_paragraph(
         &mut self,

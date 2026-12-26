@@ -316,3 +316,76 @@ fn text_shaper_shares_fonts_and_bounded_cache_across_ui_context_and_paint() -> a
     assert_eq!(ui_shaper.cache_usage(), (0, 0));
     Ok(())
 }
+
+#[test]
+fn styled_text_layout_with_and_from_geometry_reuse_cache_and_draw_decorations() -> anyhow::Result<()>
+{
+    use solor::{
+        Draw, Fill, Ink, Styled, Ui, component, div,
+        layout::Size,
+        rgb,
+        style::Typography,
+        text::{StyledParagraph, StyledText, TextRuns},
+    };
+    use std::rc::Rc;
+
+    let mut ui = Ui::with_font(
+        include_bytes!("../../../fixtures/fonts/NotoSansCJKsc-fixture.otf").to_vec(),
+    )?;
+    let shaper = ui.text_shaper();
+
+    let mut styled = StyledText::new("Canvas Underline", TextRuns::default())?;
+    let underline_color = rgb(0x11aa44);
+    let strike_color = rgb(0xcc3322);
+    styled.format(0..6, |s| s.underline(Ink::from(underline_color)))?;
+    styled.format(7..16, |s| s.strikethrough(Ink::from(strike_color)))?;
+
+    let typo = Typography::default();
+    // 1) TextShaper::shape_styled_text and StyledText::layout_with share the exact cached Paragraph.
+    let via_layout_with = styled.layout_with(&shaper, &typo, Query::Natural)?;
+    let via_shaper = shaper.shape_styled_text(&styled, &typo, Query::Natural)?;
+    assert!(std::ptr::eq(
+        via_layout_with.paragraph(),
+        via_shaper.paragraph()
+    ));
+
+    // 2) StyledParagraph::from_geometry pairs an existing Paragraph and rejects mismatched text.
+    let raw_para = shaper.shape_text("Canvas Underline", &typo, Query::Natural)?;
+    let from_geom =
+        StyledParagraph::from_geometry(Rc::clone(&raw_para), &styled).expect("matching geometry");
+    assert!(std::ptr::eq(from_geom.paragraph(), raw_para.as_ref()));
+
+    let mismatched = StyledText::new("Other", TextRuns::default())?;
+    assert!(StyledParagraph::from_geometry(raw_para, &mismatched).is_none());
+
+    // 3) PaintContext::shape_styled_text + StyledParagraph::paint emits underline & strikethrough fills.
+    let styled_for_paint = styled.clone();
+    let view = ui.mount(component(move |_| {
+        div().w(px(200.)).h(px(40.)).paint(move |paint_cx| {
+            let shaped = paint_cx.shape_styled_text(
+                &styled_for_paint,
+                &Typography::default(),
+                Query::Exact(paint_cx.size.width),
+            )?;
+            shaped.paint(paint_cx, paint_cx.size, rgb(0x222222))
+        })
+    }))?;
+    ui.layout(
+        view,
+        Size {
+            width: px(200.),
+            height: px(40.),
+        },
+    )?;
+    let frame = ui.record_frame(view)?;
+    assert!(frame.draws().iter().any(|d| matches!(
+        d,
+        Draw::Fill { fill, .. } if *fill == Fill::Solid(underline_color)
+    )));
+    assert!(frame.draws().iter().any(|d| matches!(
+        d,
+        Draw::Fill { fill, .. } if *fill == Fill::Solid(strike_color)
+    )));
+    assert!(frame.draws().iter().any(|d| matches!(d, Draw::Text { .. })));
+    Ok(())
+}

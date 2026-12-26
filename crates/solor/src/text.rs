@@ -429,8 +429,20 @@ impl StyledText {
         typography: &crate::style::Typography,
         query: Query,
     ) -> anyhow::Result<StyledParagraph> {
+        self.layout_with(&cx.text_shaper(), typography, query)
+    }
+
+    /// Shapes this snapshot at the requested width using a reusable [`TextShaper`],
+    /// sharing its fonts and bounded paragraph cache.
+    /// Per-range font and foreground overrides require locally shaped glyphs.
+    pub fn layout_with(
+        &self,
+        shaper: &TextShaper,
+        typography: &crate::style::Typography,
+        query: Query,
+    ) -> anyhow::Result<StyledParagraph> {
         let runs = self.runs();
-        let paragraph = cx.shape_text_runs(
+        let paragraph = shaper.shape_text_runs(
             &self.text,
             typography,
             runs.map_or(&[], |r| r.fonts.as_slice()),
@@ -442,7 +454,15 @@ impl StyledText {
 }
 
 impl StyledParagraph {
-    fn from_geometry(paragraph: Rc<Paragraph>, source: &StyledText) -> Option<Self> {
+    /// Pairs an already-shaped [`Paragraph`] with the paint and decoration runs from `source`.
+    ///
+    /// Callers must ensure `paragraph` was shaped for `source`'s text and font runs.
+    /// Returns `None` if `paragraph.text` differs from `source.text()` or if host-rasterized
+    /// glyphs cannot apply per-range foreground runs.
+    pub fn from_geometry(paragraph: Rc<Paragraph>, source: &StyledText) -> Option<Self> {
+        if paragraph.text != source.text {
+            return None;
+        }
         if paragraph.platform_raster.is_some()
             && source.runs().is_some_and(|r| !r.foregrounds.is_empty())
         {
@@ -1145,6 +1165,17 @@ impl TextShaper {
     ) -> anyhow::Result<Rc<Paragraph>> {
         self.system
             .shape_text_runs(content, typography, runs, query)
+    }
+
+    /// Shapes a [`StyledText`] snapshot into a [`StyledParagraph`] using the shared fonts
+    /// and bounded paragraph cache.
+    pub fn shape_styled_text(
+        &self,
+        content: &StyledText,
+        typography: &crate::style::Typography,
+        query: Query,
+    ) -> anyhow::Result<StyledParagraph> {
+        content.layout_with(self, typography, query)
     }
 
     /// Measures text and returns its layout metrics while warming the shared paragraph cache.
