@@ -7,6 +7,14 @@ publish.workspace = true
 description = "Win32 window host for Solor"
 
 [features]
+notifications = [
+    "dep:async-channel",
+    "dep:uuid",
+    "dep:windows-registry",
+    "windows/Data_Xml_Dom",
+    "windows/UI_Notifications",
+    "windows/Win32_UI_Notifications",
+]
 tray = ["windows-sys/Win32_UI_Shell"]
 gpu = ["dep:solor-render-gpu", "dep:wgpu", "dep:pollster"]
 
@@ -15,6 +23,9 @@ workspace = true
 
 [target.'cfg(target_os = "windows")'.dependencies]
 anyhow.workspace = true
+async-channel = { version = "2", optional = true }
+uuid = { version = "1", features = ["v5"], optional = true }
+windows-registry = { version = "0.5", optional = true }
 pollster = { workspace = true, optional = true }
 solor-render-gpu = { workspace = true, optional = true }
 wgpu = { workspace = true, optional = true }

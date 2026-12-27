@@ -12,9 +12,12 @@ mod notifications;
 pub use notifications::{
     Notification, NotificationAction, NotificationCapabilities, NotificationCenter,
     NotificationCloseReason, NotificationEvent, NotificationOptions, NotificationPermission,
+    NotificationScenario,
 };
 mod resources;
 mod sharing;
+#[cfg(all(feature = "notifications", target_os = "windows"))]
+pub use solor_windows::WindowsNotificationRegistration;
 #[cfg(feature = "tray")]
 mod tray;
 #[cfg(feature = "tray")]

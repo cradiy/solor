@@ -136,6 +136,7 @@ impl NotificationCenter {
             actions,
             silent,
             progress,
+            ..
         } = notification;
         let mut buttons = Vec::new();
         if service.capabilities.actions {

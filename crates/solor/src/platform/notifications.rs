@@ -5,7 +5,7 @@ use anyhow::{Result, ensure};
 /// Application identity shared by notifications from one center.
 #[derive(Clone, Debug)]
 pub struct NotificationOptions {
-    /// On Linux, the desktop entry ID without the .desktop extension.
+    /// Linux desktop entry ID without the .desktop extension, or Windows AppUserModelID.
     pub app_id: String,
     /// Application display name. Web includes it in the title, Android uses it for the default channel.
     pub app_name: String,
@@ -15,6 +15,8 @@ pub struct NotificationOptions {
     pub android_channel: Option<(String, String)>,
     /// Same-origin script that handles persistent browser notifications.
     pub web_service_worker: Option<String>,
+    /// Let an unpackaged Windows app register its notification identity for this session.
+    pub windows_register_application: bool,
 }
 
 impl NotificationOptions {
@@ -26,10 +28,11 @@ impl NotificationOptions {
             app_icon: None,
             android_channel: None,
             web_service_worker: None,
+            windows_register_application: false,
         }
     }
 
-    /// Sets a Linux theme name or file URI, Android drawable name, or Web image URL.
+    /// Sets a Linux theme name or file URI, Windows file URI, Android drawable name, or Web image URL.
     pub fn app_icon(mut self, icon: impl Into<String>) -> Self {
         self.app_icon = Some(icon.into());
         self
@@ -45,6 +48,13 @@ impl NotificationOptions {
     /// `./solor-notifications.js`, which an existing worker can also import.
     pub fn web_service_worker(mut self, script: impl Into<String>) -> Self {
         self.web_service_worker = Some(script.into());
+        self
+    }
+
+    /// Registers a per-user Windows notification identity for an unpackaged executable.
+    /// The default expects the installer to supply an AppUserModelID and CustomActivator.
+    pub fn windows_register_application(mut self) -> Self {
+        self.windows_register_application = true;
         self
     }
 
@@ -95,6 +105,22 @@ pub struct NotificationAction {
     pub reply_placeholder: Option<String>,
 }
 
+/// Presentation hint for Windows. Other hosts use their normal delivery policy.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum NotificationScenario {
+    /// Standard banner.
+    #[default]
+    Normal,
+    /// Stays visible until acted on. Requires a button on Windows.
+    Reminder,
+    /// Persistent alarm with looping sound by default. Requires a button on Windows.
+    Alarm,
+    /// Expanded call prompt with a repeating ringtone by default.
+    IncomingCall,
+    /// Time-sensitive notification subject to the user's interruption settings.
+    Urgent,
+}
+
 /// Plain-text notification. Showing the same ID again replaces the active item.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Notification {
@@ -104,10 +130,12 @@ pub struct Notification {
     pub title: String,
     /// Plain text shown below the title.
     pub body: String,
-    /// A Linux theme name or file URI, Android drawable name, or Web image URL.
+    /// A Linux theme name or file URI, Windows file URI, Android drawable name, or Web image URL.
     pub icon: Option<String>,
     /// Buttons in presentation order.
     pub actions: Vec<NotificationAction>,
+    /// Requested presentation and sound behavior.
+    pub scenario: NotificationScenario,
     /// Requests delivery without a sound.
     pub silent: bool,
     /// A percentage from 0 to 100 on hosts that support progress.
@@ -123,6 +151,7 @@ impl Notification {
             body: body.into(),
             icon: None,
             actions: Vec::new(),
+            scenario: NotificationScenario::Normal,
             silent: false,
             progress: None,
         }
@@ -157,6 +186,12 @@ impl Notification {
             label: label.into(),
             reply_placeholder: Some(placeholder.into()),
         });
+        self
+    }
+
+    /// Chooses the presentation hint independently of the silent flag.
+    pub fn scenario(mut self, scenario: NotificationScenario) -> Self {
+        self.scenario = scenario;
         self
     }
 

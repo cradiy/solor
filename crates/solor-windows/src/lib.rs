@@ -11,6 +11,8 @@ mod ime;
 mod input;
 mod keyboard;
 mod native;
+#[cfg(feature = "notifications")]
+mod notifications;
 mod ownership;
 mod shell;
 
@@ -36,6 +38,8 @@ pub use file_picker::{select_directories, select_files, select_save_path};
 #[cfg(feature = "tray")]
 pub use native::StatusNotifier;
 use native::{Event, NativeWindow};
+#[cfg(feature = "notifications")]
+pub use notifications::{NotificationCenter, WindowsNotificationRegistration};
 use ownership::Ownership;
 pub use shell::{open_file_with_system, open_url};
 
