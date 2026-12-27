@@ -12,7 +12,7 @@ mod notifications;
 pub use notifications::{
     Notification, NotificationAction, NotificationCapabilities, NotificationCenter,
     NotificationCloseReason, NotificationEvent, NotificationOptions, NotificationPermission,
-    NotificationScenario,
+    NotificationScenario, NotificationSelection,
 };
 mod resources;
 mod sharing;

@@ -99,6 +99,7 @@ impl NotificationCenter {
         NotificationCapabilities {
             actions: true,
             inline_reply: true,
+            selection: true,
             body: true,
             persistence: true,
             progress: true,
@@ -138,6 +139,19 @@ impl NotificationCenter {
         ensure!(
             note.actions.len() <= 5,
             "Windows notifications support at most five buttons"
+        );
+        let replies = note
+            .actions
+            .iter()
+            .filter(|a| a.reply_placeholder.is_some())
+            .count();
+        ensure!(
+            note.selections.len() + replies <= 5,
+            "Windows notifications support at most five inputs"
+        );
+        ensure!(
+            note.selections.iter().all(|menu| menu.options.len() <= 5),
+            "Windows notification menus support at most five options each"
         );
         ensure!(
             !matches!(
@@ -365,13 +379,26 @@ fn escape(value: &str) -> String {
 fn route_actions(document: &XmlDocument, instance: Uuid, id: &str) -> Result<()> {
     let root = document.DocumentElement()?;
     ensure!(root.TagName()? == "toast", "expected a toast root element");
+    let inputs = root.GetElementsByTagName(h!("input"))?;
+    let mut text_inputs = Vec::new();
+    for index in 0..inputs.Length()? {
+        let input = inputs.Item(index)?.cast::<XmlElement>()?;
+        if input.GetAttribute(h!("type"))? == "text" {
+            text_inputs.push(input.GetAttribute(h!("id"))?);
+        }
+    }
     let route = |element: &XmlElement, attribute: &HSTRING| -> Result<()> {
         let kind = element.GetAttribute(h!("activationType"))?;
         if kind == "protocol" || kind == "system" {
             return Ok(());
         }
         let action = element.GetAttribute(attribute)?;
-        let input = element.GetAttribute(h!("hint-inputId"))?.to_string();
+        let hint = element.GetAttribute(h!("hint-inputId"))?;
+        let input = if text_inputs.contains(&hint) {
+            hint.to_string()
+        } else {
+            String::new()
+        };
         // Lengths in UTF-8 bytes let each field contain arbitrary delimiters.
         let args = format!(
             "{instance}:{}:{}:{id}{input}{action}",
@@ -440,6 +467,27 @@ fn xml(note: &Notification, icon: Option<&str>, bind_progress: bool) -> String {
     xml.push_str("</binding></visual>");
     if !note.actions.is_empty() {
         xml.push_str("<actions>");
+        for menu in &note.selections {
+            xml.push_str(&format!(
+                r#"<input type="selection" id="{}""#,
+                escape(&menu.id)
+            ));
+            if let Some(title) = &menu.title {
+                xml.push_str(&format!(r#" title="{}""#, escape(title)));
+            }
+            if let Some(selected) = &menu.selected {
+                xml.push_str(&format!(r#" defaultInput="{}""#, escape(selected)));
+            }
+            xml.push('>');
+            for (id, label) in &menu.options {
+                xml.push_str(&format!(
+                    r#"<selection id="{}" content="{}"/>"#,
+                    escape(id),
+                    escape(label)
+                ));
+            }
+            xml.push_str("</input>");
+        }
         for action in &note.actions {
             if let Some(hint) = &action.reply_placeholder {
                 xml.push_str(&format!(

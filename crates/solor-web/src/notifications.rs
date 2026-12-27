@@ -88,6 +88,7 @@ impl NotificationCenter {
                     id,
                     action: (!value.is_empty()).then_some(value),
                     activation_token: None,
+                    inputs: Default::default(),
                 },
                 "closed" => NotificationEvent::Closed {
                     id,
@@ -120,6 +121,7 @@ impl NotificationCenter {
         NotificationCapabilities {
             actions: self.0.max_actions > 0,
             inline_reply: false,
+            selection: false,
             body: true,
             persistence: self.0.worker,
             progress: false,

@@ -79,7 +79,8 @@ fn notification_identity_tracks_replacement_immediate_activation_and_daemon_exit
                 Some(NotificationEvent::Activated {
                     id: "export".into(),
                     action: Some("view".into()),
-                    activation_token: Some("token".into())
+                    activation_token: Some("token".into()),
+                    inputs: Default::default(),
                 })
             );
         }

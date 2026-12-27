@@ -2,7 +2,7 @@
 use solor::{SharedString, Styled, Ui, component, div, px, rgb, text};
 use solor_platform::{
     Notification, NotificationCenter, NotificationEvent, NotificationOptions,
-    NotificationPermission, WindowOptions, run_window_with,
+    NotificationPermission, NotificationSelection, WindowOptions, run_window_with,
 };
 
 const APP_ID: &str = "org.solor.Notifications";
@@ -88,6 +88,15 @@ async fn send(center: &NotificationCenter, percent: u8) -> anyhow::Result<String
     if capabilities.progress {
         note = note.progress(percent);
     }
+    if capabilities.selection {
+        note = note.selection(
+            NotificationSelection::new(
+                "album",
+                [("library", "Library"), ("favorites", "Favorites")],
+            )
+            .selected("library"),
+        );
+    }
     if capabilities.inline_reply {
         note = note.reply("comment", "Comment", "Add a comment");
     }
@@ -120,11 +129,14 @@ fn main() -> anyhow::Result<()> {
                 cx.update_in_place(service, |slot| *slot = Some(center.clone()))?;
                 cx.set(status, "Ready to send".into())?;
                 while let Some(event) = center.next_event().await {
-                    let message = match event {
-                        NotificationEvent::Replied { text, .. } => format!("Reply · {text}"),
+                    let (mut message, inputs) = match event {
+                        NotificationEvent::Replied { text, inputs, .. } => {
+                            (format!("Reply · {text}"), inputs)
+                        }
                         NotificationEvent::Activated {
                             action,
                             activation_token,
+                            inputs,
                             ..
                         } => {
                             #[cfg(target_os = "linux")]
@@ -139,11 +151,20 @@ fn main() -> anyhow::Result<()> {
                                 let _ = activation_token;
                                 window.activate();
                             }
-                            format!("Activated · {}", action.as_deref().unwrap_or("default"))
+                            (
+                                format!("Activated · {}", action.as_deref().unwrap_or("default")),
+                                inputs,
+                            )
                         }
-                        NotificationEvent::Failed { message, .. } => message,
-                        NotificationEvent::Closed { reason, .. } => format!("Closed · {reason:?}"),
+                        NotificationEvent::Failed { message, .. } => (message, Default::default()),
+                        NotificationEvent::Closed { reason, .. } => {
+                            (format!("Closed · {reason:?}"), Default::default())
+                        }
                     };
+                    if let Some(album) = inputs.get("album") {
+                        message.push_str(" · ");
+                        message.push_str(album);
+                    }
                     cx.set(status, message.into())?;
                 }
                 cx.update_in_place(service, |slot| *slot = None)?;

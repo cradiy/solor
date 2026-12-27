@@ -1,5 +1,7 @@
 //! System notifications identified independently of windows and native service IDs.
 
+use std::collections::{BTreeMap, HashSet};
+
 use anyhow::{Result, ensure};
 
 /// Application identity shared by notifications from one center.
@@ -97,6 +99,8 @@ pub struct NotificationCapabilities {
     pub actions: bool,
     /// A reply button can collect text without opening the application.
     pub inline_reply: bool,
+    /// Buttons can submit the values of selection menus.
+    pub selection: bool,
     /// The service can display text below the title.
     pub body: bool,
     /// The host can retain notifications after their popup disappears.
@@ -114,6 +118,49 @@ pub struct NotificationAction {
     pub label: String,
     /// Input hint for an inline reply. Ordinary buttons use `None`.
     pub reply_placeholder: Option<String>,
+}
+
+/// A single-choice menu whose option IDs are independent of the displayed labels.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NotificationSelection {
+    /// Key in the submitted inputs.
+    pub id: String,
+    /// Optional caption above the menu.
+    pub title: Option<String>,
+    /// Ordered pairs of option ID and label.
+    pub options: Vec<(String, String)>,
+    /// Initially selected option ID.
+    pub selected: Option<String>,
+}
+
+impl NotificationSelection {
+    /// Builds a menu from application IDs and visible labels.
+    pub fn new(
+        id: impl Into<String>,
+        options: impl IntoIterator<Item = (impl Into<String>, impl Into<String>)>,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            title: None,
+            options: options
+                .into_iter()
+                .map(|(key, label)| (key.into(), label.into()))
+                .collect(),
+            selected: None,
+        }
+    }
+
+    /// Adds a caption above the menu.
+    pub fn title(mut self, title: impl Into<String>) -> Self {
+        self.title = Some(title.into());
+        self
+    }
+
+    /// Preselects an option by its ID.
+    pub fn selected(mut self, id: impl Into<String>) -> Self {
+        self.selected = Some(id.into());
+        self
+    }
 }
 
 /// Presentation hint for Windows. Other hosts use their normal delivery policy.
@@ -145,6 +192,8 @@ pub struct Notification {
     pub icon: Option<String>,
     /// Buttons in presentation order.
     pub actions: Vec<NotificationAction>,
+    /// Menus submitted with the notification's actions.
+    pub selections: Vec<NotificationSelection>,
     /// Requested presentation and sound behavior.
     pub scenario: NotificationScenario,
     /// Requests delivery without a sound.
@@ -162,6 +211,7 @@ impl Notification {
             body: body.into(),
             icon: None,
             actions: Vec::new(),
+            selections: Vec::new(),
             scenario: NotificationScenario::Normal,
             silent: false,
             progress: None,
@@ -200,6 +250,12 @@ impl Notification {
         self
     }
 
+    /// Adds a menu to a notification with at least one action or reply button.
+    pub fn selection(mut self, menu: NotificationSelection) -> Self {
+        self.selections.push(menu);
+        self
+    }
+
     /// Chooses the presentation hint independently of the silent flag.
     pub fn scenario(mut self, scenario: NotificationScenario) -> Self {
         self.scenario = scenario;
@@ -228,7 +284,7 @@ impl Notification {
             self.actions.is_empty() || capabilities.actions,
             "notification service does not support actions"
         );
-        let mut ids = std::collections::HashSet::new();
+        let mut ids = HashSet::new();
         for action in &self.actions {
             ensure!(
                 action.reply_placeholder.is_none() || capabilities.inline_reply,
@@ -241,6 +297,43 @@ impl Notification {
                     && !action.label.trim().is_empty(),
                 "notification actions require unique non-default IDs and nonempty labels"
             );
+        }
+        if !self.selections.is_empty() {
+            ensure!(
+                capabilities.selection,
+                "notification service does not support selection menus"
+            );
+            ensure!(
+                !self.actions.is_empty(),
+                "notification selections require a submit action"
+            );
+            let mut inputs: HashSet<_> = self
+                .actions
+                .iter()
+                .filter(|action| action.reply_placeholder.is_some())
+                .map(|action| &action.id)
+                .collect();
+            for menu in &self.selections {
+                ensure!(
+                    !menu.id.trim().is_empty() && inputs.insert(&menu.id),
+                    "notification inputs require unique nonempty IDs"
+                );
+                ensure!(
+                    !menu.options.is_empty(),
+                    "notification selection requires options"
+                );
+                let mut options = HashSet::new();
+                for (id, label) in &menu.options {
+                    ensure!(
+                        !id.trim().is_empty() && options.insert(id) && !label.trim().is_empty(),
+                        "notification options require unique IDs and nonempty labels"
+                    );
+                }
+                ensure!(
+                    menu.selected.as_ref().is_none_or(|id| options.contains(id)),
+                    "unknown default notification option"
+                );
+            }
         }
         if let Some(percent) = self.progress {
             ensure!(percent <= 100, "notification progress exceeds 100");
@@ -277,6 +370,8 @@ pub enum NotificationEvent {
         action: String,
         /// The submitted text, including whitespace.
         text: String,
+        /// Other submitted fields keyed by input ID. Menus return option IDs.
+        inputs: BTreeMap<String, String>,
     },
     /// The user opened the item or selected a button.
     Activated {
@@ -286,6 +381,8 @@ pub enum NotificationEvent {
         action: Option<String>,
         /// A single-use token supplied by desktops that support window activation.
         activation_token: Option<String>,
+        /// Submitted fields keyed by input ID. Menus return option IDs.
+        inputs: BTreeMap<String, String>,
     },
     /// The host rejected a notification after accepting the request.
     Failed {

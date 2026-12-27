@@ -1,6 +1,7 @@
 pub use solor::platform::{
     Notification, NotificationAction, NotificationCapabilities, NotificationCloseReason,
     NotificationEvent, NotificationOptions, NotificationPermission, NotificationScenario,
+    NotificationSelection,
 };
 
 #[cfg(target_os = "android")]

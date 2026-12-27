@@ -243,19 +243,22 @@ pub(super) fn dispatch(responses: &Responses, args: &str, fields: &[(String, Str
     };
     // A notification can still be activated from history after its banner expires.
     responses.take(id, Some(instance));
+    let mut inputs: std::collections::BTreeMap<_, _> = fields.iter().cloned().collect();
     if !input.is_empty()
-        && let Some((_, text)) = fields.iter().find(|(key, _)| key == input)
+        && let Some(text) = inputs.remove(input)
     {
         responses.send(NotificationEvent::Replied {
             id: id.into(),
             action: action.into(),
-            text: text.clone(),
+            text,
+            inputs,
         });
     } else {
         responses.send(NotificationEvent::Activated {
             id: id.into(),
             action: (!action.is_empty()).then(|| action.into()),
             activation_token: None,
+            inputs,
         });
     }
 }

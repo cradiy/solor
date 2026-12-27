@@ -51,6 +51,7 @@ impl NotificationCenter {
         let capabilities = NotificationCapabilities {
             actions: has("actions"),
             inline_reply: false,
+            selection: false,
             body: has("body"),
             persistence: has("persistence"),
             progress: true,
@@ -238,6 +239,7 @@ fn handle_signal(items: &mut Items, message: Message) -> Option<NotificationEven
                 id: id.clone(),
                 action: (action != "default").then_some(action),
                 activation_token: item.token.take(),
+                inputs: Default::default(),
             })
         }
         "NotificationClosed" => {
