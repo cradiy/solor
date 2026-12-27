@@ -386,6 +386,10 @@ pub trait PlatformWindow: std::any::Any {
     fn set_skip_taskbar(&self, _skip: bool) -> std::io::Result<()> {
         Err(std::io::ErrorKind::Unsupported.into())
     }
+    /// Updates the progress indicator on this window's taskbar button.
+    fn set_taskbar_progress(&self, _progress: TaskbarProgress) -> std::io::Result<()> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
     /// Requests a title update on the host.
     fn set_title(&self, _title: &str) -> std::io::Result<()> {
         Err(std::io::ErrorKind::Unsupported.into())
@@ -679,6 +683,24 @@ impl WindowHandle {
     /// Both macOS and Linux return `Unsupported`.
     pub fn set_skip_taskbar(&self, skip: bool) -> std::io::Result<()> {
         self.live_window()?.set_skip_taskbar(skip)
+    }
+
+    /// Sets Windows taskbar progress. The latest value is retained while the button
+    /// is hidden. Use [TaskbarProgress::None] to clear it, even after reaching 100%.
+    /// Other platforms return `Unsupported`.
+    pub fn set_taskbar_progress(&self, progress: TaskbarProgress) -> std::io::Result<()> {
+        let window = self.live_window()?;
+        if let TaskbarProgress::Normal(percent)
+        | TaskbarProgress::Paused(percent)
+        | TaskbarProgress::Error(percent) = progress
+            && percent > 100
+        {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "taskbar progress exceeds 100",
+            ));
+        }
+        window.set_taskbar_progress(progress)
     }
 
     /// Updates the native window title or the browser tab title.
@@ -1062,6 +1084,22 @@ pub enum WindowControl {
     ToggleDecorations,
     /// Close this window on click.
     Close,
+}
+
+/// Progress shown on a window's taskbar button. Values are percentages from 0 to 100.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TaskbarProgress {
+    /// Remove the progress indicator.
+    #[default]
+    None,
+    /// Show activity when the total is unknown.
+    Indeterminate,
+    /// Work is advancing.
+    Normal(u8),
+    /// Work is suspended at the given percentage.
+    Paused(u8),
+    /// Work stopped at the given percentage due to an error.
+    Error(u8),
 }
 
 /// How the window's pixels compose with the desktop.

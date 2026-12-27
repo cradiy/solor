@@ -52,6 +52,7 @@ mod appearance;
 use appearance::Appearance;
 mod content;
 mod frame;
+mod taskbar;
 #[cfg(feature = "tray")]
 mod tray;
 #[cfg(feature = "tray")]
@@ -187,8 +188,7 @@ enum Mapping {
 
 struct Messages {
     mapping: Cell<Mapping>,
-    // Listen for the shell recreating the button only while the window opts out.
-    taskbar_button_created: Cell<Option<u32>>,
+    taskbar: taskbar::Taskbar,
     view: OnceCell<Weak<RefCell<dyn super::Mounted>>>,
     custom_frame: Cell<bool>,
     moving: Cell<bool>,
@@ -323,6 +323,7 @@ fn outer_pixels(pixels: DeviceSize, dpi: u32, style: u32, ex: u32) -> Result<POI
 impl NativeWindow {
     pub(super) fn new(options: &WindowOptions<'_>, direct_composition: bool) -> Result<Self> {
         let title = title_string(options.title)?;
+        let taskbar = taskbar::Taskbar::new(options.skip_taskbar)?;
         let initial = initial_size(options)?;
         let content = content::ContentFit::new(options)?;
         let decorated_style = decorated_style(options);
@@ -362,7 +363,7 @@ impl NativeWindow {
             ImmAssociateContextEx(hwnd, null_mut(), 0);
             let messages = Rc::new(Messages {
                 mapping: Cell::new(Mapping::Initial),
-                taskbar_button_created: Cell::default(),
+                taskbar,
                 view: OnceCell::new(),
                 custom_frame: Cell::new(custom),
                 moving: Cell::new(false),
@@ -399,7 +400,6 @@ impl NativeWindow {
                 pending_maximized: Cell::new(None),
                 refresh,
             };
-            window.set_skip_taskbar(options.skip_taskbar)?;
             if !direct_composition && options.background == WindowBackground::Transparent {
                 window.enable_gdi_alpha()?;
             }
@@ -489,6 +489,7 @@ impl NativeWindow {
 
     pub(super) fn hide(&self) {
         self.messages.mapping.set(Mapping::Hidden);
+        self.messages.taskbar.hidden();
         self.show_as(SW_HIDE);
     }
 
@@ -866,9 +867,9 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             let send_ime =
                 |session, event| m.queue.borrow_mut().push_back(Event::Ime(session, event));
             match msg {
-                _ if m.taskbar_button_created.get() == Some(msg) => {
-                    if let Err(error) = frame::set_taskbar_button(hwnd, false) {
-                        log::error!("Failed to hide taskbar button: {error}");
+                _ if msg == m.taskbar.created_message => {
+                    if let Err(error) = m.taskbar.created(hwnd) {
+                        log::error!("Failed to configure taskbar button: {error}");
                     }
                     return 0;
                 }

@@ -104,9 +104,9 @@ pub use solor::platform::{
     MemoryTrimLevel, PendingContentSize, PickerOptions, PopupAdjustment, PopupAnchor, PopupOptions,
     Renderer, ResizeEdge, ScreenOrientation, SubmissionTiming, SurfaceRect, SystemBarAppearance,
     SystemBarStyle, SystemDragEnd, SystemDragEvent, SystemDragId, SystemDragOptions,
-    SystemDragResponse, SystemDragSession, ThermalState, TitleBarControls, WindowBackground,
-    WindowContentSize, WindowControl, WindowHandle, WindowInsets, WindowOptions, WindowState,
-    WindowSubscription,
+    SystemDragResponse, SystemDragSession, TaskbarProgress, ThermalState, TitleBarControls,
+    WindowBackground, WindowContentSize, WindowControl, WindowHandle, WindowInsets, WindowOptions,
+    WindowState, WindowSubscription,
 };
 #[cfg(target_os = "linux")]
 pub use solor_linux::{

@@ -28,8 +28,8 @@ use solor::{
     Instant, Rgba,
     platform::{
         ApplicationSender, ColorScheme, FrameSchedule, PlatformWindow, Presentation,
-        TitleBarControls, WindowControl, WindowEvent, WindowHandle, WindowHandler, WindowListeners,
-        WindowOptions, WindowState, WindowSubscription, channel,
+        TaskbarProgress, TitleBarControls, WindowControl, WindowEvent, WindowHandle, WindowHandler,
+        WindowListeners, WindowOptions, WindowState, WindowSubscription, channel,
     },
     raster::Rgba8,
 };
@@ -417,6 +417,10 @@ impl PlatformWindow for Window {
 
     fn set_skip_taskbar(&self, skip: bool) -> std::io::Result<()> {
         self.native.set_skip_taskbar(skip)
+    }
+
+    fn set_taskbar_progress(&self, progress: TaskbarProgress) -> std::io::Result<()> {
+        self.native.set_taskbar_progress(progress)
     }
 
     fn activate(&self) {
