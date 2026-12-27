@@ -404,6 +404,7 @@ impl PlatformWindow for Window {
         if let Some(dialog) = self.active_dialog() {
             dialog.activate();
         } else if self.native.shown() {
+            self.restore_owners();
             self.native.activate();
         }
     }
@@ -562,10 +563,10 @@ impl<T: Target> Mounted for View<T> {
             self.dispatch(WindowEvent::StateChanged(state))?;
         }
         self.handler.poll_tasks(waker)?;
-        if !w.is_open() || w.native.minimized() {
+        if !w.is_open() || (!w.native.shown() && !w.try_show()?) {
             return Ok(None);
         }
-        if !w.native.shown() && !w.try_show()? {
+        if !w.native.can_present() {
             return Ok(None);
         }
         if let Some(previous) = w.native.ime_session(self.ime_session())

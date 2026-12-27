@@ -421,10 +421,8 @@ impl NativeWindow {
     pub(super) fn pending(&self) -> bool {
         !self.messages.queue.borrow().is_empty()
             || self.messages.appearance_dirty.get()
-            || (self.shown()
-                && (self.messages.repaint.get()
-                    || self.messages.pending_fullscreen.get().is_some())
-                && !self.minimized())
+            || ((self.messages.repaint.get() || self.messages.pending_fullscreen.get().is_some())
+                && self.can_present())
     }
 
     pub(super) fn enqueue(&self, event: Event) {
@@ -476,7 +474,7 @@ impl NativeWindow {
     pub(super) fn minimize(&self) {
         if !self.shown() {
             self.start_minimized.set(true);
-        } else if !self.minimized() && self.visible() {
+        } else if self.can_present() {
             self.show_as(SW_MINIMIZE);
         }
     }
@@ -491,7 +489,7 @@ impl NativeWindow {
             return;
         };
         // ShowWindow would restore a minimized window or reveal a hidden owned window.
-        if self.fullscreen() || self.minimized() || !self.visible() {
+        if self.fullscreen() || !self.can_present() {
             return;
         }
         self.pending_maximized.set(None);
@@ -526,6 +524,12 @@ impl NativeWindow {
         unsafe { IsWindowVisible(self.hwnd) != 0 }
     }
 
+    pub(super) fn can_present(&self) -> bool {
+        // Windows hides owned windows when their owner is minimized, without
+        // marking the owned windows themselves as iconic.
+        self.visible() && !self.minimized()
+    }
+
     pub(super) fn reveal_if_hidden(&self) {
         if !self.visible() {
             self.show_as(SW_SHOWNA);
@@ -557,14 +561,16 @@ impl NativeWindow {
         }
     }
 
-    pub(super) fn activate(&self) {
-        // SAFETY: The window is live and owned by this thread.
-        unsafe {
-            if self.minimized() {
-                ShowWindow(self.hwnd, SW_RESTORE);
-            }
-            SetForegroundWindow(self.hwnd);
+    pub(super) fn restore_if_minimized(&self) {
+        if self.minimized() {
+            self.show_as(SW_RESTORE);
         }
+    }
+
+    pub(super) fn activate(&self) {
+        self.restore_if_minimized();
+        // SAFETY: The window is live and owned by this thread.
+        unsafe { SetForegroundWindow(self.hwnd) };
     }
 
     pub(super) fn set_title(&self, title: &str) -> io::Result<()> {
@@ -576,7 +582,7 @@ impl NativeWindow {
         Ok(())
     }
 
-    pub(super) fn minimized(&self) -> bool {
+    fn minimized(&self) -> bool {
         // SAFETY: This only queries the owned handle.
         unsafe { IsIconic(self.hwnd) != 0 }
     }
@@ -892,6 +898,7 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                     return 0;
                 }
                 WM_SIZE => m.repaint.set(true),
+                WM_SHOWWINDOW if wp != 0 => m.repaint.set(true),
                 WM_ENTERSIZEMOVE => m.moving.set(true),
                 WM_EXITSIZEMOVE => {
                     m.moving.set(false);

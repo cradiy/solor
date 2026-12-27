@@ -90,6 +90,15 @@ impl Window {
         self.active_dialog().is_some()
     }
 
+    pub(super) fn restore_owners(&self) {
+        if let Some(parent) = &self.ownership.parent {
+            parent.with_platform_window::<Window, _>(|owner| {
+                owner.restore_owners();
+                owner.native.restore_if_minimized();
+            });
+        }
+    }
+
     pub(super) fn close_tree(&self) -> bool {
         if !self.open.replace(false) {
             return false;
