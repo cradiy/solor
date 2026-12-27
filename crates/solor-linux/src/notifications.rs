@@ -52,6 +52,7 @@ impl NotificationCenter {
             actions: has("actions"),
             inline_reply: false,
             selection: false,
+            reminder_actions: false,
             body: has("body"),
             persistence: has("persistence"),
             progress: true,

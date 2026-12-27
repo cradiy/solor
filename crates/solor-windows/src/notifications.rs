@@ -14,7 +14,7 @@ use anyhow::{Context, Result, ensure};
 use async_channel::{Receiver, Sender};
 use solor::platform::{
     Notification, NotificationCapabilities, NotificationCloseReason, NotificationEvent,
-    NotificationOptions, NotificationPermission, NotificationScenario,
+    NotificationOptions, NotificationPermission, NotificationScenario, NotificationSnooze,
 };
 use uuid::Uuid;
 use windows::{
@@ -100,6 +100,7 @@ impl NotificationCenter {
             actions: true,
             inline_reply: true,
             selection: true,
+            reminder_actions: true,
             body: true,
             persistence: true,
             progress: true,
@@ -136,8 +137,11 @@ impl NotificationCenter {
 
     fn validate(&self, note: &Notification) -> Result<()> {
         note.validate(self.capabilities())?;
+        let buttons = note.actions.len()
+            + usize::from(note.snooze.is_some())
+            + usize::from(note.dismiss_button);
         ensure!(
-            note.actions.len() <= 5,
+            buttons <= 5,
             "Windows notifications support at most five buttons"
         );
         let replies = note
@@ -157,7 +161,7 @@ impl NotificationCenter {
             !matches!(
                 note.scenario,
                 NotificationScenario::Reminder | NotificationScenario::Alarm
-            ) || !note.actions.is_empty(),
+            ) || buttons > 0,
             "Windows reminders and alarms require at least one button"
         );
         Ok(())
@@ -465,7 +469,7 @@ fn xml(note: &Notification, icon: Option<&str>, bind_progress: bool) -> String {
         }
     }
     xml.push_str("</binding></visual>");
-    if !note.actions.is_empty() {
+    if !note.actions.is_empty() || note.snooze.is_some() || note.dismiss_button {
         xml.push_str("<actions>");
         for menu in &note.selections {
             xml.push_str(&format!(
@@ -508,6 +512,16 @@ fn xml(note: &Notification, icon: Option<&str>, bind_progress: bool) -> String {
             xml.push_str(&format!(
                 r#"<action content="{label}" arguments="{id}" activationType="foreground"{input}/>"#
             ));
+        }
+        if let Some(snooze) = &note.snooze {
+            xml.push_str(r#"<action activationType="system" arguments="snooze" content="""#);
+            if let NotificationSnooze::Selection(id) = snooze {
+                xml.push_str(&format!(r#" hint-inputId="{}""#, escape(id)));
+            }
+            xml.push_str("/>");
+        }
+        if note.dismiss_button {
+            xml.push_str(r#"<action activationType="system" arguments="dismiss" content=""/>"#);
         }
         xml.push_str("</actions>");
     }

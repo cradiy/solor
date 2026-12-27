@@ -122,6 +122,7 @@ impl NotificationCenter {
             actions: self.0.max_actions > 0,
             inline_reply: false,
             selection: false,
+            reminder_actions: false,
             body: true,
             persistence: self.0.worker,
             progress: false,

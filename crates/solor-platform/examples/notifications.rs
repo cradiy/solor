@@ -29,10 +29,21 @@ impl Action {
             }
             #[cfg(target_os = "windows")]
             Self::Schedule => {
+                use solor_platform::NotificationScenario;
+
                 let at = jiff::Timestamp::now().checked_add(std::time::Duration::from_secs(10))?;
                 let note =
                     Notification::new("reminder", "Photos ready", "Your export is complete.")
-                        .action("view", "View export");
+                        .scenario(NotificationScenario::Reminder)
+                        .selection(
+                            NotificationSelection::new(
+                                "delay",
+                                [("1", "1 minute"), ("5", "5 minutes"), ("15", "15 minutes")],
+                            )
+                            .selected("5"),
+                        )
+                        .snooze(Some("delay"))
+                        .dismiss_button();
                 center.schedule(note, at).await?;
                 Ok("Scheduled in 10 seconds".into())
             }

@@ -202,6 +202,7 @@ impl NotificationCenter {
             actions: true,
             inline_reply: true,
             selection: false,
+            reminder_actions: false,
             body: true,
             persistence: true,
             progress: true,

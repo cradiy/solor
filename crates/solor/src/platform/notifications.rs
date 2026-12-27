@@ -101,6 +101,8 @@ pub struct NotificationCapabilities {
     pub inline_reply: bool,
     /// Buttons can submit the values of selection menus.
     pub selection: bool,
+    /// The host can snooze or dismiss a reminder without activating the application.
+    pub reminder_actions: bool,
     /// The service can display text below the title.
     pub body: bool,
     /// The host can retain notifications after their popup disappears.
@@ -163,6 +165,15 @@ impl NotificationSelection {
     }
 }
 
+/// How the host determines the time until a snoozed reminder reappears.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NotificationSnooze {
+    /// Use the system's default interval.
+    System,
+    /// Use the selected option ID as a number of minutes.
+    Selection(String),
+}
+
 /// Presentation hint for Windows. Other hosts use their normal delivery policy.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum NotificationScenario {
@@ -194,6 +205,10 @@ pub struct Notification {
     pub actions: Vec<NotificationAction>,
     /// Menus submitted with the notification's actions.
     pub selections: Vec<NotificationSelection>,
+    /// A system-managed snooze button after the application actions.
+    pub snooze: Option<NotificationSnooze>,
+    /// A system-managed dismiss button at the end of the button row.
+    pub dismiss_button: bool,
     /// Requested presentation and sound behavior.
     pub scenario: NotificationScenario,
     /// Requests delivery without a sound.
@@ -212,6 +227,8 @@ impl Notification {
             icon: None,
             actions: Vec::new(),
             selections: Vec::new(),
+            snooze: None,
+            dismiss_button: false,
             scenario: NotificationScenario::Normal,
             silent: false,
             progress: None,
@@ -250,9 +267,25 @@ impl Notification {
         self
     }
 
-    /// Adds a menu to a notification with at least one action or reply button.
+    /// Adds a menu for an action, reply or snooze button.
     pub fn selection(mut self, menu: NotificationSelection) -> Self {
         self.selections.push(menu);
+        self
+    }
+
+    /// Adds a localized snooze button. Pass a menu ID whose option IDs are minutes,
+    /// or `None` for the system interval. The host handles redelivery.
+    pub fn snooze(mut self, menu: Option<&str>) -> Self {
+        self.snooze = Some(match menu {
+            Some(id) => NotificationSnooze::Selection(id.into()),
+            None => NotificationSnooze::System,
+        });
+        self
+    }
+
+    /// Adds a localized dismiss button that closes the notification without opening the app.
+    pub fn dismiss_button(mut self) -> Self {
+        self.dismiss_button = true;
         self
     }
 
@@ -298,14 +331,31 @@ impl Notification {
                 "notification actions require unique non-default IDs and nonempty labels"
             );
         }
+        ensure!(
+            capabilities.reminder_actions || (self.snooze.is_none() && !self.dismiss_button),
+            "notification service does not support system reminder actions"
+        );
+        let snooze_menu = if let Some(NotificationSnooze::Selection(id)) = &self.snooze {
+            let menu = self
+                .selections
+                .iter()
+                .find(|menu| menu.id == *id)
+                .ok_or_else(|| anyhow::anyhow!("unknown snooze menu: {id}"))?;
+            ensure!(
+                menu.options
+                    .iter()
+                    .all(|(value, _)| value.bytes().all(|b| b.is_ascii_digit())
+                        && value.parse::<u32>().is_ok()),
+                "snooze option IDs must be whole minutes"
+            );
+            Some(id)
+        } else {
+            None
+        };
         if !self.selections.is_empty() {
             ensure!(
                 capabilities.selection,
                 "notification service does not support selection menus"
-            );
-            ensure!(
-                !self.actions.is_empty(),
-                "notification selections require a submit action"
             );
             let mut inputs: HashSet<_> = self
                 .actions
@@ -314,6 +364,10 @@ impl Notification {
                 .map(|action| &action.id)
                 .collect();
             for menu in &self.selections {
+                ensure!(
+                    !self.actions.is_empty() || snooze_menu == Some(&menu.id),
+                    "notification selections require a submit action"
+                );
                 ensure!(
                     !menu.id.trim().is_empty() && inputs.insert(&menu.id),
                     "notification inputs require unique nonempty IDs"
