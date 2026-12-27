@@ -45,6 +45,8 @@ use windows_sys::{
 
 use crate::{ime::Ime, input::Input};
 
+mod frame;
+
 const CLASS: *const u16 = w!("Solor.Window");
 
 struct Signal(OwnedHandle);
@@ -159,6 +161,8 @@ thread_local! {
 struct Messages {
     queue: RefCell<VecDeque<Event>>,
     repaint: Cell<bool>,
+    restore: Cell<Option<frame::Restore>>,
+    pending_fullscreen: Cell<Option<bool>>,
     input: Input,
     ime: Ime,
     min: Option<Size>,
@@ -246,6 +250,8 @@ impl NativeWindow {
             let messages = Rc::new(Messages {
                 queue: RefCell::default(),
                 repaint: Cell::new(true),
+                restore: Cell::default(),
+                pending_fullscreen: Cell::default(),
                 input: Input::default(),
                 ime: Ime::default(),
                 min: options.min_size,
@@ -290,7 +296,8 @@ impl NativeWindow {
 
     pub(super) fn pending(&self) -> bool {
         !self.messages.queue.borrow().is_empty()
-            || (self.messages.repaint.get() && !self.minimized())
+            || ((self.messages.repaint.get() || self.messages.pending_fullscreen.get().is_some())
+                && !self.minimized())
     }
 
     pub(super) fn enqueue(&self, event: Event) {
@@ -353,8 +360,8 @@ impl NativeWindow {
         unsafe {
             WindowState {
                 active: GetActiveWindow() == self.hwnd,
-                maximized: IsZoomed(self.hwnd) != 0,
-                fullscreen: false,
+                maximized: !self.fullscreen() && IsZoomed(self.hwnd) != 0,
+                fullscreen: self.fullscreen(),
             }
         }
     }
@@ -368,6 +375,7 @@ impl NativeWindow {
                 WindowControl::Minimize => {
                     ShowWindow(hwnd, SW_MINIMIZE);
                 }
+                _ if self.fullscreen() => {}
                 WindowControl::ToggleMaximize if self.resizable => {
                     ShowWindow(
                         hwnd,
@@ -381,20 +389,11 @@ impl NativeWindow {
                 WindowControl::ToggleDecorations => {
                     let old = GetWindowLongW(hwnd, GWL_STYLE) as u32;
                     let frame = style(old & WS_CAPTION == 0, self.resizable);
-                    SetWindowLongW(
-                        hwnd,
-                        GWL_STYLE,
-                        ((old & !(WS_OVERLAPPEDWINDOW | WS_POPUP)) | frame) as i32,
-                    );
-                    SetWindowPos(
-                        hwnd,
-                        null_mut(),
-                        0,
-                        0,
-                        0,
-                        0,
-                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
-                    );
+                    if let Err(error) =
+                        frame::set_frame(hwnd, frame).and_then(|_| frame::refresh(hwnd))
+                    {
+                        log::error!("Failed to update window decorations: {error}");
+                    }
                 }
                 WindowControl::Drag | WindowControl::Resize(_) => {
                     let hit = match control {
@@ -544,6 +543,13 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                     return 0;
                 }
                 WM_SIZE => m.repaint.set(true),
+                WM_DPICHANGED | WM_DISPLAYCHANGE if m.restore.get().is_some() => {
+                    if m.pending_fullscreen.get().is_none() {
+                        m.pending_fullscreen.set(Some(true));
+                    }
+                    m.repaint.set(true);
+                    return 0;
+                }
                 WM_DPICHANGED if lp != 0 => {
                     let rect = *(lp as *const RECT);
                     SetWindowPos(
@@ -558,7 +564,7 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                     m.repaint.set(true);
                     return 0;
                 }
-                WM_GETMINMAXINFO if lp != 0 => {
+                WM_GETMINMAXINFO if lp != 0 && m.restore.get().is_none() => {
                     let dpi = GetDpiForWindow(hwnd);
                     let style = GetWindowLongW(hwnd, GWL_STYLE) as u32;
                     let ex = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;

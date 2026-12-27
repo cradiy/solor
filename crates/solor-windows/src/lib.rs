@@ -182,6 +182,7 @@ impl WindowsApplication {
                 started: Instant::now(),
                 last_frame: None,
             })?;
+            window.native.sync_fullscreen()?;
             window.native.show();
             runtime.windows.borrow_mut().push(registered);
         }
@@ -257,6 +258,13 @@ impl PlatformWindow for Window {
         self.native.set_title(title)
     }
 
+    fn set_fullscreen(&self, fullscreen: bool) -> std::io::Result<()> {
+        if self.native.request_fullscreen(fullscreen) {
+            self.waker.wake_by_ref();
+        }
+        Ok(())
+    }
+
     fn drag_files(&self, paths: Vec<std::path::PathBuf>) -> solor::platform::FileDrag {
         file_drag::request(self, paths)
     }
@@ -317,6 +325,9 @@ impl Mounted {
         }
         if !w.is_open() {
             return Ok(None);
+        }
+        if let Err(error) = w.native.sync_fullscreen() {
+            log::error!("Failed to update window fullscreen mode: {error}");
         }
         let state = w.native.state();
         if w.state.replace(state) != state {

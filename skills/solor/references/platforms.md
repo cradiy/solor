@@ -72,6 +72,7 @@ Success means the request was submitted. For a checked menu item or custom title
 | Linux Wayland | Use an XDG toplevel. The compositor selects the output and confirms fullscreen through configure events. Panels, lock surfaces and popups have separate roles. |
 | Web | Call directly in a click or key handler before awaiting or spawning work. The page enters fullscreen together with the canvas, text input and video layers. Browser policy or missing user activation can prevent entry. A rejected request leaves the confirmed state unchanged. |
 | macOS | A regular window transitions through native fullscreen. Wait for the state change before updating title bar layout. |
+| Windows | The window fills its current monitor. Exit restores the previous frame and window placement, including maximization. Requests made while minimized take effect on restore. |
 | Android | The Activity hides system bars and restores their prior visibility on exit. Observe insets separately when positioning controls. |
 
 [Window handle](https://github.com/cradiy/solor/blob/main/crates/solor/src/platform.rs) · [Wayland requests](https://github.com/cradiy/solor/blob/main/crates/solor-linux/src/wayland/application.rs) · [Browser state](https://github.com/cradiy/solor/blob/main/crates/solor-web/src/window_state.rs)
