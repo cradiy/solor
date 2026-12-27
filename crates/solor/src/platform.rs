@@ -408,6 +408,10 @@ pub trait PlatformWindow: std::any::Any {
     fn set_title(&self, _title: &str) -> std::io::Result<()> {
         Err(std::io::ErrorKind::Unsupported.into())
     }
+    /// Replaces the window icon or restores the host default.
+    fn set_icon(&self, _icon: Option<&crate::ImageAsset>) -> std::io::Result<()> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
     /// Asks the host to minimize the window.
     fn minimize(&self) -> std::io::Result<()> {
         Err(std::io::ErrorKind::Unsupported.into())
@@ -757,6 +761,12 @@ impl WindowHandle {
             ));
         }
         window.set_title(title)
+    }
+
+    /// Changes this window's Windows title bar and task switcher icon.
+    /// Pass `None` to restore the executable's default icon. Other hosts return `Unsupported`.
+    pub fn set_icon(&self, icon: Option<&crate::ImageAsset>) -> std::io::Result<()> {
+        self.live_window()?.set_icon(icon)
     }
 
     /// Requests minimization. The window system decides whether to honor it.
@@ -1419,6 +1429,8 @@ pub struct WindowOptions<'a> {
     pub inset_handling: InsetHandling,
     /// Human-readable window title.
     pub title: &'a str,
+    /// Optional window icon. See [platform support](Self::icon()).
+    pub icon: Option<&'a crate::ImageAsset>,
     /// Optional application identifier used by the window system to group windows.
     pub app_id: Option<&'a str>,
     /// Whether the user can resize this window. Defaults to true.
@@ -1450,6 +1462,7 @@ impl<'a> WindowOptions<'a> {
             inset_handling: InsetHandling::Host,
             background: WindowBackground::Opaque,
             title,
+            icon: None,
             app_id: None,
             resizable: true,
             content_pixels: None,
@@ -1534,6 +1547,12 @@ impl<'a> WindowOptions<'a> {
     /// Selects how system insets affect the drawable viewport on supporting hosts.
     pub const fn inset_handling(mut self, handling: InsetHandling) -> Self {
         self.inset_handling = handling;
+        self
+    }
+
+    /// Overrides the executable icon for this window on Windows. Other hosts ignore it.
+    pub const fn icon(mut self, icon: &'a crate::ImageAsset) -> Self {
+        self.icon = Some(icon);
         self
     }
 

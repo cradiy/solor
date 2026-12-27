@@ -376,6 +376,10 @@ impl PlatformWindow for Window {
         self.native.set_title(title)
     }
 
+    fn set_icon(&self, icon: Option<&solor::ImageAsset>) -> std::io::Result<()> {
+        self.native.set_icon(icon)
+    }
+
     fn minimize(&self) -> std::io::Result<()> {
         if !self.window_control_enabled(WindowControl::Minimize) {
             return Err(std::io::ErrorKind::Unsupported.into());

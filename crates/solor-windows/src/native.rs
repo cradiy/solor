@@ -86,10 +86,12 @@ impl Pump {
         // SAFETY: No borrowed class data escapes registration. The window procedure
         // and the UTF-16 class name have static lifetime. The event is uniquely owned.
         unsafe {
+            let instance = GetModuleHandleW(null());
             let class = WNDCLASSW {
                 style: CS_DBLCLKS,
                 lpfnWndProc: Some(procedure),
-                hInstance: GetModuleHandleW(null()),
+                hInstance: instance,
+                hIcon: icon::class_icon(instance),
                 lpszClassName: CLASS,
                 hCursor: LoadCursorW(null_mut(), IDC_ARROW),
                 ..Default::default()
@@ -240,6 +242,7 @@ impl Messages {
 
 pub(super) struct NativeWindow {
     pub(super) hwnd: HWND,
+    icon: Cell<Option<icon::Icon>>,
     pub(super) background: WindowBackground,
     bgra: Cell<Vec<[u8; 4]>>,
     pub(super) appearance: Cell<Appearance>,
@@ -392,6 +395,7 @@ impl NativeWindow {
             let refresh = Duration::from_secs_f64(1. / if hz > 1 { f64::from(hz) } else { 60. });
             let window = Self {
                 hwnd,
+                icon: Cell::default(),
                 background: options.background,
                 bgra: Cell::default(),
                 appearance: Cell::default(),
@@ -402,6 +406,9 @@ impl NativeWindow {
                 pending_maximized: Cell::new(None),
                 refresh,
             };
+            if options.icon.is_some() {
+                window.set_icon(options.icon)?;
+            }
             if !direct_composition && options.background == WindowBackground::Transparent {
                 window.enable_gdi_alpha()?;
             }

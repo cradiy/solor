@@ -1,5 +1,52 @@
 use super::*;
 use solor::ImageAsset;
+#[cfg(target_pointer_width = "32")]
+use windows_sys::Win32::UI::WindowsAndMessaging::GetClassLongW as GetClassLongPtrW;
+use windows_sys::{Win32::System::LibraryLoader::EnumResourceNamesW, core::PCWSTR};
+
+pub(super) fn class_icon(instance: HINSTANCE) -> HICON {
+    unsafe extern "system" fn load(module: HMODULE, _: PCWSTR, name: PCWSTR, output: isize) -> i32 {
+        // SAFETY: The resource name is valid during this callback. LR_SHARED
+        // keeps the loaded class icon alive without transferring ownership.
+        unsafe {
+            let icon = LoadImageW(module, name, IMAGE_ICON, 0, 0, LR_DEFAULTSIZE | LR_SHARED);
+            *(output as *mut HICON) = icon;
+            i32::from(icon.is_null())
+        }
+    }
+
+    let mut icon: HICON = null_mut();
+    // SAFETY: Enumeration is synchronous. Only the callback writes this slot.
+    // The stock icon, like the embedded resource, is shared with the system.
+    unsafe {
+        EnumResourceNamesW(instance, RT_GROUP_ICON, Some(load), &raw mut icon as isize);
+        if icon.is_null() {
+            icon = LoadIconW(null_mut(), IDI_APPLICATION);
+        }
+    }
+    icon
+}
+
+impl NativeWindow {
+    pub(crate) fn set_icon(&self, image: Option<&ImageAsset>) -> io::Result<()> {
+        let icon = image.map(Icon::new).transpose()?;
+        // SAFETY: The HWND borrows the icon. Keep both icons alive until both
+        // synchronous updates finish, then retain the new one through DestroyWindow.
+        unsafe {
+            // A null WM_SETICON restores the caption but can leave Explorer
+            // showing the previous taskbar icon.
+            let handle = match &icon {
+                Some(icon) => icon.0,
+                None => GetClassLongPtrW(self.hwnd, GCLP_HICON) as HICON,
+            };
+            for size in [ICON_BIG, ICON_SMALL] {
+                SendMessageW(self.hwnd, WM_SETICON, size as WPARAM, handle as LPARAM);
+            }
+        }
+        self.icon.set(icon);
+        Ok(())
+    }
+}
 
 pub(super) struct Icon(pub(super) HICON);
 struct Bitmap(HBITMAP);
