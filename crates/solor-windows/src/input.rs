@@ -69,13 +69,16 @@ impl Input {
         // SAFETY: Called synchronously by the window procedure for its own HWND.
         // Mouse tracking and coordinate conversion borrow stack data for one call.
         unsafe {
-            let nc = matches!(msg, WM_NCMOUSEMOVE | WM_NCLBUTTONDOWN | WM_NCLBUTTONDBLCLK)
-                && wp as u32 == HTMAXBUTTON;
-            let msg = match msg {
-                WM_NCMOUSEMOVE if nc => WM_MOUSEMOVE,
-                WM_NCLBUTTONDOWN | WM_NCLBUTTONDBLCLK if nc => WM_LBUTTONDOWN,
+            // Client handlers can still capture the press before a native drag.
+            let caption = matches!(wp as u32, HTMAXBUTTON | HTCAPTION);
+            let client_msg = match msg {
+                WM_NCMOUSEMOVE if caption => WM_MOUSEMOVE,
+                WM_NCLBUTTONDOWN | WM_NCLBUTTONDBLCLK if caption => WM_LBUTTONDOWN,
+                WM_NCMBUTTONDOWN | WM_NCMBUTTONDBLCLK if caption => WM_MBUTTONDOWN,
                 _ => msg,
             };
+            let nc = client_msg != msg;
+            let msg = client_msg;
             match msg {
                 WM_SETFOCUS | WM_KILLFOCUS => {
                     if msg == WM_KILLFOCUS {

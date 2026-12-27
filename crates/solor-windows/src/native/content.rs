@@ -103,15 +103,19 @@ impl NativeWindow {
         let mut rect = RECT::default();
         // SAFETY: The window belongs to this UI thread. All queries are synchronous
         // and GetWindowRect writes to a complete RECT.
-        let (dpi, style, ex) = unsafe {
+        let (dpi, ex) = unsafe {
             if GetWindowRect(hwnd, &mut rect) == 0 {
                 return Err(io::Error::last_os_error().into());
             }
             (
                 GetDpiForWindow(hwnd),
-                GetWindowLongW(hwnd, GWL_STYLE) as u32,
                 GetWindowLongW(hwnd, GWL_EXSTYLE) as u32,
             )
+        };
+        let style = if self.client_decorations() {
+            WS_POPUP
+        } else {
+            self.decorated_style
         };
         let scale = RasterScale(f64::from(dpi) / 96.);
         let min = scale.buffer_size(self.messages.min.unwrap_or_default())?;

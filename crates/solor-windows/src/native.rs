@@ -122,7 +122,10 @@ impl Pump {
                 TranslateMessage(&msg);
                 DispatchMessageW(&msg);
                 // Let a drag region enter the system move loop before dequeueing its release.
-                if matches!(msg.message, WM_LBUTTONDOWN | WM_LBUTTONDBLCLK) {
+                if matches!(
+                    msg.message,
+                    WM_LBUTTONDOWN | WM_LBUTTONDBLCLK | WM_NCLBUTTONDOWN | WM_NCLBUTTONDBLCLK
+                ) {
                     break;
                 }
             }
@@ -211,18 +214,11 @@ impl Messages {
         }
     }
 
-    fn maximize_button_at(&self, hwnd: HWND, lp: LPARAM) -> bool {
-        let Some(view) = self.view.get().and_then(Weak::upgrade) else {
-            return false;
-        };
+    fn window_control_at(&self, hwnd: HWND, lp: LPARAM) -> Option<WindowControl> {
+        let view = self.view.get()?.upgrade()?;
         // A synchronous frame change can re-enter hit testing during view dispatch.
-        let Ok(view) = view.try_borrow() else {
-            return false;
-        };
-        let Some(position) = Input::position(hwnd, lp, true) else {
-            return false;
-        };
-        view.window_control_at(position) == Some(WindowControl::ToggleMaximize)
+        let view = view.try_borrow().ok()?;
+        view.window_control_at(Input::position(hwnd, lp, true)?)
     }
 }
 
@@ -239,7 +235,7 @@ pub(super) struct NativeWindow {
 }
 
 fn initial_size(options: &WindowOptions<'_>) -> Result<Size> {
-    // Fixed custom frames use WS_POPUP, which can skip WM_GETMINMAXINFO.
+    // Fixed windows can skip WM_GETMINMAXINFO.
     let size = options.size;
     let min = options.min_size.unwrap_or_default();
     let max = options.max_size.unwrap_or(Size {
@@ -273,16 +269,6 @@ fn decorated_style(options: &WindowOptions<'_>) -> u32 {
         style &= !WS_MINIMIZEBOX;
     }
     style
-}
-
-fn frame_style(decorated: u32, custom: bool) -> u32 {
-    // Resizable windows need the normal frame style for Windows Snap, even
-    // when WM_NCCALCSIZE gives the entire window to the application.
-    if custom && decorated & WS_THICKFRAME == 0 {
-        WS_POPUP
-    } else {
-        decorated
-    }
 }
 
 fn title_string(title: &str) -> io::Result<Vec<u16>> {
@@ -326,8 +312,9 @@ impl NativeWindow {
         let content = content::ContentFit::new(options)?;
         let decorated_style = decorated_style(options);
         let custom = !options.native_decorations;
-        let style = frame_style(decorated_style, custom);
-        let sizing_style = if custom { WS_POPUP } else { style };
+        // Keep the native system menu and Snap styles. WM_NCCALCSIZE gives
+        // the entire frame to the client when it draws its own decorations.
+        let sizing_style = if custom { WS_POPUP } else { decorated_style };
         let mut ex = if options.always_on_top {
             WS_EX_TOPMOST
         } else {
@@ -344,7 +331,7 @@ impl NativeWindow {
                 ex,
                 CLASS,
                 title.as_ptr(),
-                style,
+                decorated_style,
                 CW_USEDEFAULT,
                 CW_USEDEFAULT,
                 size.x,
@@ -605,12 +592,9 @@ impl NativeWindow {
                 }
                 WindowControl::ToggleDecorations => {
                     let custom = !self.messages.custom_frame.get();
-                    let style = frame_style(self.decorated_style, custom);
-                    if let Err(error) = frame::set_frame(hwnd, style).and_then(|_| {
-                        self.messages.custom_frame.set(custom);
-                        self.sync_corners();
-                        frame::refresh(hwnd)
-                    }) {
+                    self.messages.custom_frame.set(custom);
+                    self.sync_corners();
+                    if let Err(error) = frame::refresh(hwnd) {
                         log::error!("Failed to update window decorations: {error}");
                     }
                     self.messages.refit.set(true);
@@ -635,7 +619,9 @@ impl NativeWindow {
                         return;
                     }
                     ReleaseCapture();
-                    SendMessageW(
+                    // The application already dispatched the press. Enter the
+                    // native move loop without routing it back through Input.
+                    DefWindowProcW(
                         hwnd,
                         WM_NCLBUTTONDOWN,
                         hit as usize,
@@ -824,7 +810,10 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                     }
                     return 0;
                 }
-                WM_NCMOUSEMOVE | WM_NCLBUTTONDOWN | WM_NCLBUTTONDBLCLK if !m.custom_frame.get() => {
+                WM_NCMOUSEMOVE..=WM_NCMBUTTONDBLCLK if !m.custom_frame.get() => {}
+                WM_NCRBUTTONUP if wp as u32 == HTCAPTION && m.restore.get().is_none() => {
+                    frame::show_system_menu(hwnd, lp);
+                    return 0;
                 }
                 WM_NCHITTEST if m.custom_frame.get() && m.restore.get().is_none() => {
                     let style = GetWindowLongW(hwnd, GWL_STYLE) as u32;
@@ -833,10 +822,13 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                     {
                         return hit as _;
                     }
-                    if style & WS_MAXIMIZEBOX != 0 && m.maximize_button_at(hwnd, lp) {
-                        return HTMAXBUTTON as _;
-                    }
-                    return HTCLIENT as _;
+                    return match m.window_control_at(hwnd, lp) {
+                        Some(WindowControl::Drag) => HTCAPTION,
+                        Some(WindowControl::ToggleMaximize) if style & WS_MAXIMIZEBOX != 0 => {
+                            HTMAXBUTTON
+                        }
+                        _ => HTCLIENT,
+                    } as _;
                 }
                 WM_IME_SETCONTEXT => {
                     return DefWindowProcW(
@@ -937,11 +929,13 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                         _ => msg,
                     };
                     if let Some(result) = m.input.message(hwnd, press, wp, lp, |event| {
-                        m.queue.borrow_mut().push_back(if msg == WM_LBUTTONDBLCLK {
-                            Event::DoubleClick(event)
-                        } else {
-                            Event::Input(event)
-                        });
+                        m.queue.borrow_mut().push_back(
+                            if matches!(msg, WM_LBUTTONDBLCLK | WM_NCLBUTTONDBLCLK) {
+                                Event::DoubleClick(event)
+                            } else {
+                                Event::Input(event)
+                            },
+                        );
                     }) {
                         return result;
                     }

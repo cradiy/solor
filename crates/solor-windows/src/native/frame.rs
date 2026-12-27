@@ -6,6 +6,46 @@ pub(super) struct Restore {
     placement: WINDOWPLACEMENT,
 }
 
+pub(super) fn show_system_menu(hwnd: HWND, position: LPARAM) {
+    // SAFETY: Called on the owning thread for a live caption. The system owns
+    // the menu and no view or queue borrow spans its nested message loop.
+    unsafe {
+        let menu = GetSystemMenu(hwnd, 0);
+        if menu.is_null() {
+            return;
+        }
+        // TrackPopupMenu bypasses the state update performed for Alt+Space.
+        let style = GetWindowLongW(hwnd, GWL_STYLE) as u32;
+        let maximized = IsZoomed(hwnd) != 0;
+        for (id, enabled) in [
+            (SC_RESTORE, maximized),
+            (SC_MOVE, !maximized),
+            (SC_SIZE, !maximized && style & WS_THICKFRAME != 0),
+            (SC_MINIMIZE, style & WS_MINIMIZEBOX != 0),
+            (SC_MAXIMIZE, !maximized && style & WS_MAXIMIZEBOX != 0),
+        ] {
+            EnableMenuItem(
+                menu,
+                id,
+                MF_BYCOMMAND | if enabled { MF_ENABLED } else { MF_GRAYED },
+            );
+        }
+        SetMenuDefaultItem(menu, SC_CLOSE, 0);
+        let command = TrackPopupMenu(
+            menu,
+            TPM_RETURNCMD | TPM_RIGHTBUTTON,
+            position as i16 as i32,
+            (position >> 16) as i16 as i32,
+            0,
+            hwnd,
+            null(),
+        );
+        if command != 0 {
+            SendMessageW(hwnd, WM_SYSCOMMAND, command as WPARAM, position);
+        }
+    }
+}
+
 pub(super) fn resize_hit(hwnd: HWND, lp: LPARAM) -> Option<u32> {
     let mut rect = RECT::default();
     // SAFETY: The window procedure owns this HWND. All coordinates and

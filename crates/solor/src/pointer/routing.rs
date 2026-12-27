@@ -2111,7 +2111,11 @@ impl Ui {
         position: crate::layout::Origin,
     ) -> Option<WindowControl> {
         let instance = self.instances.get(&view)?;
-        let id = instance.hit_recipient(position, |r| r.pointer)?;
+        let mut has_context_menu = false;
+        let id = instance.hit_recipient(position, |r| {
+            has_context_menu = r.context_menu.is_some();
+            r.pointer
+        })?;
         if !instance.is_pointer_active(id) || instance.blocked_by_modal(id) {
             return None;
         }
@@ -2121,6 +2125,7 @@ impl Ui {
             .handlers
             .as_ref()?
             .window_control(instance.pointer.fixed_size)
+            .filter(|control| !has_context_menu || *control != WindowControl::Drag)
     }
 
     pub(crate) fn file_drop_target(
