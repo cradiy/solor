@@ -44,7 +44,7 @@ use native::{Event, NativeWindow};
 #[cfg(feature = "notifications")]
 pub use notifications::{NotificationCenter, WindowsNotificationRegistration};
 use ownership::Ownership;
-pub use shell::{open_file_with_system, open_url};
+pub use shell::{open_file_with_system, open_url, reveal_path};
 
 type ErrorHandler = Rc<dyn Fn(WindowHandle, &anyhow::Error)>;
 

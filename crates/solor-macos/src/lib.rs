@@ -53,6 +53,26 @@ pub fn open_url(url: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Selects a local file or directory in Finder.
+pub fn reveal_path(path: &std::path::Path) -> anyhow::Result<()> {
+    use anyhow::Context as _;
+    use objc2_app_kit::NSWorkspace;
+    use objc2_foundation::{NSArray, NSURL};
+
+    let directory = path.symlink_metadata()?.is_dir();
+    objc2::rc::autoreleasepool(|_| {
+        let url = if directory {
+            NSURL::from_directory_path(path)
+        } else {
+            NSURL::from_file_path(path)
+        }
+        .context("invalid local file path")?;
+        NSWorkspace::sharedWorkspace()
+            .activateFileViewerSelectingURLs(&NSArray::from_slice(&[&*url]));
+        Ok(())
+    })
+}
+
 /// Opens a local file with its default application through AppKit.
 pub fn open_file_with_system(path: &std::path::Path) -> anyhow::Result<()> {
     use anyhow::Context as _;

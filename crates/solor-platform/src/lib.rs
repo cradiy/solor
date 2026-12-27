@@ -328,6 +328,13 @@ pub async fn add_recent_document(path: impl AsRef<std::path::Path>) -> Result<()
     }
 }
 
+/// Asks the desktop file manager to select a local file or directory in its parent.
+/// Success means the request was dispatched. Linux requires a FileManager1 service.
+/// Hosts other than Windows, Linux and macOS return `Unsupported`.
+pub async fn reveal_path(path: impl AsRef<std::path::Path>) -> Result<()> {
+    system::reveal_path(path.as_ref()).await
+}
+
 /// Opens an absolute HTTP or HTTPS URL with the system handler on Linux, macOS,
 /// Windows and Android, or in a new tab on Web. On Web, first poll during user activation.
 /// Returns an error if the platform rejects the request.

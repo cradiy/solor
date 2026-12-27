@@ -11,6 +11,10 @@ pub(super) struct Host {
     pub(super) gpu_requirements: Option<super::GpuRequirements>,
 }
 
+pub(super) async fn reveal_path(_: &std::path::Path) -> Result<()> {
+    Err(Error::from(ErrorKind::Unsupported).into())
+}
+
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 pub(super) async fn open_url(url: &str) -> Result<()> {
     solor_web::open_url(url)

@@ -7,8 +7,11 @@ use futures_channel::oneshot;
 use windows::{
     Win32::{
         Foundation::HWND,
-        System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize},
-        UI::Shell::{SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW, ShellExecuteExW},
+        System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoTaskMemFree, CoUninitialize},
+        UI::Shell::{
+            SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW, SHOpenFolderAndSelectItems,
+            SHParseDisplayName, ShellExecuteExW,
+        },
     },
     core::{HSTRING, PCWSTR, w},
 };
@@ -28,6 +31,24 @@ pub async fn open_url(url: &str) -> Result<()> {
     );
     let url = HSTRING::from(url);
     run(move |owner| open(owner, &url).context("Windows could not open the URL")).await
+}
+
+/// Selects a local file or directory in Explorer.
+pub async fn reveal_path(path: &Path) -> Result<()> {
+    let path = std::path::absolute(path)?;
+    run_background(move || {
+        path.symlink_metadata()?;
+        let mut item = std::ptr::null_mut();
+        // SAFETY: With no child array the shell selects the absolute PIDL itself.
+        // The STA owns the task allocation until the call returns, including on error.
+        unsafe {
+            SHParseDisplayName(&HSTRING::from(path.as_path()), None, &mut item, 0, None)?;
+            let result = SHOpenFolderAndSelectItems(item, None, 0);
+            CoTaskMemFree(Some(item.cast()));
+            result.context("Windows could not select the item in Explorer")
+        }
+    })
+    .await
 }
 
 /// Opens the original local file with its registered Windows application.
