@@ -47,6 +47,7 @@ use crate::{ime::Ime, input::Input};
 
 mod appearance;
 use appearance::Appearance;
+mod content;
 mod frame;
 
 const CLASS: *const u16 = w!("Solor.Window");
@@ -166,6 +167,7 @@ struct Messages {
     appearance_dirty: Cell<bool>,
     restore: Cell<Option<frame::Restore>>,
     pending_fullscreen: Cell<Option<bool>>,
+    refit: Cell<bool>,
     input: Input,
     ime: Ime,
     min: Option<Size>,
@@ -177,12 +179,14 @@ pub(super) struct NativeWindow {
     pub(super) appearance: Cell<Appearance>,
     messages: Rc<Messages>,
     decorated_style: u32,
+    content: Option<Box<content::ContentFit>>,
+    shown: Cell<bool>,
     refresh: Duration,
 }
 
 fn decorated_style(options: &WindowOptions<'_>) -> u32 {
     let mut style = WS_OVERLAPPEDWINDOW;
-    if !options.resizable {
+    if !options.resizable || options.content_pixels.is_some() {
         style &= !(WS_THICKFRAME | WS_MAXIMIZEBOX);
     }
     if options.modal {
@@ -200,6 +204,10 @@ fn title_string(title: &str) -> io::Result<Vec<u16>> {
 
 fn outer_size(size: Size, dpi: u32, style: u32, ex: u32) -> Result<POINT> {
     let pixels = RasterScale(f64::from(dpi) / 96.).buffer_size(size)?;
+    outer_pixels(pixels, dpi, style, ex)
+}
+
+fn outer_pixels(pixels: DeviceSize, dpi: u32, style: u32, ex: u32) -> Result<POINT> {
     let mut rect = RECT {
         right: pixels.width.try_into()?,
         bottom: pixels.height.try_into()?,
@@ -224,6 +232,7 @@ fn outer_size(size: Size, dpi: u32, style: u32, ex: u32) -> Result<POINT> {
 impl NativeWindow {
     pub(super) fn new(options: &WindowOptions<'_>) -> Result<Self> {
         let title = title_string(options.title)?;
+        let content = content::ContentFit::new(options)?;
         let decorated_style = decorated_style(options);
         let style = if options.native_decorations {
             decorated_style
@@ -263,6 +272,7 @@ impl NativeWindow {
                 appearance_dirty: Cell::new(true),
                 restore: Cell::default(),
                 pending_fullscreen: Cell::default(),
+                refit: Cell::new(false),
                 input: Input::default(),
                 ime: Ime::default(),
                 min: options.min_size,
@@ -283,9 +293,14 @@ impl NativeWindow {
                 appearance: Cell::default(),
                 messages,
                 decorated_style,
+                content,
+                shown: Cell::new(false),
                 refresh,
             };
             window.refresh_appearance();
+            if window.content.is_some() {
+                return Ok(window);
+            }
             let actual = outer_size(options.size, GetDpiForWindow(hwnd), style, ex)?;
             if SetWindowPos(
                 hwnd,
@@ -310,7 +325,9 @@ impl NativeWindow {
     pub(super) fn pending(&self) -> bool {
         !self.messages.queue.borrow().is_empty()
             || self.messages.appearance_dirty.get()
-            || ((self.messages.repaint.get() || self.messages.pending_fullscreen.get().is_some())
+            || (self.shown()
+                && (self.messages.repaint.get()
+                    || self.messages.pending_fullscreen.get().is_some())
                 && !self.minimized())
     }
 
@@ -338,7 +355,12 @@ impl NativeWindow {
         self.messages.ime.caret(self.hwnd, bounds);
     }
 
+    pub(super) fn shown(&self) -> bool {
+        self.shown.get()
+    }
+
     pub(super) fn show(&self) {
+        self.shown.set(true);
         // SAFETY: All HWND operations borrow the owning window on its UI thread.
         unsafe {
             ShowWindow(self.hwnd, SW_SHOWNORMAL);
@@ -469,6 +491,7 @@ impl NativeWindow {
                     {
                         log::error!("Failed to update window decorations: {error}");
                     }
+                    self.messages.refit.set(true);
                 }
                 WindowControl::Drag | WindowControl::Resize(_) => {
                     let hit = match control {
@@ -618,11 +641,15 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                     return 0;
                 }
                 WM_SIZE => m.repaint.set(true),
+                WM_EXITSIZEMOVE => m.refit.set(true),
                 WM_SETTINGCHANGE
                 | WM_THEMECHANGED
                 | WM_SYSCOLORCHANGE
                 | WM_DWMCOLORIZATIONCOLORCHANGED => {
                     m.appearance_dirty.set(true);
+                    if msg == WM_SETTINGCHANGE {
+                        m.refit.set(true);
+                    }
                 }
                 WM_DPICHANGED | WM_DISPLAYCHANGE if m.restore.get().is_some() => {
                     if m.pending_fullscreen.get().is_none() {
@@ -631,7 +658,9 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                     m.repaint.set(true);
                     return 0;
                 }
+                WM_DISPLAYCHANGE => m.refit.set(true),
                 WM_DPICHANGED if lp != 0 => {
+                    m.refit.set(true);
                     let rect = *(lp as *const RECT);
                     SetWindowPos(
                         hwnd,

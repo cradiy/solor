@@ -45,18 +45,35 @@ impl Window {
         parent
             .with_platform_window::<Window, _>(|owner| {
                 self.native.set_owner(Some(&owner.native))?;
-                let block = self.ownership.modal && !owner.blocked();
                 owner
                     .ownership
                     .children
                     .borrow_mut()
                     .push(Rc::downgrade(self));
-                if block {
-                    owner.native.set_enabled(false);
-                }
                 Ok(())
             })
             .context("parent closed during window creation")?
+    }
+
+    pub(super) fn try_show(&self) -> Result<bool> {
+        if !self.native.sync_content(&self.waker)? {
+            return Ok(false);
+        }
+        self.native.sync_fullscreen()?;
+        if self.ownership.modal
+            && let Some(parent) = &self.ownership.parent
+        {
+            parent.with_platform_window::<Window, _>(|owner| {
+                if !owner.blocked() {
+                    owner.native.set_enabled(false);
+                }
+            });
+        }
+        self.native.show();
+        if self.blocked() {
+            self.activate();
+        }
+        Ok(true)
     }
 
     pub(super) fn active_dialog(&self) -> Option<Rc<Self>> {
@@ -66,7 +83,7 @@ impl Window {
             .iter()
             .rev()
             .filter_map(Weak::upgrade)
-            .find(|w| w.ownership.modal && w.is_open())
+            .find(|w| w.ownership.modal && w.is_open() && w.native.shown())
     }
 
     pub(super) fn blocked(&self) -> bool {
@@ -90,7 +107,7 @@ impl Window {
             child.native.detach_owner();
             if child.ownership.modal {
                 restore_focus |= child.close_tree();
-            } else {
+            } else if child.native.shown() {
                 child.native.reveal_if_hidden();
             }
         }
@@ -103,7 +120,7 @@ impl Window {
                 };
                 children.remove(index);
                 drop(children);
-                if self.ownership.modal && !owner.blocked() {
+                if self.ownership.modal && self.native.shown() && !owner.blocked() {
                     owner.native.set_enabled(true);
                 }
                 self.native.detach_owner();

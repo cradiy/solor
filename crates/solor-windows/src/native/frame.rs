@@ -60,6 +60,7 @@ impl NativeWindow {
         };
         set_frame(self.hwnd, saved.frame)?;
         self.messages.restore.set(None);
+        self.messages.refit.set(true);
         // SAFETY: This placement came from the same window. Reapply it in
         // workspace coordinates, then refresh the restored non-client area.
         if unsafe { SetWindowPlacement(self.hwnd, &saved.placement) } == 0 {
@@ -104,7 +105,7 @@ pub(super) fn set_frame(hwnd: HWND, frame: u32) -> io::Result<u32> {
     }
 }
 
-fn fit(hwnd: HWND) -> io::Result<()> {
+pub(super) fn monitor_info(hwnd: HWND) -> io::Result<MONITORINFO> {
     let mut info = MONITORINFO {
         cbSize: size_of::<MONITORINFO>() as u32,
         ..Default::default()
@@ -116,7 +117,14 @@ fn fit(hwnd: HWND) -> io::Result<()> {
         if GetMonitorInfoW(monitor, &mut info) == 0 {
             return Err(io::Error::last_os_error());
         }
-        let r = info.rcMonitor;
+    }
+    Ok(info)
+}
+
+fn fit(hwnd: HWND) -> io::Result<()> {
+    let r = monitor_info(hwnd)?.rcMonitor;
+    // SAFETY: Position the live HWND on its owning thread.
+    unsafe {
         if SetWindowPos(
             hwnd,
             null_mut(),

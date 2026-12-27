@@ -153,10 +153,6 @@ impl WindowsApplication {
             options.background == WindowBackground::Opaque,
             "Windows CPU presentation requires an opaque window"
         );
-        ensure!(
-            options.content_pixels.is_none(),
-            "automatic content sizing is unavailable on Windows"
-        );
         let window = Rc::new(Window {
             ownership: Ownership::new(&self.0, &options)?,
             native: NativeWindow::new(&options)?,
@@ -176,7 +172,7 @@ impl WindowsApplication {
         let handle = window.handle();
         let mut handler = build(handle.clone())?;
         handler.set_clipboard(Rc::new(clipboard::WindowClipboard(Rc::downgrade(&window))));
-        handler.set_window_resizable(options.resizable)?;
+        handler.set_window_resizable(options.resizable && options.content_pixels.is_none())?;
         if window.is_open() {
             let registered = file_drop::RegisteredWindow::new(Mounted {
                 window: window.clone(),
@@ -184,12 +180,8 @@ impl WindowsApplication {
                 started: Instant::now(),
                 last_frame: None,
             })?;
-            window.native.sync_fullscreen()?;
             window.attach_owner()?;
-            window.native.show();
-            if window.blocked() {
-                window.activate();
-            }
+            window.try_show()?;
             runtime.windows.borrow_mut().push(registered);
         }
         Ok(handle)
@@ -318,7 +310,7 @@ impl PlatformWindow for Window {
     fn activate(&self) {
         if let Some(dialog) = self.active_dialog() {
             dialog.activate();
-        } else {
+        } else if self.native.shown() {
             self.native.activate();
         }
     }
@@ -388,8 +380,11 @@ impl Mounted {
                 w.motion_listeners.notify(new.reduced_motion);
             }
         }
-        if let Err(error) = w.native.sync_fullscreen() {
-            log::error!("Failed to update window fullscreen mode: {error}");
+        if w.native.shown() {
+            if let Err(error) = w.native.sync_fullscreen() {
+                log::error!("Failed to update window fullscreen mode: {error}");
+            }
+            w.native.sync_content(waker)?;
         }
         let state = w.native.state();
         if w.state.replace(state) != state {
@@ -398,6 +393,9 @@ impl Mounted {
         }
         self.handler.poll_tasks(waker)?;
         if !w.is_open() || w.native.minimized() {
+            return Ok(None);
+        }
+        if !w.native.shown() && !w.try_show()? {
             return Ok(None);
         }
         if let Some(previous) = w.native.ime_session(self.ime_session())
