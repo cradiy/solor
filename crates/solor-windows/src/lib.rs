@@ -205,7 +205,7 @@ impl WindowsApplication {
         let handle = window.handle();
         let mut handler = build(&window, &runtime)?;
         handler.set_clipboard(Rc::new(clipboard::WindowClipboard(Rc::downgrade(&window))));
-        handler.set_window_resizable(options.resizable && options.content_pixels.is_none())?;
+        handler.set_window_resizable(window.native.resizable())?;
         if window.is_open() {
             let registered = file_drop::RegisteredWindow::new(View {
                 window: window.clone(),
@@ -308,6 +308,10 @@ impl PlatformWindow for Window {
 
     fn title_bar_controls(&self) -> TitleBarControls {
         TitleBarControls::Application
+    }
+
+    fn window_control_enabled(&self, control: WindowControl) -> bool {
+        self.native.control_enabled(control)
     }
 
     fn client_decorations(&self) -> bool {

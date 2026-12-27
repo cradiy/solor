@@ -238,9 +238,35 @@ pub(super) struct NativeWindow {
     refresh: Duration,
 }
 
+fn initial_size(options: &WindowOptions<'_>) -> Result<Size> {
+    // Fixed custom frames use WS_POPUP, which can skip WM_GETMINMAXINFO.
+    let size = options.size;
+    let min = options.min_size.unwrap_or_default();
+    let max = options.max_size.unwrap_or(Size {
+        width: px(f32::MAX),
+        height: px(f32::MAX),
+    });
+    let valid = |s: Size| s.width.is_extent() && s.height.is_extent();
+    ensure!(
+        valid(size)
+            && valid(min)
+            && valid(max)
+            && min.width <= max.width
+            && min.height <= max.height,
+        "invalid window size or bounds"
+    );
+    Ok(Size {
+        width: size.width.max(min.width).min(max.width),
+        height: size.height.max(min.height).min(max.height),
+    })
+}
+
 fn decorated_style(options: &WindowOptions<'_>) -> u32 {
     let mut style = WS_OVERLAPPEDWINDOW;
-    if !options.resizable || options.content_pixels.is_some() {
+    if !options.resizable
+        || options.content_pixels.is_some()
+        || (options.min_size.is_some() && options.min_size == options.max_size)
+    {
         style &= !(WS_THICKFRAME | WS_MAXIMIZEBOX);
     }
     if options.modal {
@@ -296,6 +322,7 @@ fn outer_pixels(pixels: DeviceSize, dpi: u32, style: u32, ex: u32) -> Result<POI
 impl NativeWindow {
     pub(super) fn new(options: &WindowOptions<'_>, direct_composition: bool) -> Result<Self> {
         let title = title_string(options.title)?;
+        let initial = initial_size(options)?;
         let content = content::ContentFit::new(options)?;
         let decorated_style = decorated_style(options);
         let custom = !options.native_decorations;
@@ -312,7 +339,7 @@ impl NativeWindow {
         // SAFETY: The class is registered by the pump. Creation copies the title;
         // no pointer to Rust state is passed through the native message queue.
         unsafe {
-            let size = outer_size(options.size, GetDpiForSystem(), sizing_style, ex)?;
+            let size = outer_size(initial, GetDpiForSystem(), sizing_style, ex)?;
             let hwnd = CreateWindowExW(
                 ex,
                 CLASS,
@@ -375,7 +402,7 @@ impl NativeWindow {
             if window.content.is_some() {
                 return Ok(window);
             }
-            let actual = outer_size(options.size, GetDpiForWindow(hwnd), sizing_style, ex)?;
+            let actual = outer_size(initial, GetDpiForWindow(hwnd), sizing_style, ex)?;
             if SetWindowPos(
                 hwnd,
                 null_mut(),
@@ -540,18 +567,33 @@ impl NativeWindow {
         }
     }
 
+    pub(super) fn resizable(&self) -> bool {
+        self.decorated_style & WS_THICKFRAME != 0
+    }
+
+    pub(super) fn control_enabled(&self, control: WindowControl) -> bool {
+        match control {
+            WindowControl::Minimize => self.decorated_style & WS_MINIMIZEBOX != 0,
+            WindowControl::ToggleMaximize => self.decorated_style & WS_MAXIMIZEBOX != 0,
+            WindowControl::Resize(_) => self.resizable(),
+            _ => true,
+        }
+    }
+
     pub(super) fn control(&self, control: WindowControl) {
+        if !self.control_enabled(control) {
+            return;
+        }
         let hwnd = self.hwnd;
-        let resizable = self.decorated_style & WS_THICKFRAME != 0;
         // SAFETY: The system may re-enter the procedure. No message queue
         // borrow is held across these calls, including the modal sizing loop.
         unsafe {
             match control {
-                WindowControl::Minimize if self.decorated_style & WS_MINIMIZEBOX != 0 => {
+                WindowControl::Minimize => {
                     ShowWindow(hwnd, SW_MINIMIZE);
                 }
                 _ if self.fullscreen() => {}
-                WindowControl::ToggleMaximize if resizable => {
+                WindowControl::ToggleMaximize => {
                     ShowWindow(
                         hwnd,
                         if IsZoomed(hwnd) != 0 {
@@ -575,7 +617,7 @@ impl NativeWindow {
                 }
                 WindowControl::Drag | WindowControl::Resize(_) => {
                     let hit = match control {
-                        WindowControl::Resize(edge) if resizable => match edge {
+                        WindowControl::Resize(edge) => match edge {
                             ResizeEdge::Top => HTTOP,
                             ResizeEdge::TopRight => HTTOPRIGHT,
                             ResizeEdge::Right => HTRIGHT,

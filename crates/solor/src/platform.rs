@@ -431,6 +431,10 @@ pub trait PlatformWindow: std::any::Any {
     fn title_bar_controls(&self) -> TitleBarControls {
         TitleBarControls::None
     }
+    /// Filters custom frame controls according to the window's configuration.
+    fn window_control_enabled(&self, _control: WindowControl) -> bool {
+        true
+    }
     /// Returns whether the window should draw client-side decorations.
     fn client_decorations(&self) -> bool {
         false
@@ -735,6 +739,14 @@ impl WindowHandle {
             .upgrade()
             .filter(|w| w.is_open())
             .map_or(TitleBarControls::None, |w| w.title_bar_controls())
+    }
+
+    /// Whether the window configuration allows this custom frame control.
+    /// Visibility and transient states such as fullscreen are handled separately.
+    pub fn window_control_enabled(&self, control: WindowControl) -> bool {
+        self.0
+            .upgrade()
+            .is_some_and(|w| w.is_open() && w.window_control_enabled(control))
     }
 
     /// Returns whether this window should render client-side decorations.

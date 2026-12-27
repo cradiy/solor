@@ -16,7 +16,7 @@ use anyhow::Result;
 use solor::{
     AbsoluteLength, AnyElement, Context, Div, Fill, IntoElement, Length, Pixels, ReadContext,
     Render, ResizeEdge, Rgba, Signal, StyleRefinement, TextContent, component, div,
-    platform::{TitleBarControls, WindowHandle, WindowState},
+    platform::{TitleBarControls, WindowControl, WindowHandle, WindowState},
     px,
     semantics::Role,
     style::{Background, Cursor, Property, Styled},
@@ -608,7 +608,15 @@ impl Render for TitleBar {
             })
             .expect("title_bar csd");
 
-        let has_any_caption_button = self.minimizable || self.maximizable || self.closable;
+        let enabled = |control| {
+            self.window
+                .as_ref()
+                .is_none_or(|w| w.window_control_enabled(control))
+        };
+        let minimizable = self.minimizable && enabled(WindowControl::Minimize);
+        let maximizable = self.maximizable && enabled(WindowControl::ToggleMaximize);
+        let closable = self.closable && enabled(WindowControl::Close);
+        let has_any_caption_button = minimizable || maximizable || closable;
         let show_mac_inset = cx
             .derived(move |r| {
                 let csd = *r.read(show_csd)?;
@@ -657,7 +665,8 @@ impl Render for TitleBar {
             })
             .expect("title_bar visual");
 
-        let top_resize_enabled = self.top_resize_edge;
+        let top_resize_enabled =
+            self.top_resize_edge && enabled(WindowControl::Resize(ResizeEdge::Top));
         let show_top_resize = cx
             .derived(move |r| {
                 if !top_resize_enabled || resolved_platform == TitleBarPlatform::None {
@@ -694,7 +703,7 @@ impl Render for TitleBar {
                     .gap(v.gap)
             });
 
-        if self.drag_region {
+        if self.drag_region && enabled(WindowControl::Drag) {
             root = root.window_drag_region();
         }
 
@@ -827,9 +836,6 @@ impl Render for TitleBar {
         }
 
         // Desktop CSD window controls (Linux / Windows).
-        let minimizable = self.minimizable;
-        let maximizable = self.maximizable;
-        let closable = self.closable;
         let controls_icons =
             if resolved_platform == TitleBarPlatform::Windows && cx.text_cell_size().is_none() {
                 WidgetIcons::default()
