@@ -238,6 +238,7 @@ fn handle_signal(items: &mut Items, message: Message) -> Option<NotificationEven
             let (native, action) = body.deserialize::<(u32, String)>().ok()?;
             let (id, item) = items.iter_mut().find(|(_, item)| item.native == native)?;
             Some(NotificationEvent::Activated {
+                group: None,
                 id: id.clone(),
                 action: (action != "default").then_some(action),
                 activation_token: item.token.take(),
@@ -253,6 +254,7 @@ fn handle_signal(items: &mut Items, message: Message) -> Option<NotificationEven
                 .clone();
             items.remove(&id);
             Some(NotificationEvent::Closed {
+                group: None,
                 id,
                 reason: match reason {
                     1 => NotificationCloseReason::Expired,

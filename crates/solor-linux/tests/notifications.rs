@@ -77,6 +77,7 @@ fn notification_identity_tracks_replacement_immediate_activation_and_daemon_exit
             assert_eq!(
                 center.next_event().await,
                 Some(NotificationEvent::Activated {
+                    group: None,
                     id: "export".into(),
                     action: Some("view".into()),
                     activation_token: Some("token".into()),
@@ -96,6 +97,7 @@ fn notification_identity_tracks_replacement_immediate_activation_and_daemon_exit
         assert_eq!(
             center.next_event().await,
             Some(NotificationEvent::Closed {
+                group: None,
                 id: "export".into(),
                 reason: NotificationCloseReason::Dismissed
             })

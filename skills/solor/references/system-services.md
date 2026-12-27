@@ -40,7 +40,7 @@ fn notify(center: NotificationCenter, status: Signal<SharedString>) -> impl Into
 ```
 
 - Reuse the notification ID for updates to the same job. Include the complete desired actions on replacement, use `.silent(true)` for quiet updates and call `center.remove("export:42").await?` to withdraw. Choose distinct IDs for concurrent jobs. Keep progress in `0..=100`.
-- Route `NotificationEvent::Activated` by notification ID and optional action ID. A body click has `action: None`. Reserve `"default"` and use unique button IDs. On Linux consume an available activation token once with `WaylandWindowExt::activate_with_token`. Otherwise request `window.activate()`.
+- Route `NotificationEvent::Activated` by group, notification ID and optional action ID. Ungrouped events have `group: None`. A body click has `action: None`. Reserve `"default"` and use unique button IDs. On Linux consume an available activation token once with `WaylandWindowExt::activate_with_token`. Otherwise request `window.activate()`.
 - Handle `Replied { id, action, text }` separately. Preserve the submitted text. Handle `Failed` even after a successful post, and `Closed` for dismissal or expiration. If the event stream ends, stop the receive loop and mark the center disconnected. Own the task above any transient popup or route.
 
 ### Host configuration
@@ -57,6 +57,8 @@ Use `NotificationOptions::app_icon` for a center-wide override and `Notification
 [Complete send, replace, withdraw and event loop](https://github.com/cradiy/solor/blob/main/crates/solor-platform/examples/notifications.rs) · [Notification validation](https://github.com/cradiy/solor/blob/main/crates/solor/src/platform/notifications.rs) · [Android bridge](https://github.com/cradiy/solor/blob/main/crates/solor-android/src/notifications.rs) · [Web bridge](https://github.com/cradiy/solor/blob/main/crates/solor-web/src/notifications.rs)
 
 ### Windows toast scenarios and custom actions
+
+Use `let chat = center.group("chat:123");` to scope posting, updates, history and scheduling to a conversation. Use the same group name after restarting. Each group can reuse the same notification IDs. Consume `center.next_event()` in one loop shared by all groups. Use `chat.remove_all().await?` for delivered items and `chat.cancel_all_scheduled().await?` for pending deliveries. Both bulk operations require a named group.
 
 For cold start, keep the executable at a stable path. Check `WindowsNotificationRegistration::is_activation_launch()` before parsing ordinary CLI arguments. Open the same center promptly on startup and receive the action or reply through `next_event()`. The launch flag alone does not identify the action. For registration across reboots, have the installer register the COM server and use the default options.
 

@@ -10,7 +10,7 @@ use windows::{
     core::{HSTRING, Interface, h},
 };
 
-use super::{NotificationCenter, identity, xml};
+use super::{NotificationCenter, native_group, xml};
 
 // WinRT counts 100 ns ticks since 1601-01-01 UTC.
 const UNIX_EPOCH_TICKS: i128 = 116_444_736_000_000_000;
@@ -20,7 +20,7 @@ impl NotificationCenter {
     /// Progress is fixed at scheduling time.
     pub async fn schedule(&self, note: Notification, at: Timestamp) -> Result<()> {
         self.validate(&note)?;
-        let content = xml(&note, self.0.icon.as_deref(), false);
+        let content = xml(&note, self.service.icon.as_deref(), false);
         self.schedule_xml_with(&note.id, &content, at, |toast| {
             if let Some(lifetime) = note.expires_after {
                 toast.SetExpirationTime(&expiration(at, lifetime)?)?;
@@ -52,14 +52,14 @@ impl NotificationCenter {
         let toast =
             ScheduledToastNotification::CreateScheduledToastNotification(&document, datetime(at)?)?;
         configure(&toast)?;
-        let (tag, group) = identity(id);
+        let (tag, group) = self.identity(id);
         toast.SetTag(&tag)?;
         toast.SetGroup(&group)?;
         toast.SetId(&HSTRING::from(&instance.simple().to_string()[..8]))?;
         if self.setting()?.is_none() {
             self.initialize_schedule()?;
         }
-        let previous = self.pending(&tag, &group)?;
+        let previous = self.pending(Some(&tag), &group)?;
         let notifier = self.windows_notifier();
         // Windows can queue multiple deliveries with the same tag and group.
         // Keep the old reminder until Windows accepts its replacement.
@@ -80,9 +80,9 @@ impl NotificationCenter {
     /// Reads the next delivery time for this ID from the Windows schedule, even
     /// after restarting the app. Delivered notifications leave the schedule.
     pub async fn scheduled_at(&self, id: &str) -> Result<Option<Timestamp>> {
-        let (tag, group) = identity(id);
+        let (tag, group) = self.identity(id);
         let mut next: Option<Timestamp> = None;
-        for toast in self.pending(&tag, &group)? {
+        for toast in self.pending(Some(&tag), &group)? {
             let ticks = i128::from(toast.DeliveryTime()?.UniversalTime);
             let at = Timestamp::from_nanosecond((ticks - UNIX_EPOCH_TICKS) * 100)?;
             next = Some(next.map_or(at, |previous| previous.min(at)));
@@ -93,22 +93,41 @@ impl NotificationCenter {
     /// Cancels pending delivery without withdrawing a visible notification.
     /// Returns false if no delivery was pending for this ID.
     pub async fn cancel_scheduled(&self, id: &str) -> Result<bool> {
-        let (tag, group) = identity(id);
-        let pending = self.pending(&tag, &group)?;
+        let (tag, group) = self.identity(id);
+        Ok(self.cancel_pending(Some(&tag), &group)? != 0)
+    }
+
+    /// Cancels future deliveries in this named group and returns the number removed.
+    pub async fn cancel_all_scheduled(&self) -> Result<usize> {
+        self.cancel_pending(None, &native_group(self.named_group()?))
+    }
+
+    fn cancel_pending(&self, tag: Option<&HSTRING>, group: &HSTRING) -> Result<usize> {
+        let pending = self.pending(tag, group)?;
         for toast in &pending {
             self.windows_notifier().RemoveFromSchedule(toast)?;
         }
-        Ok(!pending.is_empty())
+        Ok(pending.len())
     }
 
-    fn pending(&self, tag: &HSTRING, group: &HSTRING) -> Result<Vec<ScheduledToastNotification>> {
+    fn pending(
+        &self,
+        tag: Option<&HSTRING>,
+        group: &HSTRING,
+    ) -> Result<Vec<ScheduledToastNotification>> {
         let pending = self.windows_notifier().GetScheduledToastNotifications()?;
         let mut matches = Vec::new();
         for index in 0..pending.Size()? {
             let toast = pending.GetAt(index)?;
-            if &toast.Tag()? == tag && &toast.Group()? == group {
-                matches.push(toast);
+            if &toast.Group()? != group {
+                continue;
             }
+            if let Some(tag) = tag
+                && &toast.Tag()? != tag
+            {
+                continue;
+            }
+            matches.push(toast);
         }
         Ok(matches)
     }
@@ -127,7 +146,11 @@ impl NotificationCenter {
         toast.SetSuppressPopup(true)?;
         toast.SetExpirationTime(&expiration(Timestamp::now(), Duration::from_secs(15))?)?;
         self.windows_notifier().Show(&toast)?;
-        ToastNotificationManager::History()?.RemoveGroupedTagWithId(tag, group, &self.0.app_id)?;
+        ToastNotificationManager::History()?.RemoveGroupedTagWithId(
+            tag,
+            group,
+            &self.service.app_id,
+        )?;
         Ok(())
     }
 }

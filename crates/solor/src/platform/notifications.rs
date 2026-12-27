@@ -438,11 +438,13 @@ pub enum NotificationCloseReason {
     Unknown,
 }
 
-/// System responses keyed by the original application ID.
+/// System responses keyed by the original group and notification ID.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum NotificationEvent {
     /// Text submitted directly from a notification.
     Replied {
+        /// The application group, or `None` for an ungrouped notification.
+        group: Option<String>,
         /// The ID passed to Notification::new.
         id: String,
         /// The reply button's ID.
@@ -454,6 +456,8 @@ pub enum NotificationEvent {
     },
     /// The user opened the item or selected a button.
     Activated {
+        /// The application group, or `None` for an ungrouped notification.
+        group: Option<String>,
         /// The ID passed to Notification::new.
         id: String,
         /// None for a click on the notification itself.
@@ -465,6 +469,8 @@ pub enum NotificationEvent {
     },
     /// The host rejected a notification after accepting the request.
     Failed {
+        /// The application group, or `None` for an ungrouped notification.
+        group: Option<String>,
         /// The ID passed to Notification::new.
         id: String,
         /// Failure reported by the host.
@@ -472,6 +478,8 @@ pub enum NotificationEvent {
     },
     /// The host closed an active item.
     Closed {
+        /// The application group, or `None` for an ungrouped notification.
+        group: Option<String>,
         /// The ID passed to Notification::new.
         id: String,
         /// Reason supplied by the desktop.

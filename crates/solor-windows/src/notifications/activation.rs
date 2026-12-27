@@ -2,7 +2,7 @@
 
 use std::{ffi::c_void, marker::PhantomData, rc::Rc};
 
-use super::Responses;
+use super::{Key as NotificationKey, Responses};
 use anyhow::{Context, Result, ensure};
 use solor::platform::{NotificationEvent, NotificationOptions};
 use uuid::Uuid;
@@ -226,6 +226,21 @@ impl INotificationActivationCallback_Impl for Callback_Impl {
 }
 
 pub(super) fn dispatch(responses: &Responses, args: &str, fields: &[(String, String)]) {
+    let (group, args) = if let Some(grouped) = args.strip_prefix('g') {
+        let Some((len, payload)) = grouped.split_once(':') else {
+            return;
+        };
+        let Some((group, args)) = len
+            .parse()
+            .ok()
+            .and_then(|len| payload.split_at_checked(len))
+        else {
+            return;
+        };
+        (Some(group), args)
+    } else {
+        (None, args)
+    };
     let mut parts = args.splitn(4, ':');
     let (Some(instance), Some(id_len), Some(input_len), Some(payload)) = (
         parts.next().and_then(|s| s.parse().ok()),
@@ -242,20 +257,26 @@ pub(super) fn dispatch(responses: &Responses, args: &str, fields: &[(String, Str
         return;
     };
     // A notification can still be activated from history after its banner expires.
-    responses.take(id, Some(instance));
+    let key = NotificationKey {
+        group: group.map(Into::into),
+        id: id.into(),
+    };
+    responses.take(&key, Some(instance));
     let mut inputs: std::collections::BTreeMap<_, _> = fields.iter().cloned().collect();
     if !input.is_empty()
         && let Some(text) = inputs.remove(input)
     {
         responses.send(NotificationEvent::Replied {
-            id: id.into(),
+            group: group.map(String::from),
+            id: key.id,
             action: action.into(),
             text,
             inputs,
         });
     } else {
         responses.send(NotificationEvent::Activated {
-            id: id.into(),
+            group: group.map(String::from),
+            id: key.id,
             action: (!action.is_empty()).then(|| action.into()),
             activation_token: None,
             inputs,

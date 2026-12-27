@@ -30,7 +30,26 @@ use windows::{
 
 /// A Windows notification identity shared by all clones on the UI thread.
 #[derive(Clone)]
-pub struct NotificationCenter(Rc<Service>);
+pub struct NotificationCenter {
+    service: Rc<Service>,
+    group: Option<Arc<str>>,
+}
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct Key {
+    group: Option<Arc<str>>,
+    id: String,
+}
+
+impl Key {
+    fn closed(&self, reason: NotificationCloseReason) -> NotificationEvent {
+        NotificationEvent::Closed {
+            group: self.group.as_deref().map(String::from),
+            id: self.id.clone(),
+            reason,
+        }
+    }
+}
 
 struct Service {
     registration: WindowsNotificationRegistration,
@@ -41,28 +60,28 @@ struct Service {
 }
 
 struct Responses {
-    active: Mutex<HashMap<String, Entry>>,
+    active: Mutex<HashMap<Key, Entry>>,
     send: Sender<NotificationEvent>,
 }
 
 impl Responses {
-    fn replace(&self, id: String, entry: Entry) -> Option<Entry> {
+    fn replace(&self, key: Key, entry: Entry) -> Option<Entry> {
         self.active
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .insert(id, entry)
+            .insert(key, entry)
     }
 
     // Release WinRT subscriptions outside the lock. A late callback for an older
     // toast must never detach its replacement.
-    fn take(&self, id: &str, instance: Option<Uuid>) -> Option<Entry> {
+    fn take(&self, key: &Key, instance: Option<Uuid>) -> Option<Entry> {
         let mut active = self.active.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(instance) = instance
-            && active.get(id)?.instance != instance
+            && active.get(key)?.instance != instance
         {
             return None;
         }
-        active.remove(id)
+        active.remove(key)
     }
 
     fn send(&self, event: NotificationEvent) {
@@ -85,13 +104,49 @@ impl NotificationCenter {
             move |args, fields| activation::dispatch(&responses, args, fields)
         })?;
         let app_id = HSTRING::from(options.app_id);
-        Ok(Self(Rc::new(Service {
-            registration,
-            app_id,
-            icon: options.app_icon,
-            responses,
-            events,
-        })))
+        Ok(Self {
+            service: Rc::new(Service {
+                registration,
+                app_id,
+                icon: options.app_icon,
+                responses,
+                events,
+            }),
+            group: None,
+        })
+    }
+
+    /// Scopes notification IDs to a named group. Clones and groups share the
+    /// application's registration and event queue. Group names are absolute.
+    pub fn group(&self, name: &str) -> Self {
+        Self {
+            service: self.service.clone(),
+            group: Some(name.into()),
+        }
+    }
+
+    fn key(&self, id: &str) -> Key {
+        Key {
+            group: self.group.clone(),
+            id: id.into(),
+        }
+    }
+
+    fn named_group(&self) -> Result<&str> {
+        self.group
+            .as_deref()
+            .context("select a notification group before bulk removal")
+    }
+
+    fn identity(&self, id: &str) -> (HSTRING, HSTRING) {
+        let key = Uuid::new_v5(&Uuid::NAMESPACE_URL, id.as_bytes())
+            .simple()
+            .to_string();
+        let group = match self.group.as_deref() {
+            Some(name) => native_group(name),
+            None => HSTRING::from(&key[16..]),
+        };
+        (HSTRING::from(&key[..16]), group)
     }
 
     /// Windows allows up to five buttons, including replies.
@@ -171,7 +226,7 @@ impl NotificationCenter {
     /// Posts or replaces the notification with this ID.
     pub async fn show(&self, note: Notification) -> Result<()> {
         self.validate(&note)?;
-        let content = xml(&note, self.0.icon.as_deref(), true);
+        let content = xml(&note, self.service.icon.as_deref(), true);
         self.show_xml_with(&note.id, &content, |toast| {
             if let Some(lifetime) = note.expires_after {
                 toast
@@ -195,7 +250,7 @@ impl NotificationCenter {
     /// Updates bound fields in a toast using its Solor ID. Windows reports whether
     /// the item exists, even if its XML does not reference the supplied keys.
     pub async fn update_data(&self, id: &str, data: &NotificationData) -> Result<bool> {
-        let (tag, group) = identity(id);
+        let (tag, group) = self.identity(id);
         match self
             .windows_notifier()
             .UpdateWithTagAndGroup(data, &tag, &group)?
@@ -209,7 +264,7 @@ impl NotificationCenter {
     /// Access the WinRT notifier for this application, e.g. to manage scheduled toasts.
     /// Direct submissions bypass Solor tracking and action routing.
     pub fn windows_notifier(&self) -> &ToastNotifier {
-        self.0.registration.notifier()
+        self.service.registration.notifier()
     }
 
     /// Posts Windows toast XML under the same ID namespace as [Self::show].
@@ -230,16 +285,17 @@ impl NotificationCenter {
         let (document, instance) = self.document(id, xml)?;
         let toast = ToastNotification::CreateToastNotification(&document)?;
         configure(&toast)?;
-        let (tag, group) = identity(id);
+        let (tag, group) = self.identity(id);
         toast.SetTag(&tag)?;
         toast.SetGroup(&group)?;
-        let responses = &self.0.responses;
-        let entry = Entry::new(toast.clone(), id, instance, responses)?;
-        let previous = responses.replace(id.into(), entry);
+        let responses = &self.service.responses;
+        let key = self.key(id);
+        let entry = Entry::new(toast.clone(), &key, instance, responses)?;
+        let previous = responses.replace(key.clone(), entry);
         if let Err(error) = self.windows_notifier().Show(&toast) {
-            responses.take(id, Some(instance));
+            responses.take(&key, Some(instance));
             if let Some(previous) = previous {
-                responses.replace(id.into(), previous);
+                responses.replace(key, previous);
             }
             return Err(error).context("show Windows notification");
         }
@@ -263,15 +319,16 @@ impl NotificationCenter {
         document
             .LoadXmlWithSettings(&HSTRING::from(xml), &settings)
             .context("parse notification content")?;
-        route_actions(&document, instance, id)?;
+        route_actions(&document, instance, self.group.as_deref(), id)?;
         Ok((document, instance))
     }
 
     /// Checks whether Windows still lists this ID in Notification Center.
     /// This is independent of banner visibility and pending delivery.
     pub async fn is_in_history(&self, id: &str) -> Result<bool> {
-        let (tag, group) = identity(id);
-        let history = ToastNotificationManager::History()?.GetHistoryWithId(&self.0.app_id)?;
+        let (tag, group) = self.identity(id);
+        let history =
+            ToastNotificationManager::History()?.GetHistoryWithId(&self.service.app_id)?;
         for index in 0..history.Size()? {
             let toast = history.GetAt(index)?;
             if toast.Tag()? == tag && toast.Group()? == group {
@@ -283,33 +340,51 @@ impl NotificationCenter {
 
     /// Removes the popup and its entry in Notification Center.
     pub async fn remove(&self, id: &str) -> Result<()> {
-        let (tag, group) = identity(id);
+        let (tag, group) = self.identity(id);
         ToastNotificationManager::History()?.RemoveGroupedTagWithId(
             &tag,
             &group,
-            &self.0.app_id,
+            &self.service.app_id,
         )?;
-        if self.0.responses.take(id, None).is_some() {
-            self.0.responses.send(NotificationEvent::Closed {
-                id: id.into(),
-                reason: NotificationCloseReason::Removed,
-            });
+        let key = self.key(id);
+        if self.service.responses.take(&key, None).is_some() {
+            self.service
+                .responses
+                .send(key.closed(NotificationCloseReason::Removed));
         }
         Ok(())
     }
 
-    /// Receives responses while the application is running.
+    /// Withdraws delivered notifications in this named group, leaving scheduled deliveries intact.
+    pub async fn remove_all(&self) -> Result<()> {
+        let name = self.named_group()?;
+        ToastNotificationManager::History()?
+            .RemoveGroupWithId(&native_group(name), &self.service.app_id)?;
+        let responses = &self.service.responses;
+        let removed: Vec<_> = responses
+            .active
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .extract_if(|key, _| key.group.as_deref() == Some(name))
+            .collect();
+        for (key, _entry) in removed {
+            responses.send(key.closed(NotificationCloseReason::Removed));
+        }
+        Ok(())
+    }
+
+    /// Receives responses for all groups. Consume once per application and route by group and ID.
     pub async fn next_event(&self) -> Option<NotificationEvent> {
-        self.0.events.recv().await.ok()
+        self.service.events.recv().await.ok()
     }
 }
 
-// The shell uses two short identifiers. Keep the original ID in activation arguments.
-fn identity(id: &str) -> (HSTRING, HSTRING) {
-    let key = Uuid::new_v5(&Uuid::NAMESPACE_URL, id.as_bytes())
+fn native_group(name: &str) -> HSTRING {
+    // The non-hex prefix keeps bulk removal separate from all ungrouped IDs.
+    let key = Uuid::new_v5(&Uuid::NAMESPACE_URL, name.as_bytes())
         .simple()
         .to_string();
-    (HSTRING::from(&key[..16]), HSTRING::from(&key[16..]))
+    HSTRING::from(format!("g{}", &key[..15]))
 }
 
 struct Entry {
@@ -322,22 +397,22 @@ struct Entry {
 impl Entry {
     fn new(
         toast: ToastNotification,
-        id: &str,
+        key: &Key,
         instance: Uuid,
         responses: &Arc<Responses>,
     ) -> Result<Self> {
         let listen = || {
             let responses = Arc::downgrade(responses);
-            move |id: &str, event: NotificationEvent| {
+            move |key: &Key, event: NotificationEvent| {
                 if let Some(responses) = responses.upgrade()
-                    && responses.take(id, Some(instance)).is_some()
+                    && responses.take(key, Some(instance)).is_some()
                 {
                     responses.send(event);
                 }
             }
         };
         let dismissed = toast.Dismissed(&TypedEventHandler::new({
-            let (id, emit) = (id.to_owned(), listen());
+            let (key, emit) = (key.clone(), listen());
             move |_, args: Ref<'_, ToastDismissedEventArgs>| {
                 let reason = match args.ok()?.Reason()? {
                     ToastDismissalReason::UserCanceled => NotificationCloseReason::Dismissed,
@@ -345,13 +420,7 @@ impl Entry {
                     ToastDismissalReason::ApplicationHidden => NotificationCloseReason::Removed,
                     _ => NotificationCloseReason::Unknown,
                 };
-                emit(
-                    &id,
-                    NotificationEvent::Closed {
-                        id: id.clone(),
-                        reason,
-                    },
-                );
+                emit(&key, key.closed(reason));
                 Ok(())
             }
         }))?;
@@ -362,13 +431,14 @@ impl Entry {
             instance,
         };
         entry.failed = Some(entry.toast.Failed(&TypedEventHandler::new({
-            let (id, emit) = (id.to_owned(), listen());
+            let (key, emit) = (key.clone(), listen());
             move |_, args: Ref<'_, ToastFailedEventArgs>| {
                 let message = args.ok()?.ErrorCode()?.message();
                 emit(
-                    &id,
+                    &key,
                     NotificationEvent::Failed {
-                        id: id.clone(),
+                        group: key.group.as_deref().map(String::from),
+                        id: key.id.clone(),
                         message,
                     },
                 );
@@ -399,7 +469,12 @@ fn escape(value: &str) -> String {
         .replace('\t', "&#9;")
 }
 
-fn route_actions(document: &XmlDocument, instance: Uuid, id: &str) -> Result<()> {
+fn route_actions(
+    document: &XmlDocument,
+    instance: Uuid,
+    group: Option<&str>,
+    id: &str,
+) -> Result<()> {
     let root = document.DocumentElement()?;
     ensure!(root.TagName()? == "toast", "expected a toast root element");
     let inputs = root.GetElementsByTagName(h!("input"))?;
@@ -410,6 +485,13 @@ fn route_actions(document: &XmlDocument, instance: Uuid, id: &str) -> Result<()>
             text_inputs.push(input.GetAttribute(h!("id"))?);
         }
     }
+    let prefix = match group {
+        Some(name) => {
+            ensure!(!name.contains('\0'), "notification group contains NUL");
+            format!("g{}:{name}{instance}", name.len())
+        }
+        None => instance.to_string(),
+    };
     let route = |element: &XmlElement, attribute: &HSTRING| -> Result<()> {
         let kind = element.GetAttribute(h!("activationType"))?;
         if kind == "protocol" || kind == "system" {
@@ -423,11 +505,7 @@ fn route_actions(document: &XmlDocument, instance: Uuid, id: &str) -> Result<()>
             String::new()
         };
         // Lengths in UTF-8 bytes let each field contain arbitrary delimiters.
-        let args = format!(
-            "{instance}:{}:{}:{id}{input}{action}",
-            id.len(),
-            input.len()
-        );
+        let args = format!("{prefix}:{}:{}:{id}{input}{action}", id.len(), input.len());
         element.SetAttribute(attribute, &HSTRING::from(args))?;
         Ok(())
     };
