@@ -21,11 +21,29 @@ impl NotificationCenter {
     pub async fn schedule(&self, note: Notification, at: Timestamp) -> Result<()> {
         self.validate(&note)?;
         let content = xml(&note, self.0.icon.as_deref(), false);
-        self.schedule_xml(&note.id, &content, at).await
+        self.schedule_xml_with(&note.id, &content, at, |toast| {
+            if let Some(lifetime) = note.expires_after {
+                toast.SetExpirationTime(&expiration(at, lifetime)?)?;
+            }
+            Ok(())
+        })
+        .await
     }
 
     /// Schedules self-contained toast XML with the same activation routing as [Self::show_xml].
     pub async fn schedule_xml(&self, id: &str, xml: &str, at: Timestamp) -> Result<()> {
+        self.schedule_xml_with(id, xml, at, |_| Ok(())).await
+    }
+
+    /// Configures the scheduled toast before submission. Solor owns the native
+    /// ID, tag, group and app activation arguments.
+    pub async fn schedule_xml_with(
+        &self,
+        id: &str,
+        xml: &str,
+        at: Timestamp,
+        configure: impl FnOnce(&ScheduledToastNotification) -> Result<()>,
+    ) -> Result<()> {
         ensure!(
             at > Timestamp::now(),
             "notification delivery time must be in the future"
@@ -33,6 +51,7 @@ impl NotificationCenter {
         let (document, instance) = self.document(id, xml)?;
         let toast =
             ScheduledToastNotification::CreateScheduledToastNotification(&document, datetime(at)?)?;
+        configure(&toast)?;
         let (tag, group) = identity(id);
         toast.SetTag(&tag)?;
         toast.SetGroup(&group)?;
@@ -106,14 +125,16 @@ impl NotificationCenter {
         toast.SetTag(tag)?;
         toast.SetGroup(group)?;
         toast.SetSuppressPopup(true)?;
-        let expiry = datetime(Timestamp::now().checked_add(Duration::from_secs(15))?)?;
-        toast.SetExpirationTime(
-            &PropertyValue::CreateDateTime(expiry)?.cast::<IReference<DateTime>>()?,
-        )?;
+        toast.SetExpirationTime(&expiration(Timestamp::now(), Duration::from_secs(15))?)?;
         self.windows_notifier().Show(&toast)?;
         ToastNotificationManager::History()?.RemoveGroupedTagWithId(tag, group, &self.0.app_id)?;
         Ok(())
     }
+}
+
+pub(super) fn expiration(at: Timestamp, lifetime: Duration) -> Result<IReference<DateTime>> {
+    let expiry = datetime(at.checked_add(lifetime)?)?;
+    Ok(PropertyValue::CreateDateTime(expiry)?.cast()?)
 }
 
 fn datetime(at: Timestamp) -> Result<DateTime> {

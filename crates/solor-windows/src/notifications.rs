@@ -101,6 +101,7 @@ impl NotificationCenter {
             inline_reply: true,
             selection: true,
             reminder_actions: true,
+            expiration: true,
             body: true,
             persistence: true,
             progress: true,
@@ -172,6 +173,10 @@ impl NotificationCenter {
         self.validate(&note)?;
         let content = xml(&note, self.0.icon.as_deref(), true);
         self.show_xml_with(&note.id, &content, |toast| {
+            if let Some(lifetime) = note.expires_after {
+                toast
+                    .SetExpirationTime(&schedule::expiration(jiff::Timestamp::now(), lifetime)?)?;
+            }
             if let Some(percent) = note.progress {
                 toast.SetData(&progress_data(percent, &note.body)?)?;
             }

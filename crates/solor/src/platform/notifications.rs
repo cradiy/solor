@@ -1,6 +1,9 @@
 //! System notifications identified independently of windows and native service IDs.
 
-use std::collections::{BTreeMap, HashSet};
+use std::{
+    collections::{BTreeMap, HashSet},
+    time::Duration,
+};
 
 use anyhow::{Result, ensure};
 
@@ -107,6 +110,8 @@ pub struct NotificationCapabilities {
     pub body: bool,
     /// The host can retain notifications after their popup disappears.
     pub persistence: bool,
+    /// The host accepts an expiration time for retained notifications.
+    pub expiration: bool,
     /// Numeric progress can be passed to the host.
     pub progress: bool,
 }
@@ -213,6 +218,8 @@ pub struct Notification {
     pub scenario: NotificationScenario,
     /// Requests delivery without a sound.
     pub silent: bool,
+    /// Lifetime from posting or scheduled delivery. Omit to use the host policy.
+    pub expires_after: Option<Duration>,
     /// A percentage from 0 to 100 on hosts that support progress.
     pub progress: Option<u8>,
 }
@@ -231,6 +238,7 @@ impl Notification {
             dismiss_button: false,
             scenario: NotificationScenario::Normal,
             silent: false,
+            expires_after: None,
             progress: None,
         }
     }
@@ -301,6 +309,13 @@ impl Notification {
         self
     }
 
+    /// Requests expiration from notification history after the given lifetime.
+    /// This does not set how long the popup stays on screen.
+    pub fn expires_after(mut self, lifetime: Duration) -> Self {
+        self.expires_after = Some(lifetime);
+        self
+    }
+
     /// Sets the progress hint in percent.
     pub fn progress(mut self, percent: u8) -> Self {
         self.progress = Some(percent);
@@ -317,6 +332,16 @@ impl Notification {
             self.actions.is_empty() || capabilities.actions,
             "notification service does not support actions"
         );
+        if let Some(lifetime) = self.expires_after {
+            ensure!(
+                capabilities.expiration,
+                "notification service does not support expiration"
+            );
+            ensure!(
+                !lifetime.is_zero(),
+                "notification lifetime must be positive"
+            );
+        }
         let mut ids = HashSet::new();
         for action in &self.actions {
             ensure!(
