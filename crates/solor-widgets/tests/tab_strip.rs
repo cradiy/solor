@@ -848,3 +848,78 @@ fn icon_source_supports_dynamic_svg_resource_name() -> Result<()> {
     assert!(svg_b[0].width.get() > svg_b[0].height.get() * 1.5);
     Ok(())
 }
+
+#[test]
+fn tab_strip_controlled_none_leaves_no_tab_selected_and_allows_first_tab_hover_preview()
+-> Result<()> {
+    let mut ui = Ui::new();
+    let tabs = ui.context().signal_vec([
+        TabItem::new("a", "Alpha").subtitle("alpha.solor.dev"),
+        TabItem::new("b", "Beta").subtitle("beta.solor.dev"),
+    ]);
+    let selected: solor::Signal<Option<SharedString>> = ui.context().signal(None);
+
+    let view = ui.mount(component(move |_| {
+        div().w_full().h_full().flex().flex_col().child(
+            TabStrip::new(tabs)
+                .active(selected)
+                .max_tab_width(px(140.0))
+                .spring_animations(false)
+                .hover_preview_delay(Duration::ZERO)
+                .on_select(move |id, cx| cx.set(selected, Some(id.clone())))
+                .render_preview(move |item, _| {
+                    div()
+                        .w_full()
+                        .p(px(10.0))
+                        .label(format!("Preview: {}", item.title))
+                        .child(text(item.subtitle.clone().unwrap_or_default()))
+                }),
+        )
+    }))?;
+    accept(&mut ui, view, 640.0, 260.0)?;
+
+    // With controlled active == None, neither tab (including the first tab) is marked selected.
+    let tree = ui.semantic_tree(view)?;
+    for title in ["Alpha", "Beta"] {
+        let node = tree
+            .nodes
+            .values()
+            .find(|n| n.role == Role::Tab && n.label.as_deref() == Some(title))
+            .expect("tab node");
+        assert_eq!(node.selected, Some(false), "{title} should not be selected");
+    }
+
+    // Hovering the first tab ("Alpha") opens its hover preview card.
+    let alpha = tab_bounds(&mut ui, view, "Alpha")?.expect("Alpha");
+    let (ax, ay) = center_of(alpha);
+    ui.dispatch_pointer(view, PointerInput::Move(mouse_sample(ax, ay)))?;
+    accept(&mut ui, view, 640.0, 260.0)?;
+    assert!(semantic_bounds_by_label(&mut ui, view, "Preview: Alpha")?.is_some());
+
+    // Selecting "Alpha" marks it selected and hides its hover preview.
+    ui.context().set(selected, Some(SharedString::from("a")))?;
+    accept(&mut ui, view, 640.0, 260.0)?;
+    assert_eq!(
+        semantic_bounds_by_label(&mut ui, view, "Preview: Alpha")?,
+        None
+    );
+    let tree = ui.semantic_tree(view)?;
+    let alpha_node = tree
+        .nodes
+        .values()
+        .find(|n| n.role == Role::Tab && n.label.as_deref() == Some("Alpha"))
+        .expect("Alpha node");
+    assert_eq!(alpha_node.selected, Some(true));
+
+    // Clearing selection back to None allows the first tab to show hover preview again.
+    ui.context().set(selected, None)?;
+    accept(&mut ui, view, 640.0, 260.0)?;
+    let beta = tab_bounds(&mut ui, view, "Beta")?.expect("Beta");
+    let (bx, by) = center_of(beta);
+    ui.dispatch_pointer(view, PointerInput::Move(mouse_sample(bx, by)))?;
+    accept(&mut ui, view, 640.0, 260.0)?;
+    ui.dispatch_pointer(view, PointerInput::Move(mouse_sample(ax, ay)))?;
+    accept(&mut ui, view, 640.0, 260.0)?;
+    assert!(semantic_bounds_by_label(&mut ui, view, "Preview: Alpha")?.is_some());
+    Ok(())
+}

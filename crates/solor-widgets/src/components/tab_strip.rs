@@ -120,6 +120,7 @@ impl TabItemsSource {
         self,
         r: &ReadContext<'_>,
         candidate: Option<SharedString>,
+        fallback_to_first: bool,
     ) -> Result<Option<SharedString>> {
         match self {
             Self::Signal(sig) => {
@@ -128,6 +129,9 @@ impl TabItemsSource {
                     && items.iter().any(|t| t.id == id)
                 {
                     return Ok(Some(id));
+                }
+                if !fallback_to_first {
+                    return Ok(None);
                 }
                 Ok(items.iter().find(|t| !t.disabled).map(|t| t.id.clone()))
             }
@@ -139,11 +143,15 @@ impl TabItemsSource {
                     if candidate.as_ref() == Some(&tab.id) {
                         return Ok(candidate);
                     }
-                    if first_enabled.is_none() && !tab.disabled {
+                    if fallback_to_first && first_enabled.is_none() && !tab.disabled {
                         first_enabled = Some(tab.id.clone());
                     }
                 }
-                Ok(first_enabled)
+                Ok(if fallback_to_first {
+                    first_enabled
+                } else {
+                    None
+                })
             }
         }
     }
@@ -1187,6 +1195,10 @@ impl TabStrip {
     }
 
     /// Controls the active tab identifier reactively (`SharedString`, `Signal<Option<SharedString>>`, etc.).
+    ///
+    /// When the bound source evaluates to `None` (or an id not present in `tabs`), no tab is
+    /// selected so every tab remains inactive and eligible for hover previews. Omit `.active(...)`
+    /// for uncontrolled mode, which defaults to the first enabled tab.
     pub fn active(mut self, selected: impl IntoSelectionValue) -> Self {
         self.active = Some(selected.into_selection_value());
         self
@@ -1449,11 +1461,11 @@ impl Render for TabStrip {
         let has_external_active = active_source.is_some();
         let effective_active: Signal<Option<SharedString>> = cx
             .derived(move |r| {
-                let candidate = match &active_source {
-                    Some(sel) => sel.read(r)?,
-                    None => r.read(internal_active)?.clone(),
+                let (candidate, fallback_to_first) = match &active_source {
+                    Some(sel) => (sel.read(r)?, false),
+                    None => (r.read(internal_active)?.clone(), true),
                 };
-                tabs.resolve_active(r, candidate)
+                tabs.resolve_active(r, candidate, fallback_to_first)
             })
             .expect("tab_strip effective active");
 
