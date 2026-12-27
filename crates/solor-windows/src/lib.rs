@@ -20,11 +20,11 @@ use std::{
 
 use anyhow::{Context, Result, ensure};
 use solor::{
-    Instant,
+    Instant, Rgba,
     platform::{
-        ApplicationSender, FrameSchedule, PlatformWindow, WindowBackground, WindowControl,
-        WindowEvent, WindowHandle, WindowHandler, WindowListeners, WindowOptions, WindowState,
-        WindowSubscription, channel,
+        ApplicationSender, ColorScheme, FrameSchedule, PlatformWindow, WindowBackground,
+        WindowControl, WindowEvent, WindowHandle, WindowHandler, WindowListeners, WindowOptions,
+        WindowState, WindowSubscription, channel,
     },
     raster::Rgba8,
 };
@@ -167,6 +167,9 @@ impl WindowsApplication {
             file_drag: RefCell::default(),
             state: Cell::default(),
             listeners: WindowListeners::default(),
+            scheme_listeners: WindowListeners::default(),
+            accent_listeners: WindowListeners::default(),
+            motion_listeners: WindowListeners::default(),
             schedule: FrameSchedule::default(),
             waker: runtime.waker.clone(),
         });
@@ -198,6 +201,9 @@ struct Window {
     file_drag: RefCell<Option<file_drag::Request>>,
     state: Cell<WindowState>,
     listeners: WindowListeners<WindowState>,
+    scheme_listeners: WindowListeners<Option<ColorScheme>>,
+    accent_listeners: WindowListeners<Option<Rgba>>,
+    motion_listeners: WindowListeners<bool>,
     schedule: FrameSchedule,
     waker: Waker,
 }
@@ -248,6 +254,33 @@ impl PlatformWindow for Window {
 
     fn observe_state(&self, listener: Box<dyn FnMut(WindowState)>) -> WindowSubscription {
         self.listeners.observe(listener)
+    }
+
+    fn color_scheme(&self) -> Option<ColorScheme> {
+        self.native.appearance.get().scheme
+    }
+
+    fn observe_color_scheme(
+        &self,
+        listener: Box<dyn FnMut(Option<ColorScheme>)>,
+    ) -> WindowSubscription {
+        self.scheme_listeners.observe(listener)
+    }
+
+    fn accent_color(&self) -> Option<Rgba> {
+        self.native.appearance.get().accent
+    }
+
+    fn observe_accent_color(&self, listener: Box<dyn FnMut(Option<Rgba>)>) -> WindowSubscription {
+        self.accent_listeners.observe(listener)
+    }
+
+    fn prefers_reduced_motion(&self) -> bool {
+        self.native.appearance.get().reduced_motion
+    }
+
+    fn observe_reduced_motion(&self, listener: Box<dyn FnMut(bool)>) -> WindowSubscription {
+        self.motion_listeners.observe(listener)
     }
 
     fn frame_schedule(&self) -> Option<&FrameSchedule> {
@@ -325,6 +358,18 @@ impl Mounted {
         }
         if !w.is_open() {
             return Ok(None);
+        }
+        if let Some(old) = w.native.refresh_appearance() {
+            let new = w.native.appearance.get();
+            if old.scheme != new.scheme {
+                w.scheme_listeners.notify(new.scheme);
+            }
+            if old.accent != new.accent {
+                w.accent_listeners.notify(new.accent);
+            }
+            if old.reduced_motion != new.reduced_motion {
+                w.motion_listeners.notify(new.reduced_motion);
+            }
         }
         if let Err(error) = w.native.sync_fullscreen() {
             log::error!("Failed to update window fullscreen mode: {error}");

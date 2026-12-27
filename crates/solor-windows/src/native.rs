@@ -45,6 +45,8 @@ use windows_sys::{
 
 use crate::{ime::Ime, input::Input};
 
+mod appearance;
+use appearance::Appearance;
 mod frame;
 
 const CLASS: *const u16 = w!("Solor.Window");
@@ -161,6 +163,7 @@ thread_local! {
 struct Messages {
     queue: RefCell<VecDeque<Event>>,
     repaint: Cell<bool>,
+    appearance_dirty: Cell<bool>,
     restore: Cell<Option<frame::Restore>>,
     pending_fullscreen: Cell<Option<bool>>,
     input: Input,
@@ -171,6 +174,7 @@ struct Messages {
 
 pub(super) struct NativeWindow {
     pub(super) hwnd: HWND,
+    pub(super) appearance: Cell<Appearance>,
     messages: Rc<Messages>,
     resizable: bool,
     refresh: Duration,
@@ -250,6 +254,7 @@ impl NativeWindow {
             let messages = Rc::new(Messages {
                 queue: RefCell::default(),
                 repaint: Cell::new(true),
+                appearance_dirty: Cell::new(true),
                 restore: Cell::default(),
                 pending_fullscreen: Cell::default(),
                 input: Input::default(),
@@ -269,10 +274,12 @@ impl NativeWindow {
             let refresh = Duration::from_secs_f64(1. / if hz > 1 { f64::from(hz) } else { 60. });
             let window = Self {
                 hwnd,
+                appearance: Cell::default(),
                 messages,
                 resizable: options.resizable,
                 refresh,
             };
+            window.refresh_appearance();
             let actual = outer_size(options.size, GetDpiForWindow(hwnd), style, ex)?;
             if SetWindowPos(
                 hwnd,
@@ -296,6 +303,7 @@ impl NativeWindow {
 
     pub(super) fn pending(&self) -> bool {
         !self.messages.queue.borrow().is_empty()
+            || self.messages.appearance_dirty.get()
             || ((self.messages.repaint.get() || self.messages.pending_fullscreen.get().is_some())
                 && !self.minimized())
     }
@@ -543,6 +551,12 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                     return 0;
                 }
                 WM_SIZE => m.repaint.set(true),
+                WM_SETTINGCHANGE
+                | WM_THEMECHANGED
+                | WM_SYSCOLORCHANGE
+                | WM_DWMCOLORIZATIONCOLORCHANGED => {
+                    m.appearance_dirty.set(true);
+                }
                 WM_DPICHANGED | WM_DISPLAYCHANGE if m.restore.get().is_some() => {
                     if m.pending_fullscreen.get().is_none() {
                         m.pending_fullscreen.set(Some(true));
