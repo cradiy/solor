@@ -21,7 +21,7 @@ pub use family::{FontFamily, GenericFontFamily};
 use fonts::sans_query;
 pub use fonts::{FontFace, Fonts};
 pub use input::{TextInputAction, TextInputEvent, TextInputMode, TextInputPurpose};
-pub(crate) use input::{TextInputActionHandler, TextInputBinding};
+pub(crate) use input::{TextInputActionHandler, TextInputBinding, TextInputEventHandler};
 pub use platform::{
     PlatformText, PlatformTextLayout, PlatformTextRaster, PlatformTextRequest, TextMaskSink,
     TextMaskSource,

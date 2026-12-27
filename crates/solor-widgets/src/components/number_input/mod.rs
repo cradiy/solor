@@ -560,7 +560,7 @@ impl Render for NumberInput {
 
         let needs_text_sync = cx
             .derived(move |r| {
-                if *r.read(is_editing)? {
+                if *r.read(is_editing)? || r.read(input_state)?.preedit().is_some() {
                     return Ok(false);
                 }
                 let target = r.read(formatted_value)?;
@@ -1372,7 +1372,7 @@ impl Render for NumberInput {
             .on_hover(move |entered, cx| cx.set(hovered, entered))
             .on_focus_visible(move |visible, cx| cx.set(focus_visible, visible))
             .on_frame_when(needs_text_sync, move |_, cx| {
-                if *cx.read(is_editing)? {
+                if *cx.read(is_editing)? || cx.read(input_state)?.preedit().is_some() {
                     return Ok(());
                 }
                 let target = cx.read(formatted_value)?.clone();

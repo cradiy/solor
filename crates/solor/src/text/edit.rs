@@ -898,7 +898,7 @@ impl TextInputState {
         Ok(())
     }
 
-    pub(super) fn replace_preedit(&mut self, preedit: Preedit) {
+    pub(crate) fn replace_preedit(&mut self, preedit: Preedit) {
         self.preedit = (!preedit.text.is_empty()).then_some(preedit);
         self.preview_selection = None;
         self.reveal_anchor = false;

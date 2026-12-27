@@ -16,7 +16,9 @@ use solor::{
     semantics::Role,
     style::{Background, Cursor, PointerEvents, Property, WhiteSpace},
     text,
-    text::{CaretMove, TextInputAction, TextInputPurpose, TextInputState, TextSelection},
+    text::{
+        CaretMove, TextInputAction, TextInputEvent, TextInputPurpose, TextInputState, TextSelection,
+    },
 };
 
 use super::super::shared::key_context;
@@ -150,6 +152,49 @@ fn insert_text(
         return Ok(());
     }
     apply_committed_edit(cx, cfg, coalesce, |s| s.commit(&bounded))
+}
+
+fn handle_text_input_event(
+    event: &TextInputEvent,
+    cx: &mut Context<'_>,
+    cfg: &KeyHandlerConfig,
+    is_password: bool,
+    ime_enabled: Signal<bool>,
+) -> Result<bool> {
+    match event {
+        TextInputEvent::Commit(raw) => {
+            if *cx.read(cfg.edit_blocked)? {
+                if cx.read(cfg.state)?.preedit().is_some() {
+                    cx.update_in_place(cfg.state, TextInputState::cancel_preedit)?;
+                }
+                return Ok(true);
+            }
+            cfg.preferred_x.set(None);
+            let sanitized = sanitize_for_mode(raw, cfg.multiline);
+            let state = cx.read(cfg.state)?;
+            let bounded =
+                clamp_insertion(state.text(), state.selection(), &sanitized, cfg.max_length);
+            apply_committed_edit(cx, cfg, false, |s| s.commit(&bounded))?;
+            Ok(true)
+        }
+        TextInputEvent::DeleteSurrounding { before, after } => {
+            if is_password || !*cx.read(ime_enabled)? || *cx.read(cfg.edit_blocked)? {
+                return Ok(false);
+            }
+            cfg.preferred_x.set(None);
+            let changed = cx.update_in_place(cfg.state, |s| -> Result<bool> {
+                let rev = s.text_revision();
+                s.delete_surrounding(*before, *after)?;
+                Ok(rev != s.text_revision())
+            })??;
+            if changed && let Some(cb) = &cfg.on_change {
+                let after_text = cx.read(cfg.state)?.text().to_owned();
+                cb(&after_text, cx)?;
+            }
+            Ok(true)
+        }
+        TextInputEvent::Preedit(_) => Ok(false),
+    }
 }
 
 fn handle_paste(cx: &mut KeyDownContext<'_>, cfg: &KeyHandlerConfig) -> Result<()> {
@@ -1413,6 +1458,12 @@ impl Render for TextInput {
                 }
                 Ok(())
             })
+            .on_text_input({
+                let key_cfg = key_cfg.clone();
+                move |event, cx| {
+                    handle_text_input_event(event, cx, &key_cfg, is_password, ime_enabled)
+                }
+            })
             .on_key_down(move |event, cx| handle_key_down(event, cx, &key_cfg))
             .child(editable_text)
             .child_when(show_placeholder, {
@@ -1925,10 +1976,13 @@ impl Render for TextArea {
         }
         let on_focus_cb = self.on_focus;
         let on_blur_cb = self.on_blur;
+        let textarea_ime_enabled = cx
+            .derived(move |r| Ok(!*r.read(edit_blocked)?))
+            .expect("textarea ime_enabled");
         let mut editable = editable
             .key_context(key_context::TEXT_AREA)
             .multiline_text_input(state_sig)
-            .text_input_ime(Property::from_signal(edit_blocked, |blocked| !*blocked))
+            .text_input_ime(textarea_ime_enabled)
             .on_focus(move |cx| {
                 let mut next = *cx.read(interaction)?;
                 next.focused = true;
@@ -1952,6 +2006,12 @@ impl Render for TextArea {
                     cb(cx)?;
                 }
                 Ok(())
+            })
+            .on_text_input({
+                let key_cfg = key_cfg.clone();
+                move |event, cx| {
+                    handle_text_input_event(event, cx, &key_cfg, false, textarea_ime_enabled)
+                }
             })
             .on_key_down(move |event, cx| handle_key_down(event, cx, &key_cfg))
             .child(editable_text);

@@ -2415,6 +2415,54 @@ impl Ui {
         )
     }
 
+    /// Applies an edit to the focused input. Returns false when the view has no input target.
+    pub fn dispatch_text_input(
+        &mut self,
+        view: ViewId,
+        event: crate::text::TextInputEvent,
+    ) -> Result<bool> {
+        self.with_pointer_delivery(view, |delivery| {
+            let Some(focus) = delivery.instance.effective_focus() else {
+                return Ok(false);
+            };
+            let Some((handlers, mut cx)) = delivery.handlers(focus) else {
+                return Ok(false);
+            };
+            let Some(binding) = handlers.text_input.as_ref() else {
+                return Ok(false);
+            };
+            if let Some(handler) = handlers.text_input_handler.as_ref()
+                && handler(&event, &mut cx)?
+            {
+                return Ok(true);
+            }
+            let input = binding.state;
+            let mode = binding.mode;
+            let ime_enabled = binding.ime_enabled.read_in(&cx)?;
+            match event {
+                crate::text::TextInputEvent::DeleteSurrounding { before, after } => {
+                    if mode == crate::text::TextInputMode::Password || !ime_enabled {
+                        return Ok(false);
+                    }
+                    cx.update_in_place(input, |s| s.delete_surrounding(before, after))??
+                }
+                crate::text::TextInputEvent::Commit(text) => {
+                    cx.update_in_place(input, |s| s.commit(&text))?;
+                }
+                crate::text::TextInputEvent::Preedit(preedit) => {
+                    if !preedit.text.is_empty() && !ime_enabled {
+                        return Ok(false);
+                    }
+                    if let Some(selection) = preedit.selection {
+                        selection.validate(&preedit.text)?;
+                    }
+                    cx.update_in_place(input, |s| s.replace_preedit(preedit))?;
+                }
+            }
+            Ok(true)
+        })
+    }
+
     /// Runs the matching editor's software keyboard action after committing its preedit.
     pub fn dispatch_text_input_action(
         &mut self,
@@ -2442,8 +2490,20 @@ impl Ui {
             else {
                 return Ok(false);
             };
-            if cx.read(input.state)?.preedit().is_some() {
-                cx.update_in_place(input.state, TextInputState::finish_preedit)??;
+            if let Some(preedit_text) = cx
+                .read(input.state)?
+                .preedit()
+                .map(|preedit| preedit.text.clone())
+            {
+                let handled = match handlers.text_input_handler.as_ref() {
+                    Some(text_handler) => {
+                        text_handler(&crate::text::TextInputEvent::Commit(preedit_text), &mut cx)?
+                    }
+                    None => false,
+                };
+                if !handled {
+                    cx.update_in_place(input.state, TextInputState::finish_preedit)??;
+                }
             }
             (handler.callback)(&mut cx)?;
             Ok(true)

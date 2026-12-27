@@ -500,6 +500,7 @@ pub(crate) struct Handlers {
     pub(crate) focus_handle: Option<crate::FocusHandle>,
     pub(crate) anchor_handle: Option<crate::AnchorHandle>,
     pub(crate) text_input: Option<crate::text::TextInputBinding>,
+    pub(crate) text_input_handler: Option<crate::text::TextInputEventHandler>,
     pub(crate) text_input_action: Option<crate::text::TextInputActionHandler>,
     pub(crate) tab_stop: Option<crate::style::Property<bool>>,
     pub(crate) tab_index: Option<crate::style::Property<i32>>,

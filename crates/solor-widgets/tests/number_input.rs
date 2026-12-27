@@ -931,3 +931,120 @@ fn prefix_scrub_cancel_without_on_cancel_falls_back_to_on_change_restore() -> Re
     assert_eq!(*ui.context().read(doc_value)?, 20.0);
     Ok(())
 }
+
+#[test]
+fn ime_commit_preserves_number_across_frames_and_commits_on_blur_and_enter() -> Result<()> {
+    use solor::text::{Preedit, TextInputEvent};
+
+    let mut ui = Ui::new();
+    let value = ui.context().signal(10.0_f64);
+    let ro_value = ui.context().signal(50.0_f64);
+    let commits = ui.context().signal(Vec::<f64>::new());
+
+    let view = ui.mount(component(move |cx| {
+        let runtime = WidgetThemeRuntime::new(cx, NeutralTheme::light());
+
+        provide_widget_theme(
+            runtime,
+            div()
+                .w(px(420.0))
+                .h(px(220.0))
+                .p(px(16.0))
+                .flex()
+                .flex_col()
+                .gap(px(12.0))
+                .child(
+                    NumberInput::new()
+                        .value(value)
+                        .on_change(move |v, cx| cx.set(value, v))
+                        .on_commit(move |v, cx| cx.update_in_place(commits, |list| list.push(v))),
+                )
+                .child(
+                    NumberInput::new()
+                        .value(ro_value)
+                        .read_only(true)
+                        .on_change(move |v, cx| cx.set(ro_value, v)),
+                )
+                .child(Button::new("BlurTarget")),
+        )
+    }))?;
+
+    accept(&mut ui, view, 420.0, 220.0)?;
+    let inputs = find_nodes_by_role(&ui, view, Role::TextInput)?;
+    let input_node = inputs[0];
+    let ro_input = inputs[1];
+    let blur_target = find_button_by_label(&ui, view, "BlurTarget")?;
+
+    // 1) Select all and commit a multi-digit string via IME; frame ticks must NOT wipe it back to "10".
+    ui.focus(view, input_node)?;
+    accept(&mut ui, view, 420.0, 220.0)?;
+    assert!(ui.dispatch_key(
+        view,
+        &key_down_with(Key::Character('a'), Modifiers::secondary_key()),
+    )?);
+    assert!(ui.dispatch_text_input(view, TextInputEvent::Commit("256".into()))?);
+    accept(&mut ui, view, 420.0, 220.0)?;
+    ui.dispatch_frame(view, Duration::from_millis(16))?;
+    accept(&mut ui, view, 420.0, 220.0)?;
+    assert_eq!(
+        ui.semantic_tree(view)?
+            .get(SemanticNodeId::Element(input_node))
+            .and_then(|n| n.value.as_deref()),
+        Some("256")
+    );
+
+    // Blurring commits the IME-entered number.
+    ui.focus(view, blur_target)?;
+    accept(&mut ui, view, 420.0, 220.0)?;
+    assert_eq!(*ui.context().read(value)?, 256.0);
+    assert_eq!(*ui.context().read(commits)?, vec![256.0]);
+
+    // 2) Active IME preedit is protected from external signal sync, and IME commit with newline
+    //    sanitizes cleanly and commits on Enter.
+    ui.focus(view, input_node)?;
+    accept(&mut ui, view, 420.0, 220.0)?;
+    assert!(ui.dispatch_key(
+        view,
+        &key_down_with(Key::Character('a'), Modifiers::secondary_key()),
+    )?);
+    assert!(ui.dispatch_text_input(
+        view,
+        TextInputEvent::Preedit(Preedit {
+            text: "42".into(),
+            selection: None,
+        }),
+    )?);
+    ui.context().set(value, 99.0)?;
+    accept(&mut ui, view, 420.0, 220.0)?;
+    ui.dispatch_frame(view, Duration::from_millis(16))?;
+    accept(&mut ui, view, 420.0, 220.0)?;
+
+    assert!(ui.dispatch_text_input(view, TextInputEvent::Commit("42\n".into()))?);
+    accept(&mut ui, view, 420.0, 220.0)?;
+    ui.dispatch_frame(view, Duration::from_millis(16))?;
+    accept(&mut ui, view, 420.0, 220.0)?;
+    assert_eq!(
+        ui.semantic_tree(view)?
+            .get(SemanticNodeId::Element(input_node))
+            .and_then(|n| n.value.as_deref()),
+        Some("42")
+    );
+    assert!(ui.dispatch_key(view, &key_down(Key::Enter))?);
+    accept(&mut ui, view, 420.0, 220.0)?;
+    assert_eq!(*ui.context().read(value)?, 42.0);
+    assert_eq!(*ui.context().read(commits)?, vec![256.0, 42.0]);
+
+    // 3) Read-only NumberInput ignores IME commit instead of mutating text.
+    ui.focus(view, ro_input)?;
+    accept(&mut ui, view, 420.0, 220.0)?;
+    assert!(ui.dispatch_text_input(view, TextInputEvent::Commit("999".into()))?);
+    accept(&mut ui, view, 420.0, 220.0)?;
+    assert_eq!(*ui.context().read(ro_value)?, 50.0);
+    assert_eq!(
+        ui.semantic_tree(view)?
+            .get(SemanticNodeId::Element(ro_input))
+            .and_then(|n| n.value.as_deref()),
+        Some("50")
+    );
+    Ok(())
+}

@@ -56,6 +56,8 @@ pub enum TextInputAction {
 }
 
 type TextInputActionCallback = Box<dyn Fn(&mut Context<'_>) -> Result<()>>;
+pub(crate) type TextInputEventHandler =
+    Box<dyn Fn(&TextInputEvent, &mut Context<'_>) -> Result<bool>>;
 
 pub(crate) struct TextInputActionHandler {
     pub(crate) action: TextInputAction,
@@ -199,35 +201,5 @@ impl Ui {
             .text_input_signal()
             .map(|s| state.read(s))
             .transpose()?)
-    }
-
-    /// Applies an edit to the focused input. Returns false when the view has no input target.
-    pub fn dispatch_text_input(&mut self, view: ViewId, event: TextInputEvent) -> Result<bool> {
-        let (instance, state) = self.instance_and_state(view)?;
-        let Some(binding) = instance.text_input_binding() else {
-            return Ok(false);
-        };
-        let input = binding.state;
-        let mode = binding.mode;
-        let ime_enabled = binding.ime_enabled.read(state)?;
-        match event {
-            TextInputEvent::DeleteSurrounding { before, after } => {
-                if mode == TextInputMode::Password || !ime_enabled {
-                    return Ok(false);
-                }
-                state.update_in_place(input, |s| s.delete_surrounding(before, after))??
-            }
-            TextInputEvent::Commit(text) => state.update_in_place(input, |s| s.commit(&text))?,
-            TextInputEvent::Preedit(preedit) => {
-                if !preedit.text.is_empty() && !ime_enabled {
-                    return Ok(false);
-                }
-                if let Some(selection) = preedit.selection {
-                    selection.validate(&preedit.text)?;
-                }
-                state.update_in_place(input, |s| s.replace_preedit(preedit))?;
-            }
-        }
-        Ok(true)
     }
 }

@@ -3585,6 +3585,21 @@ impl<E: Element> Node<E> {
         self.focusable()
     }
 
+    /// Intercepts host [`crate::text::TextInputEvent`] edits delivered to this element's
+    /// bound text input before the default [`crate::text::TextInputState`] mutation runs.
+    ///
+    /// Return `Ok(true)` if the callback handled the event, or `Ok(false)` to fall through
+    /// to Solor's default commit, delete-surrounding, or preedit handling.
+    pub fn on_text_input(
+        mut self,
+        callback: impl Fn(&crate::text::TextInputEvent, &mut Context<'_>) -> Result<bool> + 'static,
+    ) -> Self {
+        self.handlers
+            .get_or_insert_with(Default::default)
+            .text_input_handler = Some(Box::new(callback));
+        self
+    }
+
     /// Offers a software keyboard action for this text input and handles its activation.
     pub fn on_text_input_action(
         mut self,
