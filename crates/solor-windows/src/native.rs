@@ -231,6 +231,8 @@ pub(super) struct NativeWindow {
     decorated_style: u32,
     content: Option<Box<content::ContentFit>>,
     shown: Cell<bool>,
+    start_minimized: Cell<bool>,
+    pending_maximized: Cell<Option<bool>>,
     refresh: Duration,
 }
 
@@ -379,6 +381,8 @@ impl NativeWindow {
                 decorated_style,
                 content,
                 shown: Cell::new(false),
+                start_minimized: Cell::new(false),
+                pending_maximized: Cell::new(None),
                 refresh,
             };
             if !direct_composition && options.background == WindowBackground::Transparent {
@@ -453,9 +457,46 @@ impl NativeWindow {
 
     pub(super) fn show(&self) {
         self.shown.set(true);
-        // SAFETY: All HWND operations borrow the owning window on its UI thread.
-        unsafe {
-            ShowWindow(self.hwnd, SW_SHOWNORMAL);
+        let command = if self.start_minimized.take() {
+            SW_SHOWMINNOACTIVE
+        } else if !self.fullscreen() && self.pending_maximized.take() == Some(true) {
+            SW_SHOWMAXIMIZED
+        } else {
+            SW_SHOWNORMAL
+        };
+        self.show_as(command);
+    }
+
+    fn show_as(&self, command: SHOW_WINDOW_CMD) {
+        // SAFETY: The UI thread owns this live HWND. No queue borrow spans
+        // the synchronous size and focus messages dispatched by ShowWindow.
+        unsafe { ShowWindow(self.hwnd, command) };
+    }
+
+    pub(super) fn minimize(&self) {
+        if !self.shown() {
+            self.start_minimized.set(true);
+        } else if !self.minimized() && self.visible() {
+            self.show_as(SW_MINIMIZE);
+        }
+    }
+
+    pub(super) fn set_maximized(&self, maximized: bool) {
+        self.pending_maximized.set(Some(maximized));
+        self.sync_maximized();
+    }
+
+    pub(super) fn sync_maximized(&self) {
+        let Some(maximized) = self.pending_maximized.get() else {
+            return;
+        };
+        // ShowWindow would restore a minimized window or reveal a hidden owned window.
+        if self.fullscreen() || self.minimized() || !self.visible() {
+            return;
+        }
+        self.pending_maximized.set(None);
+        if self.state().maximized != maximized {
+            self.show_as(if maximized { SW_MAXIMIZE } else { SW_RESTORE });
         }
     }
 
@@ -480,13 +521,14 @@ impl NativeWindow {
         }
     }
 
+    fn visible(&self) -> bool {
+        // SAFETY: Only queries the owned handle.
+        unsafe { IsWindowVisible(self.hwnd) != 0 }
+    }
+
     pub(super) fn reveal_if_hidden(&self) {
-        // SAFETY: A minimized owner can hide its owned windows. Show the
-        // surviving HWND on its UI thread without taking foreground focus.
-        unsafe {
-            if IsWindowVisible(self.hwnd) == 0 {
-                ShowWindow(self.hwnd, SW_SHOWNA);
-            }
+        if !self.visible() {
+            self.show_as(SW_SHOWNA);
         }
     }
 
@@ -576,20 +618,9 @@ impl NativeWindow {
         // borrow is held across these calls, including the modal sizing loop.
         unsafe {
             match control {
-                WindowControl::Minimize => {
-                    ShowWindow(hwnd, SW_MINIMIZE);
-                }
+                WindowControl::Minimize => self.minimize(),
                 _ if self.fullscreen() => {}
-                WindowControl::ToggleMaximize => {
-                    ShowWindow(
-                        hwnd,
-                        if IsZoomed(hwnd) != 0 {
-                            SW_RESTORE
-                        } else {
-                            SW_MAXIMIZE
-                        },
-                    );
-                }
+                WindowControl::ToggleMaximize => self.set_maximized(!self.state().maximized),
                 WindowControl::ToggleDecorations => {
                     let custom = !self.messages.custom_frame.get();
                     self.messages.custom_frame.set(custom);

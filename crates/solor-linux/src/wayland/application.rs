@@ -829,6 +829,25 @@ impl PlatformWindow for WindowLife {
         Ok(())
     }
 
+    fn minimize(&self) -> io::Result<()> {
+        let top = self.toplevel.get().ok_or(io::ErrorKind::Unsupported)?;
+        top.set_minimized();
+        Ok(())
+    }
+
+    fn set_maximized(&self, maximized: bool) -> io::Result<()> {
+        let top = self.toplevel.get().ok_or(io::ErrorKind::Unsupported)?;
+        if !self.resizable.get() {
+            return Err(io::ErrorKind::Unsupported.into());
+        }
+        if maximized {
+            top.set_maximized();
+        } else {
+            top.unset_maximized();
+        }
+        Ok(())
+    }
+
     fn set_fullscreen(&self, fullscreen: bool) -> io::Result<()> {
         let top = self.toplevel.get().ok_or(io::ErrorKind::Unsupported)?;
         if fullscreen {

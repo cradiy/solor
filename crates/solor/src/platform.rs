@@ -377,6 +377,14 @@ pub trait PlatformWindow: std::any::Any {
     fn set_title(&self, _title: &str) -> std::io::Result<()> {
         Err(std::io::ErrorKind::Unsupported.into())
     }
+    /// Asks the host to minimize the window.
+    fn minimize(&self) -> std::io::Result<()> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+    /// Requests a maximized or normal window without toggling fullscreen.
+    fn set_maximized(&self, _maximized: bool) -> std::io::Result<()> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
     /// Requests fullscreen presentation on the host.
     fn set_fullscreen(&self, _fullscreen: bool) -> std::io::Result<()> {
         Err(std::io::ErrorKind::Unsupported.into())
@@ -551,6 +559,13 @@ pub trait PlatformWindow: std::any::Any {
 pub struct WindowHandle(Weak<dyn PlatformWindow>);
 
 impl WindowHandle {
+    fn live_window(&self) -> std::io::Result<Rc<dyn PlatformWindow>> {
+        self.0
+            .upgrade()
+            .filter(|window| window.is_open())
+            .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::BrokenPipe, "window closed"))
+    }
+
     /// Requests a frame without changing UI state. Repeated requests before a
     /// frame coalesce. Request again during drawing to animate the next frame.
     pub fn request_redraw(&self) {
@@ -634,11 +649,7 @@ impl WindowHandle {
     /// Returns `InvalidInput` for a title containing a null byte and `BrokenPipe`
     /// if the window has closed.
     pub fn set_title(&self, title: &str) -> std::io::Result<()> {
-        let window = self
-            .0
-            .upgrade()
-            .filter(|window| window.is_open())
-            .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::BrokenPipe, "window closed"))?;
+        let window = self.live_window()?;
         if title.contains('\0') {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
@@ -648,14 +659,21 @@ impl WindowHandle {
         window.set_title(title)
     }
 
+    /// Requests minimization. The window system decides whether to honor it.
+    pub fn minimize(&self) -> std::io::Result<()> {
+        self.live_window()?.minimize()
+    }
+
+    /// Requests maximized or normal bounds. Observe [`WindowState::maximized`] for confirmation.
+    /// On Windows the request takes effect after leaving fullscreen or restoring from minimization.
+    pub fn set_maximized(&self, maximized: bool) -> std::io::Result<()> {
+        self.live_window()?.set_maximized(maximized)
+    }
+
     /// Requests fullscreen presentation. Read or observe [`WindowState`] for the confirmed state.
     /// Returns `BrokenPipe` for a closed window or `Unsupported` when the host cannot handle the request.
     pub fn set_fullscreen(&self, fullscreen: bool) -> std::io::Result<()> {
-        self.0
-            .upgrade()
-            .filter(|window| window.is_open())
-            .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::BrokenPipe, "window closed"))?
-            .set_fullscreen(fullscreen)
+        self.live_window()?.set_fullscreen(fullscreen)
     }
 
     /// Returns `None` if the window is closed or the host cannot report its stacking level.
@@ -669,11 +687,7 @@ impl WindowHandle {
     /// Changes the stacking level requested by [`WindowOptions::always_on_top`].
     /// Returns `BrokenPipe` for a closed window or `Unsupported` if the host cannot change it.
     pub fn set_always_on_top(&self, enabled: bool) -> std::io::Result<()> {
-        self.0
-            .upgrade()
-            .filter(|window| window.is_open())
-            .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::BrokenPipe, "window closed"))?
-            .set_always_on_top(enabled)
+        self.live_window()?.set_always_on_top(enabled)
     }
 
     /// Sets the foreground appearance of the status and navigation bars independently.
@@ -682,21 +696,13 @@ impl WindowHandle {
         &self,
         appearance: SystemBarAppearance,
     ) -> std::io::Result<()> {
-        self.0
-            .upgrade()
-            .filter(|window| window.is_open())
-            .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::BrokenPipe, "window closed"))?
-            .set_system_bar_appearance(appearance)
+        self.live_window()?.set_system_bar_appearance(appearance)
     }
 
     /// Requests a screen orientation. A successful result means the host accepted the request.
     /// Returns `BrokenPipe` for a closed window or `Unsupported` when the host cannot handle the request.
     pub fn set_screen_orientation(&self, orientation: ScreenOrientation) -> std::io::Result<()> {
-        self.0
-            .upgrade()
-            .filter(|window| window.is_open())
-            .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::BrokenPipe, "window closed"))?
-            .set_screen_orientation(orientation)
+        self.live_window()?.set_screen_orientation(orientation)
     }
 
     /// Requests system touch feedback for an interaction in this window.
@@ -741,21 +747,13 @@ impl WindowHandle {
     /// Replaces the surface backdrop, including any previous ordinary blur request.
     /// An empty slice clears it. Unsupported optical parameters are ignored.
     pub fn set_backdrop_regions(&self, regions: &[BackdropRegion]) -> std::io::Result<()> {
-        self.0
-            .upgrade()
-            .filter(|w| w.is_open())
-            .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::BrokenPipe, "window closed"))?
-            .set_backdrop_regions(regions)
+        self.live_window()?.set_backdrop_regions(regions)
     }
 
     /// Requests compositor blur behind these window-local rectangles. An empty slice clears it.
     /// The effect is visible through transparent content on hosts that support background blur.
     pub fn set_background_blur_region(&self, rects: &[SurfaceRect]) -> std::io::Result<()> {
-        let window = self
-            .0
-            .upgrade()
-            .filter(|window| window.is_open())
-            .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::BrokenPipe, "window closed"))?;
+        let window = self.live_window()?;
         window.set_background_blur_region(rects)
     }
 
@@ -905,11 +903,7 @@ impl WindowHandle {
     /// Returns `BrokenPipe` if the window is closed or `InvalidInput` if the menu
     /// contains an empty action identifier or any NUL byte.
     pub fn set_app_menu(&self, menu: Option<AppMenu>) -> std::io::Result<()> {
-        let window = self
-            .0
-            .upgrade()
-            .filter(|window| window.is_open())
-            .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::BrokenPipe, "window closed"))?;
+        let window = self.live_window()?;
         if let Some(menu) = &menu {
             menu.validate()?;
         }

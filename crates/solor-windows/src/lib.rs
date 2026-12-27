@@ -365,6 +365,22 @@ impl PlatformWindow for Window {
         self.native.set_title(title)
     }
 
+    fn minimize(&self) -> std::io::Result<()> {
+        if !self.window_control_enabled(WindowControl::Minimize) {
+            return Err(std::io::ErrorKind::Unsupported.into());
+        }
+        self.native.minimize();
+        Ok(())
+    }
+
+    fn set_maximized(&self, maximized: bool) -> std::io::Result<()> {
+        if !self.window_control_enabled(WindowControl::ToggleMaximize) {
+            return Err(std::io::ErrorKind::Unsupported.into());
+        }
+        self.native.set_maximized(maximized);
+        Ok(())
+    }
+
     fn set_fullscreen(&self, fullscreen: bool) -> std::io::Result<()> {
         if self.native.request_fullscreen(fullscreen) {
             self.waker.wake_by_ref();
@@ -533,6 +549,7 @@ impl<T: Target> Mounted for View<T> {
             if let Err(error) = w.native.sync_fullscreen() {
                 log::error!("Failed to update window fullscreen mode: {error}");
             }
+            w.native.sync_maximized();
             w.native.sync_content(waker)?;
         }
         let state = w.native.state();
