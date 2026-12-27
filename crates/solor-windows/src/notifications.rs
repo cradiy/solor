@@ -1,5 +1,6 @@
 //! WinRT toasts with activation delivered to the running application's UI thread.
 mod activation;
+mod schedule;
 
 pub use activation::WindowsNotificationRegistration;
 
@@ -104,22 +105,24 @@ impl NotificationCenter {
         }
     }
 
-    /// Reads the current Windows notification settings for this application.
-    pub fn permission(&self) -> Result<NotificationPermission> {
-        let setting = match self.windows_notifier().Setting() {
-            Ok(setting) => setting,
+    fn setting(&self) -> Result<Option<NotificationSetting>> {
+        match self.windows_notifier().Setting() {
+            Ok(setting) => Ok(Some(setting)),
             // A new desktop identity can post before it has a Settings entry.
             Err(error)
                 if error.code() == windows::Win32::Foundation::ERROR_NOT_FOUND.to_hresult() =>
             {
-                return Ok(NotificationPermission::Granted);
+                Ok(None)
             }
-            Err(error) => return Err(error).context("read notification settings"),
-        };
-        Ok(if setting == NotificationSetting::Enabled {
-            NotificationPermission::Granted
-        } else {
-            NotificationPermission::Denied
+            Err(error) => Err(error).context("read notification settings"),
+        }
+    }
+
+    /// Reads the current Windows notification settings for this application.
+    pub fn permission(&self) -> Result<NotificationPermission> {
+        Ok(match self.setting()? {
+            None | Some(NotificationSetting::Enabled) => NotificationPermission::Granted,
+            Some(_) => NotificationPermission::Denied,
         })
     }
 
@@ -130,8 +133,7 @@ impl NotificationCenter {
         std::future::ready(self.permission())
     }
 
-    /// Posts or replaces the notification with this ID.
-    pub async fn show(&self, note: Notification) -> Result<()> {
+    fn validate(&self, note: &Notification) -> Result<()> {
         note.validate(self.capabilities())?;
         ensure!(
             note.actions.len() <= 5,
@@ -144,7 +146,13 @@ impl NotificationCenter {
             ) || !note.actions.is_empty(),
             "Windows reminders and alarms require at least one button"
         );
-        let content = xml(&note, self.0.icon.as_deref());
+        Ok(())
+    }
+
+    /// Posts or replaces the notification with this ID.
+    pub async fn show(&self, note: Notification) -> Result<()> {
+        self.validate(&note)?;
+        let content = xml(&note, self.0.icon.as_deref(), true);
         self.show_xml_with(&note.id, &content, |toast| {
             if let Some(percent) = note.progress {
                 toast.SetData(&progress_data(percent, &note.body)?)?;
@@ -196,6 +204,26 @@ impl NotificationCenter {
         xml: &str,
         configure: impl FnOnce(&ToastNotification) -> Result<()>,
     ) -> Result<()> {
+        let (document, instance) = self.document(id, xml)?;
+        let toast = ToastNotification::CreateToastNotification(&document)?;
+        configure(&toast)?;
+        let (tag, group) = identity(id);
+        toast.SetTag(&tag)?;
+        toast.SetGroup(&group)?;
+        let responses = &self.0.responses;
+        let entry = Entry::new(toast.clone(), id, instance, responses)?;
+        let previous = responses.replace(id.into(), entry);
+        if let Err(error) = self.windows_notifier().Show(&toast) {
+            responses.take(id, Some(instance));
+            if let Some(previous) = previous {
+                responses.replace(id.into(), previous);
+            }
+            return Err(error).context("show Windows notification");
+        }
+        Ok(())
+    }
+
+    fn document(&self, id: &str, xml: &str) -> Result<(XmlDocument, Uuid)> {
         ensure!(
             !id.trim().is_empty() && !id.contains('\0'),
             "invalid Windows notification ID"
@@ -213,22 +241,7 @@ impl NotificationCenter {
             .LoadXmlWithSettings(&HSTRING::from(xml), &settings)
             .context("parse notification content")?;
         route_actions(&document, instance, id)?;
-        let toast = ToastNotification::CreateToastNotification(&document)?;
-        configure(&toast)?;
-        let (tag, group) = identity(id);
-        toast.SetTag(&tag)?;
-        toast.SetGroup(&group)?;
-        let responses = &self.0.responses;
-        let entry = Entry::new(toast.clone(), id, instance, responses)?;
-        let previous = responses.replace(id.into(), entry);
-        if let Err(error) = self.windows_notifier().Show(&toast) {
-            responses.take(id, Some(instance));
-            if let Some(previous) = previous {
-                responses.replace(id.into(), previous);
-            }
-            return Err(error).context("show Windows notification");
-        }
-        Ok(())
+        Ok((document, instance))
     }
 
     /// Removes the popup and its entry in Notification Center.
@@ -390,7 +403,7 @@ fn progress_data(percent: u8, status: &str) -> Result<NotificationData> {
     Ok(data)
 }
 
-fn xml(note: &Notification, icon: Option<&str>) -> String {
+fn xml(note: &Notification, icon: Option<&str>, bind_progress: bool) -> String {
     let scenario = match note.scenario {
         NotificationScenario::Normal => "",
         NotificationScenario::Reminder => r#" scenario="reminder""#,
@@ -411,10 +424,18 @@ fn xml(note: &Notification, icon: Option<&str>) -> String {
             escape(icon)
         ));
     }
-    if note.progress.is_some() {
-        xml.push_str(
-            r#"<progress value="{value}" valueStringOverride="{label}" status="{status}"/>"#,
-        );
+    if let Some(percent) = note.progress {
+        if bind_progress {
+            xml.push_str(
+                r#"<progress value="{value}" valueStringOverride="{label}" status="{status}"/>"#,
+            );
+        } else {
+            xml.push_str(&format!(
+                r#"<progress value="{}" valueStringOverride="{percent}%" status="{}"/>"#,
+                f64::from(percent) / 100.,
+                escape(&note.body)
+            ));
+        }
     }
     xml.push_str("</binding></visual>");
     if !note.actions.is_empty() {

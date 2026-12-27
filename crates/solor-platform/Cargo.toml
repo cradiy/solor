@@ -47,6 +47,9 @@ solor-render-cpu.workspace = true
 solor-windows.workspace = true
 solor-render-cpu.workspace = true
 
+[target.'cfg(target_os = "windows")'.dev-dependencies]
+jiff.workspace = true
+
 [target.'cfg(target_os = "macos")'.dependencies]
 solor-macos.workspace = true
 solor-render-cpu.workspace = true

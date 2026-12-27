@@ -1,0 +1,109 @@
+use std::time::Duration;
+
+use anyhow::{Context, Result, ensure};
+use jiff::Timestamp;
+use solor::platform::Notification;
+use windows::{
+    Data::Xml::Dom::XmlDocument,
+    Foundation::{DateTime, IReference, PropertyValue},
+    UI::Notifications::{ScheduledToastNotification, ToastNotification, ToastNotificationManager},
+    core::{HSTRING, Interface, h},
+};
+
+use super::{NotificationCenter, identity, xml};
+
+impl NotificationCenter {
+    /// Schedules one delivery, replacing a pending reminder with the same ID.
+    /// Progress is fixed at scheduling time.
+    pub async fn schedule(&self, note: Notification, at: Timestamp) -> Result<()> {
+        self.validate(&note)?;
+        let content = xml(&note, self.0.icon.as_deref(), false);
+        self.schedule_xml(&note.id, &content, at).await
+    }
+
+    /// Schedules self-contained toast XML with the same activation routing as [Self::show_xml].
+    pub async fn schedule_xml(&self, id: &str, xml: &str, at: Timestamp) -> Result<()> {
+        ensure!(
+            at > Timestamp::now(),
+            "notification delivery time must be in the future"
+        );
+        let (document, instance) = self.document(id, xml)?;
+        let toast =
+            ScheduledToastNotification::CreateScheduledToastNotification(&document, datetime(at)?)?;
+        let (tag, group) = identity(id);
+        toast.SetTag(&tag)?;
+        toast.SetGroup(&group)?;
+        toast.SetId(&HSTRING::from(&instance.simple().to_string()[..8]))?;
+        if self.setting()?.is_none() {
+            self.initialize_schedule()?;
+        }
+        let previous = self.pending(&tag, &group)?;
+        let notifier = self.windows_notifier();
+        // Windows can queue multiple deliveries with the same tag and group.
+        // Keep the old reminder until Windows accepts its replacement.
+        notifier
+            .AddToSchedule(&toast)
+            .context("schedule Windows notification")?;
+        for old in previous {
+            if let Err(error) = notifier.RemoveFromSchedule(&old) {
+                notifier
+                    .RemoveFromSchedule(&toast)
+                    .context("roll back Windows notification schedule")?;
+                return Err(error).context("replace scheduled Windows notification");
+            }
+        }
+        Ok(())
+    }
+
+    /// Cancels pending delivery without withdrawing a visible notification.
+    /// Returns false if no delivery was pending for this ID.
+    pub async fn cancel_scheduled(&self, id: &str) -> Result<bool> {
+        let (tag, group) = identity(id);
+        let pending = self.pending(&tag, &group)?;
+        for toast in &pending {
+            self.windows_notifier().RemoveFromSchedule(toast)?;
+        }
+        Ok(!pending.is_empty())
+    }
+
+    fn pending(&self, tag: &HSTRING, group: &HSTRING) -> Result<Vec<ScheduledToastNotification>> {
+        let pending = self.windows_notifier().GetScheduledToastNotifications()?;
+        let mut matches = Vec::new();
+        for index in 0..pending.Size()? {
+            let toast = pending.GetAt(index)?;
+            if &toast.Tag()? == tag && &toast.Group()? == group {
+                matches.push(toast);
+            }
+        }
+        Ok(matches)
+    }
+
+    // An unpackaged app's first toast creates the Windows identity used for scheduled delivery.
+    fn initialize_schedule(&self) -> Result<()> {
+        let doc = XmlDocument::new()?;
+        doc.LoadXml(h!(
+            r#"<toast><visual><binding template="ToastGeneric"><text>Reminder</text></binding></visual><audio silent="true"/></toast>"#
+        ))?;
+        let toast = ToastNotification::CreateToastNotification(&doc)?;
+        let tag = h!("solor-init");
+        let group = h!("solor-schedule");
+        toast.SetTag(tag)?;
+        toast.SetGroup(group)?;
+        toast.SetSuppressPopup(true)?;
+        let expiry = datetime(Timestamp::now().checked_add(Duration::from_secs(15))?)?;
+        toast.SetExpirationTime(
+            &PropertyValue::CreateDateTime(expiry)?.cast::<IReference<DateTime>>()?,
+        )?;
+        self.windows_notifier().Show(&toast)?;
+        ToastNotificationManager::History()?.RemoveGroupedTagWithId(tag, group, &self.0.app_id)?;
+        Ok(())
+    }
+}
+
+fn datetime(at: Timestamp) -> Result<DateTime> {
+    // WinRT counts 100 ns ticks since 1601-01-01 UTC.
+    const UNIX_EPOCH_TICKS: i128 = 116_444_736_000_000_000;
+    Ok(DateTime {
+        UniversalTime: (UNIX_EPOCH_TICKS + at.as_nanosecond() / 100).try_into()?,
+    })
+}
