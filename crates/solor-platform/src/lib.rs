@@ -105,8 +105,8 @@ pub use solor::platform::{
     Renderer, ResizeEdge, ScreenOrientation, SubmissionTiming, SurfaceRect, SystemBarAppearance,
     SystemBarStyle, SystemDragEnd, SystemDragEvent, SystemDragId, SystemDragOptions,
     SystemDragResponse, SystemDragSession, TaskbarOverlay, TaskbarProgress, ThermalState,
-    TitleBarControls, WindowBackground, WindowContentSize, WindowControl, WindowHandle,
-    WindowInsets, WindowOptions, WindowState, WindowSubscription,
+    ThumbnailButton, TitleBarControls, WindowBackground, WindowContentSize, WindowControl,
+    WindowHandle, WindowInsets, WindowOptions, WindowState, WindowSubscription,
 };
 #[cfg(target_os = "linux")]
 pub use solor_linux::{

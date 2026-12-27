@@ -28,8 +28,8 @@ use solor::{
     Instant, Rgba,
     platform::{
         ApplicationSender, ColorScheme, FrameSchedule, PlatformWindow, Presentation,
-        TaskbarOverlay, TaskbarProgress, TitleBarControls, WindowControl, WindowEvent,
-        WindowHandle, WindowHandler, WindowListeners, WindowOptions, WindowState,
+        TaskbarOverlay, TaskbarProgress, ThumbnailButton, TitleBarControls, WindowControl,
+        WindowEvent, WindowHandle, WindowHandler, WindowListeners, WindowOptions, WindowState,
         WindowSubscription, channel,
     },
     raster::Rgba8,
@@ -205,6 +205,7 @@ impl WindowsApplication {
             scheme_listeners: WindowListeners::default(),
             accent_listeners: WindowListeners::default(),
             motion_listeners: WindowListeners::default(),
+            thumbnail_actions: WindowListeners::default(),
             schedule: FrameSchedule::default(),
             waker: runtime.waker.clone(),
         });
@@ -248,6 +249,7 @@ struct Window {
     scheme_listeners: WindowListeners<Option<ColorScheme>>,
     accent_listeners: WindowListeners<Option<Rgba>>,
     motion_listeners: WindowListeners<bool>,
+    thumbnail_actions: WindowListeners<String>,
     schedule: FrameSchedule,
     waker: Waker,
 }
@@ -428,6 +430,14 @@ impl PlatformWindow for Window {
         self.native.set_taskbar_overlay(overlay)
     }
 
+    fn set_thumbnail_buttons(&self, buttons: Vec<ThumbnailButton>) -> std::io::Result<()> {
+        self.native.set_thumbnail_buttons(buttons)
+    }
+
+    fn observe_thumbnail_actions(&self, listener: Box<dyn FnMut(String)>) -> WindowSubscription {
+        self.thumbnail_actions.observe(listener)
+    }
+
     fn activate(&self) {
         if let Some(dialog) = self.active_dialog() {
             dialog.activate();
@@ -545,6 +555,7 @@ impl<T: Target> Mounted for View<T> {
             match event {
                 Event::RenderError(error) => return Err(error),
                 Event::Close => w.request_close(),
+                Event::ThumbnailAction(id) => w.thumbnail_actions.notify(id),
                 Event::Input(event) => self.dispatch(event)?,
                 Event::DoubleClick(event) => self.dispatch_input(event, true)?,
                 Event::Files(target, paths) => {

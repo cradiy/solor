@@ -11,6 +11,8 @@ use windows::Win32::{
 };
 use windows::core::PCWSTR;
 
+mod toolbar;
+
 struct Overlay {
     icon: icon::Icon,
     description: Vec<u16>,
@@ -42,6 +44,7 @@ pub(super) struct Taskbar {
     overlay: RefCell<Option<Rc<Overlay>>>,
     clear_pending: Cell<bool>,
     list: OnceCell<ITaskbarList3>,
+    toolbar: toolbar::Toolbar,
 }
 
 impl Taskbar {
@@ -60,6 +63,7 @@ impl Taskbar {
             overlay: RefCell::default(),
             clear_pending: Cell::default(),
             list: OnceCell::new(),
+            toolbar: toolbar::Toolbar::default(),
         })
     }
 
@@ -79,6 +83,7 @@ impl Taskbar {
 
     pub(super) fn created(&self, hwnd: HWND) -> io::Result<()> {
         self.button.set(Button::Present);
+        self.toolbar.reset();
         self.applied.set(Some(TaskbarProgress::None));
         // SAFETY: A late shell message can arrive after this window was hidden.
         if unsafe { IsWindowVisible(hwnd) } == 0 {
@@ -96,10 +101,12 @@ impl Taskbar {
         }
         let progress = self.sync_progress(hwnd);
         let overlay = self.overlay.borrow().clone();
-        if overlay.is_some() || self.clear_pending.get() {
-            self.apply_overlay(hwnd, overlay.as_deref())?;
-        }
-        progress
+        let icon = if overlay.is_some() || self.clear_pending.get() {
+            self.apply_overlay(hwnd, overlay.as_deref())
+        } else {
+            Ok(())
+        };
+        progress.and(icon).and(self.restore_toolbar(hwnd))
     }
 
     fn apply_overlay(&self, hwnd: HWND, overlay: Option<&Overlay>) -> io::Result<()> {
@@ -122,6 +129,7 @@ impl Taskbar {
             if self.skip.get() {
                 list.DeleteTab(ShellWindow(hwnd))?;
                 self.button.set(Button::Removed);
+                self.toolbar.reset();
             } else {
                 list.AddTab(ShellWindow(hwnd))?;
                 self.button.set(Button::Present);

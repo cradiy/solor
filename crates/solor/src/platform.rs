@@ -394,6 +394,14 @@ pub trait PlatformWindow: std::any::Any {
     fn set_taskbar_overlay(&self, _overlay: Option<TaskbarOverlay>) -> std::io::Result<()> {
         Err(std::io::ErrorKind::Unsupported.into())
     }
+    /// Replaces the actions in this window's taskbar preview.
+    fn set_thumbnail_buttons(&self, _buttons: Vec<ThumbnailButton>) -> std::io::Result<()> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+    /// Observes action IDs from this window's thumbnail toolbar.
+    fn observe_thumbnail_actions(&self, _listener: Box<dyn FnMut(String)>) -> WindowSubscription {
+        WindowSubscription::default()
+    }
     /// Requests a title update on the host.
     fn set_title(&self, _title: &str) -> std::io::Result<()> {
         Err(std::io::ErrorKind::Unsupported.into())
@@ -712,6 +720,27 @@ impl WindowHandle {
     /// on a grouped button. Other platforms return `Unsupported`.
     pub fn set_taskbar_overlay(&self, overlay: Option<TaskbarOverlay>) -> std::io::Result<()> {
         self.live_window()?.set_taskbar_overlay(overlay)
+    }
+
+    /// Replaces the buttons below this window's taskbar preview in display order.
+    /// Pass `[]` to hide all buttons. Windows accepts up to seven unique, nonempty
+    /// action IDs. Other platforms return `Unsupported`.
+    pub fn set_thumbnail_buttons(
+        &self,
+        buttons: impl Into<Vec<ThumbnailButton>>,
+    ) -> std::io::Result<()> {
+        self.live_window()?.set_thumbnail_buttons(buttons.into())
+    }
+
+    /// Receives [thumbnail button](ThumbnailButton) action IDs on the UI thread.
+    /// Keep the subscription alive while handling clicks.
+    pub fn observe_thumbnail_actions(
+        &self,
+        listener: impl FnMut(String) + 'static,
+    ) -> WindowSubscription {
+        self.live_window()
+            .map(|window| window.observe_thumbnail_actions(Box::new(listener)))
+            .unwrap_or_default()
     }
 
     /// Updates the native window title or the browser tab title.
@@ -1095,6 +1124,46 @@ pub enum WindowControl {
     ToggleDecorations,
     /// Close this window on click.
     Close,
+}
+
+/// An application action available from a window's taskbar preview.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ThumbnailButton {
+    /// Stable identifier delivered to [WindowHandle::observe_thumbnail_actions].
+    pub id: String,
+    /// Artwork for the native button.
+    pub icon: crate::ImageAsset,
+    /// Hover hint, up to 259 UTF-16 code units on Windows.
+    pub tooltip: String,
+    /// Whether clicks can trigger this action.
+    pub enabled: bool,
+    /// Whether to close the preview immediately on activation.
+    pub dismiss_on_click: bool,
+}
+
+impl ThumbnailButton {
+    /// Creates an enabled button that keeps the preview open.
+    pub fn new(id: impl Into<String>, icon: crate::ImageAsset, tooltip: impl Into<String>) -> Self {
+        Self {
+            id: id.into(),
+            icon,
+            tooltip: tooltip.into(),
+            enabled: true,
+            dismiss_on_click: false,
+        }
+    }
+
+    /// Disables an unavailable action without moving its neighbors.
+    pub fn enabled(mut self, enabled: bool) -> Self {
+        self.enabled = enabled;
+        self
+    }
+
+    /// Chooses whether the preview closes when the action is triggered.
+    pub fn dismiss_on_click(mut self, dismiss: bool) -> Self {
+        self.dismiss_on_click = dismiss;
+        self
+    }
 }
 
 /// A status icon drawn over a window's taskbar button.

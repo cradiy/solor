@@ -169,6 +169,7 @@ impl Drop for Pump {
 
 pub(super) enum Event {
     RenderError(anyhow::Error),
+    ThumbnailAction(String),
     Input(WindowEvent),
     DoubleClick(WindowEvent),
     Ime(u64, TextInputEvent),
@@ -874,6 +875,15 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                 _ if msg == m.taskbar.created_message => {
                     if let Err(error) = m.taskbar.created(hwnd) {
                         log::error!("Failed to configure taskbar button: {error}");
+                    }
+                    return 0;
+                }
+                WM_COMMAND if (wp >> 16) as u32 == windows::Win32::UI::Shell::THBN_CLICKED => {
+                    if m.mapping.get() == Mapping::Mapped
+                        && IsWindowEnabled(hwnd) != 0
+                        && let Some(id) = m.taskbar.action(wp as u16)
+                    {
+                        m.queue.borrow_mut().push_back(Event::ThumbnailAction(id));
                     }
                     return 0;
                 }
