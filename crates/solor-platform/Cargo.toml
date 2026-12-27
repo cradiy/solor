@@ -14,7 +14,7 @@ workspace = true
 
 [features]
 notifications = ["solor-linux/notifications", "solor-android/notifications", "solor-web/notifications"]
-tray = ["solor-linux/tray"]
+tray = ["solor-linux/tray", "solor-windows/tray"]
 tui = ["dep:solor-tui"]
 system-clipboard = ["solor-linux/wayland-clipboard"]
 audio-routing = ["solor-android/audio-routing"]

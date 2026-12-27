@@ -71,7 +71,7 @@ Read only the relevant references. Use the application's target and feature flag
 | Use controls, charts, themes, responsive layouts and overlays | [Widgets and themes](references/widgets.md) |
 | Share GUI and TUI code, choose Kitty output, handle terminal keys, cursor or cell coordinates | [Terminal applications](references/tui.md) |
 | Integrate simulation, gamepads, 3D scenes or custom GPU passes | [Games and 3D](references/games.md) |
-| Send system notifications, handle Android replies or keep a Linux tray item alive | [Notifications and tray](references/system-services.md) |
+| Send system notifications, handle Android replies or keep a desktop tray item alive | [Notifications and tray](references/system-services.md) |
 | Blur the desktop behind a panel, use Afar glass or attach an application Wayland protocol | [Wayland surfaces](references/wayland.md) |
 | Animate a theme or custom subtree change and prewarm a GPU effect | [Snapshot transitions](references/components.md#animate-a-subtree-change) |
 | Enter, exit or observe fullscreen at runtime | [Fullscreen windows and browser gestures](references/platforms.md#switch-fullscreen-at-runtime) |

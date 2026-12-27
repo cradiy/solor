@@ -33,6 +33,8 @@ use solor::{
 };
 
 pub use file_picker::{select_directories, select_files, select_save_path};
+#[cfg(feature = "tray")]
+pub use native::StatusNotifier;
 use native::{Event, NativeWindow};
 use ownership::Ownership;
 pub use shell::{open_file_with_system, open_url};

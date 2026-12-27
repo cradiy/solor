@@ -7,6 +7,7 @@ publish.workspace = true
 description = "Win32 window host for Solor"
 
 [features]
+tray = ["windows-sys/Win32_UI_Shell"]
 gpu = ["dep:solor-render-gpu", "dep:wgpu", "dep:pollster"]
 
 [lints]

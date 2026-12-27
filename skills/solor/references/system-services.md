@@ -1,6 +1,6 @@
 # System notifications and tray items
 
-Enable each service on the application's [pinned solor-platform dependency](capabilities.md#choose-the-dependency-source). Use `features = ["notifications"]` for system notifications, `["tray"]` for a Linux tray item, or both when needed. For a message confined to an open view, use [ToastHost and Toast](widgets.md) from `solor-widgets`.
+Enable each service on the application's [pinned solor-platform dependency](capabilities.md#choose-the-dependency-source). Use `features = ["notifications"]` for system notifications, `["tray"]` for a Linux or Windows tray item, or both when needed. For a message confined to an open view, use [ToastHost and Toast](widgets.md) from `solor-widgets`.
 
 ## Send and update a notification
 
@@ -55,7 +55,7 @@ Use `NotificationOptions::app_icon` for a center-wide override and `Notification
 
 [Complete send, replace, withdraw and event loop](https://github.com/cradiy/solor/blob/main/crates/solor-platform/examples/notifications.rs) · [Notification validation](https://github.com/cradiy/solor/blob/main/crates/solor/src/platform/notifications.rs) · [Android bridge](https://github.com/cradiy/solor/blob/main/crates/solor-android/src/notifications.rs) · [Web bridge](https://github.com/cradiy/solor/blob/main/crates/solor-web/src/notifications.rs)
 
-## Keep a Linux app available from the tray
+## Keep an app available from the tray
 
 Use `current_platform()?.run(...)` for application ownership. Call the helper below once from the setup callback. Pass decoded RGBA artwork, a UI callback that activates or opens a window, and a shutdown callback. The snippet needs `anyhow`, `solor` and `solor-platform/tray`.
 
@@ -86,8 +86,8 @@ fn install_tray(
 }
 ```
 
-- A Linux desktop needs a StatusNotifierItem host to display the icon. Other platforms return an unsupported error. Keep a reachable window or another exit path when the tray is unavailable.
-- The application owns the item. Closing the last window or dropping the returned handle leaves it running. On Show, reuse a handle only if `is_open()` is true. On Quit, remove the item, close remaining windows and release application channel senders.
-- Keep a handle for updates outside the UI-thread callback. `tray.update(options)?` replaces the icon, tooltip and menu together and preserves the handler. Use `.icon_variant(...)` for additional sizes. Use stable action IDs for menu commands, including translated or checked items. Handle `SecondaryActivate` and `Scroll { axis, delta }` if the app assigns meaning to those gestures.
+- Linux needs a StatusNotifierItem host. Windows uses the taskbar notification area, including its overflow menu. Other platforms return an unsupported error. Keep a reachable window or another exit path when the tray is unavailable.
+- The application owns the item. Closing the last window or dropping the returned handle leaves it running. On Show, reuse a handle only if `is_open()` is true. On Windows, you can hide an open window with `set_visible(false)?` and restore it with `set_visible(true)?` followed by `activate()`. On Quit, remove the item, close remaining windows and release application channel senders.
+- Keep a handle for updates outside the UI-thread callback. `tray.update(options)?` replaces the icon, tooltip and menu together and preserves the handler. Use `.icon_variant(...)` for additional sizes. Use stable action IDs for menu commands, including translated or checked items. Windows maps middle-click to `SecondaryActivate`. Only Linux reports `Scroll { axis, delta }`.
 
 [Tray example with reopening and checkbox updates](https://github.com/cradiy/solor/blob/main/crates/solor-platform/examples/tray.rs) · [Tray ownership](https://github.com/cradiy/solor/blob/main/crates/solor-platform/src/tray.rs)

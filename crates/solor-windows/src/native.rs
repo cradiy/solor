@@ -52,6 +52,10 @@ mod appearance;
 use appearance::Appearance;
 mod content;
 mod frame;
+#[cfg(feature = "tray")]
+mod tray;
+#[cfg(feature = "tray")]
+pub use tray::StatusNotifier;
 
 const CLASS: *const u16 = w!("Solor.Window");
 
@@ -847,6 +851,10 @@ impl Drop for NativeWindow {
 
 unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     let messages = WINDOWS.with_borrow(|all| all.get(&hwnd).and_then(Weak::upgrade));
+    #[cfg(feature = "tray")]
+    if messages.is_none() && tray::dispatch(hwnd, msg, wp, lp) {
+        return 0;
+    }
     // SAFETY: Win32 supplies the matching live HWND and message-specific
     // arguments. Pointer-valued parameters are used only during this call.
     unsafe {
