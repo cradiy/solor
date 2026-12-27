@@ -20,8 +20,9 @@ use windows::{
     Data::Xml::Dom::{XmlDocument, XmlElement, XmlLoadSettings},
     Foundation::TypedEventHandler,
     UI::Notifications::{
-        NotificationSetting, ToastDismissalReason, ToastDismissedEventArgs, ToastFailedEventArgs,
-        ToastNotification, ToastNotificationManager, ToastNotifier,
+        NotificationData, NotificationSetting, NotificationUpdateResult, ToastDismissalReason,
+        ToastDismissedEventArgs, ToastFailedEventArgs, ToastNotification, ToastNotificationManager,
+        ToastNotifier,
     },
     core::{GUID, HSTRING, Interface, Ref, h},
 };
@@ -143,8 +144,35 @@ impl NotificationCenter {
             ) || !note.actions.is_empty(),
             "Windows reminders and alarms require at least one button"
         );
-        self.show_xml(&note.id, &xml(&note, self.0.icon.as_deref()))
-            .await
+        let content = xml(&note, self.0.icon.as_deref());
+        self.show_xml_with(&note.id, &content, |toast| {
+            if let Some(percent) = note.progress {
+                toast.SetData(&progress_data(percent, &note.body)?)?;
+            }
+            Ok(())
+        })
+        .await
+    }
+
+    /// Updates a notification posted with `Notification::progress` without sending
+    /// another banner. Returns false if the item has left Notification Center.
+    pub async fn update_progress(&self, id: &str, percent: u8, status: &str) -> Result<bool> {
+        ensure!(percent <= 100, "notification progress exceeds 100");
+        self.update_data(id, &progress_data(percent, status)?).await
+    }
+
+    /// Updates bound fields in a toast using its Solor ID. Windows reports whether
+    /// the item exists, even if its XML does not reference the supplied keys.
+    pub async fn update_data(&self, id: &str, data: &NotificationData) -> Result<bool> {
+        let (tag, group) = identity(id);
+        match self
+            .windows_notifier()
+            .UpdateWithTagAndGroup(data, &tag, &group)?
+        {
+            NotificationUpdateResult::Succeeded => Ok(true),
+            NotificationUpdateResult::NotificationNotFound => Ok(false),
+            result => anyhow::bail!("Windows notification update failed: {result:?}"),
+        }
     }
 
     /// Access the WinRT notifier for this application, e.g. to manage scheduled toasts.
@@ -350,6 +378,18 @@ fn route_actions(document: &XmlDocument, instance: Uuid, id: &str) -> Result<()>
     Ok(())
 }
 
+fn progress_data(percent: u8, status: &str) -> Result<NotificationData> {
+    let data = NotificationData::new()?;
+    let values = data.Values()?;
+    values.Insert(
+        h!("value"),
+        &HSTRING::from((f64::from(percent) / 100.).to_string()),
+    )?;
+    values.Insert(h!("label"), &HSTRING::from(format!("{percent}%")))?;
+    values.Insert(h!("status"), &HSTRING::from(status))?;
+    Ok(data)
+}
+
 fn xml(note: &Notification, icon: Option<&str>) -> String {
     let scenario = match note.scenario {
         NotificationScenario::Normal => "",
@@ -371,12 +411,10 @@ fn xml(note: &Notification, icon: Option<&str>) -> String {
             escape(icon)
         ));
     }
-    if let Some(percent) = note.progress {
-        xml.push_str(&format!(
-            r#"<progress value="{}" valueStringOverride="{percent}%" status="{}"/>"#,
-            f64::from(percent) / 100.,
-            escape(&note.body)
-        ));
+    if note.progress.is_some() {
+        xml.push_str(
+            r#"<progress value="{value}" valueStringOverride="{label}" status="{status}"/>"#,
+        );
     }
     xml.push_str("</binding></visual>");
     if !note.actions.is_empty() {

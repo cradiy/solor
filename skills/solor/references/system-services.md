@@ -60,6 +60,8 @@ Use `NotificationOptions::app_icon` for a center-wide override and `Notification
 
 Use `.scenario(NotificationScenario::Reminder)`, `Alarm`, `IncomingCall` or `Urgent` on a `Notification`. Include a button for reminders and alarms. Other hosts use their ordinary presentation. Windows controls urgent delivery and can ask the user for permission.
 
+- Post progress with `.progress(25)`, then call `center.update_progress("export", 75, "Copying photos").await?` with the same ID. This updates the banner or its history entry in place. A banner timeout can leave the history entry available. If the item is gone, the call returns `false`. Use `show` again only when a new banner is appropriate.
+- For custom XML bindings use `center.update_data(id, &data).await?` with WinRT `NotificationData`. A successful update confirms that Windows found the toast. Match the data keys to the placeholders in your XML.
 - For custom layouts use `center.show_xml(id, xml).await?`. It shares replacement, withdrawal and event routing with `show`. App launch and button arguments become action IDs. Set `hint-inputId` to route one text field to `Replied`. System and protocol actions retain their native behavior.
 - Use `show_xml_with(id, xml, |toast| { toast.SetSuppressPopup(true)?; Ok(()) })` to configure WinRT before posting. Direct calls through `windows_notifier()` bypass center tracking.
 - For a custom activation format or multiple input values, use `WindowsNotificationRegistration::register(&options, callback)` as the sole registration for that app ID. Keep it on the UI thread, post via `.notifier()` and forward the callback's borrowed arguments and input pairs to your app. Registration lasts for the running process.

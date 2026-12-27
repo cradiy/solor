@@ -1,4 +1,4 @@
-//! Send, replace and withdraw a system notification from the same window.
+//! Send, update and withdraw a system notification from the same window.
 use solor::{SharedString, Styled, Ui, component, div, px, rgb, text};
 use solor_platform::{
     Notification, NotificationCenter, NotificationEvent, NotificationOptions,
@@ -7,6 +7,7 @@ use solor_platform::{
 
 const APP_ID: &str = "org.solor.Notifications";
 const APP_NAME: &str = "Solor";
+const INITIAL_PROGRESS: u8 = 25;
 
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 const WEB_ICON: &str = concat!(
@@ -27,6 +28,33 @@ fn notification_options() -> NotificationOptions {
         .app_icon(WEB_ICON)
         .web_service_worker("./solor-notifications.js");
     options
+}
+
+async fn send(center: &NotificationCenter, percent: u8) -> anyhow::Result<String> {
+    let status = format!("{percent}% complete");
+    let updating = percent != INITIAL_PROGRESS;
+    #[cfg(target_os = "windows")]
+    if updating {
+        let found = center.update_progress("export", percent, &status).await?;
+        return Ok(if found {
+            format!("Updated · {percent}%")
+        } else {
+            "Send a notification first".into()
+        });
+    }
+    let mut note = Notification::new("export", "Exporting photos", status).silent(updating);
+    let capabilities = center.capabilities();
+    if capabilities.progress {
+        note = note.progress(percent);
+    }
+    if capabilities.inline_reply {
+        note = note.reply("comment", "Comment", "Add a comment");
+    }
+    if capabilities.actions {
+        note = note.action("view", "View export");
+    }
+    center.show(note).await?;
+    Ok(format!("Sent · {percent}%"))
 }
 
 #[solor_platform::main]
@@ -111,25 +139,7 @@ fn main() -> anyhow::Result<()> {
                                 }
                             }
                             let result = if let Some(percent) = progress {
-                                let mut note = Notification::new(
-                                    "export",
-                                    "Exporting photos",
-                                    format!("{percent}% complete"),
-                                )
-                                .silent(percent > 25);
-                                if center.capabilities().progress {
-                                    note = note.progress(percent);
-                                }
-                                if center.capabilities().inline_reply {
-                                    note = note.reply("comment", "Comment", "Add a comment");
-                                }
-                                if center.capabilities().actions {
-                                    note = note.action("view", "View export");
-                                }
-                                center
-                                    .show(note)
-                                    .await
-                                    .map(|()| format!("Sent · {percent}%"))
+                                send(&center, percent).await
                             } else {
                                 center
                                     .remove("export")
@@ -158,7 +168,7 @@ fn main() -> anyhow::Result<()> {
                         .flex_row()
                         .flex_wrap()
                         .gap(px(10.0))
-                        .child(button("Send", Some(25)))
+                        .child(button("Send", Some(INITIAL_PROGRESS)))
                         .child(button("Update", Some(75)))
                         .child(button("Withdraw", None)),
                 )
