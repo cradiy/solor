@@ -1,12 +1,12 @@
 //! A hidden top-level HWND receives shell broadcasts independently of application windows.
 use super::*;
+use anyhow::Context;
 use solor::platform::{ApplicationSender, TrayEvent, TrayOptions};
 use windows_sys::Win32::UI::Shell::{
     NIF_ICON, NIF_MESSAGE, NIF_SHOWTIP, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NIM_SETVERSION,
     NIN_SELECT, NOTIFYICON_VERSION_4, NOTIFYICONDATAW, Shell_NotifyIconW,
 };
 
-mod icon;
 mod menu;
 
 const CALLBACK: u32 = WM_APP + 1;
@@ -47,8 +47,19 @@ impl Content {
             }
             len += ch.encode_utf16(&mut tooltip[len..]).len();
         }
+        // SAFETY: Reads the thread's small icon metric without accessing application memory.
+        let target = unsafe { GetSystemMetrics(SM_CXSMICON) } as u32;
+        let image = options
+            .icons()
+            .iter()
+            .min_by_key(|image| {
+                let size = image.dimensions();
+                let side = size.width.min(size.height);
+                (side < target, side.abs_diff(target))
+            })
+            .context("missing tray icon")?;
         Ok(Self {
-            icon: icon::Icon::new(options.icons())?,
+            icon: icon::Icon::new(image)?,
             tooltip,
             menu: menu::Menu::new(options.menu)?,
         })

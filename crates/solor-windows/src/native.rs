@@ -52,6 +52,7 @@ mod appearance;
 use appearance::Appearance;
 mod content;
 mod frame;
+mod icon;
 mod taskbar;
 #[cfg(feature = "tray")]
 mod tray;
@@ -286,11 +287,11 @@ fn decorated_style(options: &WindowOptions<'_>) -> u32 {
     style
 }
 
-fn title_string(title: &str) -> io::Result<Vec<u16>> {
-    if title.contains('\0') {
+fn wide_string(value: &str) -> io::Result<Vec<u16>> {
+    if value.contains('\0') {
         return Err(io::ErrorKind::InvalidInput.into());
     }
-    Ok(title.encode_utf16().chain([0]).collect())
+    Ok(value.encode_utf16().chain([0]).collect())
 }
 
 fn outer_size(size: Size, dpi: u32, style: u32, ex: u32) -> Result<POINT> {
@@ -322,7 +323,7 @@ fn outer_pixels(pixels: DeviceSize, dpi: u32, style: u32, ex: u32) -> Result<POI
 
 impl NativeWindow {
     pub(super) fn new(options: &WindowOptions<'_>, direct_composition: bool) -> Result<Self> {
-        let title = title_string(options.title)?;
+        let title = wide_string(options.title)?;
         let taskbar = taskbar::Taskbar::new(options.skip_taskbar)?;
         let initial = initial_size(options)?;
         let content = content::ContentFit::new(options)?;
@@ -475,6 +476,10 @@ impl NativeWindow {
     pub(super) fn show(&self) {
         if self.messages.mapping.replace(Mapping::Mapped) == Mapping::Hidden {
             self.reveal_if_hidden();
+            // A quick hide/show can retain the button without a second TaskbarButtonCreated.
+            if let Err(error) = self.messages.taskbar.restore(self.hwnd) {
+                log::error!("Failed to restore taskbar button: {error}");
+            }
             return;
         }
         let command = if self.start_minimized.take() {
@@ -489,7 +494,6 @@ impl NativeWindow {
 
     pub(super) fn hide(&self) {
         self.messages.mapping.set(Mapping::Hidden);
-        self.messages.taskbar.hidden();
         self.show_as(SW_HIDE);
     }
 
@@ -602,7 +606,7 @@ impl NativeWindow {
     }
 
     pub(super) fn set_title(&self, title: &str) -> io::Result<()> {
-        let title = title_string(title)?;
+        let title = wide_string(title)?;
         // SAFETY: The terminated string lives until the synchronous call returns.
         if unsafe { SetWindowTextW(self.hwnd, title.as_ptr()) } == 0 {
             return Err(io::Error::last_os_error());

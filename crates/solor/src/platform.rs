@@ -390,6 +390,10 @@ pub trait PlatformWindow: std::any::Any {
     fn set_taskbar_progress(&self, _progress: TaskbarProgress) -> std::io::Result<()> {
         Err(std::io::ErrorKind::Unsupported.into())
     }
+    /// Sets or removes the status icon on this window's taskbar button.
+    fn set_taskbar_overlay(&self, _overlay: Option<TaskbarOverlay>) -> std::io::Result<()> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
     /// Requests a title update on the host.
     fn set_title(&self, _title: &str) -> std::io::Result<()> {
         Err(std::io::ErrorKind::Unsupported.into())
@@ -701,6 +705,13 @@ impl WindowHandle {
             ));
         }
         window.set_taskbar_progress(progress)
+    }
+
+    /// Sets a Windows taskbar overlay independently of progress. Pass `None` to
+    /// clear this window's overlay. Windows may show another window's overlay
+    /// on a grouped button. Other platforms return `Unsupported`.
+    pub fn set_taskbar_overlay(&self, overlay: Option<TaskbarOverlay>) -> std::io::Result<()> {
+        self.live_window()?.set_taskbar_overlay(overlay)
     }
 
     /// Updates the native window title or the browser tab title.
@@ -1084,6 +1095,25 @@ pub enum WindowControl {
     ToggleDecorations,
     /// Close this window on click.
     Close,
+}
+
+/// A status icon drawn over a window's taskbar button.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TaskbarOverlay {
+    /// Square artwork, typically 16 by 16 pixels at 96 DPI.
+    pub icon: crate::ImageAsset,
+    /// Accessible text describing the status conveyed by the icon.
+    pub description: String,
+}
+
+impl TaskbarOverlay {
+    /// Pairs an application-provided icon with its accessible description.
+    pub fn new(icon: crate::ImageAsset, description: impl Into<String>) -> Self {
+        Self {
+            icon,
+            description: description.into(),
+        }
+    }
 }
 
 /// Progress shown on a window's taskbar button. Values are percentages from 0 to 100.

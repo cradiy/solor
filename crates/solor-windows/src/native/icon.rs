@@ -1,5 +1,4 @@
 use super::*;
-use anyhow::Context;
 use solor::ImageAsset;
 
 pub(super) struct Icon(pub(super) HICON);
@@ -20,20 +19,10 @@ impl Drop for Bitmap {
 }
 
 impl Icon {
-    pub(super) fn new(images: &[ImageAsset]) -> Result<Self> {
-        // SAFETY: Reads the thread's small icon metric without accessing application memory.
-        let target = unsafe { GetSystemMetrics(SM_CXSMICON) } as u32;
-        let image = images
-            .iter()
-            .min_by_key(|image| {
-                let size = image.dimensions();
-                let side = size.width.min(size.height);
-                (side < target, side.abs_diff(target))
-            })
-            .context("missing tray icon")?;
+    pub(super) fn new(image: &ImageAsset) -> io::Result<Self> {
         let size = image.dimensions();
-        let width = i32::try_from(size.width)?;
-        let height = i32::try_from(size.height)?;
+        let width = i32::try_from(size.width).map_err(|_| io::ErrorKind::InvalidInput)?;
+        let height = i32::try_from(size.height).map_err(|_| io::ErrorKind::InvalidInput)?;
         let info = BITMAPINFO {
             bmiHeader: BITMAPINFOHEADER {
                 biSize: size_of::<BITMAPINFOHEADER>() as u32,
@@ -61,7 +50,7 @@ impl Icon {
                 0,
             ));
             if color.0.is_null() || bits.is_null() {
-                return Err(io::Error::last_os_error().into());
+                return Err(io::Error::last_os_error());
             }
             let pixels = bits.cast::<[u8; 4]>();
             for (i, &[r, g, b, a]) in image.pixels().iter().enumerate() {
@@ -75,7 +64,7 @@ impl Icon {
             // copies both bitmaps, so neither GDI object escapes this scope.
             let mask = Bitmap(CreateBitmap(width, height, 1, 1, mask.as_ptr().cast()));
             if mask.0.is_null() {
-                return Err(io::Error::last_os_error().into());
+                return Err(io::Error::last_os_error());
             }
             let icon = CreateIconIndirect(&ICONINFO {
                 fIcon: 1,
@@ -84,7 +73,7 @@ impl Icon {
                 ..Default::default()
             });
             if icon.is_null() {
-                return Err(io::Error::last_os_error().into());
+                return Err(io::Error::last_os_error());
             }
             Ok(Self(icon))
         }
