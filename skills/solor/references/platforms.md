@@ -27,7 +27,7 @@ cargo solor build web -p solor-gallery --example web_canvas --out-dir dist
 | --- | --- | --- |
 | Terminal | `cargo run -p <package> --bin <binary>` in an interactive terminal. Pass application arguments after `--`. | Build the binary with Cargo. See [terminal host modes](tui.md). |
 | Linux Wayland or macOS | `solor run desktop` or `cargo run` | Use the application's native packaging workflow. |
-| Windows 11 | `solor run desktop` or `cargo run` with opaque, independent CPU windows. | Build the application with Cargo. |
+| Windows 11 | `solor run desktop` or `cargo run` with opaque CPU windows. Use `.parent(&owner)` for an auxiliary window that can outlive its owner or `.modal_for(&owner)` for a dialog that blocks its owner. | Build the application with Cargo. |
 | Web | `solor doctor web`, then `solor run web` | `solor build web --out-dir dist` emits a static site. |
 | Android | `solor doctor android`, then `solor run android --log` | `solor build android` emits an APK. Use `--release --format aab` for an App Bundle and configure signing for your distribution workflow. |
 

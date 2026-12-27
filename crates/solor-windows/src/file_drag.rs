@@ -45,6 +45,7 @@ pub(super) fn request(window: &Window, paths: Vec<PathBuf>) -> FileDrag {
 fn can_drag(window: &Window) -> bool {
     // SAFETY: Both queries read input state on the window thread.
     window.is_open()
+        && !window.blocked()
         && unsafe { GetCapture() == window.native.hwnd && GetKeyState(VK_LBUTTON.into()) < 0 }
 }
 

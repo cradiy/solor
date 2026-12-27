@@ -101,7 +101,10 @@ impl Target {
         if !self.supported.get() || !allowed.contains(DROPEFFECT_COPY) {
             return None;
         }
-        let window = self.window.upgrade().filter(|w| w.is_open())?;
+        let window = self
+            .window
+            .upgrade()
+            .filter(|w| w.is_open() && !w.blocked())?;
         let hwnd = window.native.hwnd;
         // SAFETY: The HWND is live and client is writable for this call.
         let dpi = unsafe {

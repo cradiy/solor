@@ -9,6 +9,7 @@ mod ime;
 mod input;
 mod keyboard;
 mod native;
+mod ownership;
 mod shell;
 
 use std::{
@@ -31,6 +32,7 @@ use solor::{
 
 pub use file_picker::{select_directories, select_files, select_save_path};
 use native::{Event, NativeWindow};
+use ownership::Ownership;
 pub use shell::{open_file_with_system, open_url};
 
 type ErrorHandler = Rc<dyn Fn(WindowHandle, &anyhow::Error)>;
@@ -152,14 +154,11 @@ impl WindowsApplication {
             "Windows CPU presentation requires an opaque window"
         );
         ensure!(
-            options.parent.is_none() && !options.modal,
-            "owned and modal windows are unavailable on Windows"
-        );
-        ensure!(
             options.content_pixels.is_none(),
             "automatic content sizing is unavailable on Windows"
         );
         let window = Rc::new(Window {
+            ownership: Ownership::new(&self.0, &options)?,
             native: NativeWindow::new(&options)?,
             open: Cell::new(true),
             dirty: Cell::new(true),
@@ -186,7 +185,11 @@ impl WindowsApplication {
                 last_frame: None,
             })?;
             window.native.sync_fullscreen()?;
+            window.attach_owner()?;
             window.native.show();
+            if window.blocked() {
+                window.activate();
+            }
             runtime.windows.borrow_mut().push(registered);
         }
         Ok(handle)
@@ -195,6 +198,7 @@ impl WindowsApplication {
 
 struct Window {
     native: NativeWindow,
+    ownership: Ownership,
     open: Cell<bool>,
     dirty: Cell<bool>,
     guard: RefCell<Option<Rc<dyn Fn() -> bool>>>,
@@ -221,10 +225,20 @@ impl Window {
     }
 
     fn request_close(&self) {
+        if self.blocked() {
+            self.activate();
+            return;
+        }
         let guard = self.guard.borrow().clone();
         if guard.is_none_or(|allow| allow()) {
             self.close();
         }
+    }
+}
+
+impl Drop for Window {
+    fn drop(&mut self) {
+        self.close();
     }
 }
 
@@ -234,8 +248,7 @@ impl PlatformWindow for Window {
     }
 
     fn close(&self) {
-        self.open.set(false);
-        self.waker.wake_by_ref();
+        self.close_tree();
     }
 
     fn request_redraw(&self) {
@@ -303,7 +316,11 @@ impl PlatformWindow for Window {
     }
 
     fn activate(&self) {
-        self.native.activate();
+        if let Some(dialog) = self.active_dialog() {
+            dialog.activate();
+        } else {
+            self.native.activate();
+        }
     }
 }
 

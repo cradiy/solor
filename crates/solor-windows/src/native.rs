@@ -176,18 +176,19 @@ pub(super) struct NativeWindow {
     pub(super) hwnd: HWND,
     pub(super) appearance: Cell<Appearance>,
     messages: Rc<Messages>,
-    resizable: bool,
+    decorated_style: u32,
     refresh: Duration,
 }
 
-fn style(decorations: bool, resizable: bool) -> u32 {
-    if !decorations {
-        WS_POPUP
-    } else if resizable {
-        WS_OVERLAPPEDWINDOW
-    } else {
-        WS_OVERLAPPEDWINDOW & !(WS_THICKFRAME | WS_MAXIMIZEBOX)
+fn decorated_style(options: &WindowOptions<'_>) -> u32 {
+    let mut style = WS_OVERLAPPEDWINDOW;
+    if !options.resizable {
+        style &= !(WS_THICKFRAME | WS_MAXIMIZEBOX);
     }
+    if options.modal {
+        style &= !WS_MINIMIZEBOX;
+    }
+    style
 }
 
 fn title_string(title: &str) -> io::Result<Vec<u16>> {
@@ -223,7 +224,12 @@ fn outer_size(size: Size, dpi: u32, style: u32, ex: u32) -> Result<POINT> {
 impl NativeWindow {
     pub(super) fn new(options: &WindowOptions<'_>) -> Result<Self> {
         let title = title_string(options.title)?;
-        let style = style(options.native_decorations, options.resizable);
+        let decorated_style = decorated_style(options);
+        let style = if options.native_decorations {
+            decorated_style
+        } else {
+            WS_POPUP
+        };
         let ex = if options.always_on_top {
             WS_EX_TOPMOST
         } else {
@@ -276,7 +282,7 @@ impl NativeWindow {
                 hwnd,
                 appearance: Cell::default(),
                 messages,
-                resizable: options.resizable,
+                decorated_style,
                 refresh,
             };
             window.refresh_appearance();
@@ -339,6 +345,62 @@ impl NativeWindow {
         }
     }
 
+    pub(super) fn set_owner(&self, parent: Option<&Self>) -> io::Result<()> {
+        let owner = parent.map_or(null_mut(), |w| w.hwnd);
+        // SAFETY: These are live top-level windows on the same UI thread.
+        // GWLP_HWNDPARENT changes ownership without converting to WS_CHILD.
+        unsafe {
+            SetLastError(ERROR_SUCCESS);
+            if SetWindowLongPtrW(self.hwnd, GWLP_HWNDPARENT, owner as _) == 0
+                && GetLastError() != ERROR_SUCCESS
+            {
+                return Err(io::Error::last_os_error());
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn detach_owner(&self) {
+        if let Err(error) = self.set_owner(None) {
+            log::error!("Failed to detach owned window: {error}");
+        }
+    }
+
+    pub(super) fn reveal_if_hidden(&self) {
+        // SAFETY: A minimized owner can hide its owned windows. Show the
+        // surviving HWND on its UI thread without taking foreground focus.
+        unsafe {
+            if IsWindowVisible(self.hwnd) == 0 {
+                ShowWindow(self.hwnd, SW_SHOWNA);
+            }
+        }
+    }
+
+    pub(super) fn foreground(&self) -> bool {
+        // SAFETY: Only compare the current foreground handle with the live HWND.
+        unsafe { GetForegroundWindow() == self.hwnd }
+    }
+
+    pub(super) fn set_enabled(&self, enabled: bool) {
+        // SAFETY: EnableWindow can dispatch focus and capture loss synchronously.
+        // No event queue or child list borrow is held across the call.
+        unsafe { EnableWindow(self.hwnd, enabled.into()) };
+        if !enabled {
+            self.messages.queue.borrow_mut().retain(|event| {
+                matches!(
+                    event,
+                    Event::Input(
+                        WindowEvent::KeyboardFocus(false)
+                            | WindowEvent::FileDropHover { hovered: false, .. }
+                    )
+                )
+            });
+            self.enqueue(Event::Input(WindowEvent::Pointer(
+                solor::pointer::PointerInput::Cancel(crate::input::MOUSE),
+            )));
+        }
+    }
+
     pub(super) fn activate(&self) {
         // SAFETY: The window is live and owned by this thread.
         unsafe {
@@ -376,15 +438,16 @@ impl NativeWindow {
 
     pub(super) fn control(&self, control: WindowControl) {
         let hwnd = self.hwnd;
+        let resizable = self.decorated_style & WS_THICKFRAME != 0;
         // SAFETY: The system may re-enter the procedure. No message queue
         // borrow is held across these calls, including the modal sizing loop.
         unsafe {
             match control {
-                WindowControl::Minimize => {
+                WindowControl::Minimize if self.decorated_style & WS_MINIMIZEBOX != 0 => {
                     ShowWindow(hwnd, SW_MINIMIZE);
                 }
                 _ if self.fullscreen() => {}
-                WindowControl::ToggleMaximize if self.resizable => {
+                WindowControl::ToggleMaximize if resizable => {
                     ShowWindow(
                         hwnd,
                         if IsZoomed(hwnd) != 0 {
@@ -396,7 +459,11 @@ impl NativeWindow {
                 }
                 WindowControl::ToggleDecorations => {
                     let old = GetWindowLongW(hwnd, GWL_STYLE) as u32;
-                    let frame = style(old & WS_CAPTION == 0, self.resizable);
+                    let frame = if old & WS_CAPTION == 0 {
+                        self.decorated_style
+                    } else {
+                        WS_POPUP
+                    };
                     if let Err(error) =
                         frame::set_frame(hwnd, frame).and_then(|_| frame::refresh(hwnd))
                     {
@@ -405,7 +472,7 @@ impl NativeWindow {
                 }
                 WindowControl::Drag | WindowControl::Resize(_) => {
                     let hit = match control {
-                        WindowControl::Resize(edge) if self.resizable => match edge {
+                        WindowControl::Resize(edge) if resizable => match edge {
                             ResizeEdge::Top => HTTOP,
                             ResizeEdge::TopRight => HTTOPRIGHT,
                             ResizeEdge::Right => HTRIGHT,
