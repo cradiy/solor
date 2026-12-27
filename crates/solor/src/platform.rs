@@ -9,6 +9,7 @@ mod drag;
 #[doc(hidden)]
 pub mod evdev;
 mod file_picker;
+mod jump_list;
 mod listeners;
 mod mounted;
 mod navigation;
@@ -29,6 +30,7 @@ pub use drag::{
     SystemDragId, SystemDragOptions, SystemDragResponse, SystemDragSession,
 };
 pub use file_picker::{FileFilter, FilePickerOptions, PickerOptions};
+pub use jump_list::{JumpList, JumpListTask};
 #[doc(hidden)]
 pub use listeners::WindowListeners;
 pub use mounted::{FrameToken, UiWindow, ViewRenderer};

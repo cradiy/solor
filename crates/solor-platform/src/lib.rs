@@ -100,13 +100,13 @@ pub use solor::platform::{
     AppMenuSubmenu, AppMenuToggle, ApplicationSender, AudioOutput, AudioOutputKind,
     AudioOutputState, BackdropCapabilities, BackdropFallback, BackdropMaterial, BackdropRegion,
     BevelProfile, ColorScheme, DragSourceWindowPolicy, FileFilter, FilePickerOptions, FramePacing,
-    FrameRates, FrameStats, FrameTiming, GpuMemoryPolicy, HapticFeedback, InsetHandling,
-    MemoryTrimLevel, PendingContentSize, PickerOptions, PopupAdjustment, PopupAnchor, PopupOptions,
-    Renderer, ResizeEdge, ScreenOrientation, SubmissionTiming, SurfaceRect, SystemBarAppearance,
-    SystemBarStyle, SystemDragEnd, SystemDragEvent, SystemDragId, SystemDragOptions,
-    SystemDragResponse, SystemDragSession, TaskbarOverlay, TaskbarProgress, ThermalState,
-    ThumbnailButton, TitleBarControls, WindowBackground, WindowContentSize, WindowControl,
-    WindowHandle, WindowInsets, WindowOptions, WindowState, WindowSubscription,
+    FrameRates, FrameStats, FrameTiming, GpuMemoryPolicy, HapticFeedback, InsetHandling, JumpList,
+    JumpListTask, MemoryTrimLevel, PendingContentSize, PickerOptions, PopupAdjustment, PopupAnchor,
+    PopupOptions, Renderer, ResizeEdge, ScreenOrientation, SubmissionTiming, SurfaceRect,
+    SystemBarAppearance, SystemBarStyle, SystemDragEnd, SystemDragEvent, SystemDragId,
+    SystemDragOptions, SystemDragResponse, SystemDragSession, TaskbarOverlay, TaskbarProgress,
+    ThermalState, ThumbnailButton, TitleBarControls, WindowBackground, WindowContentSize,
+    WindowControl, WindowHandle, WindowInsets, WindowOptions, WindowState, WindowSubscription,
 };
 #[cfg(target_os = "linux")]
 pub use solor_linux::{
@@ -296,6 +296,34 @@ pub fn observe_app_lifecycle(
     )))]
     {
         drop(listener);
+        Err(std::io::Error::from(std::io::ErrorKind::Unsupported).into())
+    }
+}
+
+/// Replaces the application's Windows Jump List. Other platforms return Unsupported.
+/// Tasks persist after exit and launch a new process with the supplied arguments.
+pub async fn set_jump_list(list: JumpList) -> Result<()> {
+    #[cfg(target_os = "windows")]
+    {
+        solor_windows::set_jump_list(list).await
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        drop(list);
+        Err(std::io::Error::from(std::io::ErrorKind::Unsupported).into())
+    }
+}
+
+/// Reports an opened file to Windows Recent Documents. Other platforms return Unsupported.
+/// Visibility depends on file associations and the user's history settings.
+pub async fn add_recent_document(path: impl AsRef<std::path::Path>) -> Result<()> {
+    #[cfg(target_os = "windows")]
+    {
+        solor_windows::add_recent_document(path.as_ref()).await
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        drop(path);
         Err(std::io::Error::from(std::io::ErrorKind::Unsupported).into())
     }
 }

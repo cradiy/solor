@@ -9,6 +9,7 @@ mod file_picker;
 mod gpu;
 mod ime;
 mod input;
+mod jump_list;
 mod keyboard;
 mod native;
 #[cfg(feature = "notifications")]
@@ -36,6 +37,7 @@ use solor::{
 };
 
 pub use file_picker::{select_directories, select_files, select_save_path};
+pub use jump_list::{add_recent_document, set_jump_list};
 #[cfg(feature = "tray")]
 pub use native::StatusNotifier;
 use native::{Event, NativeWindow};

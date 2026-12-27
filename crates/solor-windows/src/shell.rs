@@ -63,10 +63,7 @@ pub(super) async fn run<T: Send + 'static>(
 ) -> Result<T> {
     // SAFETY: Both calls query the invoking thread. HWND is an opaque OS identifier.
     let (owner, thread) = unsafe { (GetActiveWindow() as usize, GetCurrentThreadId()) };
-    let work = move || {
-        // SAFETY: This fresh thread owns the apartment until all shell interfaces drop.
-        unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()? };
-        let _apartment = Apartment;
+    run_background(move || {
         let owner = if owner == 0 {
             None
         } else {
@@ -79,6 +76,18 @@ pub(super) async fn run<T: Send + 'static>(
             Some(hwnd)
         };
         run(owner)
+    })
+    .await
+}
+
+pub(super) async fn run_background<T: Send + 'static>(
+    run: impl FnOnce() -> Result<T> + Send + 'static,
+) -> Result<T> {
+    let work = move || {
+        // SAFETY: This fresh thread owns the apartment until all shell interfaces drop.
+        unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()? };
+        let _apartment = Apartment;
+        run()
     };
     let (tx, rx) = oneshot::channel();
     std::thread::Builder::new()
