@@ -88,7 +88,9 @@ impl Input {
                     apply_cursor(self.cursor.get().unwrap_or(Cursor::Default));
                     return Some(1);
                 }
-                WM_MOUSELEAVE | WM_NCMOUSELEAVE => {
+                // Moving from the maximize button to a resize edge stays
+                // within the non-client area, so Windows sends no leave.
+                WM_MOUSELEAVE | WM_NCMOUSELEAVE | WM_NCMOUSEMOVE => {
                     let flags = if msg == WM_MOUSELEAVE {
                         TME_LEAVE
                     } else {

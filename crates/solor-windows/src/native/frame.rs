@@ -6,6 +6,49 @@ pub(super) struct Restore {
     placement: WINDOWPLACEMENT,
 }
 
+pub(super) fn resize_hit(hwnd: HWND, lp: LPARAM) -> Option<u32> {
+    let mut rect = RECT::default();
+    // SAFETY: The window procedure owns this HWND. All coordinates and
+    // metrics are in physical pixels for the window's current monitor.
+    let (border_x, border_y) = unsafe {
+        if IsZoomed(hwnd) != 0 || GetWindowRect(hwnd, &mut rect) == 0 {
+            return None;
+        }
+        let dpi = GetDpiForWindow(hwnd);
+        let padding = GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
+        (
+            GetSystemMetricsForDpi(SM_CXSIZEFRAME, dpi) + padding,
+            GetSystemMetricsForDpi(SM_CYSIZEFRAME, dpi) + padding,
+        )
+    };
+    let x = lp as i16 as i32;
+    let y = (lp >> 16) as i16 as i32;
+    let left = x - rect.left;
+    let right = rect.right - 1 - x;
+    let top = y - rect.top;
+    let bottom = rect.bottom - 1 - y;
+    let dx = left.min(right);
+    let dy = top.min(bottom);
+    if dx < 0 || dy < 0 || (dx >= border_x && dy >= border_y) {
+        return None;
+    }
+    // Extend corner grips along both edges without widening the border.
+    Some(if dx < 2 * border_x && dy < 2 * border_y {
+        match (left < right, top < bottom) {
+            (true, true) => HTTOPLEFT,
+            (true, false) => HTBOTTOMLEFT,
+            (false, true) => HTTOPRIGHT,
+            (false, false) => HTBOTTOMRIGHT,
+        }
+    } else if dx < border_x {
+        if left < right { HTLEFT } else { HTRIGHT }
+    } else if top < bottom {
+        HTTOP
+    } else {
+        HTBOTTOM
+    })
+}
+
 impl NativeWindow {
     pub(crate) fn fullscreen(&self) -> bool {
         self.messages.restore.get().is_some()

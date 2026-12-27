@@ -785,9 +785,13 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                 WM_NCMOUSEMOVE | WM_NCLBUTTONDOWN | WM_NCLBUTTONDBLCLK if !m.custom_frame.get() => {
                 }
                 WM_NCHITTEST if m.custom_frame.get() && m.restore.get().is_none() => {
-                    if GetWindowLongW(hwnd, GWL_STYLE) as u32 & WS_MAXIMIZEBOX != 0
-                        && m.maximize_button_at(hwnd, lp)
+                    let style = GetWindowLongW(hwnd, GWL_STYLE) as u32;
+                    if style & WS_THICKFRAME != 0
+                        && let Some(hit) = frame::resize_hit(hwnd, lp)
                     {
+                        return hit as _;
+                    }
+                    if style & WS_MAXIMIZEBOX != 0 && m.maximize_button_at(hwnd, lp) {
                         return HTMAXBUTTON as _;
                     }
                     return HTCLIENT as _;
