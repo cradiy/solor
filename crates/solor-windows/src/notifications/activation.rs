@@ -21,6 +21,35 @@ use windows::{
     },
     core::{BOOL, GUID, HSTRING, IUnknown, Interface, PCWSTR, Ref, implement},
 };
+use windows_registry::{CLASSES_ROOT, CURRENT_USER, Key};
+
+const ACTIVATION_ARGUMENT: &str = "-ToastActivated";
+
+fn session_key(path: &str) -> Result<Key> {
+    Ok(CURRENT_USER
+        .options()
+        .create()
+        .read()
+        .write()
+        .volatile()
+        .open(format!(r"Software\Classes\{path}"))?)
+}
+
+fn register_server(class: &str, id: &str) -> Result<()> {
+    let exe = std::env::current_exe()?;
+    let exe = exe.to_str().context("invalid Windows executable path")?;
+    let server = session_key(&format!(r"CLSID\{class}\LocalServer32"))?;
+    if server.values()?.next().is_some() {
+        ensure!(
+            server.get_string("SolorAppId").as_deref() == Ok(id),
+            "notification COM server already registered by another application"
+        );
+    }
+    server.set_string("SolorAppId", id)?;
+    server.set_string("ServerExecutable", exe)?;
+    server.set_string("", format!(r#""{exe}" {ACTIVATION_ARGUMENT}"#))?;
+    Ok(())
+}
 
 /// Standalone WinRT registration for apps that own their toast XML and activation format.
 /// Keep it on the UI thread instead of opening a `NotificationCenter` for the same ID.
@@ -31,6 +60,14 @@ pub struct WindowsNotificationRegistration {
 }
 
 impl WindowsNotificationRegistration {
+    /// Detects a toast launch before normal command-line parsing. The requested
+    /// action arrives through COM after registration.
+    pub fn is_activation_launch() -> bool {
+        std::env::args_os()
+            .nth(1)
+            .is_some_and(|arg| arg == ACTIVATION_ARGUMENT)
+    }
+
     /// Registers the running process. The callback receives the original arguments
     /// and all input key/value pairs synchronously from COM.
     pub fn register(
@@ -47,18 +84,12 @@ impl WindowsNotificationRegistration {
             "invalid Windows notification identity"
         );
         let path = format!(r"AppUserModelId\{id}");
-        let class = if options.windows_register_application {
+        let class = if options.windows_register_application || options.windows_cold_start {
             let uuid = Uuid::new_v5(
                 &Uuid::NAMESPACE_URL,
                 format!("solor:notifications:{id}").as_bytes(),
             );
-            let key = windows_registry::CURRENT_USER
-                .options()
-                .create()
-                .read()
-                .write()
-                .volatile()
-                .open(format!(r"Software\Classes\{path}"))?;
+            let key = session_key(&path)?;
             let value = uuid.braced().to_string();
             if key.values()?.next().is_some() {
                 let existing = key.get_string("CustomActivator")?;
@@ -67,11 +98,14 @@ impl WindowsNotificationRegistration {
                     "notification ID already has a different activator"
                 );
             }
+            if options.windows_cold_start {
+                register_server(&value, id)?;
+            }
             key.set_string("DisplayName", &options.app_name)?;
             key.set_string("CustomActivator", value)?;
             uuid
         } else {
-            let value = windows_registry::CLASSES_ROOT
+            let value = CLASSES_ROOT
                 .open(path)
                 .and_then(|key| key.get_string("CustomActivator"))
                 .context("missing Windows notification registration")?;

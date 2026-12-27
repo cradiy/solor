@@ -17,6 +17,8 @@ pub struct NotificationOptions {
     pub web_service_worker: Option<String>,
     /// Let an unpackaged Windows app register its notification identity for this session.
     pub windows_register_application: bool,
+    /// Also allow Windows to launch this executable for notification activation.
+    pub windows_cold_start: bool,
 }
 
 impl NotificationOptions {
@@ -29,6 +31,7 @@ impl NotificationOptions {
             android_channel: None,
             web_service_worker: None,
             windows_register_application: false,
+            windows_cold_start: false,
         }
     }
 
@@ -55,6 +58,14 @@ impl NotificationOptions {
     /// The default expects the installer to supply an AppUserModelID and CustomActivator.
     pub fn windows_register_application(mut self) -> Self {
         self.windows_register_application = true;
+        self
+    }
+
+    /// Registers the current unpackaged executable for this Windows session.
+    /// Keep the executable at a stable location and open the same notification
+    /// center on startup to receive clicks and replies after the app exits.
+    pub fn windows_cold_start(mut self) -> Self {
+        self.windows_cold_start = true;
         self
     }
 

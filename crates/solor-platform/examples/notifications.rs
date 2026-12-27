@@ -22,7 +22,7 @@ const WEB_ICON: &str = concat!(
 fn notification_options() -> NotificationOptions {
     let options = NotificationOptions::new(APP_ID, APP_NAME).android_channel("exports", "Exports");
     #[cfg(target_os = "windows")]
-    let options = options.windows_register_application();
+    let options = options.windows_cold_start();
     #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
     let options = options
         .app_icon(WEB_ICON)
