@@ -372,6 +372,14 @@ impl PlatformWindow for Window {
         Ok(())
     }
 
+    fn is_always_on_top(&self) -> Option<bool> {
+        Some(self.native.is_always_on_top())
+    }
+
+    fn set_always_on_top(&self, enabled: bool) -> std::io::Result<()> {
+        self.native.set_always_on_top(enabled)
+    }
+
     fn drag_files(&self, paths: Vec<std::path::PathBuf>) -> solor::platform::FileDrag {
         file_drag::request(self, paths)
     }

@@ -40,6 +40,17 @@ fn main() -> Result<()> {
                     .title("Window corners")
                     .top_resize_edge(true)
                     .h(px(44.));
+                let always_on_top = window.is_always_on_top().map(|enabled| {
+                    let pinned = cx.signal(enabled);
+                    let window = window.clone();
+                    Button::new("Always on top")
+                        .selected(pinned)
+                        .on_press(move |cx| {
+                            let enabled = !*cx.read(pinned)?;
+                            window.set_always_on_top(enabled)?;
+                            cx.set(pinned, enabled)
+                        })
+                });
                 let fullscreen = Button::new(Property::from_signal(state, |s| {
                     if s.fullscreen {
                         "Exit fullscreen"
@@ -69,7 +80,13 @@ fn main() -> Result<()> {
                             .p(px(28.))
                             .child(text("Corner radius").text_size(px(22.)).font_weight(600))
                             .child(sizes)
-                            .child(fullscreen),
+                            .child(
+                                div()
+                                    .flex()
+                                    .gap(px(8.))
+                                    .child(fullscreen)
+                                    .children(always_on_top),
+                            ),
                     );
                 provide_widget_theme(theme, root)
             })

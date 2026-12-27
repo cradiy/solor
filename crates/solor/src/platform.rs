@@ -381,6 +381,14 @@ pub trait PlatformWindow: std::any::Any {
     fn set_fullscreen(&self, _fullscreen: bool) -> std::io::Result<()> {
         Err(std::io::ErrorKind::Unsupported.into())
     }
+    /// Returns the host's current always-on-top state, if available.
+    fn is_always_on_top(&self) -> Option<bool> {
+        None
+    }
+    /// Changes whether this window stays above ordinary windows.
+    fn set_always_on_top(&self, _enabled: bool) -> std::io::Result<()> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
     /// Sets the foreground appearance of the host's system bars.
     fn set_system_bar_appearance(&self, _appearance: SystemBarAppearance) -> std::io::Result<()> {
         Err(std::io::ErrorKind::Unsupported.into())
@@ -648,6 +656,24 @@ impl WindowHandle {
             .filter(|window| window.is_open())
             .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::BrokenPipe, "window closed"))?
             .set_fullscreen(fullscreen)
+    }
+
+    /// Returns `None` if the window is closed or the host cannot report its stacking level.
+    pub fn is_always_on_top(&self) -> Option<bool> {
+        self.0
+            .upgrade()
+            .filter(|window| window.is_open())?
+            .is_always_on_top()
+    }
+
+    /// Changes the stacking level requested by [`WindowOptions::always_on_top`].
+    /// Returns `BrokenPipe` for a closed window or `Unsupported` if the host cannot change it.
+    pub fn set_always_on_top(&self, enabled: bool) -> std::io::Result<()> {
+        self.0
+            .upgrade()
+            .filter(|window| window.is_open())
+            .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::BrokenPipe, "window closed"))?
+            .set_always_on_top(enabled)
     }
 
     /// Sets the foreground appearance of the status and navigation bars independently.

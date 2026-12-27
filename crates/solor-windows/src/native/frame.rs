@@ -50,6 +50,39 @@ pub(super) fn resize_hit(hwnd: HWND, lp: LPARAM) -> Option<u32> {
 }
 
 impl NativeWindow {
+    pub(crate) fn is_always_on_top(&self) -> bool {
+        // SAFETY: The live HWND belongs to this thread.
+        unsafe { GetWindowLongW(self.hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST != 0 }
+    }
+
+    pub(crate) fn set_always_on_top(&self, enabled: bool) -> io::Result<()> {
+        if self.is_always_on_top() == enabled {
+            return Ok(());
+        }
+        let level = if enabled {
+            HWND_TOPMOST
+        } else {
+            HWND_NOTOPMOST
+        };
+        // SAFETY: Only change the live HWND's stacking level on its owning thread.
+        // No borrow of the message queue spans the synchronous window messages.
+        if unsafe {
+            SetWindowPos(
+                self.hwnd,
+                level,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
+            )
+        } == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
     pub(crate) fn fullscreen(&self) -> bool {
         self.messages.restore.get().is_some()
     }
