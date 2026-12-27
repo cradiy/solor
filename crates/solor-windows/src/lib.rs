@@ -400,10 +400,15 @@ impl PlatformWindow for Window {
         file_drag::request(self, paths)
     }
 
+    fn set_visible(&self, visible: bool) -> std::io::Result<()> {
+        self.request_visibility(visible);
+        Ok(())
+    }
+
     fn activate(&self) {
         if let Some(dialog) = self.active_dialog() {
             dialog.activate();
-        } else if self.native.shown() {
+        } else if self.native.mapped() {
             self.restore_owners();
             self.native.activate();
         }
@@ -546,7 +551,7 @@ impl<T: Target> Mounted for View<T> {
                 w.motion_listeners.notify(new.reduced_motion);
             }
         }
-        if w.native.shown() {
+        if w.native.mapped() {
             if let Err(error) = w.native.sync_fullscreen() {
                 log::error!("Failed to update window fullscreen mode: {error}");
             }
@@ -563,7 +568,7 @@ impl<T: Target> Mounted for View<T> {
             self.dispatch(WindowEvent::StateChanged(state))?;
         }
         self.handler.poll_tasks(waker)?;
-        if !w.is_open() || (!w.native.shown() && !w.try_show()?) {
+        if !w.is_open() || (w.native.awaiting_first_show() && !w.try_show()?) {
             return Ok(None);
         }
         if !w.native.can_present() {

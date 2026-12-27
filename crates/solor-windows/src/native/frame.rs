@@ -139,7 +139,7 @@ impl NativeWindow {
     pub(crate) fn sync_fullscreen(&self) -> io::Result<()> {
         let pending = &self.messages.pending_fullscreen;
         // Never save a minimized placement or unminimize a background window.
-        if pending.get().is_none() || (self.shown() && !self.can_present()) {
+        if pending.get().is_none() || (self.mapped() && !self.can_present()) {
             return Ok(());
         }
         let hwnd = self.hwnd;

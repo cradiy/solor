@@ -1,5 +1,5 @@
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     rc::{Rc, Weak},
 };
 
@@ -13,6 +13,8 @@ pub(super) struct Ownership {
     parent: Option<WindowHandle>,
     modal: bool,
     children: RefCell<Vec<Weak<Window>>>,
+    // An owner's visibility can mask a child's own request.
+    wants_visible: Cell<bool>,
 }
 
 impl Ownership {
@@ -33,6 +35,7 @@ impl Ownership {
             parent: options.parent.cloned(),
             modal: options.modal,
             children: RefCell::default(),
+            wants_visible: Cell::new(true),
         })
     }
 }
@@ -55,11 +58,60 @@ impl Window {
             .context("parent closed during window creation")?
     }
 
+    fn wants_mapping(&self) -> bool {
+        self.ownership.wants_visible.get()
+            && self.ownership.parent.as_ref().is_none_or(|parent| {
+                parent.with_platform_window::<Window, _>(|owner| owner.native.mapped())
+                    != Some(false)
+            })
+    }
+
+    pub(super) fn request_visibility(&self, visible: bool) {
+        if self.ownership.wants_visible.replace(visible) != visible {
+            self.sync_visibility();
+            self.waker.wake_by_ref();
+        }
+    }
+
+    fn sync_visibility(&self) {
+        // Initial presentation still needs the mounted handler and content size.
+        if self.native.awaiting_first_show() {
+            return;
+        }
+        let visible = self.wants_mapping();
+        if self.native.mapped() == visible {
+            return;
+        }
+        if visible {
+            self.map();
+        } else {
+            self.native.hide();
+            if self.ownership.modal
+                && let Some(parent) = &self.ownership.parent
+            {
+                parent.with_platform_window::<Window, _>(|owner| {
+                    if !owner.blocked() {
+                        owner.native.set_enabled(true);
+                    }
+                });
+            }
+        }
+        let children = self.ownership.children.borrow().clone();
+        for child in children.iter().filter_map(Weak::upgrade) {
+            child.sync_visibility();
+        }
+    }
+
     pub(super) fn try_show(&self) -> Result<bool> {
-        if !self.native.sync_content(&self.waker)? {
+        if !self.wants_mapping() || !self.native.sync_content(&self.waker)? {
             return Ok(false);
         }
         self.native.sync_fullscreen()?;
+        self.map();
+        Ok(true)
+    }
+
+    fn map(&self) {
         if self.ownership.modal
             && let Some(parent) = &self.ownership.parent
         {
@@ -70,10 +122,6 @@ impl Window {
             });
         }
         self.native.show();
-        if self.blocked() {
-            self.activate();
-        }
-        Ok(true)
     }
 
     pub(super) fn active_dialog(&self) -> Option<Rc<Self>> {
@@ -83,7 +131,7 @@ impl Window {
             .iter()
             .rev()
             .filter_map(Weak::upgrade)
-            .find(|w| w.ownership.modal && w.is_open() && w.native.shown())
+            .find(|w| w.ownership.modal && w.is_open() && w.native.mapped())
     }
 
     pub(super) fn blocked(&self) -> bool {
@@ -116,8 +164,10 @@ impl Window {
             child.native.detach_owner();
             if child.ownership.modal {
                 restore_focus |= child.close_tree();
-            } else if child.native.shown() {
+            } else if child.native.mapped() {
                 child.native.reveal_if_hidden();
+            } else {
+                child.sync_visibility();
             }
         }
         if let Some(parent) = &self.ownership.parent {
@@ -129,7 +179,7 @@ impl Window {
                 };
                 children.remove(index);
                 drop(children);
-                if self.ownership.modal && self.native.shown() && !owner.blocked() {
+                if self.ownership.modal && self.native.mapped() && !owner.blocked() {
                     owner.native.set_enabled(true);
                 }
                 self.native.detach_owner();

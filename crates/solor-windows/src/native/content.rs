@@ -85,7 +85,7 @@ impl NativeWindow {
         let Some(content) = &self.content else {
             return Ok(true);
         };
-        if self.shown() && (!self.messages.refit.get() || self.fullscreen() || self.minimized()) {
+        if self.mapped() && (!self.messages.refit.get() || self.fullscreen() || self.minimized()) {
             return Ok(true);
         }
         self.messages.refit.set(false);
@@ -145,7 +145,7 @@ impl NativeWindow {
         let outer = outer_pixels(size, dpi, style, ex)?;
         let position = |current: i32, start: i32, end: i32, extent: i32| {
             let last = end.saturating_sub(extent).max(start);
-            if self.shown() {
+            if self.mapped() {
                 current.clamp(start, last)
             } else {
                 start + (last - start) / 2

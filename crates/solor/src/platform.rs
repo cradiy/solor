@@ -373,6 +373,10 @@ pub trait PlatformWindow: std::any::Any {
     }
     /// Asks the host to activate this window if supported.
     fn activate(&self) {}
+    /// Shows or hides the native window while keeping its view mounted.
+    fn set_visible(&self, _visible: bool) -> std::io::Result<()> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
     /// Requests a title update on the host.
     fn set_title(&self, _title: &str) -> std::io::Result<()> {
         Err(std::io::ErrorKind::Unsupported.into())
@@ -643,6 +647,13 @@ impl WindowHandle {
         if let Some(window) = self.0.upgrade().filter(|window| window.is_open()) {
             window.activate();
         }
+    }
+
+    /// Hides or shows the window without closing it. Hidden windows keep the application alive.
+    /// On Windows, hiding removes the taskbar entry and hides owned windows. Call
+    /// [`Self::activate`] after showing to request focus or restore a minimized window.
+    pub fn set_visible(&self, visible: bool) -> std::io::Result<()> {
+        self.live_window()?.set_visible(visible)
     }
 
     /// Updates the native window title or the browser tab title.
@@ -1230,7 +1241,7 @@ pub struct WindowOptions<'a> {
     pub cpu_pixel_budget: Option<u64>,
     /// Optional parent for an auxiliary window in the same application.
     pub parent: Option<&'a WindowHandle>,
-    /// Blocks input to the parent while this window is open. Requires an open parent.
+    /// Blocks input to the parent while this dialog is shown. Requires an open parent.
     pub modal: bool,
     /// Whether to request stacking above other ordinary windows.
     pub always_on_top: bool,
@@ -1311,7 +1322,7 @@ impl<'a> WindowOptions<'a> {
         self
     }
 
-    /// Blocks input to the given parent until the dialog closes.
+    /// Blocks input to the given parent while the dialog is shown.
     /// Closing the parent also closes its modal dialogs.
     pub const fn modal_for(mut self, parent: &'a WindowHandle) -> Self {
         self.parent = Some(parent);

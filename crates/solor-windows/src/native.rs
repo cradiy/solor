@@ -174,7 +174,15 @@ thread_local! {
     static WINDOWS: RefCell<HashMap<HWND, Weak<Messages>>> = RefCell::default();
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mapping {
+    Initial,
+    Mapped,
+    Hidden,
+}
+
 struct Messages {
+    mapping: Cell<Mapping>,
     view: OnceCell<Weak<RefCell<dyn super::Mounted>>>,
     custom_frame: Cell<bool>,
     moving: Cell<bool>,
@@ -230,7 +238,6 @@ pub(super) struct NativeWindow {
     messages: Rc<Messages>,
     decorated_style: u32,
     content: Option<Box<content::ContentFit>>,
-    shown: Cell<bool>,
     start_minimized: Cell<bool>,
     pending_maximized: Cell<Option<bool>>,
     refresh: Duration,
@@ -348,6 +355,7 @@ impl NativeWindow {
             }
             ImmAssociateContextEx(hwnd, null_mut(), 0);
             let messages = Rc::new(Messages {
+                mapping: Cell::new(Mapping::Initial),
                 view: OnceCell::new(),
                 custom_frame: Cell::new(custom),
                 moving: Cell::new(false),
@@ -380,7 +388,6 @@ impl NativeWindow {
                 messages,
                 decorated_style,
                 content,
-                shown: Cell::new(false),
                 start_minimized: Cell::new(false),
                 pending_maximized: Cell::new(None),
                 refresh,
@@ -449,12 +456,19 @@ impl NativeWindow {
         self.messages.ime.caret(self.hwnd, bounds);
     }
 
-    pub(super) fn shown(&self) -> bool {
-        self.shown.get()
+    pub(super) fn awaiting_first_show(&self) -> bool {
+        self.messages.mapping.get() == Mapping::Initial
+    }
+
+    pub(super) fn mapped(&self) -> bool {
+        self.messages.mapping.get() == Mapping::Mapped
     }
 
     pub(super) fn show(&self) {
-        self.shown.set(true);
+        if self.messages.mapping.replace(Mapping::Mapped) == Mapping::Hidden {
+            self.reveal_if_hidden();
+            return;
+        }
         let command = if self.start_minimized.take() {
             SW_SHOWMINNOACTIVE
         } else if !self.fullscreen() && self.pending_maximized.take() == Some(true) {
@@ -465,6 +479,11 @@ impl NativeWindow {
         self.show_as(command);
     }
 
+    pub(super) fn hide(&self) {
+        self.messages.mapping.set(Mapping::Hidden);
+        self.show_as(SW_HIDE);
+    }
+
     fn show_as(&self, command: SHOW_WINDOW_CMD) {
         // SAFETY: The UI thread owns this live HWND. No queue borrow spans
         // the synchronous size and focus messages dispatched by ShowWindow.
@@ -472,7 +491,7 @@ impl NativeWindow {
     }
 
     pub(super) fn minimize(&self) {
-        if !self.shown() {
+        if self.awaiting_first_show() {
             self.start_minimized.set(true);
         } else if self.can_present() {
             self.show_as(SW_MINIMIZE);
@@ -898,7 +917,14 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                     return 0;
                 }
                 WM_SIZE => m.repaint.set(true),
-                WM_SHOWWINDOW if wp != 0 => m.repaint.set(true),
+                WM_SHOWWINDOW if wp != 0 => {
+                    // DefWindowProc would reopen a dialog hidden by the app
+                    // while its owner was minimized.
+                    if lp == SW_PARENTOPENING as isize && m.mapping.get() != Mapping::Mapped {
+                        return 0;
+                    }
+                    m.repaint.set(true);
+                }
                 WM_ENTERSIZEMOVE => m.moving.set(true),
                 WM_EXITSIZEMOVE => {
                     m.moving.set(false);
