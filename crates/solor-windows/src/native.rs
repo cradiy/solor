@@ -187,6 +187,8 @@ enum Mapping {
 
 struct Messages {
     mapping: Cell<Mapping>,
+    // Listen for the shell recreating the button only while the window opts out.
+    taskbar_button_created: Cell<Option<u32>>,
     view: OnceCell<Weak<RefCell<dyn super::Mounted>>>,
     custom_frame: Cell<bool>,
     moving: Cell<bool>,
@@ -360,6 +362,7 @@ impl NativeWindow {
             ImmAssociateContextEx(hwnd, null_mut(), 0);
             let messages = Rc::new(Messages {
                 mapping: Cell::new(Mapping::Initial),
+                taskbar_button_created: Cell::default(),
                 view: OnceCell::new(),
                 custom_frame: Cell::new(custom),
                 moving: Cell::new(false),
@@ -396,6 +399,7 @@ impl NativeWindow {
                 pending_maximized: Cell::new(None),
                 refresh,
             };
+            window.set_skip_taskbar(options.skip_taskbar)?;
             if !direct_composition && options.background == WindowBackground::Transparent {
                 window.enable_gdi_alpha()?;
             }
@@ -862,6 +866,12 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             let send_ime =
                 |session, event| m.queue.borrow_mut().push_back(Event::Ime(session, event));
             match msg {
+                _ if m.taskbar_button_created.get() == Some(msg) => {
+                    if let Err(error) = frame::set_taskbar_button(hwnd, false) {
+                        log::error!("Failed to hide taskbar button: {error}");
+                    }
+                    return 0;
+                }
                 WM_NCCALCSIZE if m.custom_frame.get() => {
                     if m.restore.get().is_none() && IsZoomed(hwnd) != 0 && lp != 0 {
                         // Windows extends a maximized frame beyond the work area.

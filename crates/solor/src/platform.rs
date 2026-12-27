@@ -377,6 +377,14 @@ pub trait PlatformWindow: std::any::Any {
     fn set_visible(&self, _visible: bool) -> std::io::Result<()> {
         Err(std::io::ErrorKind::Unsupported.into())
     }
+    /// Returns the requested [taskbar or Dock policy](WindowOptions::skip_taskbar()), if supported.
+    fn skips_taskbar(&self) -> Option<bool> {
+        None
+    }
+    /// Applies the [taskbar or Dock policy](WindowOptions::skip_taskbar()) without hiding the window.
+    fn set_skip_taskbar(&self, _skip: bool) -> std::io::Result<()> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
     /// Requests a title update on the host.
     fn set_title(&self, _title: &str) -> std::io::Result<()> {
         Err(std::io::ErrorKind::Unsupported.into())
@@ -654,6 +662,22 @@ impl WindowHandle {
     /// [`Self::activate`] after showing to request focus or restore a minimized window.
     pub fn set_visible(&self, visible: bool) -> std::io::Result<()> {
         self.live_window()?.set_visible(visible)
+    }
+
+    /// Returns the requested [taskbar or Dock policy](WindowOptions::skip_taskbar()).
+    /// Windows may omit the button for hidden or owned windows even when this returns
+    /// `Some(false)`. Returns `None` for closed windows and unsupported platforms.
+    pub fn skips_taskbar(&self) -> Option<bool> {
+        self.live_window().ok()?.skips_taskbar()
+    }
+
+    /// On Windows, hides this window's taskbar button without hiding the window or tray icon.
+    /// Pass `false` to restore the default behavior.
+    ///
+    /// Controlling the application's Dock icon on macOS is currently unsupported.
+    /// Both macOS and Linux return `Unsupported`.
+    pub fn set_skip_taskbar(&self, skip: bool) -> std::io::Result<()> {
+        self.live_window()?.set_skip_taskbar(skip)
     }
 
     /// Updates the native window title or the browser tab title.
@@ -1245,6 +1269,8 @@ pub struct WindowOptions<'a> {
     pub modal: bool,
     /// Whether to request stacking above other ordinary windows.
     pub always_on_top: bool,
+    /// Whether to skip the taskbar or Dock entry. See [platform support](Self::skip_taskbar()).
+    pub skip_taskbar: bool,
     /// Composition of the window background with the desktop.
     pub background: WindowBackground,
     /// Whether to request the native window frame and title bar. Defaults to true.
@@ -1279,6 +1305,7 @@ impl<'a> WindowOptions<'a> {
             parent: None,
             modal: false,
             always_on_top: false,
+            skip_taskbar: false,
             native_decorations: true,
             inset_handling: InsetHandling::Host,
             background: WindowBackground::Opaque,
@@ -1334,6 +1361,16 @@ impl<'a> WindowOptions<'a> {
     /// Window systems without this capability open the window at its usual level.
     pub const fn always_on_top(mut self) -> Self {
         self.always_on_top = true;
+        self
+    }
+
+    /// Requests that the desktop omit the entry without hiding the window. Defaults to `false`.
+    ///
+    /// - On Windows, `true` hides this window's taskbar button.
+    /// - On macOS, the Dock icon belongs to the application. Solor currently ignores this option.
+    /// - Linux does not yet support this option and keeps the desktop's default behavior.
+    pub const fn skip_taskbar(mut self, skip: bool) -> Self {
+        self.skip_taskbar = skip;
         self
     }
 

@@ -89,7 +89,58 @@ pub(super) fn resize_hit(hwnd: HWND, lp: LPARAM) -> Option<u32> {
     })
 }
 
+pub(super) fn set_taskbar_button(hwnd: HWND, show: bool) -> io::Result<()> {
+    use windows::Win32::{
+        Foundation::HWND,
+        System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance},
+        UI::Shell::{ITaskbarList, TaskbarList},
+    };
+
+    // SAFETY: The event loop owns the live HWND and initializes OLE on this
+    // thread. The shell interface is released before leaving its apartment.
+    unsafe {
+        let list: ITaskbarList = CoCreateInstance(&TaskbarList, None, CLSCTX_INPROC_SERVER)?;
+        list.HrInit()?;
+        if show {
+            list.AddTab(HWND(hwnd))?;
+        } else {
+            list.DeleteTab(HWND(hwnd))?;
+        }
+    }
+    Ok(())
+}
+
 impl NativeWindow {
+    pub(crate) fn skips_taskbar(&self) -> bool {
+        self.messages.taskbar_button_created.get().is_some()
+    }
+
+    pub(crate) fn set_skip_taskbar(&self, skip: bool) -> io::Result<()> {
+        if self.skips_taskbar() == skip {
+            return Ok(());
+        }
+        let message = if skip {
+            // SAFETY: RegisterWindowMessageW reads a static, terminated name.
+            let id = unsafe { RegisterWindowMessageW(w!("TaskbarButtonCreated")) };
+            if id == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Some(id)
+        } else {
+            None
+        };
+        // Windows supplies no independent button for hidden or owned windows.
+        // SAFETY: The owner query only inspects this thread's live HWND.
+        let has_button = self.visible() && unsafe { GetWindow(self.hwnd, GW_OWNER) }.is_null();
+        let policy = &self.messages.taskbar_button_created;
+        let old = policy.replace(message);
+        if has_button && let Err(error) = set_taskbar_button(self.hwnd, !skip) {
+            policy.set(old);
+            return Err(error);
+        }
+        Ok(())
+    }
+
     pub(crate) fn is_always_on_top(&self) -> bool {
         // SAFETY: The live HWND belongs to this thread.
         unsafe { GetWindowLongW(self.hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST != 0 }

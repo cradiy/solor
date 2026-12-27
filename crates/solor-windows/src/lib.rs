@@ -407,6 +407,14 @@ impl PlatformWindow for Window {
         Ok(())
     }
 
+    fn skips_taskbar(&self) -> Option<bool> {
+        Some(self.native.skips_taskbar())
+    }
+
+    fn set_skip_taskbar(&self, skip: bool) -> std::io::Result<()> {
+        self.native.set_skip_taskbar(skip)
+    }
+
     fn activate(&self) {
         if let Some(dialog) = self.active_dialog() {
             dialog.activate();
