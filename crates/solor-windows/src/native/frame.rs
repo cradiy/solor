@@ -168,7 +168,7 @@ impl NativeWindow {
         }
         self.sync_corners();
         self.messages.repaint.set(true);
-        Ok(())
+        self.sync_menu_bar()
     }
 
     fn restore_frame(&self) -> io::Result<()> {

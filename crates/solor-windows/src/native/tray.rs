@@ -7,8 +7,6 @@ use windows_sys::Win32::UI::Shell::{
     NIN_SELECT, NOTIFYICON_VERSION_4, NOTIFYICONDATAW, Shell_NotifyIconW,
 };
 
-mod menu;
-
 const CALLBACK: u32 = WM_APP + 1;
 const NIN_KEYSELECT: u32 = NIN_SELECT + 1;
 
@@ -61,7 +59,7 @@ impl Content {
         Ok(Self {
             icon: icon::Icon::new(image)?,
             tooltip,
-            menu: menu::Menu::new(options.menu)?,
+            menu: menu::Menu::popup(options.menu)?,
         })
     }
 

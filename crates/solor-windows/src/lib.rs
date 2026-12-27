@@ -28,10 +28,10 @@ use anyhow::{Context, Result, ensure};
 use solor::{
     Instant, Rgba,
     platform::{
-        ApplicationSender, ColorScheme, FrameSchedule, PlatformWindow, Presentation,
-        TaskbarOverlay, TaskbarProgress, ThumbnailButton, TitleBarControls, WindowControl,
-        WindowEvent, WindowHandle, WindowHandler, WindowListeners, WindowOptions, WindowState,
-        WindowSubscription, channel,
+        AppMenu, AppMenuPresentation, ApplicationSender, ColorScheme, FrameSchedule,
+        PlatformWindow, Presentation, TaskbarOverlay, TaskbarProgress, ThumbnailButton,
+        TitleBarControls, WindowControl, WindowEvent, WindowHandle, WindowHandler, WindowListeners,
+        WindowOptions, WindowState, WindowSubscription, channel,
     },
     raster::Rgba8,
 };
@@ -207,6 +207,9 @@ impl WindowsApplication {
             scheme_listeners: WindowListeners::default(),
             accent_listeners: WindowListeners::default(),
             motion_listeners: WindowListeners::default(),
+            menu_actions: WindowListeners::default(),
+            menu_presentations: WindowListeners::default(),
+            menu_presentation: Cell::default(),
             thumbnail_actions: WindowListeners::default(),
             schedule: FrameSchedule::default(),
             waker: runtime.waker.clone(),
@@ -251,6 +254,9 @@ struct Window {
     scheme_listeners: WindowListeners<Option<ColorScheme>>,
     accent_listeners: WindowListeners<Option<Rgba>>,
     motion_listeners: WindowListeners<bool>,
+    menu_actions: WindowListeners<String>,
+    menu_presentations: WindowListeners<AppMenuPresentation>,
+    menu_presentation: Cell<AppMenuPresentation>,
     thumbnail_actions: WindowListeners<String>,
     schedule: FrameSchedule,
     waker: Waker,
@@ -440,6 +446,31 @@ impl PlatformWindow for Window {
         self.native.set_thumbnail_buttons(buttons)
     }
 
+    fn set_app_menu(&self, menu: Option<AppMenu>) -> std::io::Result<()> {
+        self.native.set_app_menu(menu)?;
+        self.waker.wake_by_ref();
+        Ok(())
+    }
+
+    fn app_menu_presentation(&self) -> AppMenuPresentation {
+        if self.native.has_menu_bar() {
+            AppMenuPresentation::Window
+        } else {
+            AppMenuPresentation::Local
+        }
+    }
+
+    fn observe_app_menu_presentation(
+        &self,
+        listener: Box<dyn FnMut(AppMenuPresentation)>,
+    ) -> WindowSubscription {
+        self.menu_presentations.observe(listener)
+    }
+
+    fn observe_app_menu_actions(&self, listener: Box<dyn FnMut(String)>) -> WindowSubscription {
+        self.menu_actions.observe(listener)
+    }
+
     fn observe_thumbnail_actions(&self, listener: Box<dyn FnMut(String)>) -> WindowSubscription {
         self.thumbnail_actions.observe(listener)
     }
@@ -561,6 +592,7 @@ impl<T: Target> Mounted for View<T> {
             match event {
                 Event::RenderError(error) => return Err(error),
                 Event::Close => w.request_close(),
+                Event::MenuAction(id) => w.menu_actions.notify(id),
                 Event::ThumbnailAction(id) => w.thumbnail_actions.notify(id),
                 Event::Input(event) => self.dispatch(event)?,
                 Event::DoubleClick(event) => self.dispatch_input(event, true)?,
@@ -602,6 +634,10 @@ impl<T: Target> Mounted for View<T> {
         let previous = w.state.replace(state);
         if previous.fullscreen != state.fullscreen {
             w.sync_decorations();
+        }
+        let presentation = w.app_menu_presentation();
+        if w.menu_presentation.replace(presentation) != presentation {
+            w.menu_presentations.notify(presentation);
         }
         if previous != state {
             w.listeners.notify(state);

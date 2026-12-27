@@ -559,7 +559,7 @@ pub trait PlatformWindow: std::any::Any {
     ) -> WindowSubscription {
         WindowSubscription::default()
     }
-    /// Observes action IDs activated from a globally presented application menu on the UI thread.
+    /// Observes action IDs activated from a host-presented menu on the UI thread.
     fn observe_app_menu_actions(&self, _listener: Box<dyn FnMut(String)>) -> WindowSubscription {
         WindowSubscription::default()
     }
@@ -1010,6 +1010,8 @@ impl WindowHandle {
 
     /// Publishes or clears this top-level window's exported application menu.
     ///
+    /// Windows displays a menu bar with native decorations. In fullscreen or
+    /// with a custom frame, presentation returns to [`AppMenuPresentation::Local`].
     /// Returns `BrokenPipe` if the window is closed or `InvalidInput` if the menu
     /// contains an empty action identifier or any NUL byte.
     pub fn set_app_menu(&self, menu: Option<AppMenu>) -> std::io::Result<()> {
@@ -1020,7 +1022,7 @@ impl WindowHandle {
         window.set_app_menu(menu)
     }
 
-    /// Returns whether the host currently presents this window's application menu globally.
+    /// Returns where this window's application menu is presented.
     pub fn app_menu_presentation(&self) -> AppMenuPresentation {
         self.0
             .upgrade()
@@ -1029,8 +1031,7 @@ impl WindowHandle {
             .unwrap_or(AppMenuPresentation::Local)
     }
 
-    /// Receives changes between [`AppMenuPresentation::Local`] and [`AppMenuPresentation::Global`]
-    /// on the UI thread.
+    /// Receives changes to the menu's presentation on the UI thread.
     pub fn observe_app_menu_presentation(
         &self,
         listener: impl FnMut(AppMenuPresentation) + 'static,
@@ -1042,8 +1043,7 @@ impl WindowHandle {
             .unwrap_or_default()
     }
 
-    /// Receives action identifiers triggered from a globally presented application menu
-    /// on the UI thread.
+    /// Receives action identifiers from a host-presented application menu on the UI thread.
     pub fn observe_app_menu_actions(
         &self,
         listener: impl FnMut(String) + 'static,

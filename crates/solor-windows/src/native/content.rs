@@ -128,6 +128,7 @@ impl NativeWindow {
                 width: u32::MAX,
                 height: u32::MAX,
             });
+        let menu = self.has_menu_bar();
         let chrome = outer_pixels(
             DeviceSize {
                 width: 0,
@@ -136,13 +137,14 @@ impl NativeWindow {
             dpi,
             style,
             ex,
+            menu,
         )?;
         let available = DeviceSize {
             width: (work.right - work.left - chrome.x).max(1) as u32,
             height: (work.bottom - work.top - chrome.y).max(1) as u32,
         };
         let size = content.fitted(pixels, available, min, max)?;
-        let outer = outer_pixels(size, dpi, style, ex)?;
+        let outer = outer_pixels(size, dpi, style, ex, menu)?;
         let position = |current: i32, start: i32, end: i32, extent: i32| {
             let last = end.saturating_sub(extent).max(start);
             if self.mapped() {

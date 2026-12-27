@@ -53,6 +53,7 @@ use appearance::Appearance;
 mod content;
 mod frame;
 mod icon;
+mod menu;
 mod taskbar;
 #[cfg(feature = "tray")]
 mod tray;
@@ -172,6 +173,7 @@ impl Drop for Pump {
 pub(super) enum Event {
     RenderError(anyhow::Error),
     ThumbnailAction(String),
+    MenuAction(String),
     Input(WindowEvent),
     DoubleClick(WindowEvent),
     Ime(u64, TextInputEvent),
@@ -193,6 +195,8 @@ enum Mapping {
 struct Messages {
     mapping: Cell<Mapping>,
     taskbar: taskbar::Taskbar,
+    menu: RefCell<Option<menu::Menu>>,
+    menu_attached: Cell<bool>,
     view: OnceCell<Weak<RefCell<dyn super::Mounted>>>,
     custom_frame: Cell<bool>,
     moving: Cell<bool>,
@@ -298,19 +302,19 @@ fn wide_string(value: &str) -> io::Result<Vec<u16>> {
     Ok(value.encode_utf16().chain([0]).collect())
 }
 
-fn outer_size(size: Size, dpi: u32, style: u32, ex: u32) -> Result<POINT> {
+fn outer_size(size: Size, dpi: u32, style: u32, ex: u32, menu: bool) -> Result<POINT> {
     let pixels = RasterScale(f64::from(dpi) / 96.).buffer_size(size)?;
-    outer_pixels(pixels, dpi, style, ex)
+    outer_pixels(pixels, dpi, style, ex, menu)
 }
 
-fn outer_pixels(pixels: DeviceSize, dpi: u32, style: u32, ex: u32) -> Result<POINT> {
+fn outer_pixels(pixels: DeviceSize, dpi: u32, style: u32, ex: u32, menu: bool) -> Result<POINT> {
     let mut rect = RECT {
         right: pixels.width.try_into()?,
         bottom: pixels.height.try_into()?,
         ..Default::default()
     };
     // SAFETY: Win32 writes only the supplied rectangle.
-    if unsafe { AdjustWindowRectExForDpi(&mut rect, style, 0, ex, dpi) } == 0 {
+    if unsafe { AdjustWindowRectExForDpi(&mut rect, style, menu.into(), ex, dpi) } == 0 {
         return Err(io::Error::last_os_error().into());
     }
     Ok(POINT {
@@ -347,7 +351,7 @@ impl NativeWindow {
         // SAFETY: The class is registered by the pump. Creation copies the title;
         // no pointer to Rust state is passed through the native message queue.
         unsafe {
-            let size = outer_size(initial, GetDpiForSystem(), sizing_style, ex)?;
+            let size = outer_size(initial, GetDpiForSystem(), sizing_style, ex, false)?;
             let hwnd = CreateWindowExW(
                 ex,
                 CLASS,
@@ -369,6 +373,8 @@ impl NativeWindow {
             let messages = Rc::new(Messages {
                 mapping: Cell::new(Mapping::Initial),
                 taskbar,
+                menu: RefCell::default(),
+                menu_attached: Cell::default(),
                 view: OnceCell::new(),
                 custom_frame: Cell::new(custom),
                 moving: Cell::new(false),
@@ -417,7 +423,7 @@ impl NativeWindow {
             if window.content.is_some() {
                 return Ok(window);
             }
-            let actual = outer_size(initial, GetDpiForWindow(hwnd), sizing_style, ex)?;
+            let actual = outer_size(initial, GetDpiForWindow(hwnd), sizing_style, ex, false)?;
             if SetWindowPos(
                 hwnd,
                 null_mut(),
@@ -671,6 +677,9 @@ impl NativeWindow {
                     let custom = !self.messages.custom_frame.get();
                     self.messages.custom_frame.set(custom);
                     self.sync_corners();
+                    if let Err(error) = self.sync_menu_bar() {
+                        log::error!("Failed to update window menu: {error}");
+                    }
                     if let Err(error) = frame::refresh(hwnd) {
                         log::error!("Failed to update window decorations: {error}");
                     }
@@ -859,6 +868,7 @@ impl NativeWindow {
 impl Drop for NativeWindow {
     fn drop(&mut self) {
         WINDOWS.with_borrow_mut(|all| all.remove(&self.hwnd));
+        self.release_menu();
         // SAFETY: Exactly one owner destroys the HWND on its creating thread.
         unsafe {
             DestroyWindow(self.hwnd);
@@ -882,6 +892,16 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                 _ if msg == m.taskbar.created_message => {
                     if let Err(error) = m.taskbar.created(hwnd) {
                         log::error!("Failed to configure taskbar button: {error}");
+                    }
+                    return 0;
+                }
+                WM_MENUCOMMAND => {
+                    if m.mapping.get() == Mapping::Mapped
+                        && IsWindowEnabled(hwnd) != 0
+                        && let Some(menu) = m.menu.borrow().as_ref()
+                        && let Some(id) = menu.action(lp as HMENU, wp)
+                    {
+                        m.queue.borrow_mut().push_back(Event::MenuAction(id));
                     }
                     return 0;
                 }
@@ -1011,14 +1031,15 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                         GetWindowLongW(hwnd, GWL_STYLE) as u32
                     };
                     let ex = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+                    let menu = !GetMenu(hwnd).is_null();
                     let limits = lp as *mut MINMAXINFO;
                     if let Some(min) = m.min
-                        && let Ok(p) = outer_size(min, dpi, style, ex)
+                        && let Ok(p) = outer_size(min, dpi, style, ex, menu)
                     {
                         (*limits).ptMinTrackSize = p;
                     }
                     if let Some(max) = m.max
-                        && let Ok(p) = outer_size(max, dpi, style, ex)
+                        && let Ok(p) = outer_size(max, dpi, style, ex, menu)
                     {
                         (*limits).ptMaxTrackSize = p;
                     }
