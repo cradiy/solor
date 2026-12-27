@@ -283,10 +283,10 @@ pub trait Styled: Sized {
     /// Refines multiple style properties from a single signal in one subscription.
     ///
     /// Set `affects_layout` to `true` when `apply` mutates layout properties (dimensions,
-    /// padding, margins, gap, border widths, flex/grid, or font metrics). Batch bindings run
-    /// in registration order after fixed declarations and property bindings on the same
-    /// element, and apply to this element's own style (use `visible_when` or property
-    /// bindings for dynamic visibility or inherited text propagation).
+    /// padding, margins, gap, border widths, flex/grid, display, or font metrics). Batch bindings
+    /// run in registration order after fixed declarations and property bindings on the same
+    /// element, and apply to this element's own style (use property bindings for inherited text
+    /// propagation).
     fn bind_style<S: 'static>(
         mut self,
         signal: Signal<S>,

@@ -40,7 +40,8 @@ pub(super) fn prepare<E: Element>(
         .collect();
     let fixed = sources.is_empty();
     let bound_visibility = node.style.bindings.contains("appearance_mut.visibility")
-        || node.style.bindings.contains("layout_mut.display");
+        || node.style.bindings.contains("layout_mut.display")
+        || node.style.bindings.has_batches();
     let (style, fixed_text) = if fixed {
         let mut style = base;
         let fixed = style.refine(&node.style, &inherited.fixed, units);
@@ -57,6 +58,11 @@ pub(super) fn prepare<E: Element>(
         };
         let style = recipe.resolve(cx.state, units)?;
         let initial = local_visibility(&style);
+        let initial_visible = match initial {
+            Some(Visibility::Hidden) => false,
+            Some(Visibility::When(source)) => *cx.read(source)?,
+            _ => true,
+        };
         node.watches.push(Box::new(move |cx, target, id, path, _| {
             let key = (ViewId(cx.scope), id);
             let visibility = bound_visibility.then(|| VisibilityObserver {
@@ -65,9 +71,10 @@ pub(super) fn prepare<E: Element>(
                 path: path.into(),
                 updates: cx.visibility.clone(),
                 nested: Default::default(),
+                last_visible: Rc::new(std::cell::Cell::new(Some(initial_visible))),
             });
             if let Some(observer) = &visibility {
-                observer.set(cx.state, initial)?;
+                observer.sync_nested(cx.state, initial)?;
             }
             let apply: crate::Restyle = Rc::new(move |instance, id, state, layout| {
                 let style = recipe.resolve(state, instance.units)?;
@@ -312,10 +319,11 @@ struct VisibilityObserver {
     path: Rc<[usize]>,
     updates: crate::VisibilityUpdates,
     nested: std::cell::Cell<Option<(Signal<bool>, crate::state::BindingId)>>,
+    last_visible: Rc<std::cell::Cell<Option<bool>>>,
 }
 
 impl VisibilityObserver {
-    fn set(&self, state: &mut Runtime<()>, value: Option<Visibility>) -> Result<()> {
+    fn sync_nested(&self, state: &mut Runtime<()>, value: Option<Visibility>) -> Result<bool> {
         let source = match value {
             Some(Visibility::When(source)) => Some(source),
             _ => None,
@@ -329,12 +337,15 @@ impl VisibilityObserver {
             let next = if let Some(signal) = source {
                 let path = self.path.clone();
                 let updates = self.updates.clone();
+                let last_visible = Rc::clone(&self.last_visible);
                 let binding = state.bind(signal, self.target, move |visible, _| {
-                    updates
-                        .borrow_mut()
-                        .entry(view)
-                        .or_default()
-                        .insert(path.clone(), (id, *visible));
+                    if last_visible.replace(Some(*visible)) != Some(*visible) {
+                        updates
+                            .borrow_mut()
+                            .entry(view)
+                            .or_default()
+                            .insert(path.clone(), (id, *visible));
+                    }
                 })?;
                 Some((signal, binding))
             } else {
@@ -344,11 +355,19 @@ impl VisibilityObserver {
                 let _ = state.unbind(binding);
             }
         }
-        self.updates
-            .borrow_mut()
-            .entry(view)
-            .or_default()
-            .insert(self.path.clone(), (id, visible));
+        Ok(visible)
+    }
+
+    fn set(&self, state: &mut Runtime<()>, value: Option<Visibility>) -> Result<()> {
+        let visible = self.sync_nested(state, value)?;
+        if self.last_visible.replace(Some(visible)) != Some(visible) {
+            let (view, id) = self.key;
+            self.updates
+                .borrow_mut()
+                .entry(view)
+                .or_default()
+                .insert(self.path.clone(), (id, visible));
+        }
         Ok(())
     }
 }
@@ -495,6 +514,7 @@ impl crate::Instance {
             || !builtin
             || clip != node.overflow_clip
             || scroll_axes.gutter != node.scroll_axes.gutter
+            || item.display_none != self.scene.is_display_none(id)?
         {
             let mut bounds =
                 crate::styled_body::BoxModel::resolve(&style, self.units, scroll_axes.gutter)?;

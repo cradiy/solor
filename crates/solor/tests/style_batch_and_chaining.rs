@@ -506,3 +506,121 @@ fn bind_base_style_text_color_with_transition_overrides_inherited_signal_color()
     assert_eq!(text_ink(&draws), Some(Ink::Solid(rgb(0x224466))));
     Ok(())
 }
+
+#[test]
+fn bind_style_toggling_hidden_keeps_pointer_frame_focus_and_visibility_in_sync() -> Result<()> {
+    let mut ui = Ui::new();
+    let group = ui.context().signal(0_u8);
+    let compact_hidden = ui.context().signal(true);
+    let nested_visible = ui.context().signal(true);
+    let clicks = Rc::new(RefCell::new(0_usize));
+    let clicks_cb = Rc::clone(&clicks);
+
+    let view = ui.mount(component(move |_| {
+        let clicks_cb = Rc::clone(&clicks_cb);
+        div()
+            .flex_row()
+            .items_start()
+            // Initially visible toolbar toggled to `.hidden()` via bind_style(affects_layout = true)
+            .child(
+                div()
+                    .w(px(60.0))
+                    .h(px(40.0))
+                    .bg(rgb(0x112233))
+                    .bind_style(
+                        group,
+                        true,
+                        |&active, s| {
+                            if active == 0 { s } else { s.hidden() }
+                        },
+                    )
+                    .child(
+                        div()
+                            .size(px(40.0))
+                            .focusable()
+                            .auto_focus()
+                            .on_click(move |_| {
+                                *clicks_cb.borrow_mut() += 1;
+                                Ok(())
+                            }),
+                    ),
+            )
+            // Initially `.hidden()` toolbar toggled visible/hidden even when affects_layout = false
+            .child(div().w(px(60.0)).h(px(40.0)).bg(rgb(0x445566)).bind_style(
+                compact_hidden,
+                false,
+                |&hidden, s| {
+                    if hidden { s.hidden() } else { s }
+                },
+            ))
+            // Batch binding switching to dynamic `Visibility::When(nested_visible)`
+            .child(div().w(px(60.0)).h(px(40.0)).bg(rgb(0x778899)).bind_style(
+                group,
+                false,
+                move |&active, s| {
+                    if active == 1 {
+                        s.visibility(solor::style::Visibility::When(nested_visible))
+                    } else {
+                        s
+                    }
+                },
+            ))
+    }))?;
+
+    let has_fill = |draws: &[Draw], color: solor::Rgba| {
+        draws
+            .iter()
+            .any(|d| matches!(d, Draw::Fill { fill, .. } if *fill == Fill::from(color)))
+    };
+
+    // Initial state: group 0 visible & auto-focused, compact hidden, third visible.
+    let draws = accept(&mut ui, view, 300.0, 100.0)?;
+    assert!(has_fill(&draws, rgb(0x112233)));
+    assert!(!has_fill(&draws, rgb(0x445566)));
+    assert!(has_fill(&draws, rgb(0x778899)));
+    assert!(ui.focused(view)?.is_some());
+
+    ui.dispatch_pointer(view, Down(mouse(15.0, 15.0), Primary))?;
+    ui.dispatch_pointer(view, Up(mouse(15.0, 15.0), Primary))?;
+    assert_eq!(*clicks.borrow(), 1);
+
+    // Switch group 0 -> 1: first toolbar becomes Display::None; PointerFrame must succeed and focus clears.
+    ui.context().set(group, 1)?;
+    let draws = accept(&mut ui, view, 300.0, 100.0)?;
+    let _ = ui.prepare_pointer_frame(view)?;
+    assert!(!has_fill(&draws, rgb(0x112233)));
+    assert!(ui.focused(view)?.is_none());
+
+    // Clicking former bounds does not reach the hidden child.
+    ui.dispatch_pointer(view, Down(mouse(15.0, 15.0), Primary))?;
+    ui.dispatch_pointer(view, Up(mouse(15.0, 15.0), Primary))?;
+    assert_eq!(*clicks.borrow(), 1);
+
+    // Nested Visibility::When installed via bind_style tracks nested_visible changes.
+    ui.context().set(nested_visible, false)?;
+    let draws = accept(&mut ui, view, 300.0, 100.0)?;
+    assert!(!has_fill(&draws, rgb(0x778899)));
+    ui.context().set(nested_visible, true)?;
+    let draws = accept(&mut ui, view, 300.0, 100.0)?;
+    assert!(has_fill(&draws, rgb(0x778899)));
+
+    // Toggle compact_hidden false -> true even with affects_layout = false.
+    ui.context().set(compact_hidden, false)?;
+    let draws = accept(&mut ui, view, 300.0, 100.0)?;
+    let _ = ui.prepare_pointer_frame(view)?;
+    assert!(has_fill(&draws, rgb(0x445566)));
+
+    ui.context().set(compact_hidden, true)?;
+    let draws = accept(&mut ui, view, 300.0, 100.0)?;
+    let _ = ui.prepare_pointer_frame(view)?;
+    assert!(!has_fill(&draws, rgb(0x445566)));
+
+    // Switch group back 1 -> 0: first toolbar reappears with valid geometry and pointer hit-testing.
+    ui.context().set(group, 0)?;
+    let draws = accept(&mut ui, view, 300.0, 100.0)?;
+    assert!(has_fill(&draws, rgb(0x112233)));
+    ui.dispatch_pointer(view, Down(mouse(15.0, 15.0), Primary))?;
+    ui.dispatch_pointer(view, Up(mouse(15.0, 15.0), Primary))?;
+    assert_eq!(*clicks.borrow(), 2);
+    Ok(())
+}

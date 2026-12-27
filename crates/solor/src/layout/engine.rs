@@ -1957,6 +1957,10 @@ impl Scene {
         Ok(())
     }
 
+    pub(crate) fn is_display_none(&self, node: NodeId) -> Result<bool> {
+        Ok(self.store.get(node)?.item_style.display_none)
+    }
+
     pub(crate) fn set_item_style(
         &mut self,
         node: NodeId,
