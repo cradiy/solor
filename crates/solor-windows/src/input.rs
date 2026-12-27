@@ -27,7 +27,7 @@ pub(super) const MOUSE: PointerId = PointerId(1);
 
 #[derive(Default)]
 pub(super) struct Input {
-    tracking: Cell<bool>,
+    tracking: Cell<Option<u32>>,
     captured: Cell<bool>,
     cursor: Cell<Option<Cursor>>,
     keyboard: RefCell<crate::keyboard::Keyboard>,
@@ -35,9 +35,27 @@ pub(super) struct Input {
 
 impl Input {
     pub(super) fn cursor(&self, cursor: Cursor) {
-        if self.cursor.replace(Some(cursor)) != Some(cursor) && self.tracking.get() {
+        if self.cursor.replace(Some(cursor)) != Some(cursor)
+            && self.tracking.get() == Some(TME_LEAVE)
+        {
             apply_cursor(cursor);
         }
+    }
+
+    pub(super) fn position(hwnd: HWND, lp: LPARAM, screen: bool) -> Option<Origin> {
+        let mut at = POINT {
+            x: lp as i16 as i32,
+            y: (lp >> 16) as i16 as i32,
+        };
+        // SAFETY: The window procedure owns this HWND and the stack point.
+        if screen && unsafe { ScreenToClient(hwnd, &mut at) } == 0 {
+            return None;
+        }
+        let scale = unsafe { GetDpiForWindow(hwnd) } as f32 / 96.;
+        Some(Origin {
+            x: px(at.x as f32 / scale),
+            y: px(at.y as f32 / scale),
+        })
     }
 
     pub(super) fn message(
@@ -51,6 +69,13 @@ impl Input {
         // SAFETY: Called synchronously by the window procedure for its own HWND.
         // Mouse tracking and coordinate conversion borrow stack data for one call.
         unsafe {
+            let nc = matches!(msg, WM_NCMOUSEMOVE | WM_NCLBUTTONDOWN | WM_NCLBUTTONDBLCLK)
+                && wp as u32 == HTMAXBUTTON;
+            let msg = match msg {
+                WM_NCMOUSEMOVE if nc => WM_MOUSEMOVE,
+                WM_NCLBUTTONDOWN | WM_NCLBUTTONDBLCLK if nc => WM_LBUTTONDOWN,
+                _ => msg,
+            };
             match msg {
                 WM_SETFOCUS | WM_KILLFOCUS => {
                     if msg == WM_KILLFOCUS {
@@ -63,9 +88,18 @@ impl Input {
                     apply_cursor(self.cursor.get().unwrap_or(Cursor::Default));
                     return Some(1);
                 }
-                WM_MOUSELEAVE => {
-                    self.tracking.set(false);
+                WM_MOUSELEAVE | WM_NCMOUSELEAVE => {
+                    let flags = if msg == WM_MOUSELEAVE {
+                        TME_LEAVE
+                    } else {
+                        TME_LEAVE | TME_NONCLIENT
+                    };
+                    if self.tracking.get() != Some(flags) {
+                        return None;
+                    }
+                    self.tracking.set(None);
                     send(WindowEvent::Pointer(PointerInput::Leave(MOUSE)));
+                    return None;
                 }
                 WM_CAPTURECHANGED => {
                     if self.captured.replace(false) {
@@ -74,35 +108,29 @@ impl Input {
                 }
                 WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONUP | WM_RBUTTONDOWN | WM_RBUTTONUP
                 | WM_MBUTTONDOWN | WM_MBUTTONUP | WM_MOUSEWHEEL | WM_MOUSEHWHEEL => {
-                    let mut at = POINT {
-                        x: lp as i16 as i32,
-                        y: (lp >> 16) as i16 as i32,
-                    };
-                    if matches!(msg, WM_MOUSEWHEEL | WM_MOUSEHWHEEL)
-                        && ScreenToClient(hwnd, &mut at) == 0
-                    {
-                        return None;
-                    }
-                    let scale = GetDpiForWindow(hwnd) as f32 / 96.;
+                    let screen = nc || matches!(msg, WM_MOUSEWHEEL | WM_MOUSEHWHEEL);
                     let sample = PointerSample {
                         id: MOUSE,
                         kind: PointerKind::Mouse,
                         modifiers: modifiers(),
-                        position: Origin {
-                            x: px(at.x as f32 / scale),
-                            y: px(at.y as f32 / scale),
-                        },
+                        position: Self::position(hwnd, lp, screen)?,
                     };
                     let event = match msg {
                         WM_MOUSEMOVE => {
-                            if !self.tracking.get() {
+                            let flags = if nc {
+                                TME_LEAVE | TME_NONCLIENT
+                            } else {
+                                TME_LEAVE
+                            };
+                            if self.tracking.get() != Some(flags) {
                                 let mut track = TRACKMOUSEEVENT {
                                     cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
-                                    dwFlags: TME_LEAVE,
+                                    dwFlags: flags,
                                     hwndTrack: hwnd,
                                     dwHoverTime: 0,
                                 };
-                                self.tracking.set(TrackMouseEvent(&mut track) != 0);
+                                self.tracking
+                                    .set((TrackMouseEvent(&mut track) != 0).then_some(flags));
                             }
                             PointerInput::Move(sample)
                         }
@@ -143,6 +171,9 @@ impl Input {
                         }
                     };
                     send(WindowEvent::Pointer(event));
+                    if nc && msg == WM_MOUSEMOVE {
+                        return None;
+                    }
                 }
                 WM_CHAR | WM_KEYDOWN | WM_KEYUP | WM_SYSKEYDOWN | WM_SYSKEYUP => {
                     if let Some(event) = self.keyboard.borrow_mut().event(
@@ -195,6 +226,12 @@ fn apply_cursor(cursor: Cursor) {
         Cursor::RowResize | Cursor::NsResize => IDC_SIZENS,
         Cursor::NwseResize => IDC_SIZENWSE,
         Cursor::NeswResize => IDC_SIZENESW,
+        Cursor::Resize(edge) => match edge {
+            solor::ResizeEdge::Left | solor::ResizeEdge::Right => IDC_SIZEWE,
+            solor::ResizeEdge::Top | solor::ResizeEdge::Bottom => IDC_SIZENS,
+            solor::ResizeEdge::TopLeft | solor::ResizeEdge::BottomRight => IDC_SIZENWSE,
+            solor::ResizeEdge::TopRight | solor::ResizeEdge::BottomLeft => IDC_SIZENESW,
+        },
         Cursor::Move | Cursor::Grab | Cursor::Grabbing | Cursor::AllScroll => IDC_SIZEALL,
         _ => IDC_ARROW,
     };

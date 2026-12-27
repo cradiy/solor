@@ -1,6 +1,12 @@
-use solor::{Rgba, platform::ColorScheme};
+use solor::{
+    Rgba,
+    platform::{ColorScheme, WindowBackground},
+};
 use windows::UI::ViewManagement::{UIColorType, UISettings};
-use windows_sys::Win32::Graphics::Dwm::{DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute};
+use windows_sys::Win32::Graphics::Dwm::{
+    DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DEFAULT,
+    DWMWCP_DONOTROUND, DWMWCP_ROUND, DwmSetWindowAttribute,
+};
 
 use super::NativeWindow;
 
@@ -12,6 +18,29 @@ pub(crate) struct Appearance {
 }
 
 impl NativeWindow {
+    pub(super) fn sync_corners(&self) {
+        let preference = if self.fullscreen() {
+            DWMWCP_DONOTROUND
+        } else if !self.client_decorations() {
+            DWMWCP_DEFAULT
+        } else if self.background == WindowBackground::Transparent {
+            // The application supplies the silhouette through its alpha channel.
+            DWMWCP_DONOTROUND
+        } else {
+            DWMWCP_ROUND
+        };
+        // SAFETY: DWM copies one DWM_WINDOW_CORNER_PREFERENCE for this live HWND.
+        // Windows versions before 11 can ignore the hint.
+        unsafe {
+            DwmSetWindowAttribute(
+                self.hwnd,
+                DWMWA_WINDOW_CORNER_PREFERENCE as u32,
+                (&raw const preference).cast(),
+                size_of_val(&preference) as u32,
+            );
+        }
+    }
+
     pub(crate) fn refresh_appearance(&self) -> Option<Appearance> {
         if !self.messages.appearance_dirty.replace(false) {
             return None;

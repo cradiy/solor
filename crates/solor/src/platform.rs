@@ -1435,6 +1435,11 @@ pub trait WindowHandler<T: Presentation> {
         None
     }
 
+    /// Hits a window control in the submitted frame without dispatching a pointer event.
+    fn window_control_at(&self, _position: crate::layout::Origin) -> Option<WindowControl> {
+        None
+    }
+
     /// Finds a file-drop recipient at a logical position in the submitted frame.
     fn file_drop_target(&self, _position: crate::layout::Origin) -> Option<crate::NodeId> {
         None

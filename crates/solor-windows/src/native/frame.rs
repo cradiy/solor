@@ -50,6 +50,7 @@ impl NativeWindow {
         } else {
             self.restore_frame()?;
         }
+        self.sync_corners();
         self.messages.repaint.set(true);
         Ok(())
     }

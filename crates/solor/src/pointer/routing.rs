@@ -2105,6 +2105,24 @@ impl Ui {
         Ok(result)
     }
 
+    pub(crate) fn window_control_at(
+        &self,
+        view: ViewId,
+        position: crate::layout::Origin,
+    ) -> Option<WindowControl> {
+        let instance = self.instances.get(&view)?;
+        let id = instance.hit_recipient(position, |r| r.pointer)?;
+        if !instance.is_pointer_active(id) || instance.blocked_by_modal(id) {
+            return None;
+        }
+        instance
+            .bodies
+            .get(&id)?
+            .handlers
+            .as_ref()?
+            .window_control(instance.pointer.fixed_size)
+    }
+
     pub(crate) fn file_drop_target(
         &self,
         view: ViewId,

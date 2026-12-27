@@ -2,7 +2,7 @@
 #![allow(unsafe_code)]
 
 use std::{
-    cell::{Cell, RefCell},
+    cell::{Cell, OnceCell, RefCell},
     collections::{HashMap, VecDeque},
     io,
     os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
@@ -81,6 +81,7 @@ impl Pump {
         // and the UTF-16 class name have static lifetime. The event is uniquely owned.
         unsafe {
             let class = WNDCLASSW {
+                style: CS_DBLCLKS,
                 lpfnWndProc: Some(procedure),
                 hInstance: GetModuleHandleW(null()),
                 lpszClassName: CLASS,
@@ -120,6 +121,10 @@ impl Pump {
                 }
                 TranslateMessage(&msg);
                 DispatchMessageW(&msg);
+                // Let a drag region enter the system move loop before dequeueing its release.
+                if matches!(msg.message, WM_LBUTTONDOWN | WM_LBUTTONDBLCLK) {
+                    break;
+                }
             }
         }
         true
@@ -154,7 +159,9 @@ impl Drop for Pump {
 }
 
 pub(super) enum Event {
+    RenderError(anyhow::Error),
     Input(WindowEvent),
+    DoubleClick(WindowEvent),
     Ime(u64, TextInputEvent),
     Files(solor::NodeId, Vec<std::path::PathBuf>),
     Close,
@@ -165,6 +172,9 @@ thread_local! {
 }
 
 struct Messages {
+    view: OnceCell<Weak<RefCell<dyn super::Mounted>>>,
+    custom_frame: Cell<bool>,
+    moving: Cell<bool>,
     queue: RefCell<VecDeque<Event>>,
     repaint: Cell<bool>,
     appearance_dirty: Cell<bool>,
@@ -175,6 +185,45 @@ struct Messages {
     ime: Ime,
     min: Option<Size>,
     max: Option<Size>,
+}
+
+impl Messages {
+    fn redraw_during_move(&self) {
+        if !self.moving.get() {
+            return;
+        }
+        let Some(view) = self.view.get().and_then(Weak::upgrade) else {
+            return;
+        };
+        let Ok(mut view) = view.try_borrow_mut() else {
+            return;
+        };
+        // Keep failures on the outer event loop, including panics at the FFI boundary.
+        let waker = view.window().waker.clone();
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| view.update(&waker)));
+        if let Err(error) =
+            result.unwrap_or_else(|_| Err(anyhow::anyhow!("window resize panicked")))
+        {
+            self.moving.set(false);
+            self.queue
+                .borrow_mut()
+                .push_front(Event::RenderError(error));
+        }
+    }
+
+    fn maximize_button_at(&self, hwnd: HWND, lp: LPARAM) -> bool {
+        let Some(view) = self.view.get().and_then(Weak::upgrade) else {
+            return false;
+        };
+        // A synchronous frame change can re-enter hit testing during view dispatch.
+        let Ok(view) = view.try_borrow() else {
+            return false;
+        };
+        let Some(position) = Input::position(hwnd, lp, true) else {
+            return false;
+        };
+        view.window_control_at(position) == Some(WindowControl::ToggleMaximize)
+    }
 }
 
 pub(super) struct NativeWindow {
@@ -198,6 +247,16 @@ fn decorated_style(options: &WindowOptions<'_>) -> u32 {
         style &= !WS_MINIMIZEBOX;
     }
     style
+}
+
+fn frame_style(decorated: u32, custom: bool) -> u32 {
+    // Resizable windows need the normal frame style for Windows Snap, even
+    // when WM_NCCALCSIZE gives the entire window to the application.
+    if custom && decorated & WS_THICKFRAME == 0 {
+        WS_POPUP
+    } else {
+        decorated
+    }
 }
 
 fn title_string(title: &str) -> io::Result<Vec<u16>> {
@@ -239,11 +298,9 @@ impl NativeWindow {
         let title = title_string(options.title)?;
         let content = content::ContentFit::new(options)?;
         let decorated_style = decorated_style(options);
-        let style = if options.native_decorations {
-            decorated_style
-        } else {
-            WS_POPUP
-        };
+        let custom = !options.native_decorations;
+        let style = frame_style(decorated_style, custom);
+        let sizing_style = if custom { WS_POPUP } else { style };
         let mut ex = if options.always_on_top {
             WS_EX_TOPMOST
         } else {
@@ -255,7 +312,7 @@ impl NativeWindow {
         // SAFETY: The class is registered by the pump. Creation copies the title;
         // no pointer to Rust state is passed through the native message queue.
         unsafe {
-            let size = outer_size(options.size, GetDpiForSystem(), style, ex)?;
+            let size = outer_size(options.size, GetDpiForSystem(), sizing_style, ex)?;
             let hwnd = CreateWindowExW(
                 ex,
                 CLASS,
@@ -275,6 +332,9 @@ impl NativeWindow {
             }
             ImmAssociateContextEx(hwnd, null_mut(), 0);
             let messages = Rc::new(Messages {
+                view: OnceCell::new(),
+                custom_frame: Cell::new(custom),
+                moving: Cell::new(false),
                 queue: RefCell::default(),
                 repaint: Cell::new(true),
                 appearance_dirty: Cell::new(true),
@@ -311,10 +371,11 @@ impl NativeWindow {
                 window.enable_gdi_alpha()?;
             }
             window.refresh_appearance();
+            window.sync_corners();
             if window.content.is_some() {
                 return Ok(window);
             }
-            let actual = outer_size(options.size, GetDpiForWindow(hwnd), style, ex)?;
+            let actual = outer_size(options.size, GetDpiForWindow(hwnd), sizing_style, ex)?;
             if SetWindowPos(
                 hwnd,
                 null_mut(),
@@ -322,13 +383,17 @@ impl NativeWindow {
                 0,
                 actual.x,
                 actual.y,
-                SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
+                SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
             ) == 0
             {
                 return Err(io::Error::last_os_error().into());
             }
             Ok(window)
         }
+    }
+
+    pub(super) fn attach_view(&self, view: Weak<RefCell<dyn super::Mounted>>) {
+        let _ = self.messages.view.set(view);
     }
 
     pub(super) fn refresh_interval(&self) -> Duration {
@@ -460,6 +525,10 @@ impl NativeWindow {
         unsafe { IsIconic(self.hwnd) != 0 }
     }
 
+    pub(super) fn client_decorations(&self) -> bool {
+        !self.fullscreen() && self.messages.custom_frame.get()
+    }
+
     pub(super) fn state(&self) -> WindowState {
         // SAFETY: These only query the current thread and its window.
         unsafe {
@@ -493,15 +562,13 @@ impl NativeWindow {
                     );
                 }
                 WindowControl::ToggleDecorations => {
-                    let old = GetWindowLongW(hwnd, GWL_STYLE) as u32;
-                    let frame = if old & WS_CAPTION == 0 {
-                        self.decorated_style
-                    } else {
-                        WS_POPUP
-                    };
-                    if let Err(error) =
-                        frame::set_frame(hwnd, frame).and_then(|_| frame::refresh(hwnd))
-                    {
+                    let custom = !self.messages.custom_frame.get();
+                    let style = frame_style(self.decorated_style, custom);
+                    if let Err(error) = frame::set_frame(hwnd, style).and_then(|_| {
+                        self.messages.custom_frame.set(custom);
+                        self.sync_corners();
+                        frame::refresh(hwnd)
+                    }) {
                         log::error!("Failed to update window decorations: {error}");
                     }
                     self.messages.refit.set(true);
@@ -521,9 +588,11 @@ impl NativeWindow {
                         WindowControl::Drag => HTCAPTION,
                         _ => return,
                     };
-                    if GetCapture() == hwnd {
-                        ReleaseCapture();
+                    // A quick click may already have released capture while pumping messages.
+                    if GetCapture() != hwnd {
+                        return;
                     }
+                    ReleaseCapture();
                     SendMessageW(
                         hwnd,
                         WM_NCLBUTTONDOWN,
@@ -701,6 +770,28 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             let send_ime =
                 |session, event| m.queue.borrow_mut().push_back(Event::Ime(session, event));
             match msg {
+                WM_NCCALCSIZE if m.custom_frame.get() => {
+                    if m.restore.get().is_none() && IsZoomed(hwnd) != 0 && lp != 0 {
+                        // Windows extends a maximized frame beyond the work area.
+                        // Both forms of WM_NCCALCSIZE start with the proposed RECT.
+                        let rect = lp as *mut RECT;
+                        let outer = *rect;
+                        let result = DefWindowProcW(hwnd, msg, wp, lp);
+                        (*rect).top = outer.top + (outer.bottom - (*rect).bottom);
+                        return result;
+                    }
+                    return 0;
+                }
+                WM_NCMOUSEMOVE | WM_NCLBUTTONDOWN | WM_NCLBUTTONDBLCLK if !m.custom_frame.get() => {
+                }
+                WM_NCHITTEST if m.custom_frame.get() && m.restore.get().is_none() => {
+                    if GetWindowLongW(hwnd, GWL_STYLE) as u32 & WS_MAXIMIZEBOX != 0
+                        && m.maximize_button_at(hwnd, lp)
+                    {
+                        return HTMAXBUTTON as _;
+                    }
+                    return HTCLIENT as _;
+                }
                 WM_IME_SETCONTEXT => {
                     return DefWindowProcW(
                         hwnd,
@@ -728,10 +819,16 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                 WM_PAINT => {
                     ValidateRect(hwnd, null());
                     m.repaint.set(true);
+                    m.redraw_during_move();
                     return 0;
                 }
                 WM_SIZE => m.repaint.set(true),
-                WM_EXITSIZEMOVE => m.refit.set(true),
+                WM_ENTERSIZEMOVE => m.moving.set(true),
+                WM_EXITSIZEMOVE => {
+                    m.moving.set(false);
+                    m.refit.set(true);
+                    m.repaint.set(true);
+                }
                 WM_SETTINGCHANGE
                 | WM_THEMECHANGED
                 | WM_SYSCOLORCHANGE
@@ -766,7 +863,11 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                 }
                 WM_GETMINMAXINFO if lp != 0 && m.restore.get().is_none() => {
                     let dpi = GetDpiForWindow(hwnd);
-                    let style = GetWindowLongW(hwnd, GWL_STYLE) as u32;
+                    let style = if m.custom_frame.get() {
+                        WS_POPUP
+                    } else {
+                        GetWindowLongW(hwnd, GWL_STYLE) as u32
+                    };
                     let ex = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
                     let limits = lp as *mut MINMAXINFO;
                     if let Some(min) = m.min
@@ -782,8 +883,19 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                     return 0;
                 }
                 _ => {
-                    if let Some(result) = m.input.message(hwnd, msg, wp, lp, |event| {
-                        m.queue.borrow_mut().push_back(Event::Input(event))
+                    // CS_DBLCLKS replaces the second press, including on ordinary controls.
+                    let press = match msg {
+                        WM_LBUTTONDBLCLK => WM_LBUTTONDOWN,
+                        WM_RBUTTONDBLCLK => WM_RBUTTONDOWN,
+                        WM_MBUTTONDBLCLK => WM_MBUTTONDOWN,
+                        _ => msg,
+                    };
+                    if let Some(result) = m.input.message(hwnd, press, wp, lp, |event| {
+                        m.queue.borrow_mut().push_back(if msg == WM_LBUTTONDBLCLK {
+                            Event::DoubleClick(event)
+                        } else {
+                            Event::Input(event)
+                        });
                     }) {
                         return result;
                     }

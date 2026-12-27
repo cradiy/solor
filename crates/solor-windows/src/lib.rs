@@ -25,9 +25,9 @@ use anyhow::{Context, Result, ensure};
 use solor::{
     Instant, Rgba,
     platform::{
-        ApplicationSender, ColorScheme, FrameSchedule, PlatformWindow, Presentation, WindowControl,
-        WindowEvent, WindowHandle, WindowHandler, WindowListeners, WindowOptions, WindowState,
-        WindowSubscription, channel,
+        ApplicationSender, ColorScheme, FrameSchedule, PlatformWindow, Presentation,
+        TitleBarControls, WindowControl, WindowEvent, WindowHandle, WindowHandler, WindowListeners,
+        WindowOptions, WindowState, WindowSubscription, channel,
     },
     raster::Rgba8,
 };
@@ -107,12 +107,19 @@ impl WindowsApplication {
                         failure.get_or_insert(error);
                     }
                 }
-                let drag = mounted.window().file_drag.take();
-                if let Some(drag) = drag {
-                    // The Shell runs a nested loop and can hit-test this same window.
-                    let source = mounted.window().clone();
+                // Native drag loops can hit-test and repaint this same window.
+                let source = mounted.window();
+                let resize = source.move_resize.take();
+                let drag = source.file_drag.take();
+                if resize.is_some() || drag.is_some() {
+                    let source = source.clone();
                     drop(mounted);
-                    drag.run(&source);
+                    if let Some(control) = resize.filter(|_| source.is_open()) {
+                        source.native.control(control);
+                    }
+                    if let Some(drag) = drag {
+                        drag.run(&source);
+                    }
                 }
             }
             windows.retain(|w| w.mounted.borrow().window().is_open());
@@ -182,7 +189,10 @@ impl WindowsApplication {
             open: Cell::new(true),
             dirty: Cell::new(true),
             guard: RefCell::default(),
+            move_resize: Cell::default(),
             file_drag: RefCell::default(),
+            client_decorations: Cell::new(!options.native_decorations),
+            decoration_listeners: WindowListeners::default(),
             state: Cell::default(),
             listeners: WindowListeners::default(),
             scheme_listeners: WindowListeners::default(),
@@ -203,6 +213,9 @@ impl WindowsApplication {
                 started: Instant::now(),
                 last_frame: None,
             })?;
+            window
+                .native
+                .attach_view(Rc::downgrade(&registered.mounted));
             window.attach_owner()?;
             window.try_show()?;
             runtime.windows.borrow_mut().push(registered);
@@ -219,7 +232,10 @@ struct Window {
     open: Cell<bool>,
     dirty: Cell<bool>,
     guard: RefCell<Option<Rc<dyn Fn() -> bool>>>,
+    move_resize: Cell<Option<WindowControl>>,
     file_drag: RefCell<Option<file_drag::Request>>,
+    client_decorations: Cell<bool>,
+    decoration_listeners: WindowListeners<bool>,
     state: Cell<WindowState>,
     listeners: WindowListeners<WindowState>,
     scheme_listeners: WindowListeners<Option<ColorScheme>>,
@@ -239,6 +255,13 @@ impl Window {
             .get()
             .interval()
             .unwrap_or_else(|| self.native.refresh_interval())
+    }
+
+    fn sync_decorations(&self) {
+        let enabled = self.native.client_decorations();
+        if self.client_decorations.replace(enabled) != enabled {
+            self.decoration_listeners.notify(enabled);
+        }
     }
 
     fn request_close(&self) {
@@ -281,6 +304,18 @@ impl PlatformWindow for Window {
 
     fn set_close_guard(&self, handler: Rc<dyn Fn() -> bool>) {
         self.guard.replace(Some(handler));
+    }
+
+    fn title_bar_controls(&self) -> TitleBarControls {
+        TitleBarControls::Application
+    }
+
+    fn client_decorations(&self) -> bool {
+        self.client_decorations.get()
+    }
+
+    fn observe_client_decorations(&self, listener: Box<dyn FnMut(bool)>) -> WindowSubscription {
+        self.decoration_listeners.observe(listener)
     }
 
     fn state(&self) -> Option<WindowState> {
@@ -382,6 +417,7 @@ impl Target for Rgba8 {
 
 trait Mounted {
     fn window(&self) -> &Rc<Window>;
+    fn window_control_at(&self, position: solor::layout::Origin) -> Option<WindowControl>;
     fn file_drop_target(&self, position: solor::layout::Origin) -> Option<solor::NodeId>;
     fn update(&mut self, waker: &Waker) -> Result<Option<Instant>>;
 }
@@ -401,6 +437,10 @@ impl<T: Target> View<T> {
     }
 
     fn dispatch(&mut self, event: WindowEvent) -> Result<()> {
+        self.dispatch_input(event, false)
+    }
+
+    fn dispatch_input(&mut self, event: WindowEvent, double_click: bool) -> Result<()> {
         let w = &self.window;
         let is_frame = matches!(event, WindowEvent::FrameReady(_));
         let response = self.handler.event(event)?;
@@ -409,7 +449,18 @@ impl<T: Target> View<T> {
         }
         match response.window_control {
             Some(WindowControl::Close) => w.request_close(),
-            Some(control) => w.native.control(control),
+            Some(WindowControl::Drag) if double_click => {
+                w.native.control(WindowControl::ToggleMaximize)
+            }
+            Some(control @ (WindowControl::Drag | WindowControl::Resize(_))) => {
+                w.move_resize.set(Some(control));
+            }
+            Some(control) => {
+                w.native.control(control);
+                if control == WindowControl::ToggleDecorations {
+                    w.sync_decorations();
+                }
+            }
             None => {}
         }
         Ok(())
@@ -419,6 +470,10 @@ impl<T: Target> View<T> {
 impl<T: Target> Mounted for View<T> {
     fn window(&self) -> &Rc<Window> {
         &self.window
+    }
+
+    fn window_control_at(&self, position: solor::layout::Origin) -> Option<WindowControl> {
+        self.handler.window_control_at(position)
     }
 
     fn file_drop_target(&self, position: solor::layout::Origin) -> Option<solor::NodeId> {
@@ -431,8 +486,10 @@ impl<T: Target> Mounted for View<T> {
             && let Some(event) = w.native.next_event()
         {
             match event {
+                Event::RenderError(error) => return Err(error),
                 Event::Close => w.request_close(),
                 Event::Input(event) => self.dispatch(event)?,
+                Event::DoubleClick(event) => self.dispatch_input(event, true)?,
                 Event::Files(target, paths) => {
                     if self.handler.drop_files(target, &paths)? {
                         w.dirty.set(true);
@@ -467,7 +524,11 @@ impl<T: Target> Mounted for View<T> {
             w.native.sync_content(waker)?;
         }
         let state = w.native.state();
-        if w.state.replace(state) != state {
+        let previous = w.state.replace(state);
+        if previous.fullscreen != state.fullscreen {
+            w.sync_decorations();
+        }
+        if previous != state {
             w.listeners.notify(state);
             self.dispatch(WindowEvent::StateChanged(state))?;
         }

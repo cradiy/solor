@@ -19,7 +19,7 @@ use solor::{
     platform::{TitleBarControls, WindowHandle, WindowState},
     px,
     semantics::Role,
-    style::{Background, Property, Styled},
+    style::{Background, Cursor, Property, Styled},
     text,
 };
 
@@ -154,14 +154,11 @@ fn default_window_state() -> WindowState {
     }
 }
 
-fn bind_window_signals(
+/// Tracks client-side decorations and window state for the lifetime of the component.
+pub fn window_frame_signals(
     cx: &mut Context<'_>,
-    window: Option<&WindowHandle>,
+    handle: &WindowHandle,
 ) -> (Signal<bool>, Signal<WindowState>) {
-    let Some(handle) = window else {
-        return (cx.signal(false), cx.signal(default_window_state()));
-    };
-
     let initial_csd = handle.client_decorations();
     let initial_state = handle.state().unwrap_or_else(default_window_state);
     let csd_signal = cx.signal(initial_csd);
@@ -251,6 +248,7 @@ enum CaptionAction {
 
 fn build_caption_button(
     action: CaptionAction,
+    platform: TitleBarPlatform,
     visual: Signal<TitleBarStyle>,
     state_signal: Signal<WindowState>,
     icons: WidgetIcons,
@@ -296,7 +294,11 @@ fn build_caption_button(
             .flex_row()
             .items_center()
             .justify_center()
-            .cursor_pointer()
+            .cursor(if platform == TitleBarPlatform::Windows {
+                Cursor::Default
+            } else {
+                Cursor::Pointer
+            })
             .w(Property::from_signal(visual, move |v| {
                 Length::from(if is_close {
                     v.close_button.width
@@ -357,7 +359,9 @@ fn build_caption_button(
             CaptionAction::Close => (btn.window_close_button().label("Close window"), "Close"),
         };
 
-        let mut tooltip = crate::Tooltip::new(tip, btn);
+        let native_snap = cfg!(target_os = "windows")
+            && matches!(action, CaptionAction::Maximize | CaptionAction::Restore);
+        let mut tooltip = crate::Tooltip::new(tip, btn).disabled(native_snap);
         if let Some(rt) = explicit_theme {
             tooltip = tooltip.theme(rt);
         }
@@ -590,7 +594,10 @@ impl Render for TitleBar {
         let runtime = resolve_widget_theme(cx, explicit_theme);
         let icons = resolve_icons(cx, &self.icons);
 
-        let (csd_signal, state_signal) = bind_window_signals(cx, self.window.as_ref());
+        let (csd_signal, state_signal) = match &self.window {
+            Some(handle) => window_frame_signals(cx, handle),
+            None => (cx.signal(false), cx.signal(default_window_state())),
+        };
 
         let window_controls_mode = self.window_controls;
         let show_csd = cx
@@ -823,7 +830,17 @@ impl Render for TitleBar {
         let minimizable = self.minimizable;
         let maximizable = self.maximizable;
         let closable = self.closable;
-        let controls_icons = icons.clone();
+        let controls_icons =
+            if resolved_platform == TitleBarPlatform::Windows && cx.text_cell_size().is_none() {
+                WidgetIcons::default()
+                    .window_minimize(include_bytes!("title_bar/minimize.svg"))
+                    .window_maximize(include_bytes!("title_bar/maximize.svg"))
+                    .window_restore(include_bytes!("title_bar/restore.svg"))
+                    .window_close(include_bytes!("title_bar/close.svg"))
+                    .merge(&icons)
+            } else {
+                icons.clone()
+            };
         root = root.child_when(show_caption_controls, move || {
             let mut controls = div()
                 .flex()
@@ -841,6 +858,7 @@ impl Render for TitleBar {
             if minimizable {
                 controls = controls.child(build_caption_button(
                     CaptionAction::Minimize,
+                    resolved_platform,
                     visual,
                     state_signal,
                     controls_icons.clone(),
@@ -854,6 +872,7 @@ impl Render for TitleBar {
                     .child_when(is_not_maximized, move || {
                         build_caption_button(
                             CaptionAction::Maximize,
+                            resolved_platform,
                             visual,
                             state_signal,
                             max_icons.clone(),
@@ -863,6 +882,7 @@ impl Render for TitleBar {
                     .child_when(is_maximized, move || {
                         build_caption_button(
                             CaptionAction::Restore,
+                            resolved_platform,
                             visual,
                             state_signal,
                             restore_icons.clone(),
@@ -873,6 +893,7 @@ impl Render for TitleBar {
             if closable {
                 controls = controls.child(build_caption_button(
                     CaptionAction::Close,
+                    resolved_platform,
                     visual,
                     state_signal,
                     controls_icons.clone(),
