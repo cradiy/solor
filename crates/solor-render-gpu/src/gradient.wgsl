@@ -63,6 +63,8 @@ fn point_gradient(local: vec2f, size: vec2f, first: u32) -> vec4f {
 }
 
 fn gradient_color(local: vec2f, size: vec2f, params: vec4f, ramp: vec4f, oklab: bool) -> vec4f {
+    // FXC fails to compile the nested loops when this return is inside the switch.
+    if u32(params.w) == 4u { return point_gradient(local, size, u32(ramp.x)); }
     let centered = local - size * 0.5;
     let unit = (2. * centered) / size;
     var t: f32;
@@ -73,7 +75,6 @@ fn gradient_color(local: vec2f, size: vec2f, params: vec4f, ramp: vec4f, oklab: 
             if any(unit != vec2f(0.)) { angle = atan2(unit.y, unit.x); }
             t = fract((angle - params.x) / 6.28318530718);
         }
-        case 4u: { return point_gradient(local, size, u32(ramp.x)); }
         case 3u: {
             let axis = params.xy;
             t = abs(dot(unit, axis)) + abs(dot(unit, vec2f(-axis.y, axis.x)));

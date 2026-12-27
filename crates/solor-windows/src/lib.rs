@@ -1,10 +1,12 @@
-//! Win32 desktop windows with CPU presentation.
+//! Win32 desktop windows with CPU and optional DX12 presentation.
 #![cfg(target_os = "windows")]
 
 mod clipboard;
 mod file_drag;
 mod file_drop;
 mod file_picker;
+#[cfg(feature = "gpu")]
+mod gpu;
 mod ime;
 mod input;
 mod keyboard;
@@ -23,9 +25,9 @@ use anyhow::{Context, Result, ensure};
 use solor::{
     Instant, Rgba,
     platform::{
-        ApplicationSender, ColorScheme, FrameSchedule, PlatformWindow, WindowBackground,
-        WindowControl, WindowEvent, WindowHandle, WindowHandler, WindowListeners, WindowOptions,
-        WindowState, WindowSubscription, channel,
+        ApplicationSender, ColorScheme, FrameSchedule, PlatformWindow, Presentation,
+        WindowBackground, WindowControl, WindowEvent, WindowHandle, WindowHandler, WindowListeners,
+        WindowOptions, WindowState, WindowSubscription, channel,
     },
     raster::Rgba8,
 };
@@ -38,6 +40,8 @@ pub use shell::{open_file_with_system, open_url};
 type ErrorHandler = Rc<dyn Fn(WindowHandle, &anyhow::Error)>;
 
 struct Runtime {
+    #[cfg(feature = "gpu")]
+    gpu: Rc<gpu::Shared>,
     windows: RefCell<Vec<file_drop::RegisteredWindow>>,
     inboxes: RefCell<Vec<channel::Inbox<WindowsApplication>>>,
     error_handler: RefCell<Option<ErrorHandler>>,
@@ -51,9 +55,22 @@ pub struct WindowsApplication(Weak<Runtime>);
 impl WindowsApplication {
     /// Runs until all windows and application channels have closed.
     pub fn run(setup: impl FnOnce(Self) -> Result<()>) -> Result<()> {
+        Self::run_inner(
+            #[cfg(feature = "gpu")]
+            gpu::Shared::default(),
+            setup,
+        )
+    }
+
+    fn run_inner(
+        #[cfg(feature = "gpu")] gpu: gpu::Shared,
+        setup: impl FnOnce(Self) -> Result<()>,
+    ) -> Result<()> {
         let pump = native::Pump::new()?;
         let _ole = file_drop::Ole::initialize()?;
         let runtime = Rc::new(Runtime {
+            #[cfg(feature = "gpu")]
+            gpu: Rc::new(gpu),
             windows: RefCell::default(),
             inboxes: RefCell::default(),
             error_handler: RefCell::default(),
@@ -82,23 +99,23 @@ impl WindowsApplication {
                     Ok(Some(next)) => deadline = Some(deadline.map_or(next, |d| d.min(next))),
                     Ok(None) => {}
                     Err(error) => {
-                        mounted.window.close();
+                        mounted.window().close();
                         let callback = runtime.error_handler.borrow().clone();
                         if let Some(callback) = callback {
-                            callback(mounted.window.handle(), &error);
+                            callback(mounted.window().handle(), &error);
                         }
                         failure.get_or_insert(error);
                     }
                 }
-                let drag = mounted.window.file_drag.take();
+                let drag = mounted.window().file_drag.take();
                 if let Some(drag) = drag {
                     // The Shell runs a nested loop and can hit-test this same window.
-                    let source = mounted.window.clone();
+                    let source = mounted.window().clone();
                     drop(mounted);
                     drag.run(&source);
                 }
             }
-            windows.retain(|w| w.mounted.borrow().window.is_open());
+            windows.retain(|w| w.mounted.borrow().window().is_open());
             if !runtime.windows.borrow().is_empty() || !runtime.inboxes.borrow().is_empty() {
                 continue;
             }
@@ -108,7 +125,7 @@ impl WindowsApplication {
             // Native calls on one window can synchronously enqueue events on another.
             if !windows
                 .iter()
-                .any(|w| w.mounted.borrow().window.native.pending())
+                .any(|w| w.mounted.borrow().window().native.pending())
             {
                 pump.wait(deadline)?;
             }
@@ -148,12 +165,22 @@ impl WindowsApplication {
         options: WindowOptions<'_>,
         build: impl FnOnce(WindowHandle) -> Result<Box<dyn WindowHandler<Rgba8>>>,
     ) -> Result<WindowHandle> {
+        self.open::<Rgba8>(options, |window, _| build(window.handle()))
+    }
+
+    fn open<T: Target + 'static>(
+        &self,
+        options: WindowOptions<'_>,
+        build: impl FnOnce(&Rc<Window>, &Runtime) -> Result<Box<dyn WindowHandler<T>>>,
+    ) -> Result<WindowHandle> {
         let runtime = self.0.upgrade().context("application has exited")?;
         ensure!(
             options.background == WindowBackground::Opaque,
-            "Windows CPU presentation requires an opaque window"
+            "Windows presentation requires an opaque window"
         );
         let window = Rc::new(Window {
+            #[cfg(feature = "gpu")]
+            gpu_hooks: Default::default(),
             ownership: Ownership::new(&self.0, &options)?,
             native: NativeWindow::new(&options)?,
             open: Cell::new(true),
@@ -170,11 +197,11 @@ impl WindowsApplication {
         });
         window.schedule.set(options.frame_pacing);
         let handle = window.handle();
-        let mut handler = build(handle.clone())?;
+        let mut handler = build(&window, &runtime)?;
         handler.set_clipboard(Rc::new(clipboard::WindowClipboard(Rc::downgrade(&window))));
         handler.set_window_resizable(options.resizable && options.content_pixels.is_none())?;
         if window.is_open() {
-            let registered = file_drop::RegisteredWindow::new(Mounted {
+            let registered = file_drop::RegisteredWindow::new(View {
                 window: window.clone(),
                 handler,
                 started: Instant::now(),
@@ -189,6 +216,8 @@ impl WindowsApplication {
 }
 
 struct Window {
+    #[cfg(feature = "gpu")]
+    gpu_hooks: std::cell::OnceCell<Weak<solor_render_gpu::GpuRenderHooks>>,
     native: NativeWindow,
     ownership: Ownership,
     open: Cell<bool>,
@@ -235,6 +264,11 @@ impl Drop for Window {
 }
 
 impl PlatformWindow for Window {
+    #[cfg(feature = "gpu")]
+    fn renderer_context(&self) -> Option<Rc<dyn std::any::Any>> {
+        Some(self.gpu_hooks.get()?.upgrade()?)
+    }
+
     fn is_open(&self) -> bool {
         self.open.get()
     }
@@ -316,14 +350,50 @@ impl PlatformWindow for Window {
     }
 }
 
-struct Mounted {
+enum Submission {
+    Presented(bool),
+    #[cfg(feature = "gpu")]
+    Retry,
+    #[cfg(feature = "gpu")]
+    Occluded,
+}
+
+trait Target: Presentation {
+    fn submit(
+        window: &Window,
+        frame: Self::Frame<'_>,
+        size: solor::raster::DeviceSize,
+        repaint: bool,
+    ) -> Result<Submission>;
+}
+
+impl Target for Rgba8 {
+    fn submit(
+        window: &Window,
+        frame: Self::Frame<'_>,
+        size: solor::raster::DeviceSize,
+        repaint: bool,
+    ) -> Result<Submission> {
+        let animate = frame.request_callback;
+        window.native.present(frame, size, repaint)?;
+        Ok(Submission::Presented(animate))
+    }
+}
+
+trait Mounted {
+    fn window(&self) -> &Rc<Window>;
+    fn file_drop_target(&self, position: solor::layout::Origin) -> Option<solor::NodeId>;
+    fn update(&mut self, waker: &Waker) -> Result<Option<Instant>>;
+}
+
+struct View<T: Target> {
     window: Rc<Window>,
-    handler: Box<dyn WindowHandler<Rgba8>>,
+    handler: Box<dyn WindowHandler<T>>,
     started: Instant,
     last_frame: Option<Instant>,
 }
 
-impl Mounted {
+impl<T: Target> View<T> {
     fn ime_session(&self) -> Option<u64> {
         self.handler
             .text_input_session()
@@ -343,6 +413,16 @@ impl Mounted {
             None => {}
         }
         Ok(())
+    }
+}
+
+impl<T: Target> Mounted for View<T> {
+    fn window(&self) -> &Rc<Window> {
+        &self.window
+    }
+
+    fn file_drop_target(&self, position: solor::layout::Origin) -> Option<solor::NodeId> {
+        self.handler.file_drop_target(position)
     }
 
     fn update(&mut self, waker: &Waker) -> Result<Option<Instant>> {
@@ -405,6 +485,12 @@ impl Mounted {
         }
         w.native.cursor(self.handler.pointer_cursor(input::MOUSE));
         let now = Instant::now();
+        #[cfg(feature = "gpu")]
+        if let Some(hooks) = w.gpu_hooks.get().and_then(Weak::upgrade)
+            && hooks.detach_lost()
+        {
+            w.dirty.set(true);
+        }
         let repaint = w.native.repaint();
         let deadline = self.handler.next_redraw();
         if !repaint && !w.dirty.get() && deadline.is_none_or(|next| next > now) {
@@ -426,14 +512,25 @@ impl Mounted {
         }
         let expected = scale.buffer_size(size)?;
         let frame = self.handler.frame(size, scale)?;
-        let animate = frame.request_callback;
-        w.native.present(frame, expected, repaint)?;
-        self.handler.frame_submitted()?;
-        w.native.ime_caret(self.handler.caret_bounds());
-        w.native.cursor(self.handler.pointer_cursor(input::MOUSE));
-        self.last_frame = Some(now);
-        if animate || w.dirty.get() {
-            w.dirty.set(true);
+        match T::submit(&w, frame, expected, repaint)? {
+            Submission::Presented(animate) => {
+                self.handler.frame_submitted()?;
+                w.native.ime_caret(self.handler.caret_bounds());
+                w.native.cursor(self.handler.pointer_cursor(input::MOUSE));
+                self.last_frame = Some(now);
+                if animate {
+                    w.dirty.set(true);
+                }
+            }
+            #[cfg(feature = "gpu")]
+            Submission::Retry => {
+                w.dirty.set(true);
+                return Ok(Some(now + w.native.refresh_interval()));
+            }
+            #[cfg(feature = "gpu")]
+            Submission::Occluded => return Ok(None),
+        }
+        if w.dirty.get() {
             return Ok(Some(now + w.interval()));
         }
         Ok(self.handler.next_redraw())

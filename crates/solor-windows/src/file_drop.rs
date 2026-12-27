@@ -52,14 +52,14 @@ impl Drop for Ole {
 }
 
 pub(super) struct RegisteredWindow {
-    pub(super) mounted: Rc<RefCell<Mounted>>,
+    pub(super) mounted: Rc<RefCell<dyn Mounted>>,
 }
 
 impl RegisteredWindow {
-    pub(super) fn new(view: Mounted) -> Result<Self> {
-        let hwnd = HWND(view.window.native.hwnd);
-        let window = Rc::downgrade(&view.window);
-        let mounted = Rc::new(RefCell::new(view));
+    pub(super) fn new(view: impl Mounted + 'static) -> Result<Self> {
+        let hwnd = HWND(view.window().native.hwnd);
+        let window = Rc::downgrade(view.window());
+        let mounted: Rc<RefCell<dyn Mounted>> = Rc::new(RefCell::new(view));
         // SAFETY: The optional shell preview lives in the same apartment as the target.
         let preview =
             unsafe { CoCreateInstance(&CLSID_DragDropHelper, None, CLSCTX_INPROC_SERVER) }.ok();
@@ -79,7 +79,7 @@ impl RegisteredWindow {
 
 impl Drop for RegisteredWindow {
     fn drop(&mut self) {
-        let hwnd = self.mounted.borrow().window.native.hwnd;
+        let hwnd = self.mounted.borrow().window().native.hwnd;
         // SAFETY: Registration ends before the mounted view releases its live HWND.
         unsafe {
             let _ = RevokeDragDrop(HWND(hwnd));
@@ -91,7 +91,7 @@ impl Drop for RegisteredWindow {
 struct Target {
     window: Weak<Window>,
     preview: Option<IDropTargetHelper>,
-    mounted: Weak<RefCell<Mounted>>,
+    mounted: Weak<RefCell<dyn Mounted>>,
     supported: Cell<bool>,
     hovered: Cell<Option<NodeId>>,
 }
@@ -119,7 +119,7 @@ impl Target {
         let scale = dpi as f32 / 96.;
         let mounted = self.mounted.upgrade()?;
         let view = mounted.try_borrow().ok()?;
-        view.handler.file_drop_target(Origin {
+        view.file_drop_target(Origin {
             x: px(client.x as f32 / scale),
             y: px(client.y as f32 / scale),
         })

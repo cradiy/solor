@@ -145,7 +145,8 @@ fn border_coverage(pixel: vec2f, size: vec2f, w: vec4f, r: vec4f, inner: vec4f, 
                     ink = pattern_ink(side, vec2f(xs.x, hole.x), y, size, w[side], radii, marks[side], g2)
                         + pattern_ink(side, vec2f(hole.y, xs.y), y, size, w[side], radii, marks[side], g2);
                 }
-                areas[side] += weight * ink;
+                let edge = vec4u(0u, 1u, 2u, 3u) == vec4u(side);
+                areas += select(vec4f(0.), vec4f(weight * ink), edge);
             }
         }
     }

@@ -1,0 +1,299 @@
+use std::{
+    cell::{OnceCell, RefCell},
+    num::NonZeroIsize,
+    rc::Rc,
+    task::Waker,
+};
+
+use anyhow::{Context, Result, bail, ensure};
+use solor::{
+    Render, Ui, ViewFrame,
+    layout::Size,
+    platform::{
+        GpuMemoryPolicy, Presentation, UiWindow, ViewRenderer, WindowHandle, WindowOptions,
+    },
+    raster::{DeviceSize, RasterScale},
+};
+use solor_render_gpu::{
+    GpuDeviceWatch, GpuRenderHooks, GpuRequirements, Renderer, WindowGpuContext,
+};
+use wgpu::{
+    CurrentSurfaceTexture as Acquisition,
+    rwh::{Win32WindowHandle, WindowsDisplayHandle},
+};
+
+use super::{Submission, Target, Window, WindowsApplication};
+
+impl WindowsApplication {
+    /// Configures the device shared by GPU windows. CPU-only sessions do not open a device.
+    pub fn run_with_gpu(
+        policy: GpuMemoryPolicy,
+        requirements: GpuRequirements,
+        setup: impl FnOnce(Self) -> Result<()>,
+    ) -> Result<()> {
+        Self::run_inner(
+            Shared {
+                policy,
+                requirements,
+                ..Default::default()
+            },
+            setup,
+        )
+    }
+
+    /// Opens an opaque DX12 window in the same event loop as CPU windows.
+    pub fn build_gpu_window<R: Render>(
+        &self,
+        mut options: WindowOptions<'_>,
+        ui: Ui,
+        root: impl FnOnce(WindowHandle) -> R,
+    ) -> Result<WindowHandle> {
+        options.cpu_pixel_budget = None;
+        self.open::<Presenter>(options, |window, runtime| {
+            let handle = window.handle();
+            let hooks = GpuRenderHooks::new(move || handle.request_redraw());
+            window.gpu_hooks.get_or_init(|| Rc::downgrade(&hooks));
+            let presenter = Presenter::new(window.clone(), runtime.gpu.clone(), hooks)?;
+            Ok(Box::new(UiWindow::with_renderer(
+                ui,
+                root(window.handle()),
+                presenter,
+            )?))
+        })
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Shared {
+    policy: GpuMemoryPolicy,
+    requirements: GpuRequirements,
+    instance: OnceCell<wgpu::Instance>,
+    hardware: RefCell<Option<Rc<Hardware>>>,
+}
+
+struct Hardware {
+    adapter: wgpu::Adapter,
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    watch: GpuDeviceWatch,
+}
+
+impl Shared {
+    fn instance(&self) -> &wgpu::Instance {
+        self.instance.get_or_init(|| {
+            let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
+            descriptor.backends = wgpu::Backends::DX12;
+            wgpu::Instance::new(descriptor)
+        })
+    }
+
+    fn hardware(&self, surface: &wgpu::Surface<'_>, waker: &Waker) -> Result<Rc<Hardware>> {
+        let mut slot = self.hardware.borrow_mut();
+        if let Some(hardware) = slot.as_ref().filter(|gpu| !gpu.watch.is_lost()) {
+            return Ok(hardware.clone());
+        }
+        let adapter = pollster::block_on(self.requirements.request_adapter(
+            self.instance(),
+            wgpu::Backends::DX12,
+            Some(surface),
+        ))
+        .context("selecting a DX12 adapter")?;
+        let mut descriptor = self.requirements.device_descriptor(&adapter)?;
+        descriptor.memory_hints = match self.policy {
+            GpuMemoryPolicy::Performance => wgpu::MemoryHints::Performance,
+            GpuMemoryPolicy::MemoryUsage => wgpu::MemoryHints::MemoryUsage,
+        };
+        let (device, queue) = pollster::block_on(adapter.request_device(&descriptor))?;
+        let watch = GpuDeviceWatch::new(&device, waker.clone());
+        let hardware = Rc::new(Hardware {
+            adapter,
+            device,
+            queue,
+            watch,
+        });
+        *slot = Some(hardware.clone());
+        Ok(hardware)
+    }
+}
+
+struct Presenter {
+    surface: wgpu::Surface<'static>,
+    window: Rc<Window>,
+    shared: Rc<Shared>,
+    hardware: Rc<Hardware>,
+    hooks: Rc<GpuRenderHooks>,
+    renderer: Rc<RefCell<Renderer>>,
+    config: wgpu::SurfaceConfiguration,
+    configured: bool,
+    mailbox: bool,
+}
+
+enum Frame {
+    Ready(wgpu::Queue, wgpu::SurfaceTexture, bool),
+    Retry,
+    Occluded,
+}
+
+impl Presentation for Presenter {
+    type Frame<'a> = Frame;
+}
+
+impl Target for Presenter {
+    fn submit(_: &Window, frame: Frame, _: DeviceSize, _: bool) -> Result<Submission> {
+        Ok(match frame {
+            Frame::Ready(queue, texture, animate) => {
+                queue.present(texture);
+                Submission::Presented(animate)
+            }
+            Frame::Retry => Submission::Retry,
+            Frame::Occluded => Submission::Occluded,
+        })
+    }
+}
+
+impl Presenter {
+    #[allow(unsafe_code)]
+    fn surface(shared: &Shared, window: &Window) -> Result<wgpu::Surface<'static>> {
+        let hwnd =
+            NonZeroIsize::new(window.native.hwnd as isize).context("invalid Win32 window")?;
+        // SAFETY: This HWND belongs to the UI thread. Presenter retains its Window
+        // and drops the surface before the last reference can destroy the HWND.
+        Ok(unsafe {
+            shared
+                .instance()
+                .create_surface_unsafe(wgpu::SurfaceTargetUnsafe::RawHandle {
+                    raw_display_handle: Some(WindowsDisplayHandle::new().into()),
+                    raw_window_handle: Win32WindowHandle::new(hwnd).into(),
+                })?
+        })
+    }
+
+    fn new(window: Rc<Window>, shared: Rc<Shared>, hooks: Rc<GpuRenderHooks>) -> Result<Self> {
+        let surface = Self::surface(&shared, &window)?;
+        let hardware = shared.hardware(&surface, &window.waker)?;
+        let adapter = &hardware.adapter;
+        let caps = surface.get_capabilities(adapter);
+        let mut config = surface
+            .get_default_config(adapter, 1, 1)
+            .context("DX12 adapter cannot present to this window")?;
+        config.format = caps
+            .formats
+            .into_iter()
+            .find(|format| {
+                matches!(
+                    format,
+                    wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Rgba8Unorm
+                )
+            })
+            .context("DX12 surface has no supported color format")?;
+        let mailbox = caps.present_modes.contains(&wgpu::PresentMode::Mailbox);
+        let internal = hardware
+            .device
+            .push_error_scope(wgpu::ErrorFilter::Internal);
+        let validation = hardware
+            .device
+            .push_error_scope(wgpu::ErrorFilter::Validation);
+        let renderer = Renderer::new(&hardware.device, &hardware.queue, config.format)?;
+        let error = pollster::block_on(validation.pop()).or(pollster::block_on(internal.pop()));
+        if let Some(error) = error {
+            return Err(error).context("creating Solor DX12 pipelines");
+        }
+        let renderer = hooks.bind_renderer(renderer);
+        hooks.attach(
+            WindowGpuContext {
+                adapter: adapter.clone(),
+                device: hardware.device.clone(),
+                queue: hardware.queue.clone(),
+                format: config.format,
+            },
+            hardware.watch.clone(),
+        );
+        Ok(Self {
+            surface,
+            window,
+            shared,
+            hardware,
+            hooks,
+            renderer,
+            config,
+            configured: false,
+            mailbox,
+        })
+    }
+}
+
+impl ViewRenderer for Presenter {
+    type Target = Self;
+
+    fn render(
+        &mut self,
+        frame: ViewFrame,
+        size: Size,
+        scale: RasterScale,
+        _: bool,
+    ) -> Result<Frame> {
+        if self.hardware.watch.is_lost() {
+            self.hooks.detach_lost();
+            *self = Self::new(self.window.clone(), self.shared.clone(), self.hooks.clone())?;
+        }
+        let size = scale.buffer_size(size)?;
+        let gpu = &self.hardware;
+        let mode = if self.mailbox && self.window.schedule.get().interval().is_some() {
+            wgpu::PresentMode::Mailbox
+        } else {
+            wgpu::PresentMode::Fifo
+        };
+        if !self.configured
+            || self.config.width != size.width
+            || self.config.height != size.height
+            || self.config.present_mode != mode
+        {
+            ensure!(
+                size.width.max(size.height) <= gpu.device.limits().max_texture_dimension_2d,
+                "window exceeds DX12 device texture limits"
+            );
+            self.config.width = size.width;
+            self.config.height = size.height;
+            self.config.present_mode = mode;
+            self.surface.configure(&gpu.device, &self.config);
+            self.configured = true;
+        }
+        let texture = match self.surface.get_current_texture() {
+            _ if gpu.watch.is_lost() => return Ok(Frame::Retry),
+            Acquisition::Success(texture) => texture,
+            Acquisition::Suboptimal(texture) => {
+                self.configured = false;
+                texture
+            }
+            Acquisition::Lost => {
+                self.surface = Self::surface(&self.shared, &self.window)?;
+                self.configured = false;
+                return Ok(Frame::Retry);
+            }
+            Acquisition::Outdated => {
+                self.configured = false;
+                return Ok(Frame::Retry);
+            }
+            Acquisition::Timeout => return Ok(Frame::Retry),
+            Acquisition::Occluded => return Ok(Frame::Occluded),
+            Acquisition::Validation => bail!("DX12 surface acquisition failed validation"),
+        };
+        let drawn = self.hooks.draw(
+            &mut *self.renderer.try_borrow_mut()?,
+            &frame,
+            &texture.texture.create_view(&Default::default()),
+            size,
+            scale,
+            wgpu::Color::WHITE,
+        );
+        if gpu.watch.is_lost() {
+            return Ok(Frame::Retry);
+        }
+        drawn?;
+        Ok(Frame::Ready(
+            gpu.queue.clone(),
+            texture,
+            frame.requests_animation_frame(),
+        ))
+    }
+}
