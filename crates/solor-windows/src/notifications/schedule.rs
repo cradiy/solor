@@ -12,6 +12,9 @@ use windows::{
 
 use super::{NotificationCenter, identity, xml};
 
+// WinRT counts 100 ns ticks since 1601-01-01 UTC.
+const UNIX_EPOCH_TICKS: i128 = 116_444_736_000_000_000;
+
 impl NotificationCenter {
     /// Schedules one delivery, replacing a pending reminder with the same ID.
     /// Progress is fixed at scheduling time.
@@ -53,6 +56,19 @@ impl NotificationCenter {
             }
         }
         Ok(())
+    }
+
+    /// Reads the next delivery time for this ID from the Windows schedule, even
+    /// after restarting the app. Delivered notifications leave the schedule.
+    pub async fn scheduled_at(&self, id: &str) -> Result<Option<Timestamp>> {
+        let (tag, group) = identity(id);
+        let mut next: Option<Timestamp> = None;
+        for toast in self.pending(&tag, &group)? {
+            let ticks = i128::from(toast.DeliveryTime()?.UniversalTime);
+            let at = Timestamp::from_nanosecond((ticks - UNIX_EPOCH_TICKS) * 100)?;
+            next = Some(next.map_or(at, |previous| previous.min(at)));
+        }
+        Ok(next)
     }
 
     /// Cancels pending delivery without withdrawing a visible notification.
@@ -101,8 +117,6 @@ impl NotificationCenter {
 }
 
 fn datetime(at: Timestamp) -> Result<DateTime> {
-    // WinRT counts 100 ns ticks since 1601-01-01 UTC.
-    const UNIX_EPOCH_TICKS: i128 = 116_444_736_000_000_000;
     Ok(DateTime {
         UniversalTime: (UNIX_EPOCH_TICKS + at.as_nanosecond() / 100).try_into()?,
     })

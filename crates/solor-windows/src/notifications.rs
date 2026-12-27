@@ -262,6 +262,20 @@ impl NotificationCenter {
         Ok((document, instance))
     }
 
+    /// Checks whether Windows still lists this ID in Notification Center.
+    /// This is independent of banner visibility and pending delivery.
+    pub async fn is_in_history(&self, id: &str) -> Result<bool> {
+        let (tag, group) = identity(id);
+        let history = ToastNotificationManager::History()?.GetHistoryWithId(&self.0.app_id)?;
+        for index in 0..history.Size()? {
+            let toast = history.GetAt(index)?;
+            if toast.Tag()? == tag && toast.Group()? == group {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     /// Removes the popup and its entry in Notification Center.
     pub async fn remove(&self, id: &str) -> Result<()> {
         let (tag, group) = identity(id);

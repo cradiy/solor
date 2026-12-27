@@ -17,6 +17,8 @@ enum Action {
     Schedule,
     #[cfg(target_os = "windows")]
     Cancel,
+    #[cfg(target_os = "windows")]
+    Status,
 }
 
 impl Action {
@@ -56,6 +58,22 @@ impl Action {
                     "No pending reminder"
                 }
                 .into())
+            }
+            #[cfg(target_os = "windows")]
+            Self::Status => {
+                let export = if center.is_in_history("export").await? {
+                    "in history"
+                } else {
+                    "absent"
+                };
+                let reminder = match center.scheduled_at("reminder").await? {
+                    Some(at) => format!(
+                        "due in {}s",
+                        (at.as_second() - jiff::Timestamp::now().as_second()).max(0)
+                    ),
+                    None => "not scheduled".into(),
+                };
+                Ok(format!("Export · {export}    Reminder · {reminder}"))
             }
         }
     }
@@ -189,7 +207,7 @@ fn main() -> anyhow::Result<()> {
                     #[cfg(target_os = "windows")]
                     Action::Schedule => true,
                     #[cfg(target_os = "windows")]
-                    Action::Cancel => false,
+                    Action::Cancel | Action::Status => false,
                 };
                 div()
                     .cursor_pointer()
@@ -239,7 +257,8 @@ fn main() -> anyhow::Result<()> {
                     .flex_wrap()
                     .gap(px(10.0))
                     .child(button("Remind in 10s", Action::Schedule))
-                    .child(button("Cancel reminder", Action::Cancel)),
+                    .child(button("Cancel reminder", Action::Cancel))
+                    .child(button("Status", Action::Status)),
             );
             div()
                 .w_full()
