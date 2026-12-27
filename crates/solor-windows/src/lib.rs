@@ -25,9 +25,9 @@ use anyhow::{Context, Result, ensure};
 use solor::{
     Instant, Rgba,
     platform::{
-        ApplicationSender, ColorScheme, FrameSchedule, PlatformWindow, Presentation,
-        WindowBackground, WindowControl, WindowEvent, WindowHandle, WindowHandler, WindowListeners,
-        WindowOptions, WindowState, WindowSubscription, channel,
+        ApplicationSender, ColorScheme, FrameSchedule, PlatformWindow, Presentation, WindowControl,
+        WindowEvent, WindowHandle, WindowHandler, WindowListeners, WindowOptions, WindowState,
+        WindowSubscription, channel,
     },
     raster::Rgba8,
 };
@@ -174,15 +174,11 @@ impl WindowsApplication {
         build: impl FnOnce(&Rc<Window>, &Runtime) -> Result<Box<dyn WindowHandler<T>>>,
     ) -> Result<WindowHandle> {
         let runtime = self.0.upgrade().context("application has exited")?;
-        ensure!(
-            options.background == WindowBackground::Opaque,
-            "Windows presentation requires an opaque window"
-        );
         let window = Rc::new(Window {
             #[cfg(feature = "gpu")]
             gpu_hooks: Default::default(),
             ownership: Ownership::new(&self.0, &options)?,
-            native: NativeWindow::new(&options)?,
+            native: NativeWindow::new(&options, T::DIRECT_COMPOSITION)?,
             open: Cell::new(true),
             dirty: Cell::new(true),
             guard: RefCell::default(),
@@ -359,6 +355,8 @@ enum Submission {
 }
 
 trait Target: Presentation {
+    const DIRECT_COMPOSITION: bool;
+
     fn submit(
         window: &Window,
         frame: Self::Frame<'_>,
@@ -368,6 +366,8 @@ trait Target: Presentation {
 }
 
 impl Target for Rgba8 {
+    const DIRECT_COMPOSITION: bool = false;
+
     fn submit(
         window: &Window,
         frame: Self::Frame<'_>,

@@ -17,16 +17,19 @@ use anyhow::{Result, ensure};
 use solor::{
     Instant, ResizeEdge,
     layout::Size,
-    platform::{WindowControl, WindowEvent, WindowOptions, WindowState},
+    platform::{WindowBackground, WindowControl, WindowEvent, WindowOptions, WindowState},
     px,
-    raster::{DeviceSize, RasterFrame, RasterScale},
+    raster::{Clip, DeviceSize, RasterFrame, RasterScale},
     style::Cursor,
     text::{CaretBounds, TextInputEvent},
 };
 use windows_sys::{
     Win32::{
         Foundation::*,
-        Graphics::Gdi::*,
+        Graphics::{
+            Dwm::{DWM_BB_BLURREGION, DWM_BB_ENABLE, DWM_BLURBEHIND, DwmEnableBlurBehindWindow},
+            Gdi::*,
+        },
         System::{
             LibraryLoader::GetModuleHandleW,
             Threading::{CreateEventW, SetEvent},
@@ -176,6 +179,8 @@ struct Messages {
 
 pub(super) struct NativeWindow {
     pub(super) hwnd: HWND,
+    pub(super) background: WindowBackground,
+    bgra: Cell<Vec<[u8; 4]>>,
     pub(super) appearance: Cell<Appearance>,
     messages: Rc<Messages>,
     decorated_style: u32,
@@ -230,7 +235,7 @@ fn outer_pixels(pixels: DeviceSize, dpi: u32, style: u32, ex: u32) -> Result<POI
 }
 
 impl NativeWindow {
-    pub(super) fn new(options: &WindowOptions<'_>) -> Result<Self> {
+    pub(super) fn new(options: &WindowOptions<'_>, direct_composition: bool) -> Result<Self> {
         let title = title_string(options.title)?;
         let content = content::ContentFit::new(options)?;
         let decorated_style = decorated_style(options);
@@ -239,11 +244,14 @@ impl NativeWindow {
         } else {
             WS_POPUP
         };
-        let ex = if options.always_on_top {
+        let mut ex = if options.always_on_top {
             WS_EX_TOPMOST
         } else {
             0
         };
+        if direct_composition {
+            ex |= WS_EX_NOREDIRECTIONBITMAP;
+        }
         // SAFETY: The class is registered by the pump. Creation copies the title;
         // no pointer to Rust state is passed through the native message queue.
         unsafe {
@@ -290,6 +298,8 @@ impl NativeWindow {
             let refresh = Duration::from_secs_f64(1. / if hz > 1 { f64::from(hz) } else { 60. });
             let window = Self {
                 hwnd,
+                background: options.background,
+                bgra: Cell::default(),
                 appearance: Cell::default(),
                 messages,
                 decorated_style,
@@ -297,6 +307,9 @@ impl NativeWindow {
                 shown: Cell::new(false),
                 refresh,
             };
+            if !direct_composition && options.background == WindowBackground::Transparent {
+                window.enable_gdi_alpha()?;
+            }
             window.refresh_appearance();
             if window.content.is_some() {
                 return Ok(window);
@@ -542,6 +555,28 @@ impl NativeWindow {
         }
     }
 
+    fn enable_gdi_alpha(&self) -> Result<()> {
+        // A region outside the client area enables DWM alpha composition without blurring the desktop.
+        // SAFETY: DWM borrows the region for the call. We own and release it on both paths.
+        unsafe {
+            let region = CreateRectRgn(-1, -1, 0, 0);
+            ensure!(
+                !region.is_null(),
+                "cannot create the window composition region"
+            );
+            let settings = DWM_BLURBEHIND {
+                dwFlags: DWM_BB_ENABLE | DWM_BB_BLURREGION,
+                fEnable: 1,
+                hRgnBlur: region,
+                ..Default::default()
+            };
+            let result = DwmEnableBlurBehindWindow(self.hwnd, &settings);
+            DeleteObject(region);
+            windows_core::HRESULT(result).ok()?;
+        }
+        Ok(())
+    }
+
     pub(super) fn present(
         &self,
         frame: RasterFrame<'_>,
@@ -549,45 +584,100 @@ impl NativeWindow {
         repaint: bool,
     ) -> Result<()> {
         frame.validate(expected)?;
-        if !repaint && frame.damage.is_empty() {
+        let area = if repaint {
+            Clip::canvas(expected)
+        } else if let Some(area) = frame.damage.bounds() {
+            area
+        } else {
+            return Ok(());
+        };
+        if area.empty() {
             return Ok(());
         }
-        let size = frame.size;
-        let header = BITMAPV4HEADER {
+        let pixels = frame.rgba.as_chunks::<4>().0;
+        let stride = expected.width as usize;
+        let transparent = self.background == WindowBackground::Transparent;
+        let width = if transparent {
+            (area.right - area.left) as usize
+        } else {
+            stride
+        };
+        let mut header = BITMAPV4HEADER {
             bV4Size: size_of::<BITMAPV4HEADER>() as u32,
-            bV4Width: size.width.try_into()?,
-            bV4Height: -i32::try_from(size.height)?,
+            bV4Width: width.try_into()?,
             bV4Planes: 1,
             bV4BitCount: 32,
-            bV4V4Compression: BI_BITFIELDS,
-            bV4RedMask: 0xff,
-            bV4GreenMask: 0xff00,
-            bV4BlueMask: 0xff0000,
             ..Default::default()
         };
-        // SAFETY: The validated top-down RGBA slice covers every scanline.
-        // GDI reads the extended header by its size and borrows both inputs
-        // synchronously. Release the DC before returning, including on failure.
-        unsafe {
-            let dc = GetDC(self.hwnd);
-            ensure!(!dc.is_null(), "cannot acquire the window device context");
-            let rows = SetDIBitsToDevice(
-                dc,
-                0,
-                0,
-                size.width,
-                size.height,
-                0,
-                0,
-                0,
-                size.height,
-                frame.rgba.as_ptr().cast(),
-                (&raw const header).cast(),
-                DIB_RGB_COLORS,
-            );
-            ReleaseDC(self.hwnd, dc);
-            ensure!(rows != 0, "GDI failed to present the window");
+        if !transparent {
+            header.bV4V4Compression = BI_BITFIELDS;
+            header.bV4RedMask = 0xff;
+            header.bV4GreenMask = 0xff00;
+            header.bV4BlueMask = 0xff0000;
         }
+        let top = i32::try_from(area.top)?;
+        let bottom = i32::try_from(area.bottom)?;
+        let left = i32::try_from(area.left)?;
+        // SAFETY: This thread owns the HWND and releases the DC after all synchronous uploads.
+        let dc = unsafe { GetDC(self.hwnd) };
+        ensure!(!dc.is_null(), "cannot acquire the window device context");
+        let mut upload = |x, y, data: &[[u8; 4]]| {
+            let rows = (data.len() / width) as u32;
+            header.bV4Height = -(rows as i32);
+            // SAFETY: Each top-down row consists of exactly width 32-bit pixels.
+            // GDI borrows both the header and the pixel slice only during this call.
+            unsafe {
+                SetDIBitsToDevice(
+                    dc,
+                    x,
+                    y,
+                    width as u32,
+                    rows,
+                    0,
+                    0,
+                    0,
+                    rows,
+                    data.as_ptr().cast(),
+                    (&raw const header).cast(),
+                    DIB_RGB_COLORS,
+                ) != 0
+            }
+        };
+        let ok = if transparent {
+            // GDI's bitfield conversion drops alpha. Upload premultiplied BGRA
+            // directly, reusing a strip rather than duplicating the full frame.
+            let mut strip = self.bgra.take();
+            const STRIP_PIXELS: usize = 64 * 1024;
+            let rows = (STRIP_PIXELS / width).max(1);
+            strip.clear();
+            strip.reserve_exact(width * rows.min((bottom - top) as usize));
+            let uploaded = (top..bottom).step_by(rows).all(|y| {
+                let height = rows.min((bottom - y) as usize);
+                strip.clear();
+                for row in y as usize..y as usize + height {
+                    let start = row * stride + left as usize;
+                    strip.extend(
+                        pixels[start..start + width]
+                            .iter()
+                            .map(|&[r, g, b, a]| [b, g, r, a]),
+                    );
+                }
+                upload(left, y, &strip)
+            });
+            self.bgra.set(strip);
+            uploaded
+        } else {
+            upload(
+                0,
+                top,
+                &pixels[top as usize * stride..bottom as usize * stride],
+            )
+        };
+        // SAFETY: This is the DC acquired above on the same thread.
+        unsafe {
+            ReleaseDC(self.hwnd, dc);
+        }
+        ensure!(ok, "GDI failed to present the window");
         Ok(())
     }
 }

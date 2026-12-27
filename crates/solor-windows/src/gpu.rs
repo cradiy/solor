@@ -10,7 +10,8 @@ use solor::{
     Render, Ui, ViewFrame,
     layout::Size,
     platform::{
-        GpuMemoryPolicy, Presentation, UiWindow, ViewRenderer, WindowHandle, WindowOptions,
+        GpuMemoryPolicy, Presentation, UiWindow, ViewRenderer, WindowBackground, WindowHandle,
+        WindowOptions,
     },
     raster::{DeviceSize, RasterScale},
 };
@@ -41,7 +42,7 @@ impl WindowsApplication {
         )
     }
 
-    /// Opens an opaque DX12 window in the same event loop as CPU windows.
+    /// Opens a DX12 window in the same event loop as CPU windows.
     pub fn build_gpu_window<R: Render>(
         &self,
         mut options: WindowOptions<'_>,
@@ -83,6 +84,8 @@ impl Shared {
         self.instance.get_or_init(|| {
             let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
             descriptor.backends = wgpu::Backends::DX12;
+            descriptor.backend_options.dx12.presentation_system =
+                wgpu::Dx12SwapchainKind::DxgiFromVisual;
             wgpu::Instance::new(descriptor)
         })
     }
@@ -139,6 +142,8 @@ impl Presentation for Presenter {
 }
 
 impl Target for Presenter {
+    const DIRECT_COMPOSITION: bool = true;
+
     fn submit(_: &Window, frame: Frame, _: DeviceSize, _: bool) -> Result<Submission> {
         Ok(match frame {
             Frame::Ready(queue, texture, animate) => {
@@ -186,6 +191,14 @@ impl Presenter {
                 )
             })
             .context("DX12 surface has no supported color format")?;
+        config.alpha_mode = match window.native.background {
+            WindowBackground::Opaque => wgpu::CompositeAlphaMode::Opaque,
+            WindowBackground::Transparent => wgpu::CompositeAlphaMode::PreMultiplied,
+        };
+        ensure!(
+            caps.alpha_modes.contains(&config.alpha_mode),
+            "DX12 surface does not support the requested window transparency"
+        );
         let mailbox = caps.present_modes.contains(&wgpu::PresentMode::Mailbox);
         let internal = hardware
             .device
@@ -284,7 +297,10 @@ impl ViewRenderer for Presenter {
             &texture.texture.create_view(&Default::default()),
             size,
             scale,
-            wgpu::Color::WHITE,
+            match self.window.native.background {
+                WindowBackground::Opaque => wgpu::Color::WHITE,
+                WindowBackground::Transparent => wgpu::Color::TRANSPARENT,
+            },
         );
         if gpu.watch.is_lost() {
             return Ok(Frame::Retry);
