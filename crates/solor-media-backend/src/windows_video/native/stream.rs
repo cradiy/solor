@@ -1,6 +1,9 @@
 use crate::network::HttpReader;
 use anyhow::{Context, ensure};
-use solor_media_core::MediaRequest;
+use solor_media_core::{
+    MediaRequest, TrackMetadata,
+    metadata::{MAX_COVER_BYTES, Mp4Metadata},
+};
 use std::{
     ffi::c_void,
     io::{Read, Seek, SeekFrom},
@@ -21,26 +24,36 @@ use windows::{
     core::{HRESULT, Ref, Result, implement},
 };
 
-#[derive(Clone, Default)]
-pub(super) struct Reads(Arc<AtomicUsize>);
+pub(super) struct Reads {
+    sequence: AtomicUsize,
+    metadata: Mutex<Option<Mp4Metadata>>,
+}
 
 impl Reads {
+    pub(super) fn take_metadata(&self) -> Option<TrackMetadata> {
+        let tags = self.metadata.lock().ok()?.take()?;
+        tags.video()
+    }
+
     fn track<T>(&self, operation: impl FnOnce() -> T) -> T {
-        self.0.fetch_add(1, Ordering::Relaxed);
+        self.sequence.fetch_add(1, Ordering::Relaxed);
         let result = operation();
-        self.0.fetch_add(1, Ordering::Relaxed);
+        self.sequence.fetch_add(1, Ordering::Relaxed);
         result
     }
 
     // Cursor access is serialized. An odd sequence identifies a specific
     // outstanding read, so successive short reads never look like one stall.
     pub(super) fn pending(&self) -> Option<usize> {
-        let sequence = self.0.load(Ordering::Relaxed);
+        let sequence = self.sequence.load(Ordering::Relaxed);
         (sequence % 2 == 1).then_some(sequence)
     }
 }
 
-pub(super) fn open(request: &MediaRequest) -> anyhow::Result<Option<(IMFByteStream, Reads)>> {
+pub(super) fn open(
+    request: &MediaRequest,
+    capture_metadata: bool,
+) -> anyhow::Result<Option<(IMFByteStream, Arc<Reads>)>> {
     let reader = HttpReader::open_request(request)?;
     if !reader.is_seekable() {
         ensure!(
@@ -50,11 +63,18 @@ pub(super) fn open(request: &MediaRequest) -> anyhow::Result<Option<(IMFByteStre
         return Ok(None);
     }
     let length = reader.byte_len().context("missing video length")?;
-    let reads = Reads::default();
+    let reads = Arc::new(Reads {
+        sequence: AtomicUsize::new(0),
+        // Leave room for the movie index alongside a maximum-size cover.
+        metadata: Mutex::new(
+            capture_metadata.then(|| Mp4Metadata::new(length, 2 * MAX_COVER_BYTES)),
+        ),
+    });
     let stream: IStream = HttpStream {
         length,
         cursor: Mutex::new(Cursor {
             reads: reads.clone(),
+            capture_metadata,
             reader,
             data: vec![0; length.min(128 * 1024) as usize].into_boxed_slice(),
             start: 0,
@@ -78,7 +98,8 @@ struct HttpStream {
 }
 
 struct Cursor {
-    reads: Reads,
+    reads: Arc<Reads>,
+    capture_metadata: bool,
     reader: HttpReader,
     data: Box<[u8]>,
     start: u64,
@@ -100,9 +121,19 @@ impl Cursor {
         }
         let offset = (self.position - self.start) as usize;
         if offset == self.used {
-            self.used += self
+            let n = self
                 .reads
                 .track(|| self.reader.read(&mut self.data[self.used..]))?;
+            if self.capture_metadata {
+                if let Ok(mut data) = self.reads.metadata.lock()
+                    && let Some(tags) = data.as_mut()
+                {
+                    tags.push(self.position, &self.data[self.used..self.used + n]);
+                } else {
+                    self.capture_metadata = false;
+                }
+            }
+            self.used += n;
         }
         Ok(&self.data[offset..self.used])
     }

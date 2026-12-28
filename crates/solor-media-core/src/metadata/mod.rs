@@ -10,6 +10,9 @@ pub use id3::PROBE;
 ))]
 pub mod browser;
 
+mod mp4;
+pub use mp4::Mp4Metadata;
+
 /// Maximum embedded picture size considered during metadata probing.
 pub const MAX_COVER_BYTES: usize = 16 * 1024 * 1024;
 

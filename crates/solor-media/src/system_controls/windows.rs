@@ -14,7 +14,7 @@ use ::windows::{
 use anyhow::{Result, ensure};
 use futures_channel::mpsc;
 use futures_util::{
-    Stream, StreamExt,
+    FutureExt, Stream, StreamExt,
     future::{Either, select},
 };
 use solor_media_core::{MediaArtwork, MediaCommand, Playback, PlaybackState, PlaybackTimeline};
@@ -245,7 +245,7 @@ pub(super) async fn publish(
     on_command: impl Fn(MediaCommand) -> Result<()> + 'static,
     is_current: impl Fn(&Playback) -> bool + 'static,
 ) -> Result<()> {
-    let mut updates = pin!(updates);
+    let mut updates = pin!(updates.peekable());
     let mut active: Option<Transport> = None;
     loop {
         let next = if let Some(host) = &mut active {
@@ -271,6 +271,14 @@ pub(super) async fn publish(
         }
         if snapshot.source.is_none() {
             active = None;
+            continue;
+        }
+        if active.is_none()
+            && session.clock.is_some()
+            && snapshot.state == PlaybackState::Loading
+            && snapshot.artwork == MediaArtwork::Automatic
+            && snapshot.metadata.cover.is_none()
+        {
             continue;
         }
         let previous = active
@@ -311,6 +319,15 @@ pub(super) async fn publish(
             }
         }
         if !is_current(&snapshot) {
+            continue;
+        }
+        // Opening SMTC without artwork can lose a cover published during activation.
+        // A first clock sample can take until the player has finished preparing.
+        if active.is_none()
+            && cover.is_none()
+            && let Some(Some(next)) = updates.as_mut().peek().now_or_never()
+            && (next.metadata.cover.is_some() || next.artwork != MediaArtwork::Automatic)
+        {
             continue;
         }
         let new_source = previous.is_none();

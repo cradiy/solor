@@ -97,7 +97,7 @@ pub(super) struct Engine {
     bitmap: Option<(u32, u32, IWICBitmap)>,
     source: Source,
     #[cfg(feature = "network")]
-    reads: Option<stream::Reads>,
+    reads: Option<std::sync::Arc<stream::Reads>>,
     pub(super) subtitles: Option<Subtitles>,
     _runtime: Runtime,
 }
@@ -152,7 +152,7 @@ impl Engine {
             #[cfg(feature = "network")]
             Source::Stream(_) => {
                 let mut engine = engine;
-                engine.reload()?;
+                engine.reload(playback)?;
                 Ok(engine)
             }
         }
@@ -214,14 +214,21 @@ impl Engine {
         }
         None
     }
-    pub fn reload(&mut self) -> Result<()> {
+    pub fn take_metadata(&self) -> Option<solor_media_core::TrackMetadata> {
+        #[cfg(feature = "network")]
+        if let Some(reads) = &self.reads {
+            return reads.take_metadata();
+        }
+        None
+    }
+    pub fn reload(&mut self, _capture_metadata: bool) -> Result<()> {
         unsafe {
             match &self.source {
                 Source::Uri(_) => self.media.Load()?,
                 #[cfg(feature = "network")]
                 Source::Stream(request) => {
                     self.reads = None;
-                    if let Some((stream, reads)) = stream::open(request)? {
+                    if let Some((stream, reads)) = stream::open(request, _capture_metadata)? {
                         self.reads = Some(reads);
                         // SetSourceFromByteStream starts loading. An explicit Load
                         // would reopen the URL outside the application's transport.

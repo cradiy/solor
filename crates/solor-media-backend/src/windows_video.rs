@@ -262,7 +262,7 @@ impl Worker {
         if self.engine.ended() {
             self.engine.pause()?;
             self.playing = false;
-            self.engine.reload()?;
+            self.engine.reload(false)?;
             let first = self
                 .wait(Completion::Ready)?
                 .context("video ended while rewinding")?;
@@ -406,14 +406,12 @@ impl VideoBackend for SystemVideoBackend {
         notify: VideoObserver,
         cancel: &VideoOpenCancellation,
     ) -> Result<Box<dyn VideoSession>> {
-        let mut session = Session::open(
+        Ok(Box::new(Session::open(
             source,
             Output::Playback(notify),
             Some(cancel),
             self.subtitle_cues,
-        )?;
-        session.metadata = solor_media_core::metadata::video(source).map(Arc::new);
-        Ok(Box::new(session))
+        )?))
     }
 }
 
@@ -424,7 +422,8 @@ impl Session {
         cancel: Option<&VideoOpenCancellation>,
         subtitle_cues: bool,
     ) -> Result<Self> {
-        let source = Source::resolve(source)?;
+        let resolved = Source::resolve(source)?;
+        let playback = matches!(output, Output::Playback(_));
         let (events, inbox) = mpsc::channel();
         if let Some(cancel) = cancel {
             let wake = events.clone();
@@ -438,8 +437,7 @@ impl Session {
             .name("solor-media-foundation".into())
             .spawn(move || {
                 let prepare = || -> Result<Worker> {
-                    let engine =
-                        Engine::open(source, native, matches!(output, Output::Playback(_)))?;
+                    let engine = Engine::open(resolved, native, playback)?;
                     let mut worker = Worker {
                         engine,
                         timeline: Arc::default(),
@@ -473,7 +471,11 @@ impl Session {
                     }
                 };
                 if ready
-                    .send(Ok((worker.timeline.clone(), worker.engine.rates())))
+                    .send(Ok((
+                        worker.timeline.clone(),
+                        worker.engine.rates(),
+                        worker.engine.take_metadata(),
+                    )))
                     .is_err()
                 {
                     return;
@@ -482,13 +484,20 @@ impl Session {
                     worker.state(PlaybackState::Failed(format!("{error:#}")));
                 }
             })?;
-        let (timeline, rates) = reply.recv()??;
+        let (timeline, rates, network_tags) = reply.recv()??;
+        let metadata = if playback {
+            network_tags
+                .or_else(|| solor_media_core::metadata::video(source))
+                .map(Arc::new)
+        } else {
+            None
+        };
         Ok(Self {
             events,
             thread: Some(thread),
             timeline,
             rates,
-            metadata: None,
+            metadata,
         })
     }
 

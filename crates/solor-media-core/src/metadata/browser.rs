@@ -4,12 +4,12 @@ use anyhow::{Context as _, Result};
 use solor_io::{FileHandle, FileReader};
 use std::{
     collections::BTreeMap,
-    io::{self, Cursor, Read, Seek, SeekFrom},
+    io::{self, Read, Seek, SeekFrom},
     sync::Mutex,
 };
 use symphonia::core::{formats::TrackType, io::MediaSource};
 
-use super::{probe, selected_tags};
+use super::{Mp4Metadata, probe, selected_tags};
 
 mod wave;
 
@@ -41,10 +41,21 @@ async fn read(file: FileHandle, track_type: TrackType) -> Result<Option<TrackMet
         &header[4..8],
         b"ftyp" | b"moov" | b"meta" | b"free" | b"skip" | b"wide" | b"mdat"
     ) {
-        return Ok(probe(
-            Box::new(Cursor::new(mp4_metadata(&mut reader).await?)),
-            track_type,
-        ));
+        let len = reader.seek(SeekFrom::End(0)).await?;
+        let mut tags = Mp4Metadata::new(len, usize::MAX);
+        tags.push(0, &header);
+        let mut position = len;
+        while let Some((offset, size)) = tags.next() {
+            if position != offset {
+                reader.seek(SeekFrom::Start(offset)).await?;
+            }
+            let Some(chunk) = reader.read_chunk_with_limit(size.min(READ_CHUNK)).await? else {
+                break;
+            };
+            tags.push(offset, &chunk);
+            position = offset + chunk.len() as u64;
+        }
+        return Ok(tags.finish(track_type));
     }
     read_tags(reader, &header[..4] == b"RIFF", track_type).await
 }
@@ -133,56 +144,4 @@ impl MediaSource for CachedFile<'_> {
     fn is_seekable(&self) -> bool {
         true
     }
-}
-
-async fn mp4_metadata(reader: &mut FileReader) -> Result<Vec<u8>> {
-    let file_len = reader.seek(SeekFrom::End(0)).await?;
-    let mut offset = 0;
-    let mut bytes = Vec::new();
-    let mut file_type = false;
-    let mut movie = false;
-    while file_len - offset >= 8 {
-        reader.seek(SeekFrom::Start(offset)).await?;
-        let mut header = [0; 16];
-        reader.read_exact(&mut header[..8]).await?;
-        let (size, header_len) = match u32::from_be_bytes(header[..4].try_into()?) {
-            0 => (file_len - offset, 8),
-            1 if file_len - offset >= 16 => {
-                reader.read_exact(&mut header[8..]).await?;
-                (u64::from_be_bytes(header[8..].try_into()?), 16)
-            }
-            1 => return Ok(Vec::new()),
-            size => (u64::from(size), 8),
-        };
-        if size < header_len as u64 || size > file_len - offset {
-            return Ok(Vec::new());
-        }
-        if file_type && movie && matches!(&header[4..8], b"moof" | b"mdat") {
-            break;
-        }
-        if matches!(&header[4..8], b"ftyp" | b"moov" | b"meta") {
-            let size = usize::try_from(size)?;
-            bytes.try_reserve_exact(size)?;
-            let end = bytes.len() + size;
-            bytes.extend_from_slice(&header[..header_len]);
-            // Keep complete metadata boxes for the demuxer. No audio packets are read.
-            while bytes.len() < end {
-                let Some(chunk) = reader
-                    .read_chunk_with_limit((end - bytes.len()).min(READ_CHUNK))
-                    .await?
-                else {
-                    return Ok(Vec::new());
-                };
-                bytes.extend_from_slice(&chunk);
-            }
-            file_type |= &header[4..8] == b"ftyp";
-            movie |= &header[4..8] == b"moov";
-        }
-        offset += size;
-    }
-    Ok(if file_type && movie {
-        bytes
-    } else {
-        Vec::new()
-    })
 }
