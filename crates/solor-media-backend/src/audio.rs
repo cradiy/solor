@@ -65,10 +65,19 @@ impl AudioBackend for SystemAudioBackend {
             audio.seekable,
             audio.clock.clone(),
         );
-        let player = queue(&device, audio, &transport, 0, &notify);
+        let player = queue(
+            &device,
+            audio.samples,
+            audio.failure,
+            &transport,
+            0,
+            &notify,
+        );
         notify(PlaybackState::Paused);
         Ok(Box::new(Session {
             source: source.clone(),
+            #[cfg(feature = "network")]
+            stream: audio.stream,
             cancel,
             metadata: Arc::new(metadata),
             seekable,
@@ -109,6 +118,8 @@ impl AudioClock {
 }
 
 struct Audio {
+    #[cfg(feature = "network")]
+    stream: Option<buffer::Stream>,
     samples: Box<dyn Source + Send>,
     seekable: bool,
     clock: AudioClock,
@@ -147,6 +158,8 @@ fn prepare(
         }),
     );
     Ok(Audio {
+        #[cfg(feature = "network")]
+        stream: None,
         samples,
         clock,
         seekable,
@@ -160,6 +173,8 @@ struct Transport {
 }
 
 struct Session {
+    #[cfg(feature = "network")]
+    stream: Option<buffer::Stream>,
     metadata: Arc<TrackMetadata>,
     source: MediaSource,
     cancel: Arc<MediaOpenCancellation>,
@@ -175,15 +190,15 @@ struct Session {
 
 fn queue(
     device: &MixerDeviceSink,
-    audio: Audio,
+    samples: Box<dyn Source + Send>,
+    failure: Arc<Mutex<Option<String>>>,
     transport: &Arc<Mutex<Transport>>,
     revision: u64,
     notify: &Notify,
 ) -> Player {
     let player = Player::connect_new(device.mixer());
     player.pause();
-    player.append(audio.samples);
-    let failure = audio.failure;
+    player.append(samples);
     let transport = transport.clone();
     let notify = notify.clone();
     player.append(EmptyCallback::new(Box::new(move || {
@@ -267,21 +282,13 @@ impl AudioSession for Session {
     }
 
     fn stop(&mut self) -> Result<()> {
-        let mut transport = self.transport.lock().unwrap();
-        transport.revision += 1;
-        self.player.stop();
-        transport.state = PlaybackState::Stopped;
-        (self.notify)(PlaybackState::Stopped);
+        self.stop_at(PlaybackState::Stopped);
         Ok(())
     }
 
     fn seek(&mut self, position: Duration) -> Result<()> {
         if !position.is_zero() && self.duration.is_some_and(|end| position >= end) {
-            let mut transport = self.transport.lock().unwrap();
-            transport.revision += 1;
-            self.player.stop();
-            transport.state = PlaybackState::Ended;
-            (self.notify)(PlaybackState::Ended);
+            self.stop_at(PlaybackState::Ended);
             return Ok(());
         }
         self.reset(position)
@@ -289,6 +296,18 @@ impl AudioSession for Session {
 }
 
 impl Session {
+    fn stop_at(&mut self, state: PlaybackState) {
+        {
+            let mut transport = self.transport.lock().unwrap();
+            transport.revision += 1;
+            self.player.stop();
+            transport.state = state.clone();
+            (self.notify)(state);
+        }
+        #[cfg(feature = "network")]
+        self.stream.take();
+    }
+
     fn reset(&mut self, position: Duration) -> Result<()> {
         let audio = prepare(&self.source, position, None, &self.cancel)?;
         let duration = audio.samples.total_duration();
@@ -312,7 +331,18 @@ impl Session {
         let speed = self.player.speed();
         self.offset = position;
         self.player.stop();
-        self.player = queue(&self.device, audio, &self.transport, revision, &self.notify);
+        #[cfg(feature = "network")]
+        {
+            self.stream = audio.stream;
+        }
+        self.player = queue(
+            &self.device,
+            audio.samples,
+            audio.failure,
+            &self.transport,
+            revision,
+            &self.notify,
+        );
         self.player.set_volume(volume);
         self.player.set_speed(speed);
         if playing {

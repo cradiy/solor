@@ -29,18 +29,25 @@ impl HttpReader {
 
     /// Opens a media request, reusing its headers for subsequent byte ranges.
     pub fn open_request(source: &MediaRequest) -> Result<Self> {
-        ensure!(
-            matches!(source.url().scheme(), "http" | "https"),
-            "expected an HTTP(S) URL"
-        );
+        Self::open_with_agent(source, Self::agent())
+    }
+
+    pub(crate) fn agent() -> ureq::Agent {
         let timeout = Some(Duration::from_secs(10));
-        let agent: ureq::Agent = ureq::Agent::config_builder()
+        ureq::Agent::config_builder()
             .timeout_connect(timeout)
             .timeout_resolve(timeout)
             .timeout_recv_response(timeout)
             .timeout_per_read(timeout)
             .build()
-            .into();
+            .into()
+    }
+
+    pub(crate) fn open_with_agent(source: &MediaRequest, agent: ureq::Agent) -> Result<Self> {
+        ensure!(
+            matches!(source.url().scheme(), "http" | "https"),
+            "expected an HTTP(S) URL"
+        );
         let response = get_range(&agent, source, 0, None)?;
         let (end, length, seekable) = match response.status().as_u16() {
             200 => {

@@ -12,7 +12,15 @@ use std::{
 
 const BLOCK_FRAMES: usize = 1024;
 
-pub(super) struct BufferedAudio {
+pub(super) struct Stream(ureq::Agent);
+
+impl Drop for Stream {
+    fn drop(&mut self) {
+        self.0.clone().shutdown();
+    }
+}
+
+struct BufferedAudio {
     blocks: Receiver<Vec<f32>>,
     current: std::vec::IntoIter<f32>,
     clock: AudioClock,
@@ -29,6 +37,8 @@ pub(super) fn open(
     metadata: Option<&mut TrackMetadata>,
     cancel: &Arc<MediaOpenCancellation>,
 ) -> Result<Audio> {
+    let stream = Stream(HttpReader::agent());
+    let interrupt = stream.0.clone();
     let (send, ready) = mpsc::channel();
     let send = Arc::new(send);
     let wake = Arc::downgrade(&send);
@@ -36,6 +46,7 @@ pub(super) fn open(
         if let Some(wake) = wake.upgrade() {
             let _ = wake.send(Err(anyhow::anyhow!("audio open cancelled")));
         }
+        interrupt.shutdown();
     });
     let collect = metadata.is_some();
     let cancel = cancel.clone();
@@ -43,7 +54,13 @@ pub(super) fn open(
         .name("solor-audio-stream".into())
         .spawn(move || {
             let mut tags = TrackMetadata::default();
-            let result = prepare(request, position, collect.then_some(&mut tags), &cancel);
+            let result = prepare(
+                request,
+                stream,
+                position,
+                collect.then_some(&mut tags),
+                &cancel,
+            );
             let (audio, decoded, blocks) = match result {
                 Ok(parts) => parts,
                 Err(error) => {
@@ -75,12 +92,14 @@ pub(super) fn open(
 
 fn prepare(
     request: MediaRequest,
+    stream: Stream,
     position: Duration,
     metadata: Option<&mut TrackMetadata>,
     cancel: &Arc<MediaOpenCancellation>,
 ) -> Result<(Audio, DecodedAudio, mpsc::SyncSender<Vec<f32>>)> {
     anyhow::ensure!(!cancel.is_cancelled(), "audio open cancelled");
-    let mut reader = HttpReader::open_request(&request).context("open network audio")?;
+    let mut reader =
+        HttpReader::open_with_agent(&request, stream.0.clone()).context("open network audio")?;
     anyhow::ensure!(!cancel.is_cancelled(), "audio open cancelled");
     reader.cancel = Some(cancel.clone());
     let failure = reader.failure.clone();
@@ -101,6 +120,7 @@ fn prepare(
     });
     Ok((
         Audio {
+            stream: Some(stream),
             samples,
             clock,
             seekable,
