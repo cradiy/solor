@@ -41,6 +41,36 @@ impl Ownership {
 }
 
 impl Window {
+    pub(super) fn belongs_to(&self, app: &super::WindowsApplication) -> bool {
+        self.ownership.app.ptr_eq(&app.0)
+    }
+
+    pub(super) fn application(&self) -> Option<Rc<Runtime>> {
+        self.ownership.app.upgrade()
+    }
+
+    pub(super) fn parent(&self) -> Option<&WindowHandle> {
+        self.ownership.parent.as_ref()
+    }
+
+    fn popup_child(&self) -> Option<Rc<Self>> {
+        self.ownership
+            .children
+            .borrow()
+            .iter()
+            .filter_map(Weak::upgrade)
+            .find(|w| w.popup.is_some() && w.is_open())
+    }
+
+    pub(super) fn reposition_child(&self) {
+        if let Some(child) = self.popup_child()
+            && let Some(popup) = &child.popup
+            && child.position_popup(popup, popup.size.get()).is_err()
+        {
+            child.close();
+        }
+    }
+
     pub(super) fn attach_owner(self: &Rc<Self>) -> Result<()> {
         let Some(parent) = &self.ownership.parent else {
             return Ok(());
@@ -48,6 +78,11 @@ impl Window {
         parent
             .with_platform_window::<Window, _>(|owner| {
                 self.native.set_owner(Some(&owner.native))?;
+                if self.popup.is_some()
+                    && let Some(previous) = owner.popup_child()
+                {
+                    previous.close();
+                }
                 owner
                     .ownership
                     .children
@@ -162,7 +197,7 @@ impl Window {
             .filter_map(|w| w.upgrade())
         {
             child.native.detach_owner();
-            if child.ownership.modal {
+            if child.ownership.modal || child.popup.is_some() {
                 restore_focus |= child.close_tree();
             } else if child.native.mapped() {
                 child.native.reveal_if_hidden();

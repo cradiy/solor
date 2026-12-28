@@ -42,7 +42,7 @@ pub(super) fn request(window: &Window, paths: Vec<PathBuf>) -> FileDrag {
     Box::pin(async move { receive.await.unwrap_or(Ok(false)) })
 }
 
-fn can_drag(window: &Window) -> bool {
+pub(super) fn can_drag(window: &Window) -> bool {
     // SAFETY: Both queries read input state on the window thread.
     window.is_open()
         && !window.blocked()

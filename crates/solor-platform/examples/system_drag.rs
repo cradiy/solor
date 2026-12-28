@@ -1,22 +1,22 @@
-//! Cross-window native Wayland drag-and-drop verification example.
+//! Cross-window native drag-and-drop verification example.
 //!
-//! Run on Wayland (`cargo run -p solor-platform --example system_drag`) to test:
+//! Run (`cargo run -p solor-platform --example system_drag`) to test:
 //! - Dragging a card across two windows with a live translucent drag-icon preview.
 //! - Releasing over another window to transfer the card into it.
 //! - Dragging the last card out of a window (`HideWhileNative`) and releasing on the desktop
 //!   (`SystemDragEnd::Unaccepted`) to open a new window.
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
 fn main() {
-    eprintln!("system_drag example currently targets Linux/Wayland.");
+    eprintln!("system_drag example requires Wayland, Windows or macOS.");
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
 fn main() -> anyhow::Result<()> {
-    linux::run()
+    desktop::run()
 }
 
-#[cfg(target_os = "linux")]
-mod linux {
+#[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+mod desktop {
     use std::{
         cell::RefCell,
         collections::HashMap,

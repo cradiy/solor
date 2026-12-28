@@ -46,23 +46,43 @@ impl WindowsApplication {
     pub fn build_gpu_window<R: Render>(
         &self,
         mut options: WindowOptions<'_>,
-        mut ui: Ui,
+        ui: Ui,
         root: impl FnOnce(WindowHandle) -> R,
     ) -> Result<WindowHandle> {
         options.cpu_pixel_budget = None;
-        ui.set_system_font_provider(crate::system_ui_font);
-        self.open::<Presenter>(options, |window, runtime| {
-            let handle = window.handle();
-            handle.attach_text_shaper(ui.text_shaper());
-            let hooks = GpuRenderHooks::new(move || handle.request_redraw());
-            window.gpu_hooks.get_or_init(|| Rc::downgrade(&hooks));
-            let presenter = Presenter::new(window.clone(), runtime.gpu.clone(), hooks)?;
-            Ok(Box::new(UiWindow::with_renderer(
-                ui,
-                root(window.handle()),
-                presenter,
-            )?))
-        })
+        self.open::<Presenter>(options, super::Role::Window, gpu_builder(ui, root))
+    }
+
+    /// Opens an anchored popup on the application's DX12 device.
+    pub fn build_gpu_popup<R: Render>(
+        &self,
+        options: solor::platform::PopupOptions,
+        ui: Ui,
+        root: impl FnOnce(WindowHandle) -> R,
+    ) -> Result<WindowHandle> {
+        self.open_popup::<Presenter>(options, gpu_builder(ui, root))
+    }
+}
+
+fn gpu_builder<R: Render>(
+    mut ui: Ui,
+    root: impl FnOnce(WindowHandle) -> R,
+) -> impl FnOnce(
+    &Rc<Window>,
+    &super::Runtime,
+) -> Result<Box<dyn solor::platform::WindowHandler<Presenter>>> {
+    ui.set_system_font_provider(crate::system_ui_font);
+    move |window, runtime| {
+        let handle = window.handle();
+        handle.attach_text_shaper(ui.text_shaper());
+        let hooks = GpuRenderHooks::new(move || handle.request_redraw());
+        window.gpu_hooks.get_or_init(|| Rc::downgrade(&hooks));
+        let presenter = Presenter::new(window.clone(), runtime.gpu.clone(), hooks)?;
+        Ok(Box::new(UiWindow::with_renderer(
+            ui,
+            root(window.handle()),
+            presenter,
+        )?))
     }
 }
 

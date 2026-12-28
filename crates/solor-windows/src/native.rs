@@ -47,13 +47,17 @@ use windows_sys::{
 };
 
 use crate::{ime::Ime, input::Input};
+use windows::Win32::System::SystemServices::MK_LBUTTON;
 
 mod appearance;
 use appearance::Appearance;
 mod content;
+mod drag;
 mod frame;
 mod icon;
+mod lock;
 mod menu;
+mod popup;
 mod taskbar;
 #[cfg(feature = "tray")]
 mod tray;
@@ -151,11 +155,23 @@ impl Pump {
                 }
                 TranslateMessage(&msg);
                 DispatchMessageW(&msg);
-                // Let a drag region enter the system move loop before dequeueing its release.
+                // Start a native move before its release, and finish a drag before the next press.
                 if matches!(
                     msg.message,
-                    WM_LBUTTONDOWN | WM_LBUTTONDBLCLK | WM_NCLBUTTONDOWN | WM_NCLBUTTONDBLCLK
-                ) {
+                    WM_LBUTTONDOWN
+                        | WM_LBUTTONUP
+                        | WM_LBUTTONDBLCLK
+                        | WM_NCLBUTTONDOWN
+                        | WM_NCLBUTTONDBLCLK
+                ) || (msg.message == WM_KEYDOWN && msg.wParam == VK_ESCAPE as usize)
+                {
+                    break;
+                }
+                if msg.message == WM_MOUSEMOVE
+                    && msg.wParam & MK_LBUTTON.0 as usize != 0
+                    && PeekMessageW(&mut msg, null_mut(), 0, 0, PM_NOREMOVE) != 0
+                    && msg.message == WM_LBUTTONUP
+                {
                     break;
                 }
             }
@@ -192,6 +208,9 @@ impl Drop for Pump {
 }
 
 pub(super) enum Event {
+    BeginDrag,
+    Relative([f64; 2]),
+    PointerLock(bool),
     RenderError(anyhow::Error),
     ThumbnailAction(String),
     MenuAction(String),
@@ -219,6 +238,9 @@ struct Messages {
     menu: RefCell<Option<menu::Menu>>,
     menu_attached: Cell<bool>,
     view: OnceCell<Weak<RefCell<dyn super::Mounted>>>,
+    popup_region: RefCell<Option<solor::platform::popup_geometry::InputRegion>>,
+    no_activate: bool,
+    geometry_changed: Cell<bool>,
     custom_frame: Cell<bool>,
     moving: Cell<bool>,
     queue: RefCell<VecDeque<Event>>,
@@ -228,6 +250,8 @@ struct Messages {
     pending_fullscreen: Cell<Option<bool>>,
     refit: Cell<bool>,
     input: Input,
+    locked: Cell<bool>,
+    want_lock: Cell<bool>,
     ime: Ime,
     min: Option<Size>,
     max: Option<Size>,
@@ -351,12 +375,25 @@ fn outer_pixels(pixels: DeviceSize, dpi: u32, style: u32, ex: u32, menu: bool) -
 }
 
 impl NativeWindow {
-    pub(super) fn new(options: &WindowOptions<'_>, direct_composition: bool) -> Result<Self> {
+    pub(super) fn new(
+        options: &WindowOptions<'_>,
+        direct_composition: bool,
+        role: &crate::Role,
+    ) -> Result<Self> {
         let title = wide_string(options.title)?;
         let taskbar = taskbar::Taskbar::new(options.skip_taskbar)?;
         let initial = initial_size(options)?;
         let content = content::ContentFit::new(options)?;
-        let decorated_style = decorated_style(options);
+        let popup = match role {
+            crate::Role::Window => None,
+            crate::Role::Popup(p) => Some((p.options.grab, p.options.input_transparent)),
+            crate::Role::DragIcon(_) => Some((false, true)),
+        };
+        let decorated_style = if popup.is_some() {
+            WS_POPUP
+        } else {
+            decorated_style(options)
+        };
         let custom = !options.native_decorations;
         // Keep the native system menu and Snap styles. WM_NCCALCSIZE gives
         // the entire frame to the client when it draws its own decorations.
@@ -366,6 +403,16 @@ impl NativeWindow {
         } else {
             0
         };
+        let no_activate = popup.is_some_and(|(grab, _)| !grab);
+        if popup.is_some() {
+            ex |= WS_EX_TOOLWINDOW;
+        }
+        if matches!(role, crate::Role::DragIcon(_)) {
+            ex |= WS_EX_TRANSPARENT;
+        }
+        if no_activate {
+            ex |= WS_EX_NOACTIVATE;
+        }
         if direct_composition {
             ex |= WS_EX_NOREDIRECTIONBITMAP;
         }
@@ -397,6 +444,15 @@ impl NativeWindow {
                 menu: RefCell::default(),
                 menu_attached: Cell::default(),
                 view: OnceCell::new(),
+                popup_region: RefCell::new(popup.map(|(_, transparent)| {
+                    if transparent {
+                        solor::platform::popup_geometry::InputRegion::Rects(Vec::new())
+                    } else {
+                        Default::default()
+                    }
+                })),
+                no_activate,
+                geometry_changed: Cell::default(),
                 custom_frame: Cell::new(custom),
                 moving: Cell::new(false),
                 queue: RefCell::default(),
@@ -406,6 +462,8 @@ impl NativeWindow {
                 pending_fullscreen: Cell::default(),
                 refit: Cell::new(false),
                 input: Input::default(),
+                locked: Cell::default(),
+                want_lock: Cell::default(),
                 ime: Ime::default(),
                 min: options.min_size,
                 max: options.max_size,
@@ -477,7 +535,11 @@ impl NativeWindow {
     }
 
     pub(super) fn enqueue(&self, event: Event) {
-        self.messages.queue.borrow_mut().push_back(event);
+        if matches!(event, Event::BeginDrag) {
+            self.messages.queue.borrow_mut().push_front(event);
+        } else {
+            self.messages.queue.borrow_mut().push_back(event);
+        }
     }
 
     pub(super) fn next_event(&self) -> Option<Event> {
@@ -489,7 +551,7 @@ impl NativeWindow {
     }
 
     pub(super) fn cursor(&self, cursor: Cursor) {
-        self.messages.input.cursor(cursor);
+        self.messages.input.cursor(cursor, self.pointer_locked());
     }
 
     pub(super) fn ime_session(&self, session: Option<u64>) -> Option<u64> {
@@ -508,6 +570,10 @@ impl NativeWindow {
         self.messages.mapping.get() == Mapping::Mapped
     }
 
+    pub(super) fn geometry_changed(&self) -> bool {
+        self.messages.geometry_changed.take()
+    }
+
     pub(super) fn show(&self) {
         if self.messages.mapping.replace(Mapping::Mapped) == Mapping::Hidden {
             self.reveal_if_hidden();
@@ -517,7 +583,9 @@ impl NativeWindow {
             }
             return;
         }
-        let command = if self.start_minimized.take() {
+        let command = if self.messages.no_activate {
+            SW_SHOWNOACTIVATE
+        } else if self.start_minimized.take() {
             SW_SHOWMINNOACTIVE
         } else if !self.fullscreen() && self.pending_maximized.take() == Some(true) {
             SW_SHOWMAXIMIZED
@@ -888,6 +956,7 @@ impl NativeWindow {
 
 impl Drop for NativeWindow {
     fn drop(&mut self) {
+        self.messages.unlock(self.hwnd);
         WINDOWS.with_borrow_mut(|all| all.remove(&self.hwnd));
         self.release_menu();
         // SAFETY: Exactly one owner destroys the HWND on its creating thread.
@@ -907,8 +976,20 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
     // arguments. Pointer-valued parameters are used only during this call.
     unsafe {
         if let Some(m) = messages {
+            if matches!(
+                msg,
+                WM_MOVE | WM_SIZE | WM_DPICHANGED | WM_DISPLAYCHANGE | WM_SETTINGCHANGE
+            ) {
+                m.geometry_changed.set(true);
+            }
             if matches!(msg, WM_SIZE | WM_DPICHANGED | WM_SETTINGCHANGE) {
                 m.input.invalidate_wheel_step();
+            }
+            if msg == WM_KILLFOCUS
+                || (msg == WM_SHOWWINDOW && wp == 0)
+                || (msg == WM_SIZE && wp == SIZE_MINIMIZED as usize)
+            {
+                m.unlock(hwnd);
             }
             let send_ime =
                 |session, event| m.queue.borrow_mut().push_back(Event::Ime(session, event));
@@ -919,6 +1000,11 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                     }
                     return 0;
                 }
+                WM_SETCURSOR if m.locked.get() => {
+                    SetCursor(null_mut());
+                    return 1;
+                }
+                WM_INPUT if m.locked.get() => m.raw_mouse(lp),
                 WM_MENUCOMMAND => {
                     if m.mapping.get() == Mapping::Mapped
                         && IsWindowEnabled(hwnd) != 0
@@ -953,6 +1039,33 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                 WM_NCMOUSEMOVE..=WM_NCMBUTTONDBLCLK if !m.custom_frame.get() => {}
                 WM_NCRBUTTONUP if wp as u32 == HTCAPTION && m.restore.get().is_none() => {
                     frame::show_system_menu(hwnd, lp);
+                    return 0;
+                }
+                WM_NCHITTEST if m.popup_region.borrow().is_some() => {
+                    let point = Input::position(hwnd, lp, true);
+                    return if m
+                        .popup_region
+                        .borrow()
+                        .as_ref()
+                        .is_some_and(|r| point.is_some_and(|p| r.contains(p)))
+                    {
+                        HTCLIENT as _
+                    } else {
+                        HTTRANSPARENT as _
+                    };
+                }
+                WM_ACTIVATEAPP
+                    if wp == 0 && !m.no_activate && m.popup_region.borrow().is_some() =>
+                {
+                    m.queue.borrow_mut().push_back(Event::Close);
+                }
+                WM_KEYDOWN
+                    if wp == VK_ESCAPE as usize
+                        && !m.no_activate
+                        && m.popup_region.borrow().is_some()
+                        && !m.ime.composing() =>
+                {
+                    m.queue.borrow_mut().push_back(Event::Close);
                     return 0;
                 }
                 WM_NCHITTEST if m.custom_frame.get() && m.restore.get().is_none() => {

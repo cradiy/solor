@@ -35,6 +35,7 @@ const BUTTONS: u32 = MK_LBUTTON.0 | MK_RBUTTON.0 | MK_MBUTTON.0 | MK_XBUTTON1.0 
 pub(super) struct Input {
     tracking: Cell<Option<u32>>,
     captured: Cell<bool>,
+    pub(super) mouse: Cell<Origin>,
     contacts: RefCell<Vec<(PointerId, PointerButton)>>,
     cursor: Cell<Option<Cursor>>,
     wheel_step: Cell<Option<ScrollDelta>>,
@@ -72,8 +73,13 @@ impl Input {
         self.wheel_step.set(None);
     }
 
-    pub(super) fn cursor(&self, cursor: Cursor) {
+    pub(super) fn restore_cursor(&self) {
+        apply_cursor(self.cursor.get().unwrap_or(Cursor::Default));
+    }
+
+    pub(super) fn cursor(&self, cursor: Cursor, locked: bool) {
         if self.cursor.replace(Some(cursor)) != Some(cursor)
+            && !locked
             && self.tracking.get() == Some(TME_LEAVE)
         {
             apply_cursor(cursor);
@@ -88,7 +94,7 @@ impl Input {
         Self::logical_position(hwnd, at, screen)
     }
 
-    fn logical_position(hwnd: HWND, mut at: POINT, screen: bool) -> Option<Origin> {
+    pub(super) fn logical_position(hwnd: HWND, mut at: POINT, screen: bool) -> Option<Origin> {
         // SAFETY: The window procedure owns this HWND and the stack point.
         if screen && unsafe { ScreenToClient(hwnd, &mut at) } == 0 {
             return None;
@@ -255,6 +261,7 @@ impl Input {
                         modifiers: modifiers((!nc).then_some(wp as u32)),
                         position: Self::position(hwnd, lp, screen)?,
                     };
+                    self.mouse.set(sample.position);
                     let event = match msg {
                         WM_MOUSEMOVE => {
                             let flags = if nc {
@@ -311,7 +318,11 @@ impl Input {
                             ) {
                                 // Recapturing the same HWND can cancel the first button's press.
                                 if !self.captured.get() {
-                                    SetFocus(hwnd);
+                                    if GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_NOACTIVATE
+                                        == 0
+                                    {
+                                        SetFocus(hwnd);
+                                    }
                                     SetCapture(hwnd);
                                     self.captured.set(GetCapture() == hwnd);
                                 }

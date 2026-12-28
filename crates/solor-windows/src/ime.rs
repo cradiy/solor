@@ -20,6 +20,10 @@ pub(super) struct Ime {
 }
 
 impl Ime {
+    pub(super) fn composing(&self) -> bool {
+        self.composing.get()
+    }
+
     pub(super) fn sync(&self, hwnd: HWND, session: Option<u64>) -> Option<u64> {
         let old = self.session.get();
         if old == session {

@@ -18,6 +18,8 @@ mod resources;
 mod sharing;
 #[cfg(all(feature = "notifications", target_os = "windows"))]
 pub use solor_windows::WindowsNotificationRegistration;
+#[cfg(target_os = "windows")]
+pub use solor_windows::WindowsWindowExt;
 #[cfg(feature = "tray")]
 mod tray;
 #[cfg(feature = "tray")]
@@ -452,7 +454,7 @@ pub struct Application {
     assets: Option<Assets>,
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
 fn unsupported_popup<T>() -> Result<T> {
     Err(std::io::Error::new(
         std::io::ErrorKind::Unsupported,
@@ -547,12 +549,12 @@ impl Application {
         ui: Ui,
         root: impl FnOnce(WindowHandle) -> R,
     ) -> Result<WindowHandle> {
-        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
         {
             let _ = (options, ui, root);
             unsupported_popup()
         }
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
         system::open_popup(
             self.renderer,
             &self.windows,
@@ -565,12 +567,12 @@ impl Application {
     /// Requests a new logical size for a mapped popup, keeping its anchor and edge adjustments.
     /// The host determines the final placement and size.
     pub fn resize_popup(&self, popup: &WindowHandle, size: solor::layout::Size) -> Result<()> {
-        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
         {
             let _ = (popup, size);
             unsupported_popup()
         }
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
         self.windows.resize_popup(popup, size)
     }
 
@@ -581,12 +583,12 @@ impl Application {
         popup: &WindowHandle,
         rects: Option<&[SurfaceRect]>,
     ) -> Result<()> {
-        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
         {
             let _ = (popup, rects);
             unsupported_popup()
         }
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
         self.windows.set_popup_input_region(popup, rects)
     }
 
@@ -600,7 +602,7 @@ impl Application {
         icon: Option<(Ui, R)>,
         on_end: impl FnOnce(SystemDragEnd) + 'static,
     ) -> Result<SystemDragSession> {
-        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
         {
             let _ = (source, options, icon, on_end);
             Err(std::io::Error::new(
@@ -609,7 +611,7 @@ impl Application {
             )
             .into())
         }
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
         system::start_system_drag(
             &self.windows,
             source,

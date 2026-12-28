@@ -15,6 +15,8 @@ mod mounted;
 mod navigation;
 mod notifications;
 mod popup;
+#[doc(hidden)]
+pub mod popup_geometry;
 mod timing;
 pub use timing::{FrameTiming, SubmissionTimer, SubmissionTiming};
 mod tray;

@@ -2,6 +2,7 @@
 #![cfg(target_os = "windows")]
 
 mod clipboard;
+mod drag;
 mod file_drag;
 mod file_drop;
 mod file_picker;
@@ -15,6 +16,9 @@ mod native;
 #[cfg(feature = "notifications")]
 mod notifications;
 mod ownership;
+mod pointer;
+mod popup;
+pub use pointer::WindowsWindowExt;
 mod shell;
 
 use std::{
@@ -49,9 +53,17 @@ pub use shell::{open_file_with_system, open_url, reveal_path};
 
 type ErrorHandler = Rc<dyn Fn(WindowHandle, &anyhow::Error)>;
 
+enum Role {
+    Window,
+    Popup(Box<popup::Popup>),
+    DragIcon(solor::layout::Origin),
+}
+
 struct Runtime {
+    drags: drag::Drags,
     #[cfg(feature = "gpu")]
     gpu: Rc<gpu::Shared>,
+    input_window: RefCell<Option<WindowHandle>>,
     windows: RefCell<Vec<file_drop::RegisteredWindow>>,
     inboxes: RefCell<Vec<channel::Inbox<WindowsApplication>>>,
     error_handler: RefCell<Option<ErrorHandler>>,
@@ -79,8 +91,10 @@ impl WindowsApplication {
         let pump = native::Pump::new()?;
         let _ole = file_drop::Ole::initialize()?;
         let runtime = Rc::new(Runtime {
+            drags: Default::default(),
             #[cfg(feature = "gpu")]
             gpu: Rc::new(gpu),
+            input_window: RefCell::default(),
             windows: RefCell::default(),
             inboxes: RefCell::default(),
             error_handler: RefCell::default(),
@@ -132,6 +146,7 @@ impl WindowsApplication {
                     }
                 }
             }
+            runtime.drags.update(&windows);
             windows.retain(|w| w.mounted.borrow().window().is_open());
             if !runtime.windows.borrow().is_empty() || !runtime.inboxes.borrow().is_empty() {
                 continue;
@@ -182,15 +197,20 @@ impl WindowsApplication {
         options: WindowOptions<'_>,
         build: impl FnOnce(WindowHandle) -> Result<Box<dyn WindowHandler<Rgba8>>>,
     ) -> Result<WindowHandle> {
-        self.open::<Rgba8>(options, |window, _| build(window.handle()))
+        self.open::<Rgba8>(options, Role::Window, |window, _| build(window.handle()))
     }
 
     fn open<T: Target + 'static>(
         &self,
         options: WindowOptions<'_>,
+        role: Role,
         build: impl FnOnce(&Rc<Window>, &Runtime) -> Result<Box<dyn WindowHandler<T>>>,
     ) -> Result<WindowHandle> {
         let runtime = self.0.upgrade().context("application has exited")?;
+        let icon = match role {
+            Role::DragIcon(hotspot) => Some(hotspot),
+            _ => None,
+        };
         let window = Rc::new(Window {
             text_shaper: OnceCell::new(),
             #[cfg(feature = "gpu")]
@@ -198,7 +218,14 @@ impl WindowsApplication {
             #[cfg(feature = "gpu")]
             video_listeners: Default::default(),
             ownership: Ownership::new(&self.0, &options)?,
-            native: NativeWindow::new(&options, T::DIRECT_COMPOSITION)?,
+            native: NativeWindow::new(&options, T::DIRECT_COMPOSITION, &role)?,
+            popup: match role {
+                Role::Popup(p) => Some(p),
+                _ => None,
+            },
+            drag_target: Default::default(),
+            lock_listeners: Default::default(),
+            relative_listeners: Default::default(),
             open: Cell::new(true),
             dirty: Cell::new(true),
             guard: RefCell::default(),
@@ -220,6 +247,12 @@ impl WindowsApplication {
             submitted: Cell::new(0),
             waker: runtime.waker.clone(),
         });
+        if let Some(popup) = &window.popup {
+            window.position_popup(popup, options.size)?;
+        }
+        if let Some(hotspot) = icon {
+            window.native.move_icon(options.size, hotspot)?;
+        }
         window.schedule.set(options.frame_pacing);
         let handle = window.handle();
         let mut handler = build(&window, &runtime)?;
@@ -231,13 +264,16 @@ impl WindowsApplication {
         handler.set_clipboard(Rc::new(clipboard::WindowClipboard(Rc::downgrade(&window))));
         handler.set_window_resizable(window.native.resizable())?;
         if window.is_open() {
-            let registered = file_drop::RegisteredWindow::new(View {
-                window: window.clone(),
-                handler,
-                started: Instant::now(),
-                last_frame: None,
-                callback_pending: false,
-            })?;
+            let registered = file_drop::RegisteredWindow::new(
+                View {
+                    window: window.clone(),
+                    handler,
+                    started: Instant::now(),
+                    last_frame: None,
+                    callback_pending: false,
+                },
+                icon.is_none(),
+            )?;
             window
                 .native
                 .attach_view(Rc::downgrade(&registered.mounted));
@@ -257,6 +293,10 @@ struct Window {
     video_listeners: RefCell<Vec<std::sync::Weak<solor::platform::VideoOutputListener>>>,
     native: NativeWindow,
     ownership: Ownership,
+    drag_target: drag::TargetHandler,
+    lock_listeners: WindowListeners<bool>,
+    relative_listeners: WindowListeners<[f64; 2]>,
+    popup: Option<Box<popup::Popup>>,
     open: Cell<bool>,
     dirty: Cell<bool>,
     guard: RefCell<Option<Rc<dyn Fn() -> bool>>>,
@@ -470,7 +510,21 @@ impl PlatformWindow for Window {
     }
 
     fn drag_files(&self, paths: Vec<std::path::PathBuf>) -> solor::platform::FileDrag {
+        if self.application().is_some_and(|app| app.drags.active()) {
+            return Box::pin(std::future::ready(Err(
+                std::io::ErrorKind::WouldBlock.into()
+            )));
+        }
         file_drag::request(self, paths)
+    }
+
+    fn set_system_drag_handler(
+        &self,
+        handler: Box<
+            dyn FnMut(solor::platform::SystemDragEvent) -> solor::platform::SystemDragResponse,
+        >,
+    ) -> WindowSubscription {
+        self.drag_target.set(handler)
     }
 
     fn set_visible(&self, visible: bool) -> std::io::Result<()> {
@@ -608,7 +662,16 @@ impl<T: Target> View<T> {
 
     fn dispatch(&mut self, event: WindowEvent, double_click: bool) -> Result<bool> {
         let w = &self.window;
-        let response = self.handler.event(event)?;
+        let app = self.window.application();
+        let input = app
+            .as_ref()
+            .filter(|_| matches!(event, WindowEvent::Pointer(_) | WindowEvent::Key(_)));
+        let previous = input.and_then(|runtime| runtime.input_window.replace(Some(w.handle())));
+        let response = self.handler.event(event);
+        if let Some(runtime) = input {
+            runtime.input_window.replace(previous);
+        }
+        let response = response?;
         match response.window_control {
             Some(WindowControl::Close) => w.request_close(),
             Some(WindowControl::Drag) if double_click => {
@@ -644,6 +707,15 @@ impl<T: Target> Mounted for View<T> {
 
     fn update(&mut self, waker: &Waker) -> Result<Option<Instant>> {
         let w = self.window.clone();
+        w.sync_popup();
+        if w.native.geometry_changed() {
+            if w.native.pointer_locked()
+                && let Err(e) = w.native.sync_lock()
+            {
+                log::warn!("Failed to reposition pointer lock: {e}");
+            }
+            w.reposition_child();
+        }
         while w.is_open()
             && let Some(event) = w.native.next_event()
         {
@@ -652,7 +724,25 @@ impl<T: Target> Mounted for View<T> {
                 Event::Close => w.request_close(),
                 Event::MenuAction(id) => w.menu_actions.notify(id),
                 Event::ThumbnailAction(id) => w.thumbnail_actions.notify(id),
-                Event::Input(event) => self.dispatch_input(event, false)?,
+                Event::PointerLock(active) => w.lock_listeners.notify(active),
+                Event::Relative(delta) => w.relative_listeners.notify(delta),
+                Event::BeginDrag => self.dispatch_input(
+                    WindowEvent::Pointer(solor::pointer::PointerInput::Cancel(input::MOUSE)),
+                    false,
+                )?,
+                Event::Input(event) => {
+                    if matches!(event, WindowEvent::KeyboardFocus(true))
+                        && let Err(e) = w.native.sync_lock()
+                    {
+                        log::warn!("Failed to restore pointer lock: {e}");
+                    }
+                    if !w
+                        .application()
+                        .is_some_and(|app| app.drags.consume(&w, &event))
+                    {
+                        self.dispatch_input(event, false)?;
+                    }
+                }
                 Event::DoubleClick(event) => self.dispatch_input(event, true)?,
                 Event::Files(target, paths) => {
                     if self.handler.drop_files(target, &paths)? {

@@ -52,14 +52,21 @@ impl Drop for Ole {
 }
 
 pub(super) struct RegisteredWindow {
+    registered: bool,
     pub(super) mounted: Rc<RefCell<dyn Mounted>>,
 }
 
 impl RegisteredWindow {
-    pub(super) fn new(view: impl Mounted + 'static) -> Result<Self> {
+    pub(super) fn new(view: impl Mounted + 'static, registered: bool) -> Result<Self> {
         let hwnd = HWND(view.window().native.hwnd);
         let window = Rc::downgrade(view.window());
         let mounted: Rc<RefCell<dyn Mounted>> = Rc::new(RefCell::new(view));
+        if !registered {
+            return Ok(Self {
+                mounted,
+                registered,
+            });
+        }
         // SAFETY: The optional shell preview lives in the same apartment as the target.
         let preview =
             unsafe { CoCreateInstance(&CLSID_DragDropHelper, None, CLSCTX_INPROC_SERVER) }.ok();
@@ -73,12 +80,18 @@ impl RegisteredWindow {
         .into();
         // SAFETY: OLE retains the target and delivers callbacks in the window's STA.
         unsafe { RegisterDragDrop(hwnd, &target)? };
-        Ok(Self { mounted })
+        Ok(Self {
+            mounted,
+            registered,
+        })
     }
 }
 
 impl Drop for RegisteredWindow {
     fn drop(&mut self) {
+        if !self.registered {
+            return;
+        }
         let hwnd = self.mounted.borrow().window().native.hwnd;
         // SAFETY: Registration ends before the mounted view releases its live HWND.
         unsafe {
