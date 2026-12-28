@@ -80,7 +80,6 @@ pub(super) fn run() -> Result<()> {
                 .requires("source")
                 .help("Play in a draggable, undecorated window (Space to pause, Escape to close)"),
         );
-    #[cfg(not(windows))]
     let args = args.arg(
         Arg::new("text-subtitles")
             .long("text-subtitles")
@@ -88,7 +87,7 @@ pub(super) fn run() -> Result<()> {
             .help("Draw embedded text subtitles with Solor"),
     );
     let mut args = args.get_matches();
-    let text_subtitles = !cfg!(windows) && args.get_flag("text-subtitles");
+    let text_subtitles = args.get_flag("text-subtitles");
     let backend = if text_subtitles {
         SystemVideoBackend::with_subtitle_cues()
     } else {

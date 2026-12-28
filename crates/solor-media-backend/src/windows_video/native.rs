@@ -3,6 +3,9 @@
 mod audio;
 #[cfg(feature = "network")]
 mod stream;
+mod subtitles;
+pub(super) use subtitles::SubtitleEvent;
+use subtitles::Subtitles;
 
 use super::{Completion, Message, Source};
 use anyhow::{Context, Result, ensure};
@@ -39,6 +42,7 @@ impl IMFMediaEngineNotify_Impl for Notify_Impl {
             MF_MEDIA_ENGINE_EVENT_SEEKED => Message::Complete(Completion::Seeked),
             MF_MEDIA_ENGINE_EVENT_FRAMESTEPCOMPLETED => Message::Complete(Completion::Stepped),
             MF_MEDIA_ENGINE_EVENT_ENDED => Message::Ended,
+            MF_MEDIA_ENGINE_EVENT_TIMEUPDATE => Message::TimeUpdate,
             MF_MEDIA_ENGINE_EVENT_ERROR => Message::Error(anyhow::anyhow!(
                 "Media Foundation error {code} ({detail:#010x})"
             )),
@@ -80,13 +84,14 @@ pub(super) struct Engine {
     imaging: IWICImagingFactory,
     bitmap: Option<(u32, u32, IWICBitmap)>,
     source: Source,
+    pub(super) subtitles: Option<Subtitles>,
     _runtime: Runtime,
 }
 
 impl Engine {
-    pub fn open(source: Source, events: Sender<Message>) -> Result<Self> {
+    pub fn open(source: Source, events: Sender<Message>, playback: bool) -> Result<Self> {
         let runtime = Runtime::start()?;
-        let callback: IMFMediaEngineNotify = Notify(events).into();
+        let callback: IMFMediaEngineNotify = Notify(events.clone()).into();
         // SAFETY: All COM objects stay on this MTA thread. The engine retains the
         // callback, which only sends owned events and never touches the engine.
         let engine = unsafe {
@@ -101,8 +106,18 @@ impl Engine {
                 &MF_MEDIA_ENGINE_VIDEO_OUTPUT_FORMAT,
                 DXGI_FORMAT_B8G8R8A8_UNORM.0 as u32,
             )?;
+            let media = factory.CreateInstance(0, &attributes)?;
+            let subtitles = if playback {
+                Subtitles::open(&media, events).unwrap_or_else(|error| {
+                    log::warn!("Could not initialize Windows subtitles: {error:#}");
+                    None
+                })
+            } else {
+                None
+            };
             Self {
-                media: factory.CreateInstance(0, &attributes)?,
+                media,
+                subtitles,
                 imaging,
                 bitmap: None,
                 source,
@@ -128,7 +143,10 @@ impl Engine {
         unsafe { self.media.HasVideo().as_bool() }
     }
     pub fn ended(&self) -> bool {
-        unsafe { self.media.IsEnded().as_bool() }
+        (unsafe { self.media.IsEnded().as_bool() }) || self.past_end()
+    }
+    pub fn past_end(&self) -> bool {
+        matches!((self.duration(), self.position()), (Some(end), Some(now)) if !end.is_zero() && now > end)
     }
     pub fn duration(&self) -> Option<Duration> {
         Duration::try_from_secs_f64(unsafe { self.media.GetDuration() }).ok()

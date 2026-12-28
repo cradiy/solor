@@ -58,8 +58,10 @@ enum Completion {
 
 enum Message {
     Loaded,
+    Subtitle(native::SubtitleEvent),
     Complete(Completion),
     Ended,
+    TimeUpdate,
     Error(anyhow::Error),
     Run(Box<dyn FnOnce(&mut Worker) + Send>),
     CancelOpen,
@@ -128,6 +130,7 @@ impl Worker {
                 Ok(Message::CancelOpen) if expected == Completion::Ready => {
                     bail!("video open cancelled")
                 }
+                Ok(Message::Subtitle(event)) => self.subtitle(event),
                 Ok(Message::Loaded) => {
                     ensure!(self.engine.has_video(), "source has no video stream")
                 }
@@ -146,6 +149,14 @@ impl Worker {
                 }
                 _ => {}
             }
+        }
+    }
+
+    fn subtitle(&mut self, event: native::SubtitleEvent) {
+        if let (Output::Playback(notify), Some(subtitles)) =
+            (&self.output, &mut self.engine.subtitles)
+        {
+            subtitles.handle(event, notify);
         }
     }
 
@@ -196,6 +207,9 @@ impl Worker {
             if let Some(index) = self.selected_audio {
                 self.engine.select_audio(index)?;
             }
+            if let Some(subtitles) = &mut self.engine.subtitles {
+                subtitles.restore()?;
+            }
             if position.is_zero() {
                 return self.present(first);
             }
@@ -243,8 +257,15 @@ impl Worker {
             };
             match event {
                 Message::Run(command) => command(self),
+                Message::Subtitle(event) => self.subtitle(event),
                 Message::Error(error) => return Err(error),
                 Message::Ended if self.engine.ended() => self.state(PlaybackState::Ended),
+                // After switching in-band tracks, the clock can run past the
+                // finite presentation without an ENDED event.
+                Message::TimeUpdate if self.playing && self.engine.past_end() => {
+                    self.engine.pause()?;
+                    self.state(PlaybackState::Ended);
+                }
                 Message::Close => break,
                 _ => {}
             }
@@ -267,7 +288,7 @@ impl VideoBackend for SystemVideoBackend {
         source: &MediaSource,
     ) -> Result<Box<dyn VideoFrameExtractor>> {
         Ok(Box::new(Extractor {
-            session: Session::open(source, Output::Preview(None), None)?,
+            session: Session::open(source, Output::Preview(None), None, false)?,
             pending: None,
         }))
     }
@@ -282,6 +303,7 @@ impl VideoBackend for SystemVideoBackend {
             source,
             Output::Playback(notify),
             Some(cancel),
+            self.subtitle_cues,
         )?))
     }
 }
@@ -291,6 +313,7 @@ impl Session {
         source: &MediaSource,
         output: Output,
         cancel: Option<&VideoOpenCancellation>,
+        subtitle_cues: bool,
     ) -> Result<Self> {
         let source = Source::resolve(source)?;
         let (events, inbox) = mpsc::channel();
@@ -306,7 +329,8 @@ impl Session {
             .name("solor-media-foundation".into())
             .spawn(move || {
                 let prepare = || -> Result<Worker> {
-                    let engine = Engine::open(source, native)?;
+                    let engine =
+                        Engine::open(source, native, matches!(output, Output::Playback(_)))?;
                     let mut worker = Worker {
                         engine,
                         events: inbox,
@@ -319,6 +343,12 @@ impl Session {
                     let first = worker
                         .wait(Completion::Ready)?
                         .context("video ended before its first frame")?;
+                    if subtitle_cues
+                        && let Some(subtitles) = &mut worker.engine.subtitles
+                        && let Err(error) = subtitles.select_first()
+                    {
+                        log::warn!("Could not select Windows subtitles: {error:#}");
+                    }
                     worker.present(first)?;
                     worker.state(PlaybackState::Paused);
                     Ok(worker)
@@ -426,6 +456,32 @@ impl VideoSession for Session {
             Ok(())
         })
     }
+    fn subtitle_streams(&mut self) -> Vec<StreamInfo> {
+        self.call(|w| match &w.engine.subtitles {
+            Some(subtitles) => subtitles.streams(),
+            None => Ok(Vec::new()),
+        })
+        .unwrap_or_else(|error| {
+            log::warn!("Could not list Windows subtitles: {error:#}");
+            Vec::new()
+        })
+    }
+    fn select_subtitle_stream(&mut self, id: Option<&str>) -> Result<()> {
+        let index = id
+            .map(str::parse)
+            .transpose()
+            .context("invalid subtitle identifier")?;
+        self.call(move |w| {
+            if let Some(subtitles) = &mut w.engine.subtitles {
+                if subtitles.select(index)? {
+                    w.subtitle(native::SubtitleEvent::Clear);
+                }
+            } else {
+                ensure!(index.is_none(), "subtitles unavailable");
+            }
+            Ok(())
+        })
+    }
     fn duration(&self) -> Option<Duration> {
         self.duration
     }
@@ -433,7 +489,8 @@ impl VideoSession for Session {
         self.seekable
     }
     fn position(&self) -> Option<Duration> {
-        self.call(|w| Ok(w.engine.position())).ok().flatten()
+        let position = self.call(|w| Ok(w.engine.position())).ok()??;
+        Some(self.duration.map_or(position, |end| position.min(end)))
     }
     fn playback_rate_range(&self) -> RangeInclusive<f64> {
         self.rates.clone()

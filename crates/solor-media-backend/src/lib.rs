@@ -40,7 +40,7 @@ pub use solor_android::SystemVideoBackend;
 #[cfg(all(feature = "video", not(target_os = "android")))]
 #[derive(Default)]
 pub struct SystemVideoBackend {
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
     subtitle_cues: bool,
 }
 
@@ -50,11 +50,11 @@ pub struct SystemVideoBackend {
     not(target_os = "android")
 ))]
 impl SystemVideoBackend {
-    /// On Linux and macOS, delivers embedded text as timed cues for application
-    /// rendering instead of compositing subtitles into video frames.
+    /// Delivers embedded text as timed cues for application rendering.
+    /// On Windows this selects the first available text track on open.
     pub fn with_subtitle_cues() -> Self {
         Self {
-            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
             subtitle_cues: true,
         }
     }
