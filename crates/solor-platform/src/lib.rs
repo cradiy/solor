@@ -155,7 +155,12 @@ pub async fn system_font_families() -> Result<Vec<solor::SharedString>> {
     {
         solor_web::query_local_font_families().await
     }
-    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "android"))]
+    #[cfg(any(
+        target_os = "linux",
+        target_os = "macos",
+        target_os = "windows",
+        target_os = "android"
+    ))]
     {
         Ok(solor::text::Fonts::system()
             .families()
@@ -166,6 +171,7 @@ pub async fn system_font_families() -> Result<Vec<solor::SharedString>> {
     #[cfg(not(any(
         target_os = "linux",
         target_os = "macos",
+        target_os = "windows",
         target_os = "android",
         all(target_arch = "wasm32", target_os = "unknown")
     )))]

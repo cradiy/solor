@@ -62,6 +62,27 @@ pub use tray::StatusNotifier;
 
 const CLASS: *const u16 = w!("Solor.Window");
 
+/// Returns the font family Windows uses for desktop icon titles.
+pub fn system_ui_font() -> Option<String> {
+    let mut font = LOGFONTW::default();
+    // SAFETY: SPI_GETICONTITLELOGFONT writes one LOGFONTW into the supplied buffer.
+    let ok = unsafe {
+        SystemParametersInfoW(
+            SPI_GETICONTITLELOGFONT,
+            size_of::<LOGFONTW>() as u32,
+            (&raw mut font).cast(),
+            0,
+        )
+    };
+    if ok == 0 {
+        return None;
+    }
+    let name = font.lfFaceName.split(|&unit| unit == 0).next()?;
+    String::from_utf16(name)
+        .ok()
+        .filter(|name| !name.is_empty())
+}
+
 struct Signal(OwnedHandle);
 
 impl Wake for Signal {

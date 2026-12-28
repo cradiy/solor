@@ -20,13 +20,15 @@ pub(super) fn open_window<R: Render>(
     renderer: Renderer,
     app: &Windows,
     options: WindowOptions<'_>,
-    ui: Ui,
+    mut ui: Ui,
     root: impl FnOnce(WindowHandle) -> R,
 ) -> Result<WindowHandle> {
     match renderer {
         Renderer::Cpu => {
+            ui.set_system_font_provider(solor_windows::system_ui_font);
             let renderer = CpuRenderer::new(options.background, options.cpu_pixel_budget);
             app.build_window(options, |handle| {
+                handle.attach_text_shaper(ui.text_shaper());
                 Ok(Box::new(CpuWindow::with_renderer(
                     ui,
                     root(handle),

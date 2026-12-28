@@ -46,12 +46,14 @@ impl WindowsApplication {
     pub fn build_gpu_window<R: Render>(
         &self,
         mut options: WindowOptions<'_>,
-        ui: Ui,
+        mut ui: Ui,
         root: impl FnOnce(WindowHandle) -> R,
     ) -> Result<WindowHandle> {
         options.cpu_pixel_budget = None;
+        ui.set_system_font_provider(crate::system_ui_font);
         self.open::<Presenter>(options, |window, runtime| {
             let handle = window.handle();
+            handle.attach_text_shaper(ui.text_shaper());
             let hooks = GpuRenderHooks::new(move || handle.request_redraw());
             window.gpu_hooks.get_or_init(|| Rc::downgrade(&hooks));
             let presenter = Presenter::new(window.clone(), runtime.gpu.clone(), hooks)?;

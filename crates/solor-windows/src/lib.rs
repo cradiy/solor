@@ -18,7 +18,7 @@ mod ownership;
 mod shell;
 
 use std::{
-    cell::{Cell, RefCell},
+    cell::{Cell, OnceCell, RefCell},
     rc::{Rc, Weak},
     task::Waker,
     time::Duration,
@@ -40,6 +40,7 @@ pub use file_picker::{select_directories, select_files, select_save_path};
 pub use jump_list::{add_recent_document, set_jump_list};
 #[cfg(feature = "tray")]
 pub use native::StatusNotifier;
+pub use native::system_ui_font;
 use native::{Event, NativeWindow};
 #[cfg(feature = "notifications")]
 pub use notifications::{NotificationCenter, WindowsNotificationRegistration};
@@ -191,6 +192,7 @@ impl WindowsApplication {
     ) -> Result<WindowHandle> {
         let runtime = self.0.upgrade().context("application has exited")?;
         let window = Rc::new(Window {
+            text_shaper: OnceCell::new(),
             #[cfg(feature = "gpu")]
             gpu_hooks: Default::default(),
             ownership: Ownership::new(&self.0, &options)?,
@@ -219,6 +221,11 @@ impl WindowsApplication {
         window.schedule.set(options.frame_pacing);
         let handle = window.handle();
         let mut handler = build(&window, &runtime)?;
+        if window.text_shaper.get().is_none()
+            && let Some(shaper) = handler.text_shaper()
+        {
+            window.attach_text_shaper(shaper);
+        }
         handler.set_clipboard(Rc::new(clipboard::WindowClipboard(Rc::downgrade(&window))));
         handler.set_window_resizable(window.native.resizable())?;
         if window.is_open() {
@@ -241,8 +248,9 @@ impl WindowsApplication {
 }
 
 struct Window {
+    text_shaper: OnceCell<solor::TextShaper>,
     #[cfg(feature = "gpu")]
-    gpu_hooks: std::cell::OnceCell<Weak<solor_render_gpu::GpuRenderHooks>>,
+    gpu_hooks: OnceCell<Weak<solor_render_gpu::GpuRenderHooks>>,
     native: NativeWindow,
     ownership: Ownership,
     open: Cell<bool>,
@@ -305,6 +313,14 @@ impl Drop for Window {
 }
 
 impl PlatformWindow for Window {
+    fn text_shaper(&self) -> Option<solor::TextShaper> {
+        self.text_shaper.get().cloned()
+    }
+
+    fn attach_text_shaper(&self, shaper: solor::TextShaper) {
+        let _ = self.text_shaper.set(shaper);
+    }
+
     #[cfg(feature = "gpu")]
     fn renderer_context(&self) -> Option<Rc<dyn std::any::Any>> {
         Some(self.gpu_hooks.get()?.upgrade()?)
