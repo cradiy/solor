@@ -104,7 +104,7 @@ impl VideoPlayback {
 }
 
 struct Status {
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
     output: Option<Arc<dyn solor::platform::VideoOutput>>,
     source: Option<Arc<MediaSource>>,
     preparing: Option<Arc<VideoOpenCancellation>>,
@@ -314,7 +314,7 @@ impl Shared {
 struct Opening {
     cancel: Arc<VideoOpenCancellation>,
     source: Arc<MediaSource>,
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
     output: Option<Arc<dyn solor::platform::VideoOutput>>,
 }
 
@@ -414,7 +414,7 @@ impl VideoPlayer {
     fn initial_state() -> Arc<Shared> {
         Arc::new(Shared {
             status: Mutex::new(Status {
-                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
                 output: None,
                 source: None,
                 preparing: None,
@@ -451,11 +451,11 @@ impl VideoPlayer {
 
     /// Selects the rendering device used when opening or reloading a source.
     pub fn set_output_window(&self, window: &solor::platform::WindowHandle) {
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
         {
             self.0.shared.status.lock().unwrap().output = window.video_output();
         }
-        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
         let _ = window;
     }
 
@@ -537,7 +537,7 @@ impl VideoPlayer {
         let opening = Opening {
             cancel: cancel.clone(),
             source: source.clone(),
-            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
             output: status.output.clone(),
         };
         self.send(&mut status, id, Command::Open(opening))?;
@@ -826,6 +826,20 @@ fn open_session(
                 let timestamp = frame.timestamp;
                 let image = sink.import(frame)?;
                 target.present(id, image, timestamp);
+                Ok(())
+            }),
+        );
+    }
+    #[cfg(target_os = "windows")]
+    if let Some(output) = opening.output {
+        let target = shared.clone();
+        return backend.open_with_dx12(
+            &opening.source,
+            notify,
+            &opening.cancel,
+            output.clone(),
+            Arc::new(move |frame, timestamp| {
+                target.present(id, output.import(frame)?, timestamp);
                 Ok(())
             }),
         );

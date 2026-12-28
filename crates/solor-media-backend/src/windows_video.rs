@@ -9,6 +9,7 @@ use solor_media_core::{
     MediaSource, PlaybackState, PlaybackTimeline, SeekMode, StreamInfo, TrackMetadata, Url,
     VideoBackend, VideoEvent, VideoFrame, VideoFrameExtractor, VideoObserver,
     VideoOpenCancellation, VideoSession,
+    frame::{Dx12Presenter, Dx12VideoDevice},
 };
 use std::{
     ops::RangeInclusive,
@@ -23,6 +24,20 @@ use std::{
 const STALL_GRACE: Duration = Duration::from_millis(350);
 const POLL: Duration = Duration::from_millis(5);
 const SEEK_FRAME_GRACE: Duration = Duration::from_millis(50);
+
+struct GpuOutput {
+    device: Arc<dyn Dx12VideoDevice>,
+    present: Dx12Presenter,
+}
+
+#[derive(Debug)]
+struct GpuUnavailable;
+
+impl std::fmt::Display for GpuUnavailable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("DX12 video output unavailable")
+    }
+}
 
 enum Source {
     Uri(Url),
@@ -218,7 +233,7 @@ impl Worker {
     fn present(&mut self, ticks: i64) -> Result<()> {
         self.set_buffering(false);
         match &mut self.output {
-            Output::Playback(notify) => notify(VideoEvent::Frame(self.engine.frame(ticks)?)),
+            Output::Playback(notify) => self.engine.present(ticks, notify)?,
             Output::Preview(ready) => *ready = Some(ticks),
         }
         Ok(())
@@ -395,9 +410,33 @@ impl VideoBackend for SystemVideoBackend {
         source: &MediaSource,
     ) -> Result<Box<dyn VideoFrameExtractor>> {
         Ok(Box::new(Extractor {
-            session: Session::open(source, Output::Preview(None), None, false)?,
+            session: Session::open(source, Output::Preview(None), None, false, None)?,
             pending: None,
         }))
+    }
+
+    fn open_with_dx12(
+        &mut self,
+        source: &MediaSource,
+        notify: VideoObserver,
+        cancel: &VideoOpenCancellation,
+        device: Arc<dyn Dx12VideoDevice>,
+        present: Dx12Presenter,
+    ) -> Result<Box<dyn VideoSession>> {
+        match Session::open(
+            source,
+            Output::Playback(notify.clone()),
+            Some(cancel),
+            self.subtitle_cues,
+            Some(GpuOutput { device, present }),
+        ) {
+            Ok(session) => Ok(Box::new(session)),
+            Err(error) if error.is::<GpuUnavailable>() => {
+                log::warn!("{error:#}, retrying with WIC");
+                self.open(source, notify, cancel)
+            }
+            Err(error) => Err(error),
+        }
     }
 
     fn open(
@@ -411,6 +450,7 @@ impl VideoBackend for SystemVideoBackend {
             Output::Playback(notify),
             Some(cancel),
             self.subtitle_cues,
+            None,
         )?))
     }
 }
@@ -421,6 +461,7 @@ impl Session {
         output: Output,
         cancel: Option<&VideoOpenCancellation>,
         subtitle_cues: bool,
+        gpu: Option<GpuOutput>,
     ) -> Result<Self> {
         let resolved = Source::resolve(source)?;
         let playback = matches!(output, Output::Playback(_));
@@ -437,7 +478,7 @@ impl Session {
             .name("solor-media-foundation".into())
             .spawn(move || {
                 let prepare = || -> Result<Worker> {
-                    let engine = Engine::open(resolved, native, playback)?;
+                    let engine = Engine::open(resolved, native, playback, gpu)?;
                     let mut worker = Worker {
                         engine,
                         timeline: Arc::default(),

@@ -337,6 +337,16 @@ pub trait VideoOutput: Send + Sync {
     ) -> anyhow::Result<crate::DisplayImage>;
 }
 
+/// Imports frames submitted to the window's Direct3D command queue.
+#[cfg(target_os = "windows")]
+pub trait VideoOutput: solor_media_core::frame::Dx12VideoDevice {
+    /// Retains the frame's texture independently of the decoder.
+    fn import(
+        &self,
+        frame: &dyn solor_media_core::frame::Dx12VideoFrame,
+    ) -> anyhow::Result<crate::DisplayImage>;
+}
+
 /// How a window presents its controls when the application draws the title bar.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum TitleBarControls {
@@ -370,7 +380,7 @@ pub trait PlatformWindow: std::any::Any {
     /// Returns true while the window accepts input and frame requests, including during startup.
     fn is_open(&self) -> bool;
     /// Native video output for this window's rendering device.
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
     fn video_output(&self) -> Option<std::sync::Arc<dyn VideoOutput>> {
         None
     }
@@ -663,7 +673,7 @@ impl WindowHandle {
     }
 
     /// Returns a worker-thread importer when this open window supports native video.
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
     pub fn video_output(&self) -> Option<std::sync::Arc<dyn VideoOutput>> {
         self.0
             .upgrade()

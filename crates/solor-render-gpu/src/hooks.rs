@@ -263,7 +263,7 @@ impl GpuRenderHooks {
         })
     }
 
-    fn current(&self) -> Option<WindowGpuContext> {
+    pub(crate) fn current(&self) -> Option<WindowGpuContext> {
         self.context
             .borrow()
             .as_ref()

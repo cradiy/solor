@@ -48,6 +48,11 @@ futures-channel = { version = "0.3", optional = true }
 log = { workspace = true, optional = true }
 solor-base = { workspace = true, optional = true }
 windows = { version = "0.61", optional = true, features = [
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_Direct3D11on12",
+    "Win32_Graphics_Direct3D12",
+    "Win32_Security",
     "Win32_Graphics_Dxgi_Common",
     "Win32_Graphics_Imaging",
     "Win32_Media_MediaFoundation",

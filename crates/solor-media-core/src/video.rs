@@ -169,6 +169,19 @@ pub trait VideoBackend {
         self.open(source, notify, cancel)
     }
 
+    /// Offers a Direct3D device and queue for playback into GPU textures.
+    #[cfg(target_os = "windows")]
+    fn open_with_dx12(
+        &mut self,
+        source: &MediaSource,
+        notify: VideoObserver,
+        cancel: &VideoOpenCancellation,
+        _device: Arc<dyn crate::frame::Dx12VideoDevice>,
+        _present: crate::frame::Dx12Presenter,
+    ) -> Result<Box<dyn VideoSession>> {
+        self.open(source, notify, cancel)
+    }
+
     /// Prepares the source and delivers its first displayable frame while paused.
     fn open(
         &mut self,

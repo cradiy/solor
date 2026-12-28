@@ -172,3 +172,39 @@ impl IoSurfaceVideoFrame {
         self.lease
     }
 }
+
+/// Direct3D objects borrowed by the playback worker.
+///
+/// # Safety
+/// Both pointers must stay valid and unchanged for the lifetime of this object.
+/// The direct queue must belong to this device and order all sampling of its frames.
+#[cfg(target_os = "windows")]
+#[allow(unsafe_code)]
+pub unsafe trait Dx12VideoDevice: Send + Sync {
+    /// Borrowed `ID3D12Device`.
+    fn device_ptr(&self) -> *mut std::ffi::c_void;
+    /// Borrowed `ID3D12CommandQueue`.
+    fn queue_ptr(&self) -> *mut std::ffi::c_void;
+}
+
+/// An immutable, fully initialized Direct3D video texture.
+///
+/// # Safety
+/// The resource must be a live, single-sample, single-mip, single-layer BGRA8
+/// UNORM 2D texture on the given device. The producer must have submitted its
+/// transition to both shader-resource states on the given queue and must never
+/// write it again. The importer retains its own COM reference before returning.
+#[cfg(target_os = "windows")]
+#[allow(unsafe_code)]
+pub unsafe trait Dx12VideoFrame {
+    /// Device and queue used for the transfer.
+    fn device(&self) -> &dyn Dx12VideoDevice;
+    /// Borrowed `ID3D12Resource`.
+    fn resource_ptr(&self) -> *mut std::ffi::c_void;
+}
+
+/// Called synchronously on the decoder thread with the frame's presentation time.
+#[cfg(all(target_os = "windows", feature = "video"))]
+pub type Dx12Presenter = std::sync::Arc<
+    dyn Fn(&dyn Dx12VideoFrame, Option<std::time::Duration>) -> anyhow::Result<()> + Send + Sync,
+>;

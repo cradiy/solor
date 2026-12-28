@@ -322,6 +322,11 @@ impl PlatformWindow for Window {
     }
 
     #[cfg(feature = "gpu")]
+    fn video_output(&self) -> Option<std::sync::Arc<dyn solor::platform::VideoOutput>> {
+        self.gpu_hooks.get()?.upgrade()?.video_output()
+    }
+
+    #[cfg(feature = "gpu")]
     fn renderer_context(&self) -> Option<Rc<dyn std::any::Any>> {
         Some(self.gpu_hooks.get()?.upgrade()?)
     }
@@ -692,7 +697,6 @@ impl<T: Target> Mounted for View<T> {
             self.dispatch_input(WindowEvent::TextInput(ime::cancel_preedit()), false)?;
         }
         w.native.cursor(self.handler.pointer_cursor(input::MOUSE));
-        let now = Instant::now();
         #[cfg(feature = "gpu")]
         if let Some(hooks) = w.gpu_hooks.get().and_then(Weak::upgrade)
             && hooks.detach_lost()
@@ -701,6 +705,8 @@ impl<T: Target> Mounted for View<T> {
         }
         let repaint = w.native.repaint();
         let deadline = self.handler.next_redraw();
+        // A dirty view can return Instant::now() on every query.
+        let now = Instant::now();
         let redraw = repaint || w.dirty.get() || deadline.is_some_and(|next| next <= now);
         if !redraw && !self.callback_pending {
             return Ok(deadline);

@@ -1,15 +1,16 @@
 #![allow(unsafe_code)]
 
 mod audio;
+mod dx12;
 #[cfg(feature = "network")]
 mod stream;
 mod subtitles;
 pub(super) use subtitles::SubtitleEvent;
 use subtitles::Subtitles;
 
-use super::{Completion, Message, Source};
+use super::{Completion, GpuOutput, GpuUnavailable, Message, Source};
 use anyhow::{Context, Result, ensure};
-use solor_media_core::{SeekMode, VideoFrame};
+use solor_media_core::{SeekMode, VideoEvent, VideoFrame, VideoObserver};
 use std::{sync::mpsc::Sender, time::Duration};
 use windows::{
     Win32::{
@@ -93,7 +94,7 @@ impl Drop for Runtime {
 
 pub(super) struct Engine {
     media: IMFMediaEngine,
-    imaging: IWICImagingFactory,
+    gpu: Option<dx12::Transfer>,
     bitmap: Option<(u32, u32, IWICBitmap)>,
     source: Source,
     #[cfg(feature = "network")]
@@ -103,24 +104,35 @@ pub(super) struct Engine {
 }
 
 impl Engine {
-    pub fn open(source: Source, events: Sender<Message>, playback: bool) -> Result<Self> {
+    pub fn open(
+        source: Source,
+        events: Sender<Message>,
+        playback: bool,
+        gpu: Option<GpuOutput>,
+    ) -> Result<Self> {
         let runtime = Runtime::start()?;
         let callback: IMFMediaEngineNotify = Notify(events.clone()).into();
-        // SAFETY: All COM objects stay on this MTA thread. The engine retains the
-        // callback, which only sends owned events and never touches the engine.
+        // SAFETY: The MTA worker owns the engine. Its callback only sends owned
+        // events, and the DXGI manager shares a multithread-protected context.
         let engine = unsafe {
             let factory: IMFMediaEngineClassFactory =
                 CoCreateInstance(&CLSID_MFMediaEngineClassFactory, None, CLSCTX_INPROC_SERVER)?;
-            let imaging = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
             let mut attributes = None;
-            MFCreateAttributes(&mut attributes, 2)?;
+            MFCreateAttributes(&mut attributes, 3)?;
             let attributes = attributes.context("missing media engine attributes")?;
             attributes.SetUnknown(&MF_MEDIA_ENGINE_CALLBACK, &callback)?;
             attributes.SetUINT32(
                 &MF_MEDIA_ENGINE_VIDEO_OUTPUT_FORMAT,
                 DXGI_FORMAT_B8G8R8A8_UNORM.0 as u32,
             )?;
-            let media = factory.CreateInstance(0, &attributes)?;
+            let gpu = gpu
+                .map(|gpu| dx12::Transfer::new(gpu.device, gpu.present, &attributes))
+                .transpose()
+                .context(GpuUnavailable)?;
+            let media = match factory.CreateInstance(0, &attributes) {
+                Err(error) if gpu.is_some() => return Err(error).context(GpuUnavailable),
+                result => result?,
+            };
             let subtitles = if playback {
                 Subtitles::open(&media, events).unwrap_or_else(|error| {
                     log::warn!("Could not initialize Windows subtitles: {error:#}");
@@ -132,7 +144,7 @@ impl Engine {
             Self {
                 media,
                 subtitles,
-                imaging,
+                gpu,
                 bitmap: None,
                 source,
                 #[cfg(feature = "network")]
@@ -304,7 +316,18 @@ impl Engine {
         Ok((result != S_FALSE).then_some(ticks))
     }
 
-    pub fn frame(&mut self, ticks: i64) -> Result<VideoFrame> {
+    pub fn present(&mut self, ticks: i64, notify: &VideoObserver) -> Result<()> {
+        if let Some(gpu) = &self.gpu {
+            let (dst, timestamp) = self.frame_info(ticks)?;
+            return gpu
+                .submit(&self.media, &dst, timestamp)
+                .context(GpuUnavailable);
+        }
+        notify(VideoEvent::Frame(self.frame(ticks)?));
+        Ok(())
+    }
+
+    fn frame_info(&self, ticks: i64) -> Result<(RECT, Option<Duration>)> {
         let timestamp = if ticks < 0 {
             self.position()
         } else {
@@ -316,16 +339,22 @@ impl Engine {
             self.media
                 .GetNativeVideoSize(Some(&mut width), Some(&mut height))?
         };
-        let stride = width.checked_mul(4).context("video row too wide")?;
-        let len = stride
-            .checked_mul(height)
-            .context("video frame too large")?;
-        ensure!(len != 0, "empty video frame");
+        ensure!(width > 0 && height > 0, "empty video frame");
         let dst = RECT {
             right: width.try_into()?,
             bottom: height.try_into()?,
             ..Default::default()
         };
+        Ok((dst, timestamp))
+    }
+
+    pub fn frame(&mut self, ticks: i64) -> Result<VideoFrame> {
+        let (dst, timestamp) = self.frame_info(ticks)?;
+        let (width, height) = (dst.right as u32, dst.bottom as u32);
+        let stride = width.checked_mul(4).context("video row too wide")?;
+        let len = stride
+            .checked_mul(height)
+            .context("video frame too large")?;
         // SAFETY: The destination exactly covers the bitmap. WIC writes into an
         // owned, tightly packed buffer and no bitmap storage escapes this thread.
         let mut rgba = vec![0; len as usize];
@@ -335,7 +364,9 @@ impl Engine {
                 .as_ref()
                 .is_none_or(|(w, h, _)| (*w, *h) != (width, height))
             {
-                let bitmap = self.imaging.CreateBitmap(
+                let imaging: IWICImagingFactory =
+                    CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
+                let bitmap = imaging.CreateBitmap(
                     width,
                     height,
                     &GUID_WICPixelFormat32bppBGRA,
