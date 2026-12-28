@@ -148,7 +148,10 @@ impl Target for Presenter {
         Ok(match frame {
             Frame::Ready(queue, texture, animate) => {
                 queue.present(texture);
-                Submission::Presented(animate)
+                Submission::Complete {
+                    callback: animate,
+                    submitted: true,
+                }
             }
             Frame::Retry => Submission::Retry,
             Frame::Occluded => Submission::Occluded,

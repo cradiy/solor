@@ -765,17 +765,17 @@ impl NativeWindow {
         frame: RasterFrame<'_>,
         expected: DeviceSize,
         repaint: bool,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         frame.validate(expected)?;
         let area = if repaint {
             Clip::canvas(expected)
         } else if let Some(area) = frame.damage.bounds() {
             area
         } else {
-            return Ok(());
+            return Ok(false);
         };
         if area.empty() {
-            return Ok(());
+            return Ok(false);
         }
         let pixels = frame.rgba.as_chunks::<4>().0;
         let stride = expected.width as usize;
@@ -861,7 +861,7 @@ impl NativeWindow {
             ReleaseDC(self.hwnd, dc);
         }
         ensure!(ok, "GDI failed to present the window");
-        Ok(())
+        Ok(true)
     }
 }
 

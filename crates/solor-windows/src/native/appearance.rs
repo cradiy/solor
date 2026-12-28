@@ -2,7 +2,11 @@ use solor::{
     Rgba,
     platform::{ColorScheme, WindowBackground},
 };
-use windows::UI::ViewManagement::{UIColorType, UISettings};
+use windows::{
+    UI::ViewManagement::{UIColorType, UISettings},
+    Win32::System::WinRT::RoActivateInstance,
+    core::{Interface, RuntimeName},
+};
 use windows_sys::Win32::Graphics::Dwm::{
     DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DEFAULT,
     DWMWCP_DONOTROUND, DWMWCP_ROUND, DwmSetWindowAttribute,
@@ -45,7 +49,12 @@ impl NativeWindow {
         if !self.messages.appearance_dirty.replace(false) {
             return None;
         }
-        let settings = UISettings::new().ok()?;
+        // SAFETY: The UI thread owns an initialized apartment. Activate within
+        // its lifetime so a later event loop cannot reuse a stale factory.
+        let settings = unsafe { RoActivateInstance(&UISettings::NAME.into()) }
+            .ok()?
+            .cast::<UISettings>()
+            .ok()?;
         let scheme = settings
             .GetColorValue(UIColorType::Foreground)
             .ok()

@@ -28,7 +28,7 @@ use anyhow::{Context, Result, ensure};
 use solor::{
     Instant, Rgba,
     platform::{
-        AppMenu, AppMenuPresentation, ApplicationSender, ColorScheme, FrameSchedule,
+        AppMenu, AppMenuPresentation, ApplicationSender, ColorScheme, FrameSchedule, FrameStats,
         PlatformWindow, Presentation, TaskbarOverlay, TaskbarProgress, ThumbnailButton,
         TitleBarControls, WindowControl, WindowEvent, WindowHandle, WindowHandler, WindowListeners,
         WindowOptions, WindowState, WindowSubscription, channel,
@@ -212,6 +212,8 @@ impl WindowsApplication {
             menu_presentation: Cell::default(),
             thumbnail_actions: WindowListeners::default(),
             schedule: FrameSchedule::default(),
+            rendered: Cell::new(0),
+            submitted: Cell::new(0),
             waker: runtime.waker.clone(),
         });
         window.schedule.set(options.frame_pacing);
@@ -225,6 +227,7 @@ impl WindowsApplication {
                 handler,
                 started: Instant::now(),
                 last_frame: None,
+                callback_pending: false,
             })?;
             window
                 .native
@@ -259,6 +262,8 @@ struct Window {
     menu_presentation: Cell<AppMenuPresentation>,
     thumbnail_actions: WindowListeners<String>,
     schedule: FrameSchedule,
+    rendered: Cell<u64>,
+    submitted: Cell<u64>,
     waker: Waker,
 }
 
@@ -341,6 +346,15 @@ impl PlatformWindow for Window {
 
     fn state(&self) -> Option<WindowState> {
         Some(self.state.get())
+    }
+
+    fn frame_stats(&self) -> Option<FrameStats> {
+        Some(FrameStats {
+            sampled_at: Instant::now(),
+            rendered: self.rendered.get(),
+            submitted: self.submitted.get(),
+            presented: None,
+        })
     }
 
     fn observe_state(&self, listener: Box<dyn FnMut(WindowState)>) -> WindowSubscription {
@@ -486,7 +500,10 @@ impl PlatformWindow for Window {
 }
 
 enum Submission {
-    Presented(bool),
+    Complete {
+        callback: bool,
+        submitted: bool,
+    },
     #[cfg(feature = "gpu")]
     Retry,
     #[cfg(feature = "gpu")]
@@ -513,9 +530,12 @@ impl Target for Rgba8 {
         size: solor::raster::DeviceSize,
         repaint: bool,
     ) -> Result<Submission> {
-        let animate = frame.request_callback;
-        window.native.present(frame, size, repaint)?;
-        Ok(Submission::Presented(animate))
+        let callback = frame.request_callback;
+        let submitted = window.native.present(frame, size, repaint)?;
+        Ok(Submission::Complete {
+            callback,
+            submitted,
+        })
     }
 }
 
@@ -531,6 +551,7 @@ struct View<T: Target> {
     handler: Box<dyn WindowHandler<T>>,
     started: Instant,
     last_frame: Option<Instant>,
+    callback_pending: bool,
 }
 
 impl<T: Target> View<T> {
@@ -540,17 +561,16 @@ impl<T: Target> View<T> {
             .filter(|_| self.handler.text_input_ime_enabled())
     }
 
-    fn dispatch(&mut self, event: WindowEvent) -> Result<()> {
-        self.dispatch_input(event, false)
+    fn dispatch_input(&mut self, event: WindowEvent, double_click: bool) -> Result<()> {
+        if self.dispatch(event, double_click)? {
+            self.window.dirty.set(true);
+        }
+        Ok(())
     }
 
-    fn dispatch_input(&mut self, event: WindowEvent, double_click: bool) -> Result<()> {
+    fn dispatch(&mut self, event: WindowEvent, double_click: bool) -> Result<bool> {
         let w = &self.window;
-        let is_frame = matches!(event, WindowEvent::FrameReady(_));
         let response = self.handler.event(event)?;
-        if response.redraw && !is_frame {
-            w.dirty.set(true);
-        }
         match response.window_control {
             Some(WindowControl::Close) => w.request_close(),
             Some(WindowControl::Drag) if double_click => {
@@ -567,7 +587,7 @@ impl<T: Target> View<T> {
             }
             None => {}
         }
-        Ok(())
+        Ok(response.redraw)
     }
 }
 
@@ -594,7 +614,7 @@ impl<T: Target> Mounted for View<T> {
                 Event::Close => w.request_close(),
                 Event::MenuAction(id) => w.menu_actions.notify(id),
                 Event::ThumbnailAction(id) => w.thumbnail_actions.notify(id),
-                Event::Input(event) => self.dispatch(event)?,
+                Event::Input(event) => self.dispatch_input(event, false)?,
                 Event::DoubleClick(event) => self.dispatch_input(event, true)?,
                 Event::Files(target, paths) => {
                     if self.handler.drop_files(target, &paths)? {
@@ -603,7 +623,7 @@ impl<T: Target> Mounted for View<T> {
                 }
                 Event::Ime(session, edit) => {
                     if self.ime_session() == Some(session) {
-                        self.dispatch(WindowEvent::TextInput(edit))?;
+                        self.dispatch_input(WindowEvent::TextInput(edit), false)?;
                     }
                 }
             }
@@ -641,7 +661,7 @@ impl<T: Target> Mounted for View<T> {
         }
         if previous != state {
             w.listeners.notify(state);
-            self.dispatch(WindowEvent::StateChanged(state))?;
+            self.dispatch_input(WindowEvent::StateChanged(state), false)?;
         }
         self.handler.poll_tasks(waker)?;
         if !w.is_open() || (w.native.awaiting_first_show() && !w.try_show()?) {
@@ -653,7 +673,7 @@ impl<T: Target> Mounted for View<T> {
         if let Some(previous) = w.native.ime_session(self.ime_session())
             && self.handler.text_input_session() == Some(previous)
         {
-            self.dispatch(WindowEvent::TextInput(ime::cancel_preedit()))?;
+            self.dispatch_input(WindowEvent::TextInput(ime::cancel_preedit()), false)?;
         }
         w.native.cursor(self.handler.pointer_cursor(input::MOUSE));
         let now = Instant::now();
@@ -665,7 +685,8 @@ impl<T: Target> Mounted for View<T> {
         }
         let repaint = w.native.repaint();
         let deadline = self.handler.next_redraw();
-        if !repaint && !w.dirty.get() && deadline.is_none_or(|next| next > now) {
+        let redraw = repaint || w.dirty.get() || deadline.is_some_and(|next| next <= now);
+        if !redraw && !self.callback_pending {
             return Ok(deadline);
         }
         if !repaint && let Some(last) = self.last_frame {
@@ -678,21 +699,30 @@ impl<T: Target> Mounted for View<T> {
             return Ok(None);
         };
         w.dirty.set(false);
-        self.dispatch(WindowEvent::FrameReady(now - self.started))?;
+        self.callback_pending = false;
+        let requested = self.dispatch(WindowEvent::FrameReady(now - self.started), false)?;
         if !w.is_open() {
             return Ok(None);
+        }
+        if !redraw && !requested && !w.dirty.get() {
+            return Ok(self.handler.next_redraw());
         }
         let expected = scale.buffer_size(size)?;
         let frame = self.handler.frame(size, scale)?;
         match T::submit(&w, frame, expected, repaint)? {
-            Submission::Presented(animate) => {
+            Submission::Complete {
+                callback,
+                submitted,
+            } => {
+                w.rendered.set(w.rendered.get() + 1);
+                if submitted {
+                    w.submitted.set(w.submitted.get() + 1);
+                }
                 self.handler.frame_submitted()?;
                 w.native.ime_caret(self.handler.caret_bounds());
                 w.native.cursor(self.handler.pointer_cursor(input::MOUSE));
                 self.last_frame = Some(now);
-                if animate {
-                    w.dirty.set(true);
-                }
+                self.callback_pending = callback;
             }
             #[cfg(feature = "gpu")]
             Submission::Retry => {
@@ -702,7 +732,7 @@ impl<T: Target> Mounted for View<T> {
             #[cfg(feature = "gpu")]
             Submission::Occluded => return Ok(None),
         }
-        if w.dirty.get() {
+        if w.dirty.get() || self.callback_pending {
             return Ok(Some(now + w.interval()));
         }
         Ok(self.handler.next_redraw())
