@@ -13,7 +13,7 @@ use rustix::{
 };
 use solor::{
     keyboard::{Key, NamedKey, Shortcut},
-    platform::{AppMenu, AppMenuItem, AppMenuToggle},
+    platform::{AppMenu, AppMenuItem, AppMenuRole, AppMenuToggle},
 };
 use std::{
     collections::{HashMap, HashSet},
@@ -30,6 +30,7 @@ use std::{
 };
 
 pub(super) const DBUSMENU_INTERFACE: &str = "com.canonical.dbusmenu";
+pub(super) const AFAR_ROLE_PROPERTY: &str = "x-afar-role";
 const PROPERTIES_INTERFACE: &str = "org.freedesktop.DBus.Properties";
 const INTROSPECT_INTERFACE: &str = "org.freedesktop.DBus.Introspectable";
 const DBUS_SERVICE: &str = "org.freedesktop.DBus";
@@ -121,6 +122,7 @@ struct MenuNode {
     shortcut: Option<Vec<Vec<String>>>,
     toggle: Option<AppMenuToggle>,
     icon_name: Option<String>,
+    role: Option<&'static str>,
     children_display: Option<&'static str>,
     children: Vec<i32>,
 }
@@ -135,6 +137,11 @@ impl MenuNode {
                     && let Some(display) = self.children_display
                 {
                     insert_prop(&mut map, "children-display", display.to_owned());
+                }
+                if wanted(AFAR_ROLE_PROPERTY)
+                    && let Some(role) = self.role
+                {
+                    insert_prop(&mut map, AFAR_ROLE_PROPERTY, role.to_owned());
                 }
             }
             NodeKind::Separator => {
@@ -186,6 +193,11 @@ impl MenuNode {
                     && let Some(display) = self.children_display
                 {
                     insert_prop(&mut map, "children-display", display.to_owned());
+                }
+                if wanted(AFAR_ROLE_PROPERTY)
+                    && let Some(role) = self.role
+                {
+                    insert_prop(&mut map, AFAR_ROLE_PROPERTY, role.to_owned());
                 }
             }
         }
@@ -247,13 +259,14 @@ impl MenuTree {
                 shortcut: None,
                 toggle: None,
                 icon_name: None,
+                role: None,
                 children_display: Some("submenu"),
                 children: Vec::new(),
             },
         );
         self.order.push(0);
 
-        let children = self.build_items(&menu.items, &old_actions, &mut used);
+        let children = self.build_items(&menu.items, true, &old_actions, &mut used);
         self.nodes.get_mut(&0).expect("root node").children = children;
     }
 
@@ -280,6 +293,7 @@ impl MenuTree {
     fn build_items(
         &mut self,
         items: &[AppMenuItem],
+        is_top_level: bool,
         old_actions: &HashMap<String, i32>,
         used: &mut HashSet<i32>,
     ) -> Vec<i32> {
@@ -306,6 +320,7 @@ impl MenuTree {
                             shortcut: action.shortcut.as_ref().map(shortcut_to_dbusmenu),
                             toggle: action.toggle,
                             icon_name: action.icon_name.clone(),
+                            role: None,
                             children_display: None,
                             children: Vec::new(),
                         },
@@ -316,7 +331,14 @@ impl MenuTree {
                 AppMenuItem::Submenu(submenu) => {
                     let id = self.allocate_id(None, used);
                     self.order.push(id);
-                    let children = self.build_items(&submenu.items, old_actions, used);
+                    let children = self.build_items(&submenu.items, false, old_actions, used);
+                    let role = if is_top_level {
+                        submenu.role.map(|role| match role {
+                            AppMenuRole::Application => "application",
+                        })
+                    } else {
+                        None
+                    };
                     self.nodes.insert(
                         id,
                         MenuNode {
@@ -328,6 +350,7 @@ impl MenuTree {
                             shortcut: None,
                             toggle: None,
                             icon_name: submenu.icon_name.clone(),
+                            role,
                             children_display: Some("submenu"),
                             children,
                         },
@@ -347,6 +370,7 @@ impl MenuTree {
                             shortcut: None,
                             toggle: None,
                             icon_name: None,
+                            role: None,
                             children_display: None,
                             children: Vec::new(),
                         },

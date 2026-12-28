@@ -18,7 +18,8 @@ mod timing;
 pub use timing::{FrameTiming, SubmissionTimer, SubmissionTiming};
 mod tray;
 pub use app_menu::{
-    AppMenu, AppMenuAction, AppMenuItem, AppMenuPresentation, AppMenuSubmenu, AppMenuToggle,
+    AppMenu, AppMenuAction, AppMenuItem, AppMenuPresentation, AppMenuRole, AppMenuSubmenu,
+    AppMenuToggle,
 };
 pub use backdrop::{
     BackdropCapabilities, BackdropFallback, BackdropMaterial, BackdropRegion, BevelProfile,

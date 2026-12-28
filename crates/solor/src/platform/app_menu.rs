@@ -21,6 +21,17 @@ pub enum AppMenuToggle {
     Radio(bool),
 }
 
+/// Semantic role for a top-level [`AppMenuSubmenu`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AppMenuRole {
+    /// Primary application menu (such as About, Settings, and Quit).
+    ///
+    /// On Linux Wayland (Afar/Molon), exported on direct children of root node `0`
+    /// as `x-afar-role = "application"` so the shell binds it to the bold application title.
+    /// On macOS, populates the native application menu at the start of the menu bar.
+    Application,
+}
+
 /// An actionable item inside an [`AppMenu`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AppMenuAction {
@@ -119,6 +130,8 @@ pub struct AppMenuSubmenu {
     pub visible: bool,
     /// Optional freedesktop icon name hint.
     pub icon_name: Option<String>,
+    /// Optional semantic role for a top-level submenu.
+    pub role: Option<AppMenuRole>,
     /// Ordered entries inside this submenu.
     pub items: Vec<AppMenuItem>,
 }
@@ -132,13 +145,28 @@ impl AppMenuSubmenu {
             enabled: true,
             visible: true,
             icon_name: None,
+            role: None,
             items,
         }
+    }
+
+    /// Creates an enabled, visible application menu submenu (`AppMenuRole::Application`).
+    ///
+    /// Pass the application's display name as `label`, or an empty string to let shells
+    /// such as Molon fall back to the `.desktop` / window application name.
+    pub fn application(label: impl Into<String>, items: Vec<AppMenuItem>) -> Self {
+        Self::new(label, items).role(AppMenuRole::Application)
     }
 
     /// Assigns an optional identifier for this submenu.
     pub fn id(mut self, id: impl Into<String>) -> Self {
         self.id = Some(id.into());
+        self
+    }
+
+    /// Assigns a semantic role for this top-level submenu.
+    pub fn role(mut self, role: AppMenuRole) -> Self {
+        self.role = Some(role);
         self
     }
 
@@ -201,6 +229,11 @@ impl AppMenuItem {
     /// Creates an enabled, visible submenu item.
     pub fn submenu(label: impl Into<String>, items: Vec<AppMenuItem>) -> Self {
         Self::Submenu(AppMenuSubmenu::new(label, items))
+    }
+
+    /// Creates an enabled, visible application menu submenu item (`AppMenuRole::Application`).
+    pub fn application_submenu(label: impl Into<String>, items: Vec<AppMenuItem>) -> Self {
+        Self::Submenu(AppMenuSubmenu::application(label, items))
     }
 
     /// Creates a separator entry.

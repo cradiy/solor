@@ -10,7 +10,7 @@ use objc2_app_kit::{
 use objc2_foundation::{NSObject, NSObjectProtocol, NSString};
 use solor::{
     keyboard::{Key, NamedKey, Shortcut},
-    platform::{AppMenu, AppMenuItem, AppMenuSubmenu, AppMenuToggle, PlatformWindow},
+    platform::{AppMenu, AppMenuItem, AppMenuRole, AppMenuSubmenu, AppMenuToggle, PlatformWindow},
 };
 use std::{
     cell::RefCell,
@@ -25,6 +25,7 @@ pub(crate) struct KeyEquivalent {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct PlannedMenu {
+    pub(crate) application: Option<PlannedSubmenu>,
     pub(crate) top_level: Vec<PlannedSubmenu>,
     pub(crate) actions: Vec<String>,
 }
@@ -140,13 +141,19 @@ fn named_key_equivalent(key: NamedKey) -> Option<&'static str> {
 
 pub(crate) fn plan_app_menu(menu: &AppMenu) -> PlannedMenu {
     let mut actions = Vec::new();
+    let mut application = None;
     let mut top_level = Vec::new();
     let mut loose_top_items = Vec::new();
 
     for item in &menu.items {
         match item {
             AppMenuItem::Submenu(sub) if sub.visible => {
-                top_level.push(plan_submenu(sub, &mut actions));
+                let planned = plan_submenu(sub, &mut actions);
+                if application.is_none() && sub.role == Some(AppMenuRole::Application) {
+                    application = Some(planned);
+                } else {
+                    top_level.push(planned);
+                }
             }
             AppMenuItem::Submenu(_) | AppMenuItem::Separator => {}
             AppMenuItem::Action(action) if action.visible => {
@@ -167,7 +174,11 @@ pub(crate) fn plan_app_menu(menu: &AppMenu) -> PlannedMenu {
         );
     }
 
-    PlannedMenu { top_level, actions }
+    PlannedMenu {
+        application,
+        top_level,
+        actions,
+    }
 }
 
 fn plan_submenu(submenu: &AppMenuSubmenu, actions: &mut Vec<String>) -> PlannedSubmenu {
@@ -333,7 +344,12 @@ impl MenuController {
         {
             let plan = plan_app_menu(&menu);
             self.actions = plan.actions;
-            return Some(build_app_menu_bar(&plan.top_level, &self.target, mtm));
+            return Some(build_app_menu_bar(
+                plan.application.as_ref(),
+                &plan.top_level,
+                &self.target,
+                mtm,
+            ));
         }
 
         self.actions.clear();
@@ -355,12 +371,18 @@ pub(crate) fn install_prepared_menu_bar(app: &NSApplication, prepared: PreparedM
 }
 
 fn build_app_menu_bar(
+    application: Option<&PlannedSubmenu>,
     top_level: &[PlannedSubmenu],
     target: &SolorMenuTarget,
     mtm: MainThreadMarker,
 ) -> PreparedMainMenu {
     let menu_bar = NSMenu::new(mtm);
-    menu_bar.addItem(&build_application_menu_item(mtm));
+    if let Some(app_submenu) = application {
+        let (app_item, _) = build_submenu_item(app_submenu, target, mtm);
+        menu_bar.addItem(&app_item);
+    } else {
+        menu_bar.addItem(&build_application_menu_item(mtm));
+    }
 
     let mut custom_window_menu = None;
     for branch in top_level {

@@ -92,13 +92,13 @@ pub mod android {
 mod system;
 
 pub use solor::platform::{
-    AppLifecycle, AppMenu, AppMenuAction, AppMenuItem, AppMenuPresentation, AppMenuSubmenu,
-    AppMenuToggle, ApplicationSender, AudioOutput, AudioOutputKind, AudioOutputState,
-    BackdropCapabilities, BackdropFallback, BackdropMaterial, BackdropRegion, BevelProfile,
-    ColorScheme, DragSourceWindowPolicy, FileFilter, FilePickerOptions, FramePacing, FrameRates,
-    FrameStats, FrameTiming, GpuMemoryPolicy, HapticFeedback, InsetHandling, MemoryTrimLevel,
-    PendingContentSize, PickerOptions, PopupAdjustment, PopupAnchor, PopupOptions, Renderer,
-    ResizeEdge, ScreenOrientation, SubmissionTiming, SurfaceRect, SystemBarAppearance,
+    AppLifecycle, AppMenu, AppMenuAction, AppMenuItem, AppMenuPresentation, AppMenuRole,
+    AppMenuSubmenu, AppMenuToggle, ApplicationSender, AudioOutput, AudioOutputKind,
+    AudioOutputState, BackdropCapabilities, BackdropFallback, BackdropMaterial, BackdropRegion,
+    BevelProfile, ColorScheme, DragSourceWindowPolicy, FileFilter, FilePickerOptions, FramePacing,
+    FrameRates, FrameStats, FrameTiming, GpuMemoryPolicy, HapticFeedback, InsetHandling,
+    MemoryTrimLevel, PendingContentSize, PickerOptions, PopupAdjustment, PopupAnchor, PopupOptions,
+    Renderer, ResizeEdge, ScreenOrientation, SubmissionTiming, SurfaceRect, SystemBarAppearance,
     SystemBarStyle, SystemDragEnd, SystemDragEvent, SystemDragId, SystemDragOptions,
     SystemDragResponse, SystemDragSession, ThermalState, TitleBarControls, WindowBackground,
     WindowContentSize, WindowControl, WindowHandle, WindowInsets, WindowOptions, WindowState,

@@ -1,4 +1,6 @@
-use super::dbusmenu::{DBUSMENU_INTERFACE, MenuStore, handle_message, shortcut_to_dbusmenu};
+use super::dbusmenu::{
+    AFAR_ROLE_PROPERTY, DBUSMENU_INTERFACE, MenuStore, handle_message, shortcut_to_dbusmenu,
+};
 use super::protocols::afar_appmenu::afar_appmenu_v1::{self, AfarAppmenuV1, Mode};
 use super::*;
 use crate::wayland::application::fixture::Host;
@@ -458,5 +460,98 @@ fn kde_appmenu_fallback_tracks_registrar_and_omitted_globals_stay_local() -> any
         AppMenuPresentation::Local
     );
     let _ = Duration::ZERO;
+    Ok(())
+}
+
+#[test]
+fn dbusmenu_exports_x_afar_role_application_only_for_top_level_application_submenus()
+-> anyhow::Result<()> {
+    let wake = EventWake::new()?;
+    let store = Mutex::new(MenuStore::default());
+    let path = "/org/solor/Menu/1";
+
+    let menu = AppMenu::new(vec![
+        AppMenuItem::application_submenu(
+            "Vitra",
+            vec![
+                AppMenuItem::action("app.about", "About Vitra"),
+                AppMenuItem::action("app.settings", "Settings"),
+                AppMenuItem::separator(),
+                AppMenuItem::action("app.quit", "Quit"),
+            ],
+        ),
+        AppMenuItem::application_submenu("", vec![AppMenuItem::action("app.fallback", "About")]),
+        AppMenuItem::submenu(
+            "_File",
+            vec![AppMenuItem::application_submenu(
+                "Nested",
+                vec![AppMenuItem::action("nested.item", "Nested Item")],
+            )],
+        ),
+    ]);
+    store.lock().unwrap().upsert(1, path, &menu);
+
+    let group_reply = handle_message(
+        &store,
+        &wake,
+        &call_msg(path, DBUSMENU_INTERFACE, "GetGroupProperties").append2(
+            Vec::<i32>::new(),
+            vec![
+                "label".to_owned(),
+                "children-display".to_owned(),
+                AFAR_ROLE_PROPERTY.to_owned(),
+            ],
+        ),
+    )
+    .unwrap();
+    let entries: Vec<(i32, PropMap)> = group_reply.read1()?;
+
+    let find_by_label = |label: &str| {
+        entries
+            .iter()
+            .find(|(_, props)| {
+                prop_cast::<String>(props, "label").map(String::as_str) == Some(label)
+            })
+            .expect("expected submenu entry")
+    };
+
+    // Named top-level application submenu exports x-afar-role = "application" + children-display = "submenu".
+    let (vitra_id, vitra_props) = find_by_label("Vitra");
+    assert_eq!(
+        prop_cast::<String>(vitra_props, AFAR_ROLE_PROPERTY).map(String::as_str),
+        Some("application")
+    );
+    assert_eq!(
+        prop_cast::<String>(vitra_props, "children-display").map(String::as_str),
+        Some("submenu")
+    );
+
+    // GetProperty also returns x-afar-role directly.
+    let prop_reply = handle_message(
+        &store,
+        &wake,
+        &call_msg(path, DBUSMENU_INTERFACE, "GetProperty").append2(*vitra_id, AFAR_ROLE_PROPERTY),
+    )
+    .unwrap();
+    assert_eq!(prop_reply.read1::<Variant<String>>()?.0, "application");
+
+    // Empty-label top-level application submenu exports x-afar-role = "application" and empty label (for shell fallback).
+    let (_, fallback_props) = find_by_label("");
+    assert_eq!(
+        prop_cast::<String>(fallback_props, AFAR_ROLE_PROPERTY).map(String::as_str),
+        Some("application")
+    );
+    assert_eq!(
+        prop_cast::<String>(fallback_props, "children-display").map(String::as_str),
+        Some("submenu")
+    );
+
+    // Regular top-level submenu omits x-afar-role.
+    let (_, file_props) = find_by_label("_File");
+    assert!(prop_cast::<String>(file_props, AFAR_ROLE_PROPERTY).is_none());
+
+    // Nested submenu with Application role does not export x-afar-role (only root 0's direct children).
+    let (_, nested_props) = find_by_label("Nested");
+    assert!(prop_cast::<String>(nested_props, AFAR_ROLE_PROPERTY).is_none());
     Ok(())
 }

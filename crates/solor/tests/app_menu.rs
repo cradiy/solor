@@ -163,6 +163,27 @@ fn app_menu_builder_and_validation_enforce_invariants() {
     } else {
         panic!("expected submenu checkbox item");
     }
+
+    let app_menu = AppMenu::new(vec![
+        AppMenuItem::application_submenu(
+            "Vitra",
+            vec![AppMenuItem::action("app.about", "About Vitra")],
+        ),
+        AppMenuItem::application_submenu("", vec![AppMenuItem::action("app.quit", "Quit")]),
+    ]);
+    assert!(app_menu.validate().is_ok());
+    if let AppMenuItem::Submenu(sub) = &app_menu.items[0] {
+        assert_eq!(sub.role, Some(solor::platform::AppMenuRole::Application));
+        assert_eq!(sub.label, "Vitra");
+    } else {
+        panic!("expected application submenu");
+    }
+    if let AppMenuItem::Submenu(sub) = &app_menu.items[1] {
+        assert_eq!(sub.role, Some(solor::platform::AppMenuRole::Application));
+        assert_eq!(sub.label, "");
+    } else {
+        panic!("expected empty-label application submenu");
+    }
     let _enter = Shortcut::from(Key::Named(NamedKey::Enter)).with(Modifier::Ctrl);
 }
 

@@ -140,6 +140,7 @@ fn plan_app_menu_filters_visibility_collapses_separators_and_tags_actions() {
     ]);
 
     let plan = plan_app_menu(&menu);
+    assert!(plan.application.is_none());
     assert_eq!(
         plan.actions,
         vec![
@@ -207,4 +208,26 @@ fn plan_app_menu_filters_visibility_collapses_separators_and_tags_actions() {
             }),
         ]
     );
+}
+
+#[test]
+fn plan_app_menu_extracts_first_visible_application_submenu() {
+    let menu = AppMenu::new(vec![
+        AppMenuItem::application_submenu(
+            "Vitra",
+            vec![
+                AppMenuItem::action("app.about", "About Vitra"),
+                AppMenuItem::action("app.quit", "Quit"),
+            ],
+        ),
+        AppMenuItem::submenu("_File", vec![AppMenuItem::action("file.new", "_New")]),
+    ]);
+
+    let plan = plan_app_menu(&menu);
+    let application = plan.application.expect("application submenu");
+    assert_eq!(application.title, "Vitra");
+    assert_eq!(application.items.len(), 2);
+    assert_eq!(plan.top_level.len(), 1);
+    assert_eq!(plan.top_level[0].title, "File");
+    assert_eq!(plan.actions, vec!["app.about", "app.quit", "file.new"]);
 }
