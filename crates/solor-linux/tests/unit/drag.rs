@@ -289,7 +289,14 @@ fn hide_source_window_for_drag_unmaps_without_set_minimized_and_remaps_cleanly()
 
     let mut host = fixture::Host::with_globals(&["wl_output"], &[])?;
     host.peer.set_nonblocking(true)?;
-    let (surface_id, _handle) = host.open_toplevel(WindowOptions::new("Solo Tab"), Dummy)?;
+    let (surface_id, handle) = host.open_toplevel(
+        WindowOptions::new("Solo Tab")
+            .app_id("dev.solor.test")
+            .min_size(px(300.0), px(200.0))
+            .max_size(px(800.0), px(600.0)),
+        Dummy,
+    )?;
+    handle.set_title("Renamed Solo Tab")?;
     let toplevel_id = {
         let window = host.desktop().windows.get_mut(&surface_id).unwrap();
         window.mapping = Mapping::Mapped;
@@ -348,12 +355,150 @@ fn hide_source_window_for_drag_unmaps_without_set_minimized_and_remaps_cleanly()
     }
     connection.flush()?;
     let remap_packets = host.drain_wire_packets();
+    let decode_wl_string = |payload: &[u8]| -> Option<String> {
+        let len = u32::from_ne_bytes(payload.get(0..4)?.try_into().ok()?) as usize;
+        let bytes = payload.get(4..4 + len)?;
+        let end = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
+        std::str::from_utf8(&bytes[..end]).ok().map(str::to_owned)
+    };
+    let title_pos = remap_packets.iter().position(|(obj, op, payload)| {
+        *obj == toplevel_id
+            && *op == xdg_toplevel::REQ_SET_TITLE_OPCODE
+            && decode_wl_string(payload).as_deref() == Some("Renamed Solo Tab")
+    });
+    let app_id_pos = remap_packets.iter().position(|(obj, op, payload)| {
+        *obj == toplevel_id
+            && *op == xdg_toplevel::REQ_SET_APP_ID_OPCODE
+            && decode_wl_string(payload).as_deref() == Some("dev.solor.test")
+    });
+    let min_pos = remap_packets.iter().position(|(obj, op, payload)| {
+        *obj == toplevel_id
+            && *op == xdg_toplevel::REQ_SET_MIN_SIZE_OPCODE
+            && payload.len() >= 8
+            && i32::from_ne_bytes(payload[0..4].try_into().unwrap()) == 300
+            && i32::from_ne_bytes(payload[4..8].try_into().unwrap()) == 200
+    });
+    let max_pos = remap_packets.iter().position(|(obj, op, payload)| {
+        *obj == toplevel_id
+            && *op == xdg_toplevel::REQ_SET_MAX_SIZE_OPCODE
+            && payload.len() >= 8
+            && i32::from_ne_bytes(payload[0..4].try_into().unwrap()) == 800
+            && i32::from_ne_bytes(payload[4..8].try_into().unwrap()) == 600
+    });
+    let commit_pos = remap_packets
+        .iter()
+        .position(|(obj, op, _)| *obj == surface_proto_id && *op == wl_surface::REQ_COMMIT_OPCODE);
     assert!(
-        remap_packets
-            .iter()
-            .any(|(obj, op, _)| *obj == surface_proto_id && *op == wl_surface::REQ_COMMIT_OPCODE),
+        commit_pos.is_some(),
         "expected empty commit to remap unmapped source window"
     );
+    let commit_pos = commit_pos.unwrap();
+    assert!(
+        title_pos.is_some_and(|p| p < commit_pos),
+        "expected xdg_toplevel.set_title before remap commit"
+    );
+    assert!(
+        app_id_pos.is_some_and(|p| p < commit_pos),
+        "expected xdg_toplevel.set_app_id before remap commit"
+    );
+    assert!(
+        min_pos.is_some_and(|p| p < commit_pos),
+        "expected xdg_toplevel.set_min_size before remap commit"
+    );
+    assert!(
+        max_pos.is_some_and(|p| p < commit_pos),
+        "expected xdg_toplevel.set_max_size before remap commit"
+    );
+    Ok(())
+}
+
+#[test]
+fn escape_key_during_unaccepted_drag_resolves_as_cancelled() -> Result<()> {
+    use crate::wayland::application::fixture;
+    use solor::platform::{EventResponse, WindowEvent, WindowOptions};
+    use std::cell::RefCell;
+    use wayland_client::{
+        WEnum,
+        protocol::{wl_keyboard, wl_seat},
+    };
+
+    struct Dummy;
+    impl WindowHandler<Rgba8> for Dummy {
+        fn event(&mut self, _: WindowEvent) -> Result<EventResponse> {
+            Ok(EventResponse::default())
+        }
+
+        fn frame(&mut self, _: Size, _: RasterScale) -> Result<RasterFrame<'_>> {
+            unreachable!("no frame needed for escape cancel test")
+        }
+    }
+
+    let mut host = fixture::Host::with_globals(&["wl_output"], &[("wl_data_device_manager", 3)])?;
+    let (_src_id, src_handle) = host.open_toplevel(WindowOptions::new("Source"), Dummy)?;
+
+    // Advertise keyboard capability on the seat so wl_keyboard is bound.
+    let seat_proxy = host.desktop().seats[0].seat.clone();
+    host.deliver(
+        &seat_proxy,
+        wl_seat::Event::Capabilities {
+            capabilities: WEnum::Value(wl_seat::Capability::Keyboard),
+        },
+    );
+    let keyboard_proxy = host.desktop().seats[0]
+        .keyboard
+        .as_ref()
+        .expect("bound keyboard")
+        .device
+        .clone();
+
+    let drag_id = SystemDragId::new(23);
+    let end_outcome: Rc<RefCell<Option<SystemDragEnd>>> = Rc::new(RefCell::new(None));
+    let end_cb = Rc::clone(&end_outcome);
+    let data_source = host
+        .desktop()
+        .clipboard
+        .as_ref()
+        .expect("bound clipboard")
+        .create_drag_source(DragSourceData { id: drag_id });
+    let session = WaylandDragSession::new(
+        drag_id,
+        SystemDragOptions::default(),
+        Rc::new(Cell::new(false)),
+    );
+    host.desktop().native_drag = Some(ActiveNativeDrag {
+        id: drag_id,
+        mime: internal_drag_mime(std::process::id(), drag_id),
+        source_handle: src_handle,
+        hidden_source: None,
+        data_source,
+        icon: None,
+        session,
+        last_target_accepted: false,
+        drop_performed: false,
+        drop_rejected: false,
+        dropped_target: None,
+        on_end: Some(Box::new(move |end| {
+            *end_cb.borrow_mut() = Some(end);
+        })),
+    });
+
+    // Press evdev KEY_ESC (1) with no accepting target and no keyboard focus.
+    host.deliver(
+        &keyboard_proxy,
+        wl_keyboard::Event::Key {
+            serial: 9,
+            time: 10,
+            key: 1,
+            state: WEnum::Value(wl_keyboard::KeyState::Pressed),
+        },
+    );
+
+    assert_eq!(
+        *end_outcome.borrow(),
+        Some(SystemDragEnd::Cancelled),
+        "Escape during drag must resolve as Cancelled even when no target is accepting"
+    );
+    assert!(host.desktop().native_drag.is_none());
     Ok(())
 }
 

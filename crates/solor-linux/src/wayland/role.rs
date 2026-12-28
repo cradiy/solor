@@ -53,6 +53,10 @@ pub(super) enum Role {
     },
     Toplevel {
         resizable: bool,
+        app_id: Option<String>,
+        min_size: Option<(i32, i32)>,
+        max_size: Option<(i32, i32)>,
+        needs_reapply: bool,
         pre_fullscreen_size: Option<Size>,
         fit: Option<Box<ContentFit>>,
         shell: XdgWmBase,
@@ -197,13 +201,18 @@ impl Request<'_> {
                 } else {
                     None
                 };
+                let app_id = options.app_id.map(str::to_owned);
                 top.set_title(options.title.into());
-                if let Some(app_id) = options.app_id {
-                    top.set_app_id(app_id.into());
+                if let Some(app_id) = &app_id {
+                    top.set_app_id(app_id.clone());
                 }
                 Ok((
                     Role::Toplevel {
                         resizable: sizing.resizable,
+                        app_id,
+                        min_size: sizing.min,
+                        max_size: sizing.max,
+                        needs_reapply: false,
                         pre_fullscreen_size: None,
                         fit: sizing.fit,
                         shell,
@@ -386,6 +395,61 @@ impl Role {
             fit.requested = preferred;
         }
         (if fit.managed { allocation } else { preferred }, changed)
+    }
+
+    pub(super) fn mark_unmapped(&mut self) {
+        if let Self::Toplevel { needs_reapply, .. } = self {
+            *needs_reapply = true;
+        }
+    }
+
+    /// Re-sends `xdg_toplevel` state cleared by the compositor when unmapping via a null buffer.
+    pub(super) fn reapply_toplevel(&mut self, title: &str) {
+        let Self::Toplevel {
+            app_id,
+            min_size,
+            max_size,
+            needs_reapply,
+            fit,
+            top,
+            decorations,
+            dialog,
+            ..
+        } = self
+        else {
+            return;
+        };
+        if !std::mem::take(needs_reapply) {
+            return;
+        }
+        if let Some(fit) = fit
+            && fit.requested.width > px(0.)
+            && fit.requested.height > px(0.)
+        {
+            let (w, h) = (
+                fit.requested.width.get() as i32,
+                fit.requested.height.get() as i32,
+            );
+            top.set_min_size(w, h);
+            top.set_max_size(w, h);
+        } else {
+            if let Some((width, height)) = *min_size {
+                top.set_min_size(width, height);
+            }
+            if let Some((width, height)) = *max_size {
+                top.set_max_size(width, height);
+            }
+        }
+        if let Some(decorations) = decorations {
+            decorations.request_mode();
+        }
+        if let Some(dialog) = dialog {
+            dialog.set_modal();
+        }
+        top.set_title(title.to_owned());
+        if let Some(app_id) = app_id {
+            top.set_app_id(app_id.clone());
+        }
     }
 }
 

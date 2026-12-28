@@ -451,13 +451,16 @@ impl Window {
                 self.mapping = Mapping::Hidden;
             }
             (true, Mapping::Hidden) => {
-                if let Role::Layer(layer, placement) = &self.role {
-                    placement.apply(layer, self.commits != 0);
+                match &mut self.role {
+                    Role::Layer(layer, placement) => placement.apply(layer, self.commits != 0),
+                    Role::Toplevel { .. } => self.role.reapply_toplevel(&self.life.title()),
+                    _ => {}
                 }
                 self.surface.commit();
                 self.mapping = Mapping::AwaitingConfigure;
             }
             (false, Mapping::Mapped) => {
+                self.role.mark_unmapped();
                 self.surface.attach(None, 0, 0);
                 self.surface.commit();
                 // Drain events issued before unmap before accepting a new configure.

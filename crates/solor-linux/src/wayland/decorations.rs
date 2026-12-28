@@ -43,7 +43,7 @@ impl Decorations {
         Ok(Some(decorations))
     }
 
-    fn request_mode(&self) {
+    pub(super) fn request_mode(&self) {
         self.handle.set_mode(if self.requested {
             Mode::ServerSide
         } else {

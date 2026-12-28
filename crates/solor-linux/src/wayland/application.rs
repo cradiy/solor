@@ -375,6 +375,7 @@ pub(super) struct WindowLife {
     activation_source: Option<(Rc<Activation>, ObjectId)>,
     open: Cell<bool>,
     should_close: RefCell<Option<Rc<dyn Fn() -> bool>>>,
+    title: RefCell<String>,
     title_update: RefCell<Option<String>>,
     state: Cell<Option<WindowState>>,
     rendered: Cell<u64>,
@@ -441,6 +442,7 @@ impl WindowLife {
             activation_source,
             open: Cell::new(true),
             should_close: Default::default(),
+            title: Default::default(),
             title_update: Default::default(),
             state: Default::default(),
             rendered: Cell::default(),
@@ -613,6 +615,10 @@ impl WindowLife {
 
     pub(super) fn take_pointer_cancel(&self) -> bool {
         self.cancel_pointer.replace(false)
+    }
+
+    pub(super) fn title(&self) -> String {
+        self.title.borrow().clone()
     }
 
     pub(super) fn take_title_update(&self) -> Option<String> {
@@ -807,6 +813,7 @@ impl PlatformWindow for WindowLife {
     fn set_title(&self, title: &str) -> io::Result<()> {
         let toplevel = self.toplevel.get().ok_or(io::ErrorKind::Unsupported)?;
         toplevel.set_title(title.to_owned());
+        *self.title.borrow_mut() = title.to_owned();
         self.title_update.replace(Some(title.to_owned()));
         self.revisit.set(true);
         Ok(())
@@ -1365,6 +1372,9 @@ impl WindowFactory {
             Request::Toplevel(options) => Some(options.title.to_owned()),
             _ => None,
         };
+        if let Some(title) = &initial_title {
+            *life.title.borrow_mut() = title.clone();
+        }
         let (mut role, size) = request.create(globals, qh, surface, &self.menus, handle.clone())?;
         if matches!(
             &role,

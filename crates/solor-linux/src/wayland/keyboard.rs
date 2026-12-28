@@ -18,7 +18,7 @@ use super::Desktop;
 use wayland_client::backend::ObjectId;
 
 pub(super) struct Keyboard {
-    device: wl_keyboard::WlKeyboard,
+    pub(super) device: wl_keyboard::WlKeyboard,
     layout: Option<xkb::State>,
     pub(super) focus: Option<ObjectId>,
     pressed: SmallVec<[(u32, Keysym); 4]>,
@@ -342,6 +342,23 @@ impl Dispatch<wl_keyboard::WlKeyboard, u32> for Desktop {
                 state: WEnum::Value(state),
                 ..
             } => {
+                if state == wl_keyboard::KeyState::Pressed
+                    && let Some(drag_id) = desktop.native_drag.as_ref().map(|d| d.id)
+                {
+                    let is_escape = keyboard
+                        .layout
+                        .as_ref()
+                        .and_then(|layout| key_for_code(layout, code))
+                        .map_or(code == 1, |key| key == Key::Named(NamedKey::Escape));
+                    if is_escape {
+                        desktop.finish_native_drag(
+                            drag_id,
+                            super::drag::SourceEndEvent::Cancelled,
+                            true,
+                        );
+                        return;
+                    }
+                }
                 let window = keyboard
                     .focus
                     .as_ref()
