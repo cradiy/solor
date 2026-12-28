@@ -470,6 +470,7 @@ pub(super) struct ActiveNativeDrag {
     pub(super) icon: Option<DragIconSurface>,
     pub(super) session: Rc<WaylandDragSession>,
     pub(super) last_target_accepted: bool,
+    pub(super) left_accepted_in_dispatch: bool,
     pub(super) drop_performed: bool,
     pub(super) drop_rejected: bool,
     pub(super) dropped_target: Option<(WindowHandle, Origin)>,
@@ -501,7 +502,12 @@ pub(super) struct IncomingNativeDrag {
     pub(super) serial: u32,
     pub(super) surface: ObjectId,
     pub(super) position: Origin,
+    /// Application-level acceptance reported by `set_system_drag_handler`.
     pub(super) accepted: bool,
+    /// Wayland wire-level acceptance sent on `wl_data_offer`. Kept active across all
+    /// available in-process windows so compositors distinguish pointer release (`Drop`)
+    /// from `Escape` cancellation (`Cancelled` without `Drop`), matching Chromium Ozone/Wayland.
+    pub(super) wire_accepted: bool,
 }
 
 impl Desktop {
@@ -606,6 +612,7 @@ impl Desktop {
             icon,
             session: pending.session,
             last_target_accepted: false,
+            left_accepted_in_dispatch: false,
             drop_performed: false,
             drop_rejected: false,
             dropped_target: None,
@@ -618,6 +625,9 @@ impl Desktop {
         waker: &std::task::Waker,
         qh: &QueueHandle<Desktop>,
     ) -> Result<Option<Instant>> {
+        if let Some(active) = &mut self.native_drag {
+            active.left_accepted_in_dispatch = false;
+        }
         if self
             .native_drag
             .as_ref()
@@ -674,24 +684,26 @@ impl Desktop {
             || WindowHandle::new(std::rc::Weak::<WindowLife>::new()),
             |d| d.source_handle.clone(),
         );
-        let accepted = self
+        let available_window = self
             .windows
             .get(&surface)
-            .filter(|w| target_window_available(w))
-            .is_some_and(|w| {
-                w.life
-                    .dispatch_system_drag(SystemDragEvent::Enter {
-                        id: drag_id,
-                        source,
-                        position,
-                    })
-                    .accept
-            });
-        apply_offer_acceptance(&offer, serial, &mime, accepted);
+            .filter(|w| target_window_available(w));
+        let wire_accepted = available_window.is_some();
+        let accepted = available_window.is_some_and(|w| {
+            w.life
+                .dispatch_system_drag(SystemDragEvent::Enter {
+                    id: drag_id,
+                    source,
+                    position,
+                })
+                .accept
+        });
+        apply_offer_acceptance(&offer, serial, &mime, wire_accepted);
         if let Some(active) = &mut self.native_drag
             && active.id == drag_id
         {
-            active.last_target_accepted = accepted;
+            active.last_target_accepted = wire_accepted;
+            active.left_accepted_in_dispatch = false;
         }
         self.incoming_native_drag.insert(
             seat,
@@ -703,6 +715,7 @@ impl Desktop {
                 surface,
                 position,
                 accepted,
+                wire_accepted,
             },
         );
     }
@@ -719,27 +732,37 @@ impl Desktop {
             || WindowHandle::new(std::rc::Weak::<WindowLife>::new()),
             |d| d.source_handle.clone(),
         );
-        let accepted = self
+        let available_window = self
             .windows
             .get(&incoming.surface)
-            .filter(|w| target_window_available(w))
-            .is_some_and(|w| {
-                w.life
-                    .dispatch_system_drag(SystemDragEvent::Move {
-                        id: incoming.drag_id,
-                        source,
-                        position: incoming.position,
-                    })
-                    .accept
-            });
-        if accepted != incoming.accepted {
-            apply_offer_acceptance(&incoming.offer, incoming.serial, &incoming.mime, accepted);
-            incoming.accepted = accepted;
+            .filter(|w| target_window_available(w));
+        let wire_accepted = available_window.is_some();
+        let accepted = available_window.is_some_and(|w| {
+            w.life
+                .dispatch_system_drag(SystemDragEvent::Move {
+                    id: incoming.drag_id,
+                    source,
+                    position: incoming.position,
+                })
+                .accept
+        });
+        incoming.accepted = accepted;
+        if wire_accepted != incoming.wire_accepted {
+            apply_offer_acceptance(
+                &incoming.offer,
+                incoming.serial,
+                &incoming.mime,
+                wire_accepted,
+            );
+            incoming.wire_accepted = wire_accepted;
         }
         if let Some(active) = &mut self.native_drag
             && active.id == incoming.drag_id
         {
-            active.last_target_accepted = accepted;
+            active.last_target_accepted = wire_accepted;
+            if wire_accepted {
+                active.left_accepted_in_dispatch = false;
+            }
         }
         self.incoming_native_drag.insert(seat, incoming);
     }
@@ -748,6 +771,14 @@ impl Desktop {
         let Some(incoming) = self.incoming_native_drag.remove(&seat) else {
             return;
         };
+        if let Some(active) = &mut self.native_drag
+            && active.id == incoming.drag_id
+        {
+            if incoming.wire_accepted || active.last_target_accepted {
+                active.left_accepted_in_dispatch = true;
+            }
+            active.last_target_accepted = false;
+        }
         let source = self.native_drag.as_ref().map_or_else(
             || WindowHandle::new(std::rc::Weak::<WindowLife>::new()),
             |d| d.source_handle.clone(),
@@ -789,6 +820,10 @@ impl Desktop {
             {
                 active.drop_rejected = true;
                 active.last_target_accepted = false;
+                active.left_accepted_in_dispatch = false;
+            }
+            if incoming.wire_accepted && incoming.offer.0.version() >= 3 {
+                incoming.offer.0.finish();
             }
             return;
         }
@@ -809,14 +844,20 @@ impl Desktop {
                 active.drop_performed = true;
                 active.dropped_target = Some((life.handle(), incoming.position));
             }
-            if incoming.offer.0.version() >= 3 {
+            if incoming.wire_accepted && incoming.offer.0.version() >= 3 {
                 incoming.offer.0.finish();
             }
-        } else if let Some(active) = &mut self.native_drag
-            && active.id == incoming.drag_id
-        {
-            active.drop_rejected = true;
-            active.last_target_accepted = false;
+        } else {
+            if let Some(active) = &mut self.native_drag
+                && active.id == incoming.drag_id
+            {
+                active.drop_rejected = true;
+                active.last_target_accepted = false;
+                active.left_accepted_in_dispatch = false;
+            }
+            if incoming.wire_accepted && incoming.offer.0.version() >= 3 {
+                incoming.offer.0.finish();
+            }
         }
     }
 
@@ -863,7 +904,7 @@ impl Desktop {
             active.dropped_target.take(),
             active.drop_performed,
             active.drop_rejected,
-            active.last_target_accepted,
+            active.last_target_accepted || active.left_accepted_in_dispatch,
             cancelled_by_app,
         );
         let on_end = active.on_end.take();
@@ -933,8 +974,11 @@ impl Dispatch<WlDataSource, DragSourceData> for Desktop {
                 if let Some(active) = &mut state.native_drag
                     && active.id == data.id
                 {
-                    active.last_target_accepted =
-                        mime_type.as_deref() == Some(active.mime.as_str());
+                    let accepted = mime_type.as_deref() == Some(active.mime.as_str());
+                    if !accepted && active.last_target_accepted {
+                        active.left_accepted_in_dispatch = true;
+                    }
+                    active.last_target_accepted = accepted;
                 }
             }
             wl_data_source::Event::DndDropPerformed => {
