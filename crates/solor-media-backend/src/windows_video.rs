@@ -19,6 +19,36 @@ use std::{
 const POLL: Duration = Duration::from_millis(5);
 const SEEK_FRAME_GRACE: Duration = Duration::from_millis(50);
 
+enum Source {
+    Uri(Url),
+    #[cfg(feature = "network")]
+    Stream(solor_media_core::MediaRequest),
+}
+
+impl Source {
+    fn resolve(source: &MediaSource) -> Result<Self> {
+        let path = match source {
+            MediaSource::File(path) => path.as_path(),
+            MediaSource::Handle(file) => file.path().context("video file has no native path")?,
+            #[cfg(feature = "network")]
+            MediaSource::Url(request) => {
+                ensure!(
+                    matches!(request.url().scheme(), "http" | "https"),
+                    "expected an HTTP(S) video URL"
+                );
+                return Ok(Self::Stream(request.clone()));
+            }
+            #[cfg(not(feature = "network"))]
+            MediaSource::Url(_) => {
+                bail!("HTTP(S) playback requires the solor-media-backend network feature")
+            }
+        };
+        Url::from_file_path(std::path::absolute(path)?)
+            .map(Self::Uri)
+            .map_err(|_| anyhow::anyhow!("invalid Windows video path"))
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Completion {
     Ready,
@@ -47,6 +77,7 @@ struct Worker {
     output: Output,
     playing: bool,
     closed: bool,
+    preroll: Option<i64>,
 }
 
 impl Worker {
@@ -59,8 +90,24 @@ impl Worker {
             // completion event alone may still refer to the previous bitmap.
             if complete || expected != Completion::Ready {
                 ticks = self.engine.tick()?.or(ticks);
-                if complete && let Some(ticks) = ticks {
-                    return Ok(Some(ticks));
+                if complete && let Some(time) = ticks {
+                    if expected == Completion::Ready {
+                        self.preroll = Some(time);
+                    }
+                    // HTTP seeks can signal completion while still serving the
+                    // preroll frame. Wait for the new timeline before publishing.
+                    if expected == Completion::Seeked
+                        && Some(time) == self.preroll
+                        && time >= 0
+                        && self
+                            .engine
+                            .position()
+                            .is_some_and(|clock| clock.as_nanos() / 100 > time as u128)
+                    {
+                        ticks = None;
+                    } else {
+                        return Ok(Some(time));
+                    }
                 }
             }
             let remaining = deadline.saturating_duration_since(Instant::now());
@@ -138,31 +185,33 @@ impl Worker {
     }
 
     fn seek(&mut self, position: Duration, mode: SeekMode) -> Result<()> {
-        if !self.engine.ended() {
-            self.engine.seek(position, mode)?;
-            if let Some(ticks) = self.wait(Completion::Seeked)? {
-                return self.present(ticks);
+        if self.engine.ended() {
+            self.engine.pause()?;
+            self.playing = false;
+            self.engine.reload()?;
+            let first = self
+                .wait(Completion::Ready)?
+                .context("video ended while rewinding")?;
+            if position.is_zero() {
+                return self.present(first);
             }
-            if self.engine.ended() {
-                return Ok(());
-            }
-        }
-        // At EOS or after a paused seek with no new tick, the clock may
-        // advance while the previous bitmap stays latched. Re-prime once.
-        self.engine.pause()?;
-        self.playing = false;
-        self.engine.reload()?;
-        let first = self
-            .wait(Completion::Ready)?
-            .context("video ended while rewinding")?;
-        if position.is_zero() {
-            return self.present(first);
         }
         self.engine.seek(position, mode)?;
         if let Some(ticks) = self.wait(Completion::Seeked)? {
+            return self.present(ticks);
+        }
+        if !self.engine.ended() {
+            // A paused seek can advance the clock without delivering a frame.
+            // Request a single sample without restarting audio.
+            self.step()?;
+        }
+        Ok(())
+    }
+
+    fn step(&mut self) -> Result<()> {
+        self.engine.step()?;
+        if let Some(ticks) = self.wait(Completion::Stepped)? {
             self.present(ticks)?;
-        } else {
-            ensure!(self.engine.ended(), "no video frame after seek");
         }
         Ok(())
     }
@@ -239,13 +288,7 @@ impl Session {
         output: Output,
         cancel: Option<&VideoOpenCancellation>,
     ) -> Result<Self> {
-        let path = match source {
-            MediaSource::File(path) => path.as_path(),
-            MediaSource::Handle(file) => file.path().context("video file has no native path")?,
-            MediaSource::Url(_) => bail!("Windows video playback requires a local file"),
-        };
-        let uri = Url::from_file_path(std::path::absolute(path)?)
-            .map_err(|_| anyhow::anyhow!("invalid Windows video path"))?;
+        let source = Source::resolve(source)?;
         let (events, inbox) = mpsc::channel();
         if let Some(cancel) = cancel {
             let wake = events.clone();
@@ -259,13 +302,14 @@ impl Session {
             .name("solor-media-foundation".into())
             .spawn(move || {
                 let prepare = || -> Result<Worker> {
-                    let engine = Engine::open(uri.as_str(), native)?;
+                    let engine = Engine::open(source, native)?;
                     let mut worker = Worker {
                         engine,
                         events: inbox,
                         output,
                         playing: false,
                         closed: false,
+                        preroll: None,
                     };
                     let first = worker
                         .wait(Completion::Ready)?
@@ -418,10 +462,7 @@ impl VideoSession for Session {
             w.state(PlaybackState::Paused);
             if !w.engine.ended() {
                 w.engine.tick()?;
-                w.engine.step()?;
-                if let Some(ticks) = w.wait(Completion::Stepped)? {
-                    w.present(ticks)?;
-                }
+                w.step()?;
             }
             Ok(())
         })

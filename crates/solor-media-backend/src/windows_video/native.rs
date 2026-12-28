@@ -1,6 +1,9 @@
 #![allow(unsafe_code)]
 
-use super::{Completion, Message};
+#[cfg(feature = "network")]
+mod stream;
+
+use super::{Completion, Message, Source};
 use anyhow::{Context, Result, ensure};
 use solor_media_core::{SeekMode, VideoFrame};
 use std::{sync::mpsc::Sender, time::Duration};
@@ -75,11 +78,12 @@ pub(super) struct Engine {
     media: IMFMediaEngine,
     imaging: IWICImagingFactory,
     bitmap: Option<(u32, u32, IWICBitmap)>,
+    source: Source,
     _runtime: Runtime,
 }
 
 impl Engine {
-    pub fn open(uri: &str, events: Sender<Message>) -> Result<Self> {
+    pub fn open(source: Source, events: Sender<Message>) -> Result<Self> {
         let runtime = Runtime::start()?;
         let callback: IMFMediaEngineNotify = Notify(events).into();
         // SAFETY: All COM objects stay on this MTA thread. The engine retains the
@@ -100,13 +104,20 @@ impl Engine {
                 media: factory.CreateInstance(0, &attributes)?,
                 imaging,
                 bitmap: None,
+                source,
                 _runtime: runtime,
             }
         };
-        // SAFETY: SetSource copies the URI and the engine remains live during loading.
-        unsafe {
-            engine.media.SetSource(&BSTR::from(uri))?;
-            engine.media.Load()?;
+        match &engine.source {
+            Source::Uri(uri) => {
+                // SAFETY: SetSource copies the URI into the live engine.
+                unsafe {
+                    engine.media.SetSource(&BSTR::from(uri.as_str()))?;
+                    engine.media.Load()?;
+                }
+            }
+            #[cfg(feature = "network")]
+            Source::Stream(_) => engine.reload()?,
         }
         Ok(engine)
     }
@@ -132,7 +143,26 @@ impl Engine {
         }
     }
     pub fn reload(&self) -> Result<()> {
-        unsafe { self.media.Load()? };
+        unsafe {
+            match &self.source {
+                Source::Uri(_) => self.media.Load()?,
+                #[cfg(feature = "network")]
+                Source::Stream(request) => {
+                    if let Some(stream) = stream::open(request)? {
+                        // SetSourceFromByteStream starts loading. An explicit Load
+                        // would reopen the URL outside the application's transport.
+                        self.media
+                            .cast::<IMFMediaEngineEx>()?
+                            .SetSourceFromByteStream(
+                                &stream,
+                                &BSTR::from("solor-stream:///video"),
+                            )?;
+                    } else {
+                        self.media.SetSource(&BSTR::from(request.url().as_str()))?;
+                    }
+                }
+            }
+        }
         Ok(())
     }
     pub fn play(&self) -> Result<()> {

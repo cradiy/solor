@@ -58,13 +58,18 @@ fn source(input: PathBuf) -> Result<MediaSource> {
 
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 pub(super) fn run() -> Result<()> {
+    let urls = cfg!(any(
+        target_os = "macos",
+        feature = "network",
+        feature = "media"
+    ));
     let args = Command::new("video")
         .arg(
             Arg::new("source")
-                .help(if cfg!(windows) {
-                    "Video file"
-                } else {
+                .help(if urls {
                     "Video file or HTTP(S) URL"
+                } else {
+                    "Video file"
                 })
                 .value_parser(value_parser!(PathBuf)),
         )
