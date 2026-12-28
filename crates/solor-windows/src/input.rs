@@ -14,6 +14,9 @@ use solor::{
     px,
     style::Cursor,
 };
+use windows::Win32::System::SystemServices::{
+    MK_CONTROL, MK_LBUTTON, MK_MBUTTON, MK_RBUTTON, MK_SHIFT, MK_XBUTTON1, MK_XBUTTON2,
+};
 use windows_sys::Win32::{
     Foundation::*,
     Graphics::Gdi::ScreenToClient,
@@ -24,16 +27,48 @@ use windows_sys::Win32::{
 };
 
 pub(super) const MOUSE: PointerId = PointerId(1);
+const BUTTONS: u32 = MK_LBUTTON.0 | MK_RBUTTON.0 | MK_MBUTTON.0 | MK_XBUTTON1.0 | MK_XBUTTON2.0;
 
 #[derive(Default)]
 pub(super) struct Input {
     tracking: Cell<Option<u32>>,
     captured: Cell<bool>,
     cursor: Cell<Option<Cursor>>,
+    wheel_step: Cell<Option<ScrollDelta>>,
     keyboard: RefCell<crate::keyboard::Keyboard>,
 }
 
+fn wheel_step(hwnd: HWND) -> ScrollDelta {
+    fn units(action: SYSTEM_PARAMETERS_INFO_ACTION) -> u32 {
+        let mut value = 0u32;
+        // SAFETY: Both wheel queries write one UINT and retain no pointer.
+        if unsafe { SystemParametersInfoW(action, 0, (&raw mut value).cast(), 0) } == 0 {
+            return 3;
+        }
+        value
+    }
+
+    let mut client = RECT::default();
+    // SAFETY: The window procedure owns this live HWND and the output rectangle.
+    let scale = unsafe {
+        if GetClientRect(hwnd, &mut client) == 0 {
+            return ScrollDelta::default();
+        }
+        GetDpiForWindow(hwnd) as f32 / 96.
+    };
+    // A step cannot exceed a page, including the WHEEL_PAGESCROLL sentinel.
+    let step = |count: u32, extent: i32| px((count as f32 * 16.).min(extent as f32 / scale));
+    ScrollDelta {
+        x: step(units(SPI_GETWHEELSCROLLCHARS), client.right),
+        y: step(units(SPI_GETWHEELSCROLLLINES), client.bottom),
+    }
+}
+
 impl Input {
+    pub(super) fn invalidate_wheel_step(&self) {
+        self.wheel_step.set(None);
+    }
+
     pub(super) fn cursor(&self, cursor: Cursor) {
         if self.cursor.replace(Some(cursor)) != Some(cursor)
             && self.tracking.get() == Some(TME_LEAVE)
@@ -112,12 +147,13 @@ impl Input {
                     }
                 }
                 WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONUP | WM_RBUTTONDOWN | WM_RBUTTONUP
-                | WM_MBUTTONDOWN | WM_MBUTTONUP | WM_MOUSEWHEEL | WM_MOUSEHWHEEL => {
+                | WM_MBUTTONDOWN | WM_MBUTTONUP | WM_XBUTTONDOWN | WM_XBUTTONUP | WM_MOUSEWHEEL
+                | WM_MOUSEHWHEEL => {
                     let screen = nc || matches!(msg, WM_MOUSEWHEEL | WM_MOUSEHWHEEL);
                     let sample = PointerSample {
                         id: MOUSE,
                         kind: PointerKind::Mouse,
-                        modifiers: modifiers(),
+                        modifiers: modifiers((!nc).then_some(wp as u32)),
                         position: Self::position(hwnd, lp, screen)?,
                     };
                     let event = match msg {
@@ -140,14 +176,22 @@ impl Input {
                             PointerInput::Move(sample)
                         }
                         WM_MOUSEWHEEL | WM_MOUSEHWHEEL => {
-                            let change = (wp >> 16) as i16 as f32 / WHEEL_DELTA as f32 * 48.;
+                            let step = self.wheel_step.get().unwrap_or_else(|| {
+                                let step = wheel_step(hwnd);
+                                self.wheel_step.set(Some(step));
+                                step
+                            });
+                            let change = (wp >> 16) as i16 as f32 / WHEEL_DELTA as f32;
                             let mut delta = ScrollDelta::default();
                             if msg == WM_MOUSEHWHEEL {
-                                delta.x = px(change);
+                                delta.x = step.x * change;
                             } else if sample.modifiers.shift {
-                                delta.x = px(-change);
+                                delta.x = step.x * -change;
                             } else {
-                                delta.y = px(-change);
+                                delta.y = step.y * -change;
+                            }
+                            if delta == ScrollDelta::default() {
+                                return Some(0);
                             }
                             PointerInput::Scroll(sample, delta)
                         }
@@ -155,17 +199,26 @@ impl Input {
                             let button = match msg {
                                 WM_LBUTTONDOWN | WM_LBUTTONUP => PointerButton::Primary,
                                 WM_RBUTTONDOWN | WM_RBUTTONUP => PointerButton::Secondary,
+                                WM_XBUTTONDOWN | WM_XBUTTONUP => match (wp >> 16) as u16 {
+                                    XBUTTON1 => PointerButton::Other(3),
+                                    XBUTTON2 => PointerButton::Other(4),
+                                    _ => return None,
+                                },
                                 _ => PointerButton::Middle,
                             };
-                            if matches!(msg, WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN) {
-                                SetFocus(hwnd);
-                                SetCapture(hwnd);
-                                self.captured.set(GetCapture() == hwnd);
+                            if matches!(
+                                msg,
+                                WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_XBUTTONDOWN
+                            ) {
+                                // Recapturing the same HWND can cancel the first button's press.
+                                if !self.captured.get() {
+                                    SetFocus(hwnd);
+                                    SetCapture(hwnd);
+                                    self.captured.set(GetCapture() == hwnd);
+                                }
                                 PointerInput::Down(sample, button)
                             } else {
-                                if [VK_LBUTTON, VK_RBUTTON, VK_MBUTTON]
-                                    .into_iter()
-                                    .all(|key| !down(key))
+                                if wp as u32 & BUTTONS == 0
                                     && self.captured.replace(false)
                                     && GetCapture() == hwnd
                                 {
@@ -176,6 +229,9 @@ impl Input {
                         }
                     };
                     send(WindowEvent::Pointer(event));
+                    if matches!(msg, WM_XBUTTONDOWN | WM_XBUTTONUP) {
+                        return Some(1);
+                    }
                     if nc && msg == WM_MOUSEMOVE {
                         return None;
                     }
@@ -185,7 +241,7 @@ impl Input {
                         msg,
                         wp as u16,
                         lp as u32,
-                        modifiers(),
+                        modifiers(None),
                         |code| {
                             char::from_u32(MapVirtualKeyW(code.into(), MAPVK_VK_TO_CHAR))
                                 .filter(|c| !c.is_control())
@@ -209,10 +265,14 @@ fn down(key: u16) -> bool {
     unsafe { GetKeyState(key as i32) < 0 }
 }
 
-fn modifiers() -> Modifiers {
+fn modifiers(mouse_flags: Option<u32>) -> Modifiers {
+    let (shift, control) = match mouse_flags {
+        Some(flags) => (flags & MK_SHIFT.0 != 0, flags & MK_CONTROL.0 != 0),
+        None => (down(VK_SHIFT), down(VK_CONTROL)),
+    };
     Modifiers {
-        shift: down(VK_SHIFT),
-        control: down(VK_CONTROL),
+        shift,
+        control,
         alt: down(VK_MENU),
         meta: down(VK_LWIN) || down(VK_RWIN),
     }

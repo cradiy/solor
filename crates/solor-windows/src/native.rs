@@ -907,6 +907,9 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
     // arguments. Pointer-valued parameters are used only during this call.
     unsafe {
         if let Some(m) = messages {
+            if matches!(msg, WM_SIZE | WM_DPICHANGED | WM_SETTINGCHANGE) {
+                m.input.invalidate_wheel_step();
+            }
             let send_ime =
                 |session, event| m.queue.borrow_mut().push_back(Event::Ime(session, event));
             match msg {
@@ -1072,6 +1075,7 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                         WM_LBUTTONDBLCLK => WM_LBUTTONDOWN,
                         WM_RBUTTONDBLCLK => WM_RBUTTONDOWN,
                         WM_MBUTTONDBLCLK => WM_MBUTTONDOWN,
+                        WM_XBUTTONDBLCLK => WM_XBUTTONDOWN,
                         _ => msg,
                     };
                     if let Some(result) = m.input.message(hwnd, press, wp, lp, |event| {
