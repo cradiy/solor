@@ -132,6 +132,69 @@ fn set_input_text(cx: &mut Context<'_>, state: Signal<TextInputState>, text: &st
     })
 }
 
+#[derive(Clone, Copy)]
+struct NumberInputBinding {
+    focus_handle: FocusHandle,
+    input_state: Signal<TextInputState>,
+    is_editing: Signal<bool>,
+    formatted_value: Signal<SharedString>,
+}
+
+/// Imperative handle for focusing or selecting all text in a mounted [`NumberInput`].
+#[derive(Clone, Default)]
+pub struct NumberInputHandle {
+    focus_handle: FocusHandle,
+    binding: Rc<RefCell<Option<NumberInputBinding>>>,
+}
+
+impl NumberInputHandle {
+    /// Creates a detached handle bound when passed to [`NumberInput::handle`].
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Returns the [`FocusHandle`] associated with this input.
+    pub fn focus_handle(&self) -> FocusHandle {
+        self.binding
+            .borrow()
+            .as_ref()
+            .map_or(self.focus_handle, |binding| binding.focus_handle)
+    }
+
+    /// Requests keyboard focus on the bound [`NumberInput`].
+    pub fn focus(&self, cx: &mut Context<'_>) -> Result<()> {
+        cx.focus(self.focus_handle())
+    }
+
+    /// Selects the entire current text of the bound [`NumberInput`].
+    ///
+    /// Returns `Ok(true)` if the input is currently mounted and its selection was updated,
+    /// or `Ok(false)` if the handle is detached or the input has unmounted.
+    pub fn select_all(&self, cx: &mut Context<'_>) -> Result<bool> {
+        let Some(binding) = *self.binding.borrow() else {
+            return Ok(false);
+        };
+        if cx.read(binding.input_state).is_err() {
+            *self.binding.borrow_mut() = None;
+            return Ok(false);
+        }
+        if !*cx.read(binding.is_editing)? {
+            let formatted = cx.read(binding.formatted_value)?.clone();
+            set_input_text(cx, binding.input_state, formatted.as_str())?;
+        }
+        cx.update_in_place(binding.input_state, TextInputState::select_all)?;
+        Ok(true)
+    }
+
+    /// Focuses the bound [`NumberInput`] and selects its entire current text.
+    ///
+    /// Returns `Ok(true)` if the input is mounted and its text was selected.
+    pub fn focus_and_select_all(&self, cx: &mut Context<'_>) -> Result<bool> {
+        self.focus(cx)?;
+        self.select_all(cx)
+    }
+}
+
 /// Editable numeric input with bounds, steppers, pointer scrubbing, and `Role::SpinButton` semantics.
 pub struct NumberInput {
     value: Option<ValueBinding<f64>>,
@@ -150,7 +213,9 @@ pub struct NumberInput {
     invalid: Property<bool>,
     full_width: bool,
     auto_focus: bool,
+    select_on_focus: bool,
     focus_handle: Option<FocusHandle>,
+    handle: Option<NumberInputHandle>,
     on_change: Option<NumericCallback>,
     on_commit: Option<NumericCallback>,
     on_cancel: Option<NumericCallback>,
@@ -192,7 +257,9 @@ impl NumberInput {
             invalid: Property::from(false),
             full_width: false,
             auto_focus: false,
+            select_on_focus: false,
             focus_handle: None,
+            handle: None,
             on_change: None,
             on_commit: None,
             on_cancel: None,
@@ -371,9 +438,21 @@ impl NumberInput {
         self
     }
 
+    /// Selects the entire current text whenever the input receives focus (including [`Self::auto_focus`]).
+    pub fn select_on_focus(mut self, select_on_focus: bool) -> Self {
+        self.select_on_focus = select_on_focus;
+        self
+    }
+
     /// Reuses an application-managed [`FocusHandle`].
     pub fn focus_handle(mut self, handle: FocusHandle) -> Self {
         self.focus_handle = Some(handle);
+        self
+    }
+
+    /// Attaches an imperative [`NumberInputHandle`] for focusing or selecting all text.
+    pub fn handle(mut self, handle: NumberInputHandle) -> Self {
+        self.handle = Some(handle);
         self
     }
 
@@ -496,7 +575,11 @@ impl Render for NumberInput {
         let explicit_theme = self.theme;
         let runtime = resolve_widget_theme(cx, explicit_theme);
         let resolved_icons = resolve_icons(cx, &self.icons);
-        let focus_handle = self.focus_handle.unwrap_or_default();
+        let focus_handle = self
+            .focus_handle
+            .or_else(|| self.handle.as_ref().map(NumberInputHandle::focus_handle))
+            .unwrap_or_default();
+        let select_on_focus = self.select_on_focus;
 
         let hovered = cx.signal(false);
         let focused = cx.signal(false);
@@ -556,7 +639,19 @@ impl Render for NumberInput {
             .read(formatted_value)
             .cloned()
             .unwrap_or_else(|_| SharedString::from("0"));
-        let input_state = cx.signal(TextInputState::new(initial_text.as_str()));
+        let mut initial_input = TextInputState::new(initial_text.as_str());
+        if self.auto_focus && select_on_focus {
+            initial_input.select_all();
+        }
+        let input_state = cx.signal(initial_input);
+        if let Some(handle) = &self.handle {
+            *handle.binding.borrow_mut() = Some(NumberInputBinding {
+                focus_handle,
+                input_state,
+                is_editing,
+                formatted_value,
+            });
+        }
 
         let needs_text_sync = cx
             .derived(move |r| {
@@ -848,6 +943,9 @@ impl Render for NumberInput {
                         let formatted = spec.format(read_current_value(cx)?);
                         set_input_text(cx, input_state, &formatted)?;
                     }
+                    if select_on_focus {
+                        cx.update_in_place(input_state, TextInputState::select_all)?;
+                    }
                     if let Some(cb) = &on_focus_cb {
                         cb(cx)?;
                     }
@@ -1049,6 +1147,12 @@ impl Render for NumberInput {
                                     }
                                 } else if !*cx.read(is_disabled)? {
                                     cx.focus(focus_handle)?;
+                                    if select_on_focus {
+                                        cx.update_in_place(
+                                            input_state,
+                                            TextInputState::select_all,
+                                        )?;
+                                    }
                                 }
                             }
                             Ok(())

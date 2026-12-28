@@ -115,7 +115,7 @@ pub use list_item::ListItem;
 pub use menu::{ContextMenu, DropdownMenu, MenuAction, MenuItem, MenuTrigger};
 pub use navigation_bar::{NavigationBar, NavigationBarItem};
 pub use navigation_rail::{NavigationRail, NavigationRailItem};
-pub use number_input::{NumberInput, NumberInputAction, NumberStepperStyle};
+pub use number_input::{NumberInput, NumberInputAction, NumberInputHandle, NumberStepperStyle};
 pub use pagination::{Pagination, PaginationBinding, PaginationSummary};
 pub use popover::{Popover, PopoverTrigger};
 pub use progress::{IntoProgressValue, Progress, ProgressShape, ProgressValue};

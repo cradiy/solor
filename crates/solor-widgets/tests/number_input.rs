@@ -1048,3 +1048,97 @@ fn ime_commit_preserves_number_across_frames_and_commits_on_blur_and_enter() -> 
     );
     Ok(())
 }
+
+#[test]
+fn number_input_select_on_focus_and_handle_select_all_work_across_mount_and_unmount() -> Result<()>
+{
+    use solor_widgets::NumberInputHandle;
+
+    let mut ui = Ui::new();
+    let zoom = ui.context().signal(100.0);
+    let mounted = ui.context().signal(true);
+    let handle = NumberInputHandle::new();
+    let handle_for_view = handle.clone();
+    let handle_for_btn = handle.clone();
+    let handle_select_result = ui.context().signal(None::<bool>);
+
+    // Detached handle reports false cleanly before mount.
+    assert!(!handle.select_all(&mut ui.context())?);
+
+    let view = ui.mount(component(move |_| {
+        let handle_for_view = handle_for_view.clone();
+        let handle_for_btn = handle_for_btn.clone();
+        div()
+            .flex_col()
+            .gap(px(8.0))
+            .child_when(mounted, move || {
+                NumberInput::new()
+                    .value(zoom)
+                    .suffix("%")
+                    .auto_focus(true)
+                    .select_on_focus(true)
+                    .handle(handle_for_view.clone())
+                    .w(px(160.0))
+            })
+            .child(Button::new("BlurTarget"))
+            .child(Button::new("SelectAll").on_press(move |cx| {
+                let ok = handle_for_btn.focus_and_select_all(cx)?;
+                cx.set(handle_select_result, Some(ok))
+            }))
+    }))?;
+
+    accept(&mut ui, view, 320.0, 200.0)?;
+    let input_node = find_nodes_by_role(&ui, view, Role::TextInput)?[0];
+    let blur_btn = find_button_by_label(&ui, view, "BlurTarget")?;
+    let select_btn = find_button_by_label(&ui, view, "SelectAll")?;
+
+    // 1) auto_focus(true) + select_on_focus(true): focused on mount with full text selected,
+    //    so typing "250" immediately replaces "100" instead of appending "100250".
+    assert_eq!(ui.focused(view)?, Some(input_node));
+    for ch in ['2', '5', '0'] {
+        assert!(ui.dispatch_key(view, &key_down(Key::Character(ch)))?);
+    }
+    assert!(ui.dispatch_key(view, &key_down(Key::Enter))?);
+    accept(&mut ui, view, 320.0, 200.0)?;
+    assert_eq!(*ui.context().read(zoom)?, 250.0);
+
+    // 2) Blur, update signal externally to 75, then re-focus -> select_on_focus selects "75".
+    ui.focus(view, blur_btn)?;
+    accept(&mut ui, view, 320.0, 200.0)?;
+    ui.context().set(zoom, 75.0)?;
+    accept(&mut ui, view, 320.0, 200.0)?;
+    ui.focus(view, input_node)?;
+    accept(&mut ui, view, 320.0, 200.0)?;
+    for ch in ['5', '0'] {
+        assert!(ui.dispatch_key(view, &key_down(Key::Character(ch)))?);
+    }
+    assert!(ui.dispatch_key(view, &key_down(Key::Enter))?);
+    accept(&mut ui, view, 320.0, 200.0)?;
+    assert_eq!(*ui.context().read(zoom)?, 50.0);
+
+    // 3) Imperative handle.focus_and_select_all works after another external update.
+    ui.focus(view, blur_btn)?;
+    accept(&mut ui, view, 320.0, 200.0)?;
+    ui.context().set(zoom, 125.0)?;
+    accept(&mut ui, view, 320.0, 200.0)?;
+    ui.dispatch_semantic_action(
+        view,
+        SemanticNodeId::Element(select_btn),
+        SemanticAction::Click,
+    )?;
+    accept(&mut ui, view, 320.0, 200.0)?;
+    assert_eq!(*ui.context().read(handle_select_result)?, Some(true));
+    assert_eq!(ui.focused(view)?, Some(input_node));
+    for ch in ['8', '0'] {
+        assert!(ui.dispatch_key(view, &key_down(Key::Character(ch)))?);
+    }
+    assert!(ui.dispatch_key(view, &key_down(Key::Enter))?);
+    accept(&mut ui, view, 320.0, 200.0)?;
+    assert_eq!(*ui.context().read(zoom)?, 80.0);
+
+    // 4) After unmount, handle.select_all safely returns Ok(false).
+    ui.context().set(mounted, false)?;
+    accept(&mut ui, view, 320.0, 200.0)?;
+    assert!(!handle.select_all(&mut ui.context())?);
+    Ok(())
+}
