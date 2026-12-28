@@ -101,8 +101,12 @@ impl ImageTexture {
     ) -> Result<Self> {
         let (view, owner) = match image.into() {
             DisplayImage::Surface(surface) => {
-                let view = surface_view(device, surface.as_ref())
+                let (view, _image) = surface_view(device, surface.as_ref())
                     .ok_or_else(|| anyhow::anyhow!("expected a GPU image on the same device"))?;
+                #[cfg(target_os = "windows")]
+                if let Some(lease) = &_image.video_lease {
+                    lease.pin();
+                }
                 (view, Some(surface))
             }
             image @ DisplayImage::Bitmap(_) => {
@@ -344,14 +348,17 @@ impl ImageSampler {
     }
 }
 
-fn surface_view(device: &wgpu::Device, surface: &dyn ImageSurface) -> Option<wgpu::TextureView> {
+fn surface_view<'a>(
+    device: &wgpu::Device,
+    surface: &'a dyn ImageSurface,
+) -> Option<(wgpu::TextureView, &'a crate::GpuTextureSurface)> {
     let image = surface
         .backing()?
         .downcast_ref::<crate::GpuTextureSurface>()?;
     if image.dimensions() != surface.dimensions() {
         return None;
     }
-    image.view_on(device)
+    Some((image.view_on(device)?, image))
 }
 
 impl Images {
@@ -389,8 +396,9 @@ impl Images {
     pub(super) fn prepare(
         &mut self,
         frame: FrameImages,
-        external: bool,
+        encoder: Option<&wgpu::CommandEncoder>,
     ) -> Vec<Option<wgpu::BindGroup>> {
+        let external = encoder.is_some();
         let device = &self.sampler.device;
         let queue = &self.sampler.queue;
         // Queue writes run before all commands in a submission. An external
@@ -412,8 +420,14 @@ impl Images {
         let mut groups = Vec::with_capacity(frame.assets.len());
         for asset in frame.assets {
             if let TextureSource::Bitmap(DisplayImage::Surface(surface)) = &asset
-                && let Some(view) = surface_view(device, surface.as_ref())
+                && let Some((view, _image)) = surface_view(device, surface.as_ref())
             {
+                #[cfg(target_os = "windows")]
+                if let (Some(encoder), Some(lease)) = (encoder, &_image.video_lease) {
+                    // The caller may drop the frame long before submitting this encoder.
+                    let lease = lease.clone();
+                    encoder.on_submitted_work_done(move || drop(lease));
+                }
                 groups.push(Some(self.sampler.bind_view(&view)));
                 continue;
             }

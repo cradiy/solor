@@ -317,13 +317,13 @@ impl Engine {
     }
 
     pub fn present(&mut self, ticks: i64, notify: &VideoObserver) -> Result<()> {
-        if let Some(gpu) = &self.gpu {
-            let (dst, timestamp) = self.frame_info(ticks)?;
+        let (dst, timestamp) = self.frame_info(ticks)?;
+        if let Some(gpu) = &mut self.gpu {
             return gpu
                 .submit(&self.media, &dst, timestamp)
                 .context(GpuUnavailable);
         }
-        notify(VideoEvent::Frame(self.frame(ticks)?));
+        notify(VideoEvent::Frame(self.bitmap_frame(dst, timestamp)?));
         Ok(())
     }
 
@@ -350,6 +350,10 @@ impl Engine {
 
     pub fn frame(&mut self, ticks: i64) -> Result<VideoFrame> {
         let (dst, timestamp) = self.frame_info(ticks)?;
+        self.bitmap_frame(dst, timestamp)
+    }
+
+    fn bitmap_frame(&mut self, dst: RECT, timestamp: Option<Duration>) -> Result<VideoFrame> {
         let (width, height) = (dst.right as u32, dst.bottom as u32);
         let stride = width.checked_mul(4).context("video row too wide")?;
         let len = stride

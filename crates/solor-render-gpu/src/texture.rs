@@ -14,6 +14,8 @@ pub struct GpuTextureSurface {
     device: wgpu::Device,
     queue: wgpu::Queue,
     pixels: OnceLock<Result<ImageAsset, String>>,
+    #[cfg(target_os = "windows")]
+    pub(super) video_lease: Option<solor_media_core::frame::Dx12VideoLease>,
     thumbnail_pipeline: Arc<OnceLock<wgpu::ComputePipeline>>,
 }
 
@@ -96,6 +98,8 @@ impl GpuTextureSurface {
             device: device.clone(),
             queue: queue.clone(),
             pixels: OnceLock::new(),
+            #[cfg(target_os = "windows")]
+            video_lease: None,
             thumbnail_pipeline,
         }
     }

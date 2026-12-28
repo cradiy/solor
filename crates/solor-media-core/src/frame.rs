@@ -187,18 +187,40 @@ pub unsafe trait Dx12VideoDevice: Send + Sync {
     fn queue_ptr(&self) -> *mut std::ffi::c_void;
 }
 
+/// Clones keep a decoder texture reserved until its readers have submitted
+/// their work to the shared queue.
+#[cfg(target_os = "windows")]
+#[derive(Clone, Default)]
+pub struct Dx12VideoLease(std::sync::Arc<std::sync::atomic::AtomicBool>);
+
+#[cfg(target_os = "windows")]
+impl Dx12VideoLease {
+    /// Permanently exclude textures whose raw views can escape Solor's submission tracking.
+    pub fn pin(&self) {
+        self.0.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Only the sole owner can begin a new write.
+    pub fn reusable(&mut self) -> bool {
+        std::sync::Arc::get_mut(&mut self.0).is_some_and(|pinned| !*pinned.get_mut())
+    }
+}
+
 /// An immutable, fully initialized Direct3D video texture.
 ///
 /// # Safety
 /// The resource must be a live, single-sample, single-mip, single-layer BGRA8
 /// UNORM 2D texture on the given device. The producer must have submitted its
-/// transition to both shader-resource states on the given queue and must never
-/// write it again. The importer retains its own COM reference before returning.
+/// transition to both shader-resource states on the given queue and may only
+/// write again once the same lease is reusable. Importers must retain both a
+/// COM reference and a clone of the lease through submission of the last read.
 #[cfg(target_os = "windows")]
 #[allow(unsafe_code)]
 pub unsafe trait Dx12VideoFrame {
     /// Device and queue used for the transfer.
     fn device(&self) -> &dyn Dx12VideoDevice;
+    /// Reservation for the contents of this frame.
+    fn lease(&self) -> &Dx12VideoLease;
     /// Borrowed `ID3D12Resource`.
     fn resource_ptr(&self) -> *mut std::ffi::c_void;
 }

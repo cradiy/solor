@@ -116,12 +116,13 @@ impl VideoOutput for WindowVideoOutput {
                 wgpu::TextureUses::RESOURCE,
             )
         };
-        Ok(crate::GpuTextureSurface::with_pipeline(
+        let mut surface = crate::GpuTextureSurface::with_pipeline(
             &self.device,
             &self.queue,
             texture,
             self.thumbnail.clone(),
-        )
-        .into())
+        );
+        surface.video_lease = Some(frame.lease().clone());
+        Ok(surface.into())
     }
 }

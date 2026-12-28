@@ -1,5 +1,5 @@
 use anyhow::{Context, Result};
-use solor_media_core::frame::{Dx12Presenter, Dx12VideoDevice, Dx12VideoFrame};
+use solor_media_core::frame::{Dx12Presenter, Dx12VideoDevice, Dx12VideoFrame, Dx12VideoLease};
 use std::{ffi::c_void, sync::Arc, time::Duration};
 use windows::{
     Win32::{
@@ -21,21 +21,32 @@ pub(super) struct Transfer {
     device: ID3D12Device,
     bridge: ID3D11On12Device,
     context: ID3D11DeviceContext,
+    size: [i32; 2],
+    targets: Vec<Target>,
+}
+
+struct Target {
+    texture: ID3D12Resource,
+    surface: ID3D11Resource,
+    lease: Dx12VideoLease,
 }
 
 struct Frame<'a> {
     output: &'a dyn Dx12VideoDevice,
-    texture: ID3D12Resource,
+    target: &'a Target,
 }
 
-// SAFETY: Transfer publishes each committed texture once, after flushing its
-// shader-resource transition. The frame owns the texture throughout the callback.
+// SAFETY: The target outlives the callback. Transfer flushes the transition
+// before publishing and only reacquires a target with no outstanding readers.
 unsafe impl Dx12VideoFrame for Frame<'_> {
     fn device(&self) -> &dyn Dx12VideoDevice {
         self.output
     }
     fn resource_ptr(&self) -> *mut c_void {
-        self.texture.as_raw()
+        self.target.texture.as_raw()
+    }
+    fn lease(&self) -> &Dx12VideoLease {
+        &self.target.lease
     }
 }
 
@@ -82,16 +93,61 @@ impl Transfer {
                 device,
                 bridge: d3d.cast()?,
                 context,
+                size: [0; 2],
+                targets: Vec::new(),
             })
         }
     }
 
     pub(super) fn submit(
-        &self,
+        &mut self,
         media: &IMFMediaEngine,
         dst: &RECT,
         timestamp: Option<Duration>,
     ) -> Result<()> {
+        let size = [dst.right, dst.bottom];
+        if self.size != size {
+            self.targets.clear();
+            self.size = size;
+        }
+        let target = if let Some(index) = self.targets.iter_mut().position(|t| t.lease.reusable()) {
+            let target = self.targets.remove(index);
+            // SAFETY: The previous read was submitted on this queue before its
+            // lease was released. Both sides hand off in shader-resource state.
+            unsafe {
+                self.bridge
+                    .AcquireWrappedResources(&[Some(target.surface.clone())])
+            };
+            target
+        } else {
+            self.allocate(dst)?
+        };
+        // SAFETY: A fresh wrapper starts acquired. Balance either acquisition
+        // even if the blit fails and flush before publishing the frame.
+        unsafe {
+            let transfer = media.TransferVideoFrame(&target.surface, None, dst, None);
+            self.bridge
+                .ReleaseWrappedResources(&[Some(target.surface.clone())]);
+            self.context.Flush();
+            transfer.context("transfer video to DX12")?;
+        }
+        (self.present)(
+            &Frame {
+                output: self.output.as_ref(),
+                target: &target,
+            },
+            timestamp,
+        )?;
+        // Current image, pending draw and decoder output. A long-lived snapshot
+        // must never block playback or expand the cache.
+        if self.targets.len() == 3 {
+            self.targets.remove(0);
+        }
+        self.targets.push(target);
+        Ok(())
+    }
+
+    fn allocate(&self, dst: &RECT) -> Result<Target> {
         let desc = D3D12_RESOURCE_DESC {
             Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
             Width: dst.right as u64,
@@ -116,41 +172,30 @@ impl Transfer {
             BindFlags: (D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE).0 as u32,
             ..Default::default()
         };
-        // SAFETY: A new wrapped texture starts acquired. Release it even on a
-        // failed blit and submit the transition before wgpu can sample it.
-        let texture = unsafe {
+        let sampled = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE
+            | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+        // SAFETY: This single-plane allocation supports the declared D3D11
+        // bindings. Its initial state matches the wrapper's input state.
+        unsafe {
             let mut resource: Option<ID3D12Resource> = None;
             self.device.CreateCommittedResource(
                 &heap,
                 D3D12_HEAP_FLAG_NONE,
                 &desc,
-                D3D12_RESOURCE_STATE_RENDER_TARGET,
+                sampled,
                 None,
                 &mut resource,
             )?;
             let texture = resource.context("missing DX12 video texture")?;
             let mut wrapped: Option<ID3D11Resource> = None;
-            self.bridge.CreateWrappedResource(
-                &texture,
-                &flags,
-                D3D12_RESOURCE_STATE_RENDER_TARGET,
-                D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE
-                    | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
-                &mut wrapped,
-            )?;
+            self.bridge
+                .CreateWrappedResource(&texture, &flags, sampled, sampled, &mut wrapped)?;
             let surface = wrapped.context("missing D3D11 video surface")?;
-            let transfer = media.TransferVideoFrame(&surface, None, dst, None);
-            self.bridge.ReleaseWrappedResources(&[Some(surface)]);
-            self.context.Flush();
-            transfer.context("transfer video to DX12")?;
-            texture
-        };
-        (self.present)(
-            &Frame {
-                output: self.output.as_ref(),
+            Ok(Target {
                 texture,
-            },
-            timestamp,
-        )
+                surface,
+                lease: Dx12VideoLease::default(),
+            })
+        }
     }
 }
