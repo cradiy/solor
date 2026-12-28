@@ -30,7 +30,8 @@ pub enum DragSourceWindowPolicy {
     /// Leave the source window visible and interactive during the native drag.
     #[default]
     KeepVisible,
-    /// Hide input and minimize the source window until the native drag completes.
+    /// Unmap or hide the source window while the native drag is active, restoring it
+    /// if it remains open when the drag ends.
     HideWhileNative,
 }
 

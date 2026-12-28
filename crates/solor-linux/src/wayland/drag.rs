@@ -8,7 +8,6 @@ use wayland_client::{
     Connection, Dispatch, Proxy, QueueHandle,
     backend::ObjectId,
     protocol::{
-        wl_compositor::WlCompositor,
         wl_data_device_manager::DndAction,
         wl_data_source::{self, WlDataSource},
         wl_shm::WlShm,
@@ -24,7 +23,6 @@ use super::{
     clipboard::Offer,
     set_surface_size,
 };
-use crate::surface_control::InputRegion;
 use solor::{
     Instant,
     layout::{Origin, Size},
@@ -506,6 +504,7 @@ impl Desktop {
         &mut self,
         pending: PendingSystemDrag,
         factory: &WindowFactory,
+        connection: &Connection,
         qh: &QueueHandle<Desktop>,
     ) {
         if self.native_drag.is_some() {
@@ -581,7 +580,13 @@ impl Desktop {
 
         let hidden_source =
             if pending.options.source_window == DragSourceWindowPolicy::HideWhileNative {
-                hide_source_window(source_window, &factory.compositor, qh);
+                hide_source_window_for_drag(
+                    source_window,
+                    &mut self.seats,
+                    &source_surface_id,
+                    connection,
+                    qh,
+                );
                 Some(source_surface_id)
             } else {
                 None
@@ -605,7 +610,6 @@ impl Desktop {
     pub(super) fn sync_native_drag(
         &mut self,
         waker: &std::task::Waker,
-        compositor: &WlCompositor,
         qh: &QueueHandle<Desktop>,
     ) -> Result<Option<Instant>> {
         if self
@@ -615,7 +619,7 @@ impl Desktop {
             && let Some(active) = &self.native_drag
         {
             let id = active.id;
-            self.finish_native_drag(id, SourceEndEvent::Cancelled, true, compositor, qh);
+            self.finish_native_drag(id, SourceEndEvent::Cancelled, true);
             return Ok(None);
         }
 
@@ -795,8 +799,6 @@ impl Desktop {
         id: SystemDragId,
         outcome: SourceEndEvent,
         cancelled_by_app: bool,
-        compositor: &WlCompositor,
-        qh: &QueueHandle<Desktop>,
     ) {
         let Some(mut active) = self.native_drag.take() else {
             return;
@@ -828,13 +830,7 @@ impl Desktop {
 
         active.session.deactivate();
         active.session.revisit.set(true);
-
-        if let Some(source_id) = active.hidden_source.take()
-            && let Some(source_window) = self.windows.get_mut(&source_id)
-            && source_window.life.is_open()
-        {
-            restore_source_window(source_window, compositor, qh);
-        }
+        let _ = active.hidden_source.take();
 
         let end = resolve_drag_end(
             outcome,
@@ -868,25 +864,20 @@ fn target_window_available(window: &Window) -> bool {
         && window.mapping == Mapping::Mapped
 }
 
-fn hide_source_window(window: &mut Window, compositor: &WlCompositor, qh: &QueueHandle<Desktop>) {
-    window
-        .input_region
-        .update(Some(InputRegion::Rects(Vec::new())));
-    window.apply_input_region(compositor, qh);
-    window.surface.commit();
-    if let super::role::Role::Toplevel { top, .. } = &window.role {
-        top.set_minimized();
-    }
-}
-
-fn restore_source_window(
+fn hide_source_window_for_drag(
     window: &mut Window,
-    compositor: &WlCompositor,
+    seats: &mut [super::pointer::Seat],
+    surface_id: &ObjectId,
+    connection: &Connection,
     qh: &QueueHandle<Desktop>,
 ) {
-    window.input_region.update(Some(InputRegion::Full));
-    window.apply_input_region(compositor, qh);
-    window.surface.commit();
+    if window.mapping == Mapping::Mapped
+        && let Some(parent) = &window.popup_parent
+    {
+        parent.unmap();
+    }
+    window.set_visible(false, connection, qh);
+    super::pointer::cancel_focus(seats, surface_id, window);
 }
 
 impl Dispatch<WlDataSource, DragSourceData> for Desktop {
@@ -896,7 +887,7 @@ impl Dispatch<WlDataSource, DragSourceData> for Desktop {
         event: wl_data_source::Event,
         data: &DragSourceData,
         _: &Connection,
-        qh: &QueueHandle<Self>,
+        _: &QueueHandle<Self>,
     ) {
         match event {
             wl_data_source::Event::Target { mime_type } => {
@@ -915,26 +906,10 @@ impl Dispatch<WlDataSource, DragSourceData> for Desktop {
                 }
             }
             wl_data_source::Event::DndFinished => {
-                if let Some(compositor) = state.compositor_handle.clone() {
-                    state.finish_native_drag(
-                        data.id,
-                        SourceEndEvent::DndFinished,
-                        false,
-                        &compositor,
-                        qh,
-                    );
-                }
+                state.finish_native_drag(data.id, SourceEndEvent::DndFinished, false);
             }
             wl_data_source::Event::Cancelled => {
-                if let Some(compositor) = state.compositor_handle.clone() {
-                    state.finish_native_drag(
-                        data.id,
-                        SourceEndEvent::Cancelled,
-                        false,
-                        &compositor,
-                        qh,
-                    );
-                }
+                state.finish_native_drag(data.id, SourceEndEvent::Cancelled, false);
             }
             wl_data_source::Event::Send { fd, .. } => {
                 drop(fd);

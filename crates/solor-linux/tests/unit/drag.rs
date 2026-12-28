@@ -261,3 +261,91 @@ fn window_drag_handler_subscription_clears_matching_token_only() {
             .accept
     );
 }
+
+#[test]
+fn hide_source_window_for_drag_unmaps_without_set_minimized_and_remaps_cleanly() -> Result<()> {
+    use crate::wayland::{Role, application::fixture};
+    use solor::platform::{EventResponse, WindowEvent, WindowOptions};
+    use wayland_client::protocol::wl_surface;
+    use wayland_protocols::xdg::shell::client::xdg_toplevel;
+
+    struct Dummy;
+    impl WindowHandler<Rgba8> for Dummy {
+        fn event(&mut self, _: WindowEvent) -> Result<EventResponse> {
+            Ok(EventResponse::default())
+        }
+
+        fn frame(&mut self, _: Size, _: RasterScale) -> Result<RasterFrame<'_>> {
+            unreachable!("no frame needed for unmap wire test")
+        }
+    }
+
+    let mut host = fixture::Host::with_globals(&["wl_output"], &[])?;
+    host.peer.set_nonblocking(true)?;
+    let (surface_id, _handle) = host.open_toplevel(WindowOptions::new("Solo Tab"), Dummy)?;
+    let toplevel_id = {
+        let window = host.desktop().windows.get_mut(&surface_id).unwrap();
+        window.mapping = Mapping::Mapped;
+        let Role::Toplevel { top, .. } = &window.role else {
+            panic!("expected toplevel role");
+        };
+        top.id().protocol_id()
+    };
+    let surface_proto_id = surface_id.protocol_id();
+    let _ = host.connection().flush();
+    let _ = host.drain_wire_packets();
+
+    let connection = host.connection().clone();
+    let qh = host.queue_handle();
+    {
+        let desktop = host.desktop();
+        let window = desktop.windows.get_mut(&surface_id).unwrap();
+        hide_source_window_for_drag(window, &mut desktop.seats, &surface_id, &connection, &qh);
+        assert_eq!(window.mapping, Mapping::Unmapping);
+        assert!(!target_window_available(window));
+    }
+
+    connection.flush()?;
+    let packets = host.drain_wire_packets();
+    // Must attach a null buffer (object id 0) and commit on wl_surface to unmap.
+    let sent_null_attach = packets.iter().any(|(obj, op, payload)| {
+        *obj == surface_proto_id
+            && *op == wl_surface::REQ_ATTACH_OPCODE
+            && payload.len() >= 4
+            && u32::from_ne_bytes(payload[0..4].try_into().unwrap()) == 0
+    });
+    assert!(
+        sent_null_attach,
+        "expected wl_surface.attach(None, 0, 0) to unmap source window"
+    );
+    assert!(
+        packets
+            .iter()
+            .any(|(obj, op, _)| *obj == surface_proto_id && *op == wl_surface::REQ_COMMIT_OPCODE),
+        "expected wl_surface.commit after null attach"
+    );
+    // Must NOT call xdg_toplevel.set_minimized.
+    assert!(
+        !packets.iter().any(
+            |(obj, op, _)| *obj == toplevel_id && *op == xdg_toplevel::REQ_SET_MINIMIZED_OPCODE
+        ),
+        "HideWhileNative must unmap the window instead of calling xdg_toplevel.set_minimized"
+    );
+
+    // Once the Unmapped sync completes (Hidden), restoring visibility requests a fresh configure.
+    {
+        let window = host.desktop().windows.get_mut(&surface_id).unwrap();
+        window.mapping = Mapping::Hidden;
+        window.set_visible(true, &connection, &qh);
+        assert_eq!(window.mapping, Mapping::AwaitingConfigure);
+    }
+    connection.flush()?;
+    let remap_packets = host.drain_wire_packets();
+    assert!(
+        remap_packets
+            .iter()
+            .any(|(obj, op, _)| *obj == surface_proto_id && *op == wl_surface::REQ_COMMIT_OPCODE),
+        "expected empty commit to remap unmapped source window"
+    );
+    Ok(())
+}

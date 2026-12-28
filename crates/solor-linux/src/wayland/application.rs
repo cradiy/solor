@@ -1551,7 +1551,8 @@ impl EventLoop {
             }
             self.desktop.deliver_file_drops();
             if let Some(pending) = self.windows.pending_drag.take() {
-                self.desktop.begin_native_drag(pending, &self.windows, &qh);
+                self.desktop
+                    .begin_native_drag(pending, &self.windows, &self.connection, &qh);
             }
             let registrar_changed = self.desktop.app_menus.take_registrar_changed();
             let app_menu_globals_dirty = self.desktop.app_menus.take_globals_dirty();
@@ -1615,6 +1616,12 @@ impl EventLoop {
                     closed.push(id.clone());
                     continue;
                 };
+                let hidden_for_drag = self
+                    .desktop
+                    .native_drag
+                    .as_ref()
+                    .is_some_and(|drag| drag.hidden_source.as_ref() == Some(id));
+                let visible = visible && !hidden_for_drag;
                 if let Role::Toplevel { fit: Some(fit), .. } = &mut window.role
                     && let ContentPixels::Pending(pending) = &fit.content
                 {
@@ -1738,10 +1745,7 @@ impl EventLoop {
                     window.destroy();
                 }
             }
-            if let Some(icon_deadline) =
-                self.desktop
-                    .sync_native_drag(&waker, &self.windows.compositor, &qh)?
-            {
+            if let Some(icon_deadline) = self.desktop.sync_native_drag(&waker, &qh)? {
                 deadline = Some(deadline.map_or(icon_deadline, |d: Instant| d.min(icon_deadline)));
             }
             if let Some(activation) = &self.desktop.activation {

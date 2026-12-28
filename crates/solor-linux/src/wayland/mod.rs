@@ -139,7 +139,7 @@ struct Window {
     start: Instant,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Mapping {
     Hidden,
     AwaitingConfigure,
