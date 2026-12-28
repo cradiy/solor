@@ -21,7 +21,9 @@ use windows_sys::Win32::{
     Foundation::*,
     Graphics::Gdi::ScreenToClient,
     UI::{
-        Controls::WM_MOUSELEAVE, HiDpi::GetDpiForWindow, Input::KeyboardAndMouse::*,
+        Controls::WM_MOUSELEAVE,
+        HiDpi::GetDpiForWindow,
+        Input::{KeyboardAndMouse::*, Pointer::*},
         WindowsAndMessaging::*,
     },
 };
@@ -33,6 +35,7 @@ const BUTTONS: u32 = MK_LBUTTON.0 | MK_RBUTTON.0 | MK_MBUTTON.0 | MK_XBUTTON1.0 
 pub(super) struct Input {
     tracking: Cell<Option<u32>>,
     captured: Cell<bool>,
+    contacts: RefCell<Vec<(PointerId, PointerButton)>>,
     cursor: Cell<Option<Cursor>>,
     wheel_step: Cell<Option<ScrollDelta>>,
     keyboard: RefCell<crate::keyboard::Keyboard>,
@@ -78,10 +81,14 @@ impl Input {
     }
 
     pub(super) fn position(hwnd: HWND, lp: LPARAM, screen: bool) -> Option<Origin> {
-        let mut at = POINT {
+        let at = POINT {
             x: lp as i16 as i32,
             y: (lp >> 16) as i16 as i32,
         };
+        Self::logical_position(hwnd, at, screen)
+    }
+
+    fn logical_position(hwnd: HWND, mut at: POINT, screen: bool) -> Option<Origin> {
         // SAFETY: The window procedure owns this HWND and the stack point.
         if screen && unsafe { ScreenToClient(hwnd, &mut at) } == 0 {
             return None;
@@ -91,6 +98,90 @@ impl Input {
             x: px(at.x as f32 / scale),
             y: px(at.y as f32 / scale),
         })
+    }
+
+    fn pointer(
+        &self,
+        hwnd: HWND,
+        msg: u32,
+        wp: WPARAM,
+        mut send: impl FnMut(WindowEvent),
+    ) -> Option<LRESULT> {
+        let raw = u32::from(wp as u16);
+        let id = PointerId(MOUSE.0 + 1 + u64::from(raw));
+        let take_button = || {
+            let mut contacts = self.contacts.borrow_mut();
+            let index = contacts.iter().position(|&(active, _)| active == id)?;
+            Some(contacts.swap_remove(index).1)
+        };
+        let mut cancel = || {
+            if take_button().is_some() {
+                send(WindowEvent::Pointer(PointerInput::Cancel(id)));
+            }
+        };
+        let mut info = POINTER_INFO::default();
+        // SAFETY: Query the current message before dispatching any further messages.
+        // GetPointerInfo writes one caller-owned POINTER_INFO.
+        if unsafe { GetPointerInfo(raw, &mut info) } == 0 {
+            take_button()?;
+            send(WindowEvent::Pointer(PointerInput::Cancel(id)));
+            return Some(0);
+        }
+        let kind = match info.pointerType {
+            PT_TOUCH => PointerKind::Touch,
+            PT_PEN => PointerKind::Pen,
+            _ => return None,
+        };
+        if msg == WM_POINTERCAPTURECHANGED || info.pointerFlags & POINTER_FLAG_CANCELED != 0 {
+            cancel();
+            return Some(0);
+        }
+        if msg == WM_POINTERLEAVE {
+            let event = if take_button().is_some() {
+                PointerInput::Cancel(id)
+            } else {
+                PointerInput::Leave(id)
+            };
+            send(WindowEvent::Pointer(event));
+            return Some(0);
+        }
+        if msg == WM_POINTERENTER {
+            return Some(0);
+        }
+        let Some(position) = Self::logical_position(hwnd, info.ptPixelLocation, true) else {
+            cancel();
+            return Some(0);
+        };
+        let sample = PointerSample {
+            id,
+            kind,
+            position,
+            modifiers: modifiers(Some(info.dwKeyStates)),
+        };
+        let event = match msg {
+            WM_POINTERDOWN => {
+                cancel();
+                // Keep the original button even if the pen barrel is released mid-stroke.
+                let button = if kind == PointerKind::Pen
+                    && info.pointerFlags & POINTER_FLAG_SECONDBUTTON != 0
+                {
+                    PointerButton::Secondary
+                } else {
+                    PointerButton::Primary
+                };
+                self.contacts.borrow_mut().push((id, button));
+                PointerInput::Down(sample, button)
+            }
+            WM_POINTERUP => {
+                let Some(button) = take_button() else {
+                    return Some(0);
+                };
+                PointerInput::Up(sample, button)
+            }
+            _ => PointerInput::Move(sample),
+        };
+        send(WindowEvent::Pointer(event));
+        Some(0)
     }
 
     pub(super) fn message(
@@ -115,6 +206,14 @@ impl Input {
             let nc = client_msg != msg;
             let msg = client_msg;
             match msg {
+                WM_POINTERENTER
+                | WM_POINTERDOWN
+                | WM_POINTERUPDATE
+                | WM_POINTERUP
+                | WM_POINTERLEAVE
+                | WM_POINTERCAPTURECHANGED => {
+                    return self.pointer(hwnd, msg, wp, send);
+                }
                 WM_SETFOCUS | WM_KILLFOCUS => {
                     if msg == WM_KILLFOCUS {
                         self.keyboard.take();
