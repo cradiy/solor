@@ -43,6 +43,7 @@ gst-video = { package = "gstreamer-video", version = "0.25", optional = true }
 roxmltree = { version = "0.21", optional = true }
 
 [target.'cfg(target_os = "windows")'.dependencies]
+futures-channel = { version = "0.3", optional = true }
 log = { workspace = true, optional = true }
 solor-base = { workspace = true, optional = true }
 windows = { version = "0.61", optional = true, features = [

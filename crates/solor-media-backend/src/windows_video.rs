@@ -2,11 +2,12 @@ mod native;
 
 use super::SystemVideoBackend;
 use anyhow::{Context, Result, bail, ensure};
+use futures_channel::oneshot;
 use native::Engine;
 use solor_base::Instant;
 use solor_media_core::{
-    MediaSource, PlaybackState, SeekMode, Url, VideoBackend, VideoEvent, VideoObserver,
-    VideoOpenCancellation, VideoSession,
+    MediaSource, PlaybackState, SeekMode, Url, VideoBackend, VideoEvent, VideoFrame,
+    VideoFrameExtractor, VideoObserver, VideoOpenCancellation, VideoSession,
 };
 use std::{
     ops::RangeInclusive,
@@ -35,11 +36,17 @@ enum Message {
     Close,
 }
 
+enum Output {
+    Playback(VideoObserver),
+    Preview(Option<i64>),
+}
+
 struct Worker {
     engine: Engine,
     events: Receiver<Message>,
-    notify: VideoObserver,
+    output: Output,
     playing: bool,
+    closed: bool,
 }
 
 impl Worker {
@@ -85,20 +92,49 @@ impl Worker {
                         deadline = Instant::now() + SEEK_FRAME_GRACE;
                     }
                 }
-                Ok(Message::Close) | Err(RecvTimeoutError::Disconnected) => bail!("video closed"),
+                Ok(Message::Close) | Err(RecvTimeoutError::Disconnected) => {
+                    self.closed = true;
+                    bail!("video closed")
+                }
                 _ => {}
             }
         }
     }
 
     fn present(&mut self, ticks: i64) -> Result<()> {
-        (self.notify)(VideoEvent::Frame(self.engine.frame(ticks)?));
+        match &mut self.output {
+            Output::Playback(notify) => notify(VideoEvent::Frame(self.engine.frame(ticks)?)),
+            Output::Preview(ready) => *ready = Some(ticks),
+        }
         Ok(())
     }
 
     fn state(&mut self, state: PlaybackState) {
         self.playing = state == PlaybackState::Playing;
-        (self.notify)(VideoEvent::State(state));
+        if let Output::Playback(notify) = &self.output {
+            notify(VideoEvent::State(state));
+        }
+    }
+
+    fn extract(&mut self, position: Duration, mode: SeekMode) -> Result<VideoFrame> {
+        let preroll = self.take_preview();
+        let ticks = if position.is_zero()
+            && let Some(first) = preroll
+        {
+            first
+        } else {
+            self.seek(position, mode)?;
+            self.take_preview()
+                .context("no video frame at the requested time")?
+        };
+        self.engine.frame(ticks)
+    }
+
+    fn take_preview(&mut self) -> Option<i64> {
+        match &mut self.output {
+            Output::Preview(ticks) => ticks.take(),
+            Output::Playback(_) => None,
+        }
     }
 
     fn seek(&mut self, position: Duration, mode: SeekMode) -> Result<()> {
@@ -133,7 +169,7 @@ impl Worker {
 
     fn run(&mut self) -> Result<()> {
         let mut poll = Instant::now();
-        loop {
+        while !self.closed {
             let event = if self.playing {
                 if Instant::now() >= poll {
                     if let Some(ticks) = self.engine.tick()? {
@@ -173,12 +209,36 @@ struct Session {
 }
 
 impl VideoBackend for SystemVideoBackend {
+    fn open_frame_extractor(
+        &mut self,
+        source: &MediaSource,
+    ) -> Result<Box<dyn VideoFrameExtractor>> {
+        Ok(Box::new(Extractor {
+            session: Session::open(source, Output::Preview(None), None)?,
+            pending: None,
+        }))
+    }
+
     fn open(
         &mut self,
         source: &MediaSource,
         notify: VideoObserver,
         cancel: &VideoOpenCancellation,
     ) -> Result<Box<dyn VideoSession>> {
+        Ok(Box::new(Session::open(
+            source,
+            Output::Playback(notify),
+            Some(cancel),
+        )?))
+    }
+}
+
+impl Session {
+    fn open(
+        source: &MediaSource,
+        output: Output,
+        cancel: Option<&VideoOpenCancellation>,
+    ) -> Result<Self> {
         let path = match source {
             MediaSource::File(path) => path.as_path(),
             MediaSource::Handle(file) => file.path().context("video file has no native path")?,
@@ -187,10 +247,12 @@ impl VideoBackend for SystemVideoBackend {
         let uri = Url::from_file_path(std::path::absolute(path)?)
             .map_err(|_| anyhow::anyhow!("invalid Windows video path"))?;
         let (events, inbox) = mpsc::channel();
-        let wake = events.clone();
-        cancel.on_cancel(move || {
-            let _ = wake.send(Message::CancelOpen);
-        });
+        if let Some(cancel) = cancel {
+            let wake = events.clone();
+            cancel.on_cancel(move || {
+                let _ = wake.send(Message::CancelOpen);
+            });
+        }
         let (ready, reply) = mpsc::channel();
         let native = events.clone();
         let thread = thread::Builder::new()
@@ -201,8 +263,9 @@ impl VideoBackend for SystemVideoBackend {
                     let mut worker = Worker {
                         engine,
                         events: inbox,
-                        notify,
+                        output,
                         playing: false,
+                        closed: false,
                     };
                     let first = worker
                         .wait(Completion::Ready)?
@@ -230,27 +293,29 @@ impl VideoBackend for SystemVideoBackend {
                 }
             })?;
         let (duration, seekable, rates) = reply.recv()??;
-        Ok(Box::new(Session {
+        Ok(Self {
             events,
             thread: Some(thread),
             duration,
             seekable,
             rates,
-        }))
+        })
     }
-}
 
-impl Session {
+    fn dispatch(&self, command: impl FnOnce(&mut Worker) + Send + 'static) -> Result<()> {
+        self.events
+            .send(Message::Run(Box::new(command)))
+            .map_err(|_| anyhow::anyhow!("Media Foundation session closed"))
+    }
+
     fn call<T: Send + 'static>(
         &self,
         command: impl FnOnce(&mut Worker) -> Result<T> + Send + 'static,
     ) -> Result<T> {
         let (tx, rx) = mpsc::channel();
-        self.events
-            .send(Message::Run(Box::new(move |worker| {
-                let _ = tx.send(command(worker));
-            })))
-            .map_err(|_| anyhow::anyhow!("Media Foundation session closed"))?;
+        self.dispatch(move |worker| {
+            let _ = tx.send(command(worker));
+        })?;
         rx.recv()?
     }
 }
@@ -261,6 +326,38 @@ impl Drop for Session {
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
+    }
+}
+
+struct Extractor {
+    session: Session,
+    pending: Option<oneshot::Receiver<Result<VideoFrame>>>,
+}
+
+impl VideoFrameExtractor for Extractor {
+    fn frame_at(
+        &mut self,
+        position: Duration,
+        mode: SeekMode,
+    ) -> std::pin::Pin<Box<dyn Future<Output = Result<VideoFrame>> + '_>> {
+        Box::pin(async move {
+            ensure!(
+                self.session.duration.is_none_or(|end| position < end),
+                "requested time is past the last video frame"
+            );
+            // Dropping a future doesn't stop an in-flight Media Foundation seek.
+            if let Some(previous) = &mut self.pending {
+                let _ = previous.await;
+                self.pending = None;
+            }
+            let (tx, rx) = oneshot::channel();
+            self.session.dispatch(move |worker| {
+                let _ = tx.send(worker.extract(position, mode));
+            })?;
+            let frame = self.pending.insert(rx).await;
+            self.pending = None;
+            frame?
+        })
     }
 }
 
