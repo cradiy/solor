@@ -51,6 +51,8 @@ windows = { version = "0.61", optional = true, features = [
     "Win32_Graphics_Imaging",
     "Win32_Media_MediaFoundation",
     "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Variant",
 ] }
 windows-core = { version = "0.61", optional = true }
 

@@ -1,5 +1,6 @@
 #![allow(unsafe_code)]
 
+mod audio;
 #[cfg(feature = "network")]
 mod stream;
 

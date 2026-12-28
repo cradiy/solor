@@ -6,7 +6,7 @@ use futures_channel::oneshot;
 use native::Engine;
 use solor_base::Instant;
 use solor_media_core::{
-    MediaSource, PlaybackState, SeekMode, Url, VideoBackend, VideoEvent, VideoFrame,
+    MediaSource, PlaybackState, SeekMode, StreamInfo, Url, VideoBackend, VideoEvent, VideoFrame,
     VideoFrameExtractor, VideoObserver, VideoOpenCancellation, VideoSession,
 };
 use std::{
@@ -78,6 +78,7 @@ struct Worker {
     playing: bool,
     closed: bool,
     preroll: Option<i64>,
+    selected_audio: Option<u32>,
 }
 
 impl Worker {
@@ -192,6 +193,9 @@ impl Worker {
             let first = self
                 .wait(Completion::Ready)?
                 .context("video ended while rewinding")?;
+            if let Some(index) = self.selected_audio {
+                self.engine.select_audio(index)?;
+            }
             if position.is_zero() {
                 return self.present(first);
             }
@@ -310,6 +314,7 @@ impl Session {
                         playing: false,
                         closed: false,
                         preroll: None,
+                        selected_audio: None,
                     };
                     let first = worker
                         .wait(Completion::Ready)?
@@ -406,6 +411,21 @@ impl VideoFrameExtractor for Extractor {
 }
 
 impl VideoSession for Session {
+    fn audio_streams(&mut self) -> Vec<StreamInfo> {
+        self.call(|w| w.engine.audio_streams())
+            .unwrap_or_else(|error| {
+                log::warn!("Could not list Windows audio streams: {error:#}");
+                Vec::new()
+            })
+    }
+    fn select_audio_stream(&mut self, id: &str) -> Result<()> {
+        let index = id.parse().context("invalid audio stream identifier")?;
+        self.call(move |w| {
+            w.engine.select_audio(index)?;
+            w.selected_audio = Some(index);
+            Ok(())
+        })
+    }
     fn duration(&self) -> Option<Duration> {
         self.duration
     }
