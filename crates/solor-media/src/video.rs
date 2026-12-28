@@ -935,7 +935,9 @@ impl Worker {
                     shared.update(id, Change::Controls, |status| {
                         status.metadata = metadata;
                         status.playback.rate_range = rates;
-                        if let Some(seekable) = seekable {
+                        if status.playback.seekable.is_none()
+                            && let Some(seekable) = seekable
+                        {
                             status.playback.duration = duration;
                             status.playback.seekable = Some(seekable);
                         }

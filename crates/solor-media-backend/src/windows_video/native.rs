@@ -51,6 +51,10 @@ impl IMFMediaEngineNotify_Impl for Notify_Impl {
             MF_MEDIA_ENGINE_EVENT_PROGRESS => Message::Progress,
             MF_MEDIA_ENGINE_EVENT_ENDED => Message::Ended,
             MF_MEDIA_ENGINE_EVENT_TIMEUPDATE => Message::TimeUpdate,
+            MF_MEDIA_ENGINE_EVENT_DURATIONCHANGE
+            | MF_MEDIA_ENGINE_EVENT_LOADEDMETADATA
+            | MF_MEDIA_ENGINE_EVENT_TRACKSCHANGE
+            | MF_MEDIA_ENGINE_EVENT_DOWNLOADCOMPLETE => Message::TimelineChanged,
             MF_MEDIA_ENGINE_EVENT_ERROR => Message::Error(anyhow::anyhow!(
                 "Media Foundation error {code} ({detail:#010x})"
             )),

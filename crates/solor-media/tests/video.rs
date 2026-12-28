@@ -177,6 +177,54 @@ fn mute_survives_source_replacement_and_restores_the_selected_gain() -> Result<(
 }
 
 #[test]
+fn timeline_during_open_controls_seek_availability_and_limits() -> Result<()> {
+    use solor_media::PlaybackTimeline;
+
+    struct Live(Backend);
+    impl VideoBackend for Live {
+        fn open(
+            &mut self,
+            source: &MediaSource,
+            notify: VideoObserver,
+            cancel: &VideoOpenCancellation,
+        ) -> Result<Box<dyn VideoSession>> {
+            notify(VideoEvent::Timeline(PlaybackTimeline {
+                position: Duration::ZERO,
+                duration: None,
+                seekable: false,
+            }));
+            self.0.open(source, notify, cancel)
+        }
+    }
+
+    let wait = Duration::from_secs(3);
+    let (opened, sessions) = mpsc::sync_channel(0);
+    let player = VideoPlayer::with_backend(Live(Backend(opened)))?;
+    player.open("stream")?;
+    let (notify, output) = sessions.recv_timeout(wait)?;
+    player.play()?;
+    assert_eq!(output.recv_timeout(wait)?, Output::Gain(1.0));
+    assert_eq!(output.recv_timeout(wait)?, Output::Play);
+    notify(VideoEvent::State(PlaybackState::Playing));
+    assert!(player.seek(Duration::from_secs(3)).is_err());
+    assert!(!MediaControls::playback(&player).capabilities.seek);
+
+    let end = Duration::from_secs(5);
+    notify(VideoEvent::Timeline(PlaybackTimeline {
+        position: Duration::from_secs(1),
+        duration: Some(end),
+        seekable: true,
+    }));
+    assert!(MediaControls::playback(&player).capabilities.seek);
+    player.seek(Duration::from_secs(8))?;
+    assert_eq!(
+        output.recv_timeout(wait)?,
+        Output::Seek(end, SeekMode::Accurate)
+    );
+    Ok(())
+}
+
+#[test]
 fn queued_scrubs_keep_the_latest_preview_and_preserve_the_release_position() -> Result<()> {
     let (opened, sessions) = mpsc::sync_channel(0);
     let player = VideoPlayer::with_backend(Backend(opened))?;

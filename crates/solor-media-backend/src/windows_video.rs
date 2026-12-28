@@ -6,12 +6,16 @@ use futures_channel::oneshot;
 use native::Engine;
 use solor_base::Instant;
 use solor_media_core::{
-    MediaSource, PlaybackState, SeekMode, StreamInfo, Url, VideoBackend, VideoEvent, VideoFrame,
-    VideoFrameExtractor, VideoObserver, VideoOpenCancellation, VideoSession,
+    MediaSource, PlaybackState, PlaybackTimeline, SeekMode, StreamInfo, Url, VideoBackend,
+    VideoEvent, VideoFrame, VideoFrameExtractor, VideoObserver, VideoOpenCancellation,
+    VideoSession,
 };
 use std::{
     ops::RangeInclusive,
-    sync::mpsc::{self, Receiver, RecvTimeoutError, Sender},
+    sync::{
+        Arc, Mutex,
+        mpsc::{self, Receiver, RecvTimeoutError, Sender},
+    },
     thread::{self, JoinHandle},
     time::Duration,
 };
@@ -63,6 +67,7 @@ enum Message {
     Complete(Completion),
     Ended,
     TimeUpdate,
+    TimelineChanged,
     Buffering(bool),
     Stalled,
     Progress,
@@ -77,8 +82,15 @@ enum Output {
     Preview(Option<i64>),
 }
 
+#[derive(Default, PartialEq)]
+struct Timeline {
+    duration: Option<Duration>,
+    seekable: bool,
+}
+
 struct Worker {
     engine: Engine,
+    timeline: Arc<Mutex<Timeline>>,
     events: Receiver<Message>,
     output: Output,
     playing: bool,
@@ -90,11 +102,33 @@ struct Worker {
 }
 
 impl Worker {
+    fn refresh_timeline(&self) {
+        let duration = self.engine.duration();
+        let seekable = self.engine.seekable();
+        let next = Timeline { duration, seekable };
+        {
+            let mut current = self.timeline.lock().unwrap();
+            if *current == next {
+                return;
+            }
+            *current = next;
+        }
+        if let Output::Playback(notify) = &self.output {
+            let position = self.engine.position().unwrap_or_default();
+            notify(VideoEvent::Timeline(PlaybackTimeline {
+                position: duration.map_or(position, |end| position.min(end)),
+                duration,
+                seekable,
+            }));
+        }
+    }
+
     fn wait(&mut self, expected: Completion) -> Result<Option<i64>> {
         let mut deadline = Instant::now() + Duration::from_secs(15);
         let mut complete = false;
         let mut ticks = None;
-        loop {
+        let mut timeline_changed = expected == Completion::Ready;
+        let frame = loop {
             // Frame-server seeks and steps can require a tick to complete. The
             // completion event alone may still refer to the previous bitmap.
             if complete || expected != Completion::Ready {
@@ -115,14 +149,14 @@ impl Worker {
                     {
                         ticks = None;
                     } else {
-                        return Ok(Some(time));
+                        break Some(time);
                     }
                 }
             }
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
                 if complete && expected == Completion::Seeked && !self.playing {
-                    return Ok(None);
+                    break None;
                 }
                 bail!("Media Foundation timed out waiting for {expected:?}");
             }
@@ -137,13 +171,12 @@ impl Worker {
                     bail!("video open cancelled")
                 }
                 Ok(Message::Buffering(active)) => self.set_buffering(active),
+                Ok(Message::TimelineChanged | Message::Progress) => timeline_changed = true,
                 Ok(Message::Subtitle(event)) => self.subtitle(event),
                 Ok(Message::Loaded) => {
                     ensure!(self.engine.has_video(), "source has no video stream")
                 }
-                Ok(Message::Ended) if self.engine.ended() => {
-                    return Ok(None);
-                }
+                Ok(Message::Ended) if self.engine.ended() => break None,
                 Ok(Message::Complete(event)) if event == expected => {
                     complete = true;
                     if expected == Completion::Seeked && !self.playing {
@@ -156,7 +189,12 @@ impl Worker {
                 }
                 _ => {}
             }
+        };
+        // Reloads can expose transient durations before the first frame is ready.
+        if timeline_changed {
+            self.refresh_timeline();
         }
+        Ok(frame)
     }
 
     fn subtitle(&mut self, event: native::SubtitleEvent) {
@@ -314,9 +352,13 @@ impl Worker {
                     self.stalled = true;
                     since = Instant::now();
                 }
-                Message::Progress if self.stalled => {
-                    self.stalled = false;
-                    self.set_buffering(false);
+                Message::TimelineChanged => self.refresh_timeline(),
+                Message::Progress => {
+                    self.refresh_timeline();
+                    if self.stalled {
+                        self.stalled = false;
+                        self.set_buffering(false);
+                    }
                 }
                 Message::Buffering(active) => {
                     self.stalled = false;
@@ -342,8 +384,7 @@ impl Worker {
 struct Session {
     events: Sender<Message>,
     thread: Option<JoinHandle<()>>,
-    duration: Option<Duration>,
-    seekable: bool,
+    timeline: Arc<Mutex<Timeline>>,
     rates: RangeInclusive<f64>,
 }
 
@@ -398,6 +439,7 @@ impl Session {
                         Engine::open(source, native, matches!(output, Output::Playback(_)))?;
                     let mut worker = Worker {
                         engine,
+                        timeline: Arc::default(),
                         events: inbox,
                         output,
                         playing: false,
@@ -427,9 +469,8 @@ impl Session {
                         return;
                     }
                 };
-                let engine = &worker.engine;
                 if ready
-                    .send(Ok((engine.duration(), engine.seekable(), engine.rates())))
+                    .send(Ok((worker.timeline.clone(), worker.engine.rates())))
                     .is_err()
                 {
                     return;
@@ -438,12 +479,11 @@ impl Session {
                     worker.state(PlaybackState::Failed(format!("{error:#}")));
                 }
             })?;
-        let (duration, seekable, rates) = reply.recv()??;
+        let (timeline, rates) = reply.recv()??;
         Ok(Self {
             events,
             thread: Some(thread),
-            duration,
-            seekable,
+            timeline,
             rates,
         })
     }
@@ -488,7 +528,7 @@ impl VideoFrameExtractor for Extractor {
     ) -> std::pin::Pin<Box<dyn Future<Output = Result<VideoFrame>> + '_>> {
         Box::pin(async move {
             ensure!(
-                self.session.duration.is_none_or(|end| position < end),
+                self.session.duration().is_none_or(|end| position < end),
                 "requested time is past the last video frame"
             );
             // Dropping a future doesn't stop an in-flight Media Foundation seek.
@@ -550,14 +590,14 @@ impl VideoSession for Session {
         })
     }
     fn duration(&self) -> Option<Duration> {
-        self.duration
+        self.timeline.lock().unwrap().duration
     }
     fn is_seekable(&self) -> bool {
-        self.seekable
+        self.timeline.lock().unwrap().seekable
     }
     fn position(&self) -> Option<Duration> {
         let position = self.call(|w| Ok(w.engine.position())).ok()??;
-        Some(self.duration.map_or(position, |end| position.min(end)))
+        Some(self.duration().map_or(position, |end| position.min(end)))
     }
     fn buffered_ranges(&self) -> Option<Vec<std::ops::Range<Duration>>> {
         self.call(|w| Ok(w.engine.buffered_ranges())).ok()?
