@@ -9,6 +9,7 @@ use std::{
     process::{Command, Stdio},
 };
 
+mod config;
 mod image_worker;
 mod split;
 
@@ -99,6 +100,7 @@ fn is_export(output: &Path) -> bool {
 }
 
 fn bundle(options: &BuildOptions, package: &Package, target: &Target, output: &Path) -> Result<()> {
+    let config = config::WebConfig::read(package)?;
     let mut options = options.clone();
     if options.split_pages {
         let dependency = package.dependencies.iter().find(|dependency| {
@@ -167,6 +169,7 @@ fn bundle(options: &BuildOptions, package: &Package, target: &Target, output: &P
     };
     let entry = format!("{directory}{BINDINGS}.js");
     let image_worker = image_worker.map(|name| format!("{directory}{name}"));
+    config.write_assets(output)?;
     fs::write(
         output.join("index.html"),
         page(
@@ -174,6 +177,7 @@ fn bundle(options: &BuildOptions, package: &Package, target: &Target, output: &P
             &entry,
             options.renderer,
             image_worker.as_deref(),
+            &config,
         ),
     )?;
     Ok(())
@@ -184,12 +188,14 @@ fn page(
     entry: &str,
     renderer: Option<WebRenderer>,
     image_worker: Option<&str>,
+    config: &config::WebConfig,
 ) -> String {
     let renderer = match renderer {
         Some(WebRenderer::Cpu) => r#" data-solor-renderer="cpu""#,
         Some(WebRenderer::Gpu) => r#" data-solor-renderer="gpu""#,
         None => "",
     };
+    let head_links = config.html_head_links();
     let image_worker = image_worker.map_or_else(String::new, |entry| {
         format!(
             "  globalThis.__solorImageWorkerUrl = new URL(\"./{entry}\", import.meta.url).href;\n"
@@ -201,7 +207,7 @@ fn page(
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{package}</title>
-<style>
+{head_links}<style>
   body {{ margin: 0; font-family: system-ui, sans-serif; }}
   canvas {{ display: block; width: 100vw; height: 100vh; touch-action: none; }}
 </style>
