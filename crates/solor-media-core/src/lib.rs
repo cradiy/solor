@@ -8,7 +8,7 @@ mod artwork;
 ))]
 mod browser;
 pub mod frame;
-#[cfg(all(feature = "symphonia-metadata", not(target_os = "android")))]
+#[cfg(all(feature = "mp4-metadata", not(target_os = "android")))]
 pub mod metadata;
 #[cfg(feature = "controls")]
 pub use artwork::MediaArtwork;

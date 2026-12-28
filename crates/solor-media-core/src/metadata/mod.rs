@@ -1,15 +1,25 @@
 //! Tag and artwork extraction for Symphonia-backed media sources.
-#[path = "id3.rs"]
+#[cfg(feature = "symphonia-metadata")]
 mod id3;
+#[cfg(feature = "symphonia-metadata")]
 pub use id3::PROBE;
-#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+#[cfg(all(
+    feature = "symphonia-metadata",
+    target_arch = "wasm32",
+    target_os = "unknown"
+))]
 pub mod browser;
 
 /// Maximum embedded picture size considered during metadata probing.
 pub const MAX_COVER_BYTES: usize = 16 * 1024 * 1024;
 
 use crate::TrackMetadata;
-use symphonia::core::meta::{Metadata, StandardTag, StandardVisualKey};
+use symphonia::core::{
+    common::Limit,
+    formats::TrackType,
+    io::{MediaSource, MediaSourceStream},
+    meta::{Metadata, MetadataOptions, StandardTag, StandardVisualKey},
+};
 
 /// Merges tags and artwork for the selected track into its playback metadata.
 pub fn read(mut log: Metadata<'_>, track: Option<u32>, metadata: &mut TrackMetadata) {
@@ -59,4 +69,40 @@ pub fn read(mut log: Metadata<'_>, track: Option<u32>, metadata: &mut TrackMetad
         })
         .min_by_key(|v| v.usage != Some(StandardVisualKey::FrontCover))
         .map(|v| v.data.clone());
+}
+
+/// Reads embedded tags from a local video without fetching network sources.
+#[cfg(not(target_family = "wasm"))]
+pub fn video(source: &crate::MediaSource) -> Option<TrackMetadata> {
+    let path = match source {
+        crate::MediaSource::File(path) => path.as_path(),
+        crate::MediaSource::Handle(file) => file.path()?,
+        crate::MediaSource::Url(_) => return None,
+    };
+    probe(Box::new(std::fs::File::open(path).ok()?), TrackType::Video)
+}
+
+/// Reads container and default-track tags from a synchronous media source.
+pub fn probe(source: Box<dyn MediaSource + '_>, track_type: TrackType) -> Option<TrackMetadata> {
+    let stream = MediaSourceStream::new(source, Default::default());
+    let options = MetadataOptions::default().limit_visual_bytes(Limit::Maximum(MAX_COVER_BYTES));
+    #[cfg(feature = "symphonia-metadata")]
+    let probe = &*PROBE;
+    #[cfg(not(feature = "symphonia-metadata"))]
+    let probe = symphonia::default::get_probe();
+    let mut format = probe
+        .probe(&Default::default(), stream, Default::default(), options)
+        .ok()?;
+    let track = format.default_track(track_type).map(|track| track.id);
+    selected_tags(format.metadata(), track)
+}
+
+fn selected_tags(metadata: Metadata<'_>, track: Option<u32>) -> Option<TrackMetadata> {
+    let mut tags = TrackMetadata::default();
+    read(metadata, track, &mut tags);
+    (tags.title.is_some()
+        || tags.album.is_some()
+        || !tags.artists.is_empty()
+        || tags.cover.is_some())
+    .then_some(tags)
 }

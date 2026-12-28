@@ -10,7 +10,8 @@ description = "Playback session contracts"
 workspace = true
 
 [features]
-symphonia-metadata = ["controls", "dep:symphonia"]
+mp4-metadata = ["controls", "dep:symphonia"]
+symphonia-metadata = ["mp4-metadata", "symphonia/all-meta", "symphonia/flac", "symphonia/mp3", "symphonia/ogg", "symphonia/wav"]
 default = []
 controls = ["dep:anyhow", "dep:futures-core", "dep:solor-io", "dep:url"]
 audio = ["controls"]

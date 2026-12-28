@@ -7,12 +7,9 @@ use std::{
     io::{self, Cursor, Read, Seek, SeekFrom},
     sync::Mutex,
 };
-use symphonia::core::{
-    common::Limit,
-    formats::TrackType,
-    io::{MediaSource, MediaSourceStream},
-    meta::MetadataOptions,
-};
+use symphonia::core::{formats::TrackType, io::MediaSource};
+
+use super::{probe, selected_tags};
 
 mod wave;
 
@@ -188,28 +185,4 @@ async fn mp4_metadata(reader: &mut FileReader) -> Result<Vec<u8>> {
     } else {
         Vec::new()
     })
-}
-
-fn probe(source: Box<dyn MediaSource + '_>, track_type: TrackType) -> Option<TrackMetadata> {
-    let stream = MediaSourceStream::new(source, Default::default());
-    let options =
-        MetadataOptions::default().limit_visual_bytes(Limit::Maximum(super::MAX_COVER_BYTES));
-    let mut format = super::PROBE
-        .probe(&Default::default(), stream, Default::default(), options)
-        .ok()?;
-    let track = format.default_track(track_type).map(|track| track.id);
-    selected_tags(format.metadata(), track)
-}
-
-fn selected_tags(
-    metadata: symphonia::core::meta::Metadata<'_>,
-    track: Option<u32>,
-) -> Option<TrackMetadata> {
-    let mut tags = TrackMetadata::default();
-    super::read(metadata, track, &mut tags);
-    (tags.title.is_some()
-        || tags.album.is_some()
-        || !tags.artists.is_empty()
-        || tags.cover.is_some())
-    .then_some(tags)
 }

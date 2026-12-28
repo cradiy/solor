@@ -6,9 +6,9 @@ use futures_channel::oneshot;
 use native::Engine;
 use solor_base::Instant;
 use solor_media_core::{
-    MediaSource, PlaybackState, PlaybackTimeline, SeekMode, StreamInfo, Url, VideoBackend,
-    VideoEvent, VideoFrame, VideoFrameExtractor, VideoObserver, VideoOpenCancellation,
-    VideoSession,
+    MediaSource, PlaybackState, PlaybackTimeline, SeekMode, StreamInfo, TrackMetadata, Url,
+    VideoBackend, VideoEvent, VideoFrame, VideoFrameExtractor, VideoObserver,
+    VideoOpenCancellation, VideoSession,
 };
 use std::{
     ops::RangeInclusive,
@@ -386,6 +386,7 @@ struct Session {
     thread: Option<JoinHandle<()>>,
     timeline: Arc<Mutex<Timeline>>,
     rates: RangeInclusive<f64>,
+    metadata: Option<Arc<TrackMetadata>>,
 }
 
 impl VideoBackend for SystemVideoBackend {
@@ -405,12 +406,14 @@ impl VideoBackend for SystemVideoBackend {
         notify: VideoObserver,
         cancel: &VideoOpenCancellation,
     ) -> Result<Box<dyn VideoSession>> {
-        Ok(Box::new(Session::open(
+        let mut session = Session::open(
             source,
             Output::Playback(notify),
             Some(cancel),
             self.subtitle_cues,
-        )?))
+        )?;
+        session.metadata = solor_media_core::metadata::video(source).map(Arc::new);
+        Ok(Box::new(session))
     }
 }
 
@@ -485,6 +488,7 @@ impl Session {
             thread: Some(thread),
             timeline,
             rates,
+            metadata: None,
         })
     }
 
@@ -548,6 +552,10 @@ impl VideoFrameExtractor for Extractor {
 }
 
 impl VideoSession for Session {
+    fn metadata(&self) -> Option<Arc<TrackMetadata>> {
+        self.metadata.clone()
+    }
+
     fn audio_streams(&mut self) -> Vec<StreamInfo> {
         self.call(|w| w.engine.audio_streams())
             .unwrap_or_else(|error| {
