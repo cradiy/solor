@@ -77,7 +77,8 @@ Read only the relevant references. Use the application's target and feature flag
 | Enter, exit or observe fullscreen at runtime | [Fullscreen windows and browser gestures](references/platforms.md#switch-fullscreen-at-runtime) |
 | Diagnose low window FPS compared with headless rendering | [Frame pacing and presentation](references/platforms.md#diagnose-window-frame-rates) |
 | Pick, share or save files, load images, play audio or video | [Application recipes](references/recipes.md) |
-| Launch, diagnose or package a target with `solor` or `cargo solor`, open windows or integrate system services | [CLI and platform integration](references/platforms.md) |
+| Launch, diagnose or package a target with `solor`, open windows or integrate system services | [CLI and platform integration](references/platforms.md) |
+| Configure `[package.metadata.solor*]` properties (app ID, Web/Android icons, permissions, deep links, Gradle) or check `solor` CLI flags | [CLI and Cargo metadata reference](references/cli-metadata.md) |
 | Investigate focus, layout, stale state or unexpected redraws | [Inspector and verification](references/components.md#choose-the-verification-boundary) |
 
 In an external project use the installed `solor` CLI. In the Solor checkout use `cargo solor`. Specify the platform, package, `--bin` or `--example` and required `-F` features. Check browser, device, IME, terminal and GPU behavior on the intended host when those are part of the task.
