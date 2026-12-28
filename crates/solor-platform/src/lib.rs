@@ -115,7 +115,7 @@ pub use solor_render_gpu::{
     cached_gpu_canvas, gpu_canvas,
 };
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
-pub use solor_web::{WebView, register_web_font};
+pub use solor_web::{WebView, query_local_font_families, register_web_font};
 
 /// Registers an embedded font before creating a UI and returns its first family.
 /// On Web, also loads a regular face into the document for browser fallbacks.
@@ -136,6 +136,84 @@ pub async fn register_font(
     #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
     {
         Ok(fonts.add_font(bytes)?)
+    }
+}
+
+/// Lists sorted, deduplicated font family names available from the host platform.
+///
+/// On Web, queries the browser's Local Font Access API (`window.queryLocalFonts()`, which may
+/// require a user gesture and permission grant) and merges families registered in `document.fonts`.
+/// On desktop and Android, enumerates the host's installed system fonts via [`solor::text::Fonts::system`].
+/// To read families already loaded in an active [`solor::TextShaper`] without re-scanning system fonts,
+/// prefer [`solor::TextShaper::font_families`].
+pub async fn system_font_families() -> Result<Vec<solor::SharedString>> {
+    #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+    {
+        solor_web::query_local_font_families().await
+    }
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "android"))]
+    {
+        Ok(solor::text::Fonts::system()
+            .families()
+            .into_iter()
+            .map(solor::SharedString::from)
+            .collect())
+    }
+    #[cfg(not(any(
+        target_os = "linux",
+        target_os = "macos",
+        target_os = "android",
+        all(target_arch = "wasm32", target_os = "unknown")
+    )))]
+    {
+        Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "system font enumeration is unavailable on this target",
+        )
+        .into())
+    }
+}
+
+/// Rasterizes an SVG document into a premultiplied RGBA8 [`solor::ImageAsset`] at `width × height`.
+///
+/// On Web, renders the SVG through the browser's native SVG engine (supporting `<text>` and
+/// browser/web fonts) onto an offscreen canvas without PNG encoding.
+/// On desktop and Android, rasterizes the SVG using [`solor::SvgAsset::rasterize`] (`usvg`/`resvg`,
+/// which builds without embedded SVG `<text>` shaping).
+pub async fn rasterize_svg(svg: &str, width: u32, height: u32) -> Result<solor::ImageAsset> {
+    use std::io::{Error, ErrorKind};
+
+    if svg.trim().is_empty() {
+        return Err(Error::new(ErrorKind::InvalidInput, "SVG source must not be empty").into());
+    }
+    if width == 0 || height == 0 {
+        return Err(Error::new(
+            ErrorKind::InvalidInput,
+            "SVG raster dimensions must be positive",
+        )
+        .into());
+    }
+
+    #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+    {
+        solor_web::rasterize_svg(svg, width, height).await
+    }
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "android"))]
+    {
+        solor::SvgAsset::from_bytes(svg.as_bytes())?.rasterize(width, height)
+    }
+    #[cfg(not(any(
+        target_os = "linux",
+        target_os = "macos",
+        target_os = "android",
+        all(target_arch = "wasm32", target_os = "unknown")
+    )))]
+    {
+        Err(Error::new(
+            ErrorKind::Unsupported,
+            "SVG rasterization is unavailable on this target",
+        )
+        .into())
     }
 }
 

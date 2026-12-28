@@ -389,3 +389,15 @@ fn styled_text_layout_with_and_from_geometry_reuse_cache_and_draw_decorations() 
     assert!(frame.draws().iter().any(|d| matches!(d, Draw::Text { .. })));
     Ok(())
 }
+
+#[test]
+fn text_shaper_font_families_returns_sorted_loaded_families() -> anyhow::Result<()> {
+    use solor::{SharedString, Ui};
+
+    let ui = Ui::with_font(
+        include_bytes!("../../../fixtures/fonts/NotoSansCJKsc-fixture.otf").to_vec(),
+    )?;
+    let families = ui.text_shaper().font_families();
+    assert_eq!(families, vec![SharedString::from("Noto Sans CJK SC")]);
+    Ok(())
+}

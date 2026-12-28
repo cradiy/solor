@@ -51,6 +51,27 @@ impl SvgAsset {
             height: px(size.height()),
         }
     }
+
+    /// Rasterizes the full SVG into a premultiplied RGBA8 [`crate::ImageAsset`] at `width × height`.
+    ///
+    /// Note that `solor` builds `usvg` without its embedded text-shaping feature; on Web, use
+    /// `solor_web::rasterize_svg` (or `solor_platform::rasterize_svg`) to render SVG `<text>`
+    /// through the browser's native SVG engine.
+    #[cfg(feature = "svg-raster")]
+    pub fn rasterize(&self, width: u32, height: u32) -> Result<crate::ImageAsset> {
+        anyhow::ensure!(
+            width > 0 && height > 0,
+            "SVG raster dimensions must be positive"
+        );
+        let bounds = crate::raster::Clip {
+            left: 0,
+            top: 0,
+            right: i64::from(width),
+            bottom: i64::from(height),
+        };
+        let rgba = crate::raster::svg::SvgRaster::new(self, bounds, bounds)?.rgba()?;
+        crate::ImageAsset::from_premultiplied_rgba8(width, height, rgba)
+    }
 }
 
 impl PartialEq for SvgAsset {

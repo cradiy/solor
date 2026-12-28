@@ -41,12 +41,14 @@ mod presentation;
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 mod sharing;
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+mod svg;
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 mod text;
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 mod window_state;
 
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
-pub use font::register_web_font;
+pub use font::{query_local_font_families, register_web_font};
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 pub use lifecycle::{app_lifecycle, observe_app_lifecycle};
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
@@ -55,6 +57,8 @@ pub use logging::init_web_logging;
 pub use open_url::open_url;
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 pub use sharing::share;
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+pub use svg::rasterize_svg;
 
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 use presentation::{CanvasRenderer, Frame};

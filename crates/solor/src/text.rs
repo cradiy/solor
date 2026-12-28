@@ -1208,6 +1208,26 @@ impl TextShaper {
         self.system.cell_size()
     }
 
+    /// Returns the sorted, deduplicated font family names loaded in this shaper's database.
+    ///
+    /// Reuses the shared [`Engine`] font database without re-scanning system fonts.
+    pub fn font_families(&self) -> Vec<SharedString> {
+        let engine = self.system.engine().borrow();
+        let mut names: Vec<SharedString> = engine
+            .fonts
+            .db()
+            .faces()
+            .flat_map(|face| {
+                face.families
+                    .iter()
+                    .map(|(name, _)| SharedString::from(name.as_str()))
+            })
+            .collect();
+        names.sort_unstable();
+        names.dedup();
+        names
+    }
+
     /// Returns whether two shapers share the same underlying font system and cache.
     pub fn shares_fonts_with(&self, other: &Self) -> bool {
         self.system.shares_storage_with(&other.system)
