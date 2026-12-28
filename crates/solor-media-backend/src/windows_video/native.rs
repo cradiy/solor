@@ -41,6 +41,14 @@ impl IMFMediaEngineNotify_Impl for Notify_Impl {
             MF_MEDIA_ENGINE_EVENT_LOADEDDATA => Message::Loaded,
             MF_MEDIA_ENGINE_EVENT_SEEKED => Message::Complete(Completion::Seeked),
             MF_MEDIA_ENGINE_EVENT_FRAMESTEPCOMPLETED => Message::Complete(Completion::Stepped),
+            MF_MEDIA_ENGINE_EVENT_BUFFERINGSTARTED | MF_MEDIA_ENGINE_EVENT_WAITING => {
+                Message::Buffering(true)
+            }
+            MF_MEDIA_ENGINE_EVENT_BUFFERINGENDED
+            | MF_MEDIA_ENGINE_EVENT_CANPLAY
+            | MF_MEDIA_ENGINE_EVENT_PLAYING => Message::Buffering(false),
+            MF_MEDIA_ENGINE_EVENT_STALLED => Message::Stalled,
+            MF_MEDIA_ENGINE_EVENT_PROGRESS => Message::Progress,
             MF_MEDIA_ENGINE_EVENT_ENDED => Message::Ended,
             MF_MEDIA_ENGINE_EVENT_TIMEUPDATE => Message::TimeUpdate,
             MF_MEDIA_ENGINE_EVENT_ERROR => Message::Error(anyhow::anyhow!(
@@ -84,6 +92,8 @@ pub(super) struct Engine {
     imaging: IWICImagingFactory,
     bitmap: Option<(u32, u32, IWICBitmap)>,
     source: Source,
+    #[cfg(feature = "network")]
+    reads: Option<stream::Reads>,
     pub(super) subtitles: Option<Subtitles>,
     _runtime: Runtime,
 }
@@ -121,6 +131,8 @@ impl Engine {
                 imaging,
                 bitmap: None,
                 source,
+                #[cfg(feature = "network")]
+                reads: None,
                 _runtime: runtime,
             }
         };
@@ -131,11 +143,15 @@ impl Engine {
                     engine.media.SetSource(&BSTR::from(uri.as_str()))?;
                     engine.media.Load()?;
                 }
+                Ok(engine)
             }
             #[cfg(feature = "network")]
-            Source::Stream(_) => engine.reload()?,
+            Source::Stream(_) => {
+                let mut engine = engine;
+                engine.reload()?;
+                Ok(engine)
+            }
         }
-        Ok(engine)
     }
 
     // SAFETY: Calls below use the live engine on its owner thread, before Shutdown.
@@ -154,6 +170,29 @@ impl Engine {
     pub fn position(&self) -> Option<Duration> {
         Duration::try_from_secs_f64(unsafe { self.media.GetCurrentTime() }).ok()
     }
+    pub fn buffered_ranges(&self) -> Option<Vec<std::ops::Range<Duration>>> {
+        // Media Foundation treats our seekable IStream as a fully cached file.
+        #[cfg(feature = "network")]
+        if self.reads.is_some() {
+            return None;
+        }
+        // SAFETY: The range object stays on the engine thread and is indexed by its own length.
+        unsafe {
+            let buffered = self.media.GetBuffered().ok()?;
+            let mut ranges = Vec::new();
+            for index in 0..buffered.GetLength() {
+                let start = Duration::try_from_secs_f64(buffered.GetStart(index).ok()?).ok()?;
+                let end = Duration::try_from_secs_f64(buffered.GetEnd(index).ok()?).ok()?;
+                if start > end {
+                    return None;
+                }
+                if start < end {
+                    ranges.push(start..end);
+                }
+            }
+            Some(ranges)
+        }
+    }
     pub fn seekable(&self) -> bool {
         unsafe {
             self.media
@@ -161,13 +200,25 @@ impl Engine {
                 .is_ok_and(|ranges| ranges.GetLength() > 0)
         }
     }
-    pub fn reload(&self) -> Result<()> {
+    pub fn is_network(&self) -> bool {
+        !matches!(self.source, Source::Uri(_))
+    }
+    pub fn pending_read(&self) -> Option<usize> {
+        #[cfg(feature = "network")]
+        if let Some(reads) = &self.reads {
+            return reads.pending();
+        }
+        None
+    }
+    pub fn reload(&mut self) -> Result<()> {
         unsafe {
             match &self.source {
                 Source::Uri(_) => self.media.Load()?,
                 #[cfg(feature = "network")]
                 Source::Stream(request) => {
-                    if let Some(stream) = stream::open(request)? {
+                    self.reads = None;
+                    if let Some((stream, reads)) = stream::open(request)? {
+                        self.reads = Some(reads);
                         // SetSourceFromByteStream starts loading. An explicit Load
                         // would reopen the URL outside the application's transport.
                         self.media

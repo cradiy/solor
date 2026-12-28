@@ -4,7 +4,10 @@ use solor_media_core::MediaRequest;
 use std::{
     ffi::c_void,
     io::{Read, Seek, SeekFrom},
-    sync::Mutex,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
 };
 use windows::{
     Win32::{
@@ -18,7 +21,26 @@ use windows::{
     core::{HRESULT, Ref, Result, implement},
 };
 
-pub(super) fn open(request: &MediaRequest) -> anyhow::Result<Option<IMFByteStream>> {
+#[derive(Clone, Default)]
+pub(super) struct Reads(Arc<AtomicUsize>);
+
+impl Reads {
+    fn track<T>(&self, operation: impl FnOnce() -> T) -> T {
+        self.0.fetch_add(1, Ordering::Relaxed);
+        let result = operation();
+        self.0.fetch_add(1, Ordering::Relaxed);
+        result
+    }
+
+    // Cursor access is serialized. An odd sequence identifies a specific
+    // outstanding read, so successive short reads never look like one stall.
+    pub(super) fn pending(&self) -> Option<usize> {
+        let sequence = self.0.load(Ordering::Relaxed);
+        (sequence % 2 == 1).then_some(sequence)
+    }
+}
+
+pub(super) fn open(request: &MediaRequest) -> anyhow::Result<Option<(IMFByteStream, Reads)>> {
     let reader = HttpReader::open_request(request)?;
     if !reader.is_seekable() {
         ensure!(
@@ -28,9 +50,11 @@ pub(super) fn open(request: &MediaRequest) -> anyhow::Result<Option<IMFByteStrea
         return Ok(None);
     }
     let length = reader.byte_len().context("missing video length")?;
+    let reads = Reads::default();
     let stream: IStream = HttpStream {
         length,
         cursor: Mutex::new(Cursor {
+            reads: reads.clone(),
             reader,
             data: vec![0; length.min(128 * 1024) as usize].into_boxed_slice(),
             start: 0,
@@ -41,7 +65,10 @@ pub(super) fn open(request: &MediaRequest) -> anyhow::Result<Option<IMFByteStrea
     .into();
     // SAFETY: Media Foundation retains the COM stream. Its callbacks serialize
     // access to the underlying reader without borrowing the playback thread.
-    Ok(Some(unsafe { MFCreateMFByteStreamOnStream(&stream)? }))
+    Ok(Some((
+        unsafe { MFCreateMFByteStreamOnStream(&stream)? },
+        reads,
+    )))
 }
 
 #[implement(IStream)]
@@ -51,6 +78,7 @@ struct HttpStream {
 }
 
 struct Cursor {
+    reads: Reads,
     reader: HttpReader,
     data: Box<[u8]>,
     start: u64,
@@ -65,13 +93,16 @@ impl Cursor {
             || self.position > end
             || (self.position == end && self.used == self.data.len())
         {
-            self.reader.seek(SeekFrom::Start(self.position))?;
+            self.reads
+                .track(|| self.reader.seek(SeekFrom::Start(self.position)))?;
             self.start = self.position;
             self.used = 0;
         }
         let offset = (self.position - self.start) as usize;
         if offset == self.used {
-            self.used += self.reader.read(&mut self.data[self.used..])?;
+            self.used += self
+                .reads
+                .track(|| self.reader.read(&mut self.data[self.used..]))?;
         }
         Ok(&self.data[offset..self.used])
     }

@@ -222,6 +222,11 @@ pub trait VideoSession {
         None
     }
 
+    /// Buffered intervals on the media timeline, or none when the decoder cannot report them.
+    fn buffered_ranges(&self) -> Option<Vec<std::ops::Range<Duration>>> {
+        None
+    }
+
     /// Tags and embedded artwork of the prepared source.
     fn metadata(&self) -> Option<Arc<TrackMetadata>> {
         None

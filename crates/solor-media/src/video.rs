@@ -333,6 +333,7 @@ enum Command {
     ApplyBuffering,
     Stop,
     Timeline(futures_channel::oneshot::Sender<Option<PlaybackTimeline>>),
+    BufferedRanges(oneshot::Sender<Option<Vec<std::ops::Range<Duration>>>>),
     NextFrame,
     Seek(Duration, SeekMode),
     Volume,
@@ -641,6 +642,13 @@ impl VideoPlayer {
             .playback
             .session_source(Some(source))?;
         Ok((source, result?))
+    }
+
+    /// Queries buffered intervals for the current opening. An empty list means
+    /// no media is buffered. `None` means the decoder cannot report coverage.
+    pub async fn buffered_ranges(&self) -> Result<Option<Vec<std::ops::Range<Duration>>>> {
+        let (_, ranges) = self.session_command(None, Command::BufferedRanges).await?;
+        Ok(ranges)
     }
 
     /// Sets linear volume from zero to one and unmutes the player.
@@ -1001,6 +1009,10 @@ impl Worker {
                 }
             }
             (Command::Stop, Some(s)) => s.stop(),
+            (Command::BufferedRanges(reply), Some(s)) => {
+                let _ = reply.send(s.buffered_ranges());
+                return true;
+            }
             (Command::Timeline(reply), Some(s)) => {
                 let position = s.position();
                 let status = shared.status.lock().unwrap();

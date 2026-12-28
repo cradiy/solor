@@ -16,6 +16,7 @@ use std::{
     time::Duration,
 };
 
+const STALL_GRACE: Duration = Duration::from_millis(350);
 const POLL: Duration = Duration::from_millis(5);
 const SEEK_FRAME_GRACE: Duration = Duration::from_millis(50);
 
@@ -62,6 +63,9 @@ enum Message {
     Complete(Completion),
     Ended,
     TimeUpdate,
+    Buffering(bool),
+    Stalled,
+    Progress,
     Error(anyhow::Error),
     Run(Box<dyn FnOnce(&mut Worker) + Send>),
     CancelOpen,
@@ -81,6 +85,8 @@ struct Worker {
     closed: bool,
     preroll: Option<i64>,
     selected_audio: Option<u32>,
+    buffering: bool,
+    stalled: bool,
 }
 
 impl Worker {
@@ -130,6 +136,7 @@ impl Worker {
                 Ok(Message::CancelOpen) if expected == Completion::Ready => {
                     bail!("video open cancelled")
                 }
+                Ok(Message::Buffering(active)) => self.set_buffering(active),
                 Ok(Message::Subtitle(event)) => self.subtitle(event),
                 Ok(Message::Loaded) => {
                     ensure!(self.engine.has_video(), "source has no video stream")
@@ -160,7 +167,18 @@ impl Worker {
         }
     }
 
+    fn set_buffering(&mut self, active: bool) {
+        if self.buffering != active
+            && self.engine.is_network()
+            && let Output::Playback(notify) = &self.output
+        {
+            self.buffering = active;
+            notify(VideoEvent::Buffering(if active { 0 } else { 100 }));
+        }
+    }
+
     fn present(&mut self, ticks: i64) -> Result<()> {
+        self.set_buffering(false);
         match &mut self.output {
             Output::Playback(notify) => notify(VideoEvent::Frame(self.engine.frame(ticks)?)),
             Output::Preview(ready) => *ready = Some(ticks),
@@ -170,8 +188,13 @@ impl Worker {
 
     fn state(&mut self, state: PlaybackState) {
         self.playing = state == PlaybackState::Playing;
+        let finished = matches!(state, PlaybackState::Ended | PlaybackState::Stopped);
         if let Output::Playback(notify) = &self.output {
             notify(VideoEvent::State(state));
+        }
+        if finished {
+            self.stalled = false;
+            self.set_buffering(false);
         }
     }
 
@@ -197,6 +220,7 @@ impl Worker {
     }
 
     fn seek(&mut self, position: Duration, mode: SeekMode) -> Result<()> {
+        self.stalled = false;
         if self.engine.ended() {
             self.engine.pause()?;
             self.playing = false;
@@ -236,18 +260,47 @@ impl Worker {
 
     fn run(&mut self) -> Result<()> {
         let mut poll = Instant::now();
+        let mut pending = None;
+        let mut since = poll;
         while !self.closed {
-            let event = if self.playing {
-                if Instant::now() >= poll {
-                    if let Some(ticks) = self.engine.tick()? {
-                        self.present(ticks)?;
+            if self.playing && Instant::now() >= poll {
+                if let Some(ticks) = self.engine.tick()? {
+                    self.present(ticks)?;
+                    pending = None;
+                    since = Instant::now();
+                } else {
+                    // Decoded frames can outlast a stalled download. Require a
+                    // sustained gap in both delivery and transport progress.
+                    let read = self.engine.pending_read();
+                    if read != pending || (read.is_none() && !self.stalled) {
+                        if pending.is_some() {
+                            self.set_buffering(false);
+                        }
+                        since = Instant::now();
+                        pending = read;
+                    } else if since.elapsed() >= STALL_GRACE {
+                        self.set_buffering(true);
                     }
-                    poll = Instant::now() + POLL;
                 }
-                match self
-                    .events
-                    .recv_timeout(poll.saturating_duration_since(Instant::now()))
-                {
+                poll = Instant::now() + POLL;
+            }
+
+            let timeout = if self.playing {
+                Some(poll.saturating_duration_since(Instant::now()))
+            } else if self.buffering && pending.is_some() {
+                // Our IStream has no native resume callback once playback pauses.
+                if self.engine.pending_read() != pending {
+                    pending = None;
+                    self.set_buffering(false);
+                    continue;
+                }
+                Some(Duration::from_millis(50))
+            } else {
+                pending = None;
+                None
+            };
+            let event = if let Some(timeout) = timeout {
+                match self.events.recv_timeout(timeout) {
                     Ok(event) => event,
                     Err(RecvTimeoutError::Timeout) => continue,
                     Err(RecvTimeoutError::Disconnected) => break,
@@ -257,6 +310,18 @@ impl Worker {
             };
             match event {
                 Message::Run(command) => command(self),
+                Message::Stalled => {
+                    self.stalled = true;
+                    since = Instant::now();
+                }
+                Message::Progress if self.stalled => {
+                    self.stalled = false;
+                    self.set_buffering(false);
+                }
+                Message::Buffering(active) => {
+                    self.stalled = false;
+                    self.set_buffering(active);
+                }
                 Message::Subtitle(event) => self.subtitle(event),
                 Message::Error(error) => return Err(error),
                 Message::Ended if self.engine.ended() => self.state(PlaybackState::Ended),
@@ -339,6 +404,8 @@ impl Session {
                         closed: false,
                         preroll: None,
                         selected_audio: None,
+                        buffering: false,
+                        stalled: false,
                     };
                     let first = worker
                         .wait(Completion::Ready)?
@@ -491,6 +558,9 @@ impl VideoSession for Session {
     fn position(&self) -> Option<Duration> {
         let position = self.call(|w| Ok(w.engine.position())).ok()??;
         Some(self.duration.map_or(position, |end| position.min(end)))
+    }
+    fn buffered_ranges(&self) -> Option<Vec<std::ops::Range<Duration>>> {
+        self.call(|w| Ok(w.engine.buffered_ranges())).ok()?
     }
     fn playback_rate_range(&self) -> RangeInclusive<f64> {
         self.rates.clone()
