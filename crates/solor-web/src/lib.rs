@@ -85,8 +85,8 @@ use std::{
 use wasm_bindgen::{JsCast, JsError, JsValue, closure::Closure};
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 use web_sys::{
-    Event, EventTarget, HtmlCanvasElement, MediaQueryList, MessageChannel, MessagePort,
-    ResizeObserver,
+    AddEventListenerOptions, Event, EventTarget, HtmlCanvasElement, MediaQueryList, MessageChannel,
+    MessagePort, ResizeObserver,
 };
 
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
@@ -477,6 +477,7 @@ impl WebView {
                 dirty: true,
                 file_drag: None,
                 file_drop_hover: None,
+                gesture_scale: None,
             })
         });
 
@@ -653,6 +654,25 @@ impl Listener {
             callback,
         })
     }
+
+    fn new_non_passive(
+        target: &EventTarget,
+        name: &'static str,
+        callback: Closure<dyn FnMut(Event)>,
+    ) -> BrowserResult<Self> {
+        let options = AddEventListenerOptions::new();
+        options.set_passive(false);
+        target.add_event_listener_with_callback_and_add_event_listener_options(
+            name,
+            callback.as_ref().unchecked_ref(),
+            &options,
+        )?;
+        Ok(Self {
+            target: target.clone(),
+            name,
+            callback,
+        })
+    }
 }
 
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
@@ -715,6 +735,7 @@ struct State {
     dirty: bool,
     file_drag: Option<Origin>,
     file_drop_hover: Option<solor::NodeId>,
+    gesture_scale: Option<f64>,
 }
 
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]

@@ -31,7 +31,8 @@ impl Hover {
             PointerInput::Move(p)
             | PointerInput::Down(p, _)
             | PointerInput::Up(p, _)
-            | PointerInput::Scroll(p, _) => p,
+            | PointerInput::Scroll(p, _)
+            | PointerInput::Pinch { sample: p, .. } => p,
             PointerInput::Leave(id) | PointerInput::Cancel(id) => {
                 self.mice.retain(|m| m.sample.id != id);
                 return;

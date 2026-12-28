@@ -43,6 +43,7 @@ use wayland_client::{
 use wayland_protocols::wp::{
     cursor_shape::v1::client::wp_cursor_shape_manager_v1::WpCursorShapeManagerV1,
     fractional_scale::v1::client::wp_fractional_scale_manager_v1,
+    pointer_gestures::zv1::client::zwp_pointer_gestures_v1::ZwpPointerGesturesV1,
     presentation_time::client::wp_presentation, viewporter::client::wp_viewporter,
 };
 use wayland_protocols::xdg::shell::client::xdg_toplevel::XdgToplevel;
@@ -69,6 +70,7 @@ pub(super) struct Desktop {
     pub(super) seats: Vec<pointer::Seat>,
     pub(super) outputs: Option<super::output::OutputScales>,
     pub(super) pointer_locks: Option<pointer::PointerLocks>,
+    pub(super) pointer_gestures: Option<ZwpPointerGesturesV1>,
     pub(super) cursor_shapes: Option<WpCursorShapeManagerV1>,
     pub(super) rgb_opaque: bool,
     pub(super) rgb_transparent: bool,
@@ -1129,6 +1131,7 @@ impl EventLoop {
                 Activation::bind(&globals, &qh)
             },
             pointer_locks: pointer::PointerLocks::bind(&globals, &qh),
+            pointer_gestures: globals.bind(&qh, 1..=3, ()).ok(),
             cursor_shapes: globals.bind(&qh, 1..=1, ()).ok(),
             ..Desktop::default()
         };

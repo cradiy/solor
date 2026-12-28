@@ -3084,3 +3084,309 @@ fn successive_scroll_targets_share_one_remainder() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn ctrl_wheel_reaches_hit_on_scroll_without_scrolling_built_in_containers() -> Result<()> {
+    use solor::{
+        ScrollHandle,
+        pointer::{Modifiers, PointerInput::Scroll, ScrollDelta},
+    };
+
+    let mut ui = Ui::new();
+    let handle = ScrollHandle::new();
+    let received = ui
+        .context()
+        .signal(Vec::<(Origin, ScrollDelta, bool)>::new());
+    let tracked = handle.clone();
+    let view = ui.mount(component(move |_| {
+        div()
+            .p(px(10.))
+            .on_scroll(move |event, cx| {
+                cx.update(received, |log| {
+                    log.push((
+                        event.pointer.local_position(),
+                        event.delta,
+                        event.pointer.sample.modifiers.control,
+                    ))
+                })
+            })
+            .child(
+                div()
+                    .size(px(40.))
+                    .overflow_y_scroll()
+                    .track_scroll(&tracked)
+                    .child(div().h(px(120.)).flex_shrink(0.)),
+            )
+    }))?;
+    accept(&mut ui, view, 80.)?;
+
+    // Plain wheel scrolls the inner container and does not reach the outer listener.
+    ui.dispatch_pointer(
+        view,
+        Scroll(
+            sample(1, 25., 25.),
+            ScrollDelta {
+                x: px(0.),
+                y: px(20.),
+            },
+        ),
+    )?;
+    accept(&mut ui, view, 80.)?;
+    assert_eq!(handle.metrics().unwrap().offset.y, px(20.));
+    assert!(ui.context().read(received)?.is_empty());
+
+    // Ctrl+wheel bypasses built-in scrolling and reaches the ancestor on_scroll with control=true.
+    let mut ctrl_sample = sample(1, 25., 25.);
+    ctrl_sample.modifiers = Modifiers {
+        control: true,
+        ..Default::default()
+    };
+    let delta = ScrollDelta {
+        x: px(0.),
+        y: px(-12.),
+    };
+    ui.dispatch_pointer(view, Scroll(ctrl_sample, delta))?;
+    accept(&mut ui, view, 80.)?;
+    assert_eq!(handle.metrics().unwrap().offset.y, px(20.));
+    assert_eq!(
+        *ui.context().read(received)?,
+        vec![(
+            Origin {
+                x: px(25.),
+                y: px(25.)
+            },
+            delta,
+            true
+        )]
+    );
+    Ok(())
+}
+
+#[test]
+fn pinch_events_deliver_local_position_relative_scale_and_bubbling() -> Result<()> {
+    use solor::pointer::{PinchPhase, PointerInput::Pinch};
+
+    let mut ui = Ui::new();
+    let propagate_inner = ui.context().signal(false);
+    let log = ui
+        .context()
+        .signal(Vec::<(&'static str, Origin, f32, PinchPhase)>::new());
+    let view = ui.mount(component(move |_| {
+        div()
+            .p(px(10.))
+            .on_pinch(move |event, cx| {
+                cx.update(log, |entries| {
+                    entries.push((
+                        "outer",
+                        event.pointer.content_position(),
+                        event.scale,
+                        event.phase,
+                    ))
+                })
+            })
+            .child(div().size(px(40.)).on_pinch(move |event, cx| {
+                cx.update(log, |entries| {
+                    entries.push((
+                        "inner",
+                        event.pointer.local_position(),
+                        event.scale,
+                        event.phase,
+                    ))
+                })?;
+                if *cx.read(propagate_inner)? {
+                    cx.propagate();
+                }
+                Ok(())
+            }))
+    }))?;
+    accept(&mut ui, view, 80.)?;
+
+    // Invalid scales must fail cleanly.
+    for bad_scale in [0.0, -0.5, f32::NAN, f32::INFINITY] {
+        assert!(
+            ui.dispatch_pointer(
+                view,
+                Pinch {
+                    sample: sample(1, 25., 25.),
+                    scale: bad_scale,
+                    phase: PinchPhase::Update,
+                }
+            )
+            .is_err()
+        );
+    }
+
+    // Inner consumes Start -> Update -> End.
+    ui.dispatch_pointer(
+        view,
+        Pinch {
+            sample: sample(1, 25., 30.),
+            scale: 1.0,
+            phase: PinchPhase::Start,
+        },
+    )?;
+    ui.dispatch_pointer(
+        view,
+        Pinch {
+            sample: sample(1, 26., 31.),
+            scale: 1.25,
+            phase: PinchPhase::Update,
+        },
+    )?;
+    ui.dispatch_pointer(
+        view,
+        Pinch {
+            sample: sample(1, 26., 31.),
+            scale: 1.0,
+            phase: PinchPhase::End,
+        },
+    )?;
+    assert_eq!(
+        *ui.context().read(log)?,
+        vec![
+            (
+                "inner",
+                Origin {
+                    x: px(15.),
+                    y: px(20.)
+                },
+                1.0,
+                PinchPhase::Start
+            ),
+            (
+                "inner",
+                Origin {
+                    x: px(16.),
+                    y: px(21.)
+                },
+                1.25,
+                PinchPhase::Update
+            ),
+            (
+                "inner",
+                Origin {
+                    x: px(16.),
+                    y: px(21.)
+                },
+                1.0,
+                PinchPhase::End
+            ),
+        ]
+    );
+
+    // When inner propagates, pinch bubbles to outer with outer's content_position.
+    ui.context().set(propagate_inner, true)?;
+    ui.context().update(log, Vec::clear)?;
+    ui.dispatch_pointer(
+        view,
+        Pinch {
+            sample: sample(1, 22., 18.),
+            scale: 0.8,
+            phase: PinchPhase::Update,
+        },
+    )?;
+    assert_eq!(
+        *ui.context().read(log)?,
+        vec![
+            (
+                "inner",
+                Origin {
+                    x: px(12.),
+                    y: px(8.)
+                },
+                0.8,
+                PinchPhase::Update
+            ),
+            (
+                "outer",
+                Origin {
+                    x: px(12.),
+                    y: px(8.)
+                },
+                0.8,
+                PinchPhase::Update
+            ),
+        ]
+    );
+    Ok(())
+}
+
+#[test]
+fn two_finger_touch_pinch_emits_start_update_end_and_cancels_presses() -> Result<()> {
+    use solor::pointer::{
+        PinchPhase,
+        PointerButton::Primary,
+        PointerInput::{Down, Move, Up},
+        PointerKind,
+    };
+
+    let mut ui = Ui::new();
+    let cancelled = ui.context().signal(0usize);
+    let pinches = ui.context().signal(Vec::<(Origin, f32, PinchPhase)>::new());
+    let view = ui.mount(component(move |_| {
+        div()
+            .w(px(120.))
+            .h(px(40.))
+            .on_pointer_down(|_, _| Ok(()))
+            .on_pointer_cancel(move |_, cx| cx.update(cancelled, |n| *n += 1))
+            .on_pinch(move |event, cx| {
+                cx.update(pinches, |entries| {
+                    entries.push((event.pointer.local_position(), event.scale, event.phase))
+                })
+            })
+    }))?;
+    accept(&mut ui, view, 120.)?;
+
+    let touch = |id, x, y| PointerSample {
+        id: PointerId(id),
+        kind: PointerKind::Touch,
+        position: Origin { x: px(x), y: px(y) },
+        modifiers: Default::default(),
+    };
+
+    ui.dispatch_pointer(view, Down(touch(1, 20., 20.), Primary))?;
+    ui.dispatch_pointer(view, Down(touch(2, 60., 20.), Primary))?;
+    ui.dispatch_pointer(view, Move(touch(2, 100., 20.)))?;
+    ui.dispatch_pointer(view, Up(touch(2, 100., 20.), Primary))?;
+    ui.dispatch_pointer(view, Up(touch(1, 20., 20.), Primary))?;
+
+    assert_eq!(*ui.context().read(cancelled)?, 1);
+    let entries = ui.context().read(pinches)?.clone();
+    assert_eq!(entries.len(), 3);
+    assert_eq!(
+        entries[0],
+        (
+            Origin {
+                x: px(40.),
+                y: px(20.)
+            },
+            1.0,
+            PinchPhase::Start
+        )
+    );
+    assert_eq!(
+        entries[1].0,
+        Origin {
+            x: px(60.),
+            y: px(20.)
+        }
+    );
+    assert!(
+        (entries[1].1 - 2.0).abs() < 1e-4,
+        "expected 2x scale, got {}",
+        entries[1].1
+    );
+    assert_eq!(entries[1].2, PinchPhase::Update);
+    assert_eq!(
+        entries[2],
+        (
+            Origin {
+                x: px(60.),
+                y: px(20.)
+            },
+            1.0,
+            PinchPhase::End
+        )
+    );
+    Ok(())
+}

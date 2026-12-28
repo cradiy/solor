@@ -641,6 +641,42 @@ define_class!(
             invoke_main_tick();
         }
 
+        #[unsafe(method(magnifyWithEvent:))]
+        fn magnify_with_event(&self, event: &NSEvent) {
+            let Some(record) = self.ivars().record.borrow().upgrade() else {
+                return;
+            };
+            let local_point = self.convertPoint_fromView(event.locationInWindow(), None);
+            let sample = {
+                let rec = record.borrow();
+                if rec.life.blocked() || !rec.life.is_open() {
+                    return;
+                }
+                let sample = pointer_sample_from_event_in_view(
+                    event,
+                    local_point,
+                    f64::from(rec.size.height),
+                );
+                if !rec.accepts_pointer_at(sample.position) {
+                    return;
+                }
+                sample
+            };
+            if let Some((scale, phase)) =
+                crate::events::pinch_from_magnification(event.magnification(), event.phase())
+            {
+                WindowRecord::dispatch_event(
+                    &record,
+                    WindowEvent::Pointer(PointerInput::Pinch {
+                        sample,
+                        scale,
+                        phase,
+                    }),
+                );
+                invoke_main_tick();
+            }
+        }
+
         #[unsafe(method(performKeyEquivalent:))]
         fn perform_key_equivalent(&self, event: &NSEvent) -> bool {
             self.handle_key(event, true)

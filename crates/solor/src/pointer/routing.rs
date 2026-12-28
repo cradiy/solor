@@ -11,9 +11,9 @@ use crate::state::Runtime;
 use anyhow::{Context as _, ensure};
 
 use super::{
-    Handlers, PointerButton, PointerDownContext, PointerEvent, PointerFrame, PointerId,
-    PointerInput, PointerSample, ScrollContext, ScrollDelta, ScrollEvent, ScrollPhase,
-    TouchPanEvent, TouchPanPhase, TouchPanResponse,
+    Handlers, PinchContext, PinchEvent, PinchPhase, PointerButton, PointerDownContext,
+    PointerEvent, PointerFrame, PointerId, PointerInput, PointerSample, ScrollContext, ScrollDelta,
+    ScrollEvent, ScrollPhase, TouchPanEvent, TouchPanPhase, TouchPanResponse,
     frame::{CachedGeometry, Recipients},
     hover::HoverChange,
     velocity::MotionSamples,
@@ -199,6 +199,55 @@ struct ActiveTouchPan {
     claimed: bool,
 }
 
+#[derive(Clone, Copy)]
+struct ActivePinch {
+    owner: NodeId,
+    last: PointerSample,
+}
+
+#[derive(Default)]
+struct TouchPinch {
+    contacts: smallvec::SmallVec<[(PointerId, PointerSample); 4]>,
+    pair: Option<([PointerId; 2], f32)>,
+}
+
+impl TouchPinch {
+    fn upsert(&mut self, sample: PointerSample) {
+        if let Some((_, existing)) = self.contacts.iter_mut().find(|(id, _)| *id == sample.id) {
+            *existing = sample;
+        } else {
+            self.contacts.push((sample.id, sample));
+        }
+    }
+
+    fn remove(&mut self, id: PointerId) {
+        self.contacts.retain(|(cid, _)| *cid != id);
+    }
+
+    fn pair_midpoint_and_distance(&self, ids: [PointerId; 2]) -> Option<(PointerSample, f32)> {
+        let first = self
+            .contacts
+            .iter()
+            .find_map(|(id, sample)| (*id == ids[0]).then_some(*sample))?;
+        let second = self
+            .contacts
+            .iter()
+            .find_map(|(id, sample)| (*id == ids[1]).then_some(*sample))?;
+        let dx = second.position.x.get() - first.position.x.get();
+        let dy = second.position.y.get() - first.position.y.get();
+        let mid = PointerSample {
+            id: first.id,
+            kind: super::PointerKind::Touch,
+            position: crate::layout::Origin {
+                x: crate::px((first.position.x.get() + second.position.x.get()) * 0.5),
+                y: crate::px((first.position.y.get() + second.position.y.get()) * 0.5),
+            },
+            modifiers: first.modifiers,
+        };
+        Some((mid, dx.hypot(dy)))
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct PointerRouter {
     fixed_size: bool,
@@ -216,6 +265,8 @@ pub(crate) struct PointerRouter {
     back_swipe: Option<swipe::Swipe>,
     touch_scroll: Option<TouchScroll>,
     touch_fling: Option<ActiveTouchFling>,
+    active_pinch: Option<ActivePinch>,
+    touch_pinch: TouchPinch,
     pub(super) hover: super::hover::Hover,
 }
 
@@ -284,6 +335,10 @@ impl PointerRouter {
         {
             ts.last_consumer = None;
         }
+        if self.active_pinch.is_some_and(|pinch| pinch.owner == node) {
+            self.active_pinch = None;
+            self.touch_pinch.pair = None;
+        }
     }
 
     fn has_text_drag(&self, id: PointerId) -> bool {
@@ -333,6 +388,14 @@ impl Instance {
     fn hit_scroll(&self, position: crate::layout::Origin) -> Option<NodeId> {
         let frame = self.pointer.frame.as_ref()?;
         self.hit_recipient(position, |r| frame.scroll_target(r.scroll?))
+    }
+
+    fn hit_pinch(
+        &self,
+        position: crate::layout::Origin,
+        kind: super::PointerKind,
+    ) -> Option<NodeId> {
+        self.hit_recipient_for_kind(position, kind, |r| r.pinch)
     }
 
     fn hit_recipient(
@@ -955,6 +1018,7 @@ impl Delivery<'_> {
     ) -> Result<Option<WindowControl>> {
         let mut interrupted_touch_pan = false;
         if button == PointerButton::Primary && sample.kind == super::PointerKind::Touch {
+            self.instance.pointer.touch_pinch.upsert(sample);
             self.instance.pointer.touch_fling = None;
             if let Some(tp) = self.instance.pointer.touch_pan
                 && tp.id != sample.id
@@ -983,6 +1047,35 @@ impl Delivery<'_> {
                 .is_some_and(|ts| ts.id != sample.id)
             {
                 self.instance.pointer.touch_scroll = None;
+            }
+            if self.instance.pointer.touch_pinch.pair.is_some() {
+                self.consumed = true;
+                return Ok(None);
+            }
+            if self.instance.pointer.touch_pinch.contacts.len() >= 2 {
+                let ids = [
+                    self.instance.pointer.touch_pinch.contacts[0].0,
+                    self.instance.pointer.touch_pinch.contacts[1].0,
+                ];
+                if let Some((mid, dist)) = self
+                    .instance
+                    .pointer
+                    .touch_pinch
+                    .pair_midpoint_and_distance(ids)
+                    && self
+                        .instance
+                        .hit_pinch(mid.position, super::PointerKind::Touch)
+                        .is_some()
+                {
+                    self.pinch(mid, 1.0, PinchPhase::Start)?;
+                    if self.instance.pointer.active_pinch.is_some() {
+                        self.instance.pointer.touch_pinch.pair = Some((ids, dist));
+                        self.cancel_presses_only(ids[0])?;
+                        self.cancel_presses_only(ids[1])?;
+                        self.consumed = true;
+                        return Ok(None);
+                    }
+                }
             }
         }
         let router = &self.instance.pointer;
@@ -1156,6 +1249,7 @@ impl Delivery<'_> {
         mut delta: ScrollDelta,
         phase: ScrollPhase,
     ) -> Result<(ScrollDelta, Option<NodeId>)> {
+        let allow_built_in = !(phase == ScrollPhase::Wheel && sample.modifiers.control);
         let vertical_input = phase == ScrollPhase::Wheel && delta.x == crate::px(0.);
         let mut consumer = None;
         if self.instance.blocked_by_modal(owner) {
@@ -1184,9 +1278,11 @@ impl Delivery<'_> {
             let before = delta;
             let mut stopped = false;
             if listener {
-                (delta, stopped) = self.scroll_callback(owner, sample, delta, phase, false)?;
+                (delta, stopped) =
+                    self.scroll_callback(owner, sample, delta, phase, false, allow_built_in)?;
             }
-            if let Some(viewport) = viewport
+            if allow_built_in
+                && let Some(viewport) = viewport
                 && delta != ScrollDelta::default()
             {
                 delta = self.instance.scroll_children(
@@ -1198,7 +1294,8 @@ impl Delivery<'_> {
                 )?;
             }
             if remainder && !stopped && delta != ScrollDelta::default() {
-                (delta, stopped) = self.scroll_callback(owner, sample, delta, phase, true)?;
+                (delta, stopped) =
+                    self.scroll_callback(owner, sample, delta, phase, true, allow_built_in)?;
             }
             if consumer.is_none() && delta != before {
                 consumer = Some(owner);
@@ -1219,9 +1316,11 @@ impl Delivery<'_> {
         delta: ScrollDelta,
         phase: ScrollPhase,
         after: bool,
+        allow_built_in: bool,
     ) -> Result<(ScrollDelta, bool)> {
         let pointer = self.event(owner, sample, None)?;
-        let built_in = self.instance.bodies[&owner].scroll_axes != super::ScrollAxes::default();
+        let built_in = allow_built_in
+            && self.instance.bodies[&owner].scroll_axes != super::ScrollAxes::default();
         let (handlers, context) = self.handlers(owner).expect("live scroll listener");
         let callback = if after {
             &handlers.scroll_remainder
@@ -1245,6 +1344,147 @@ impl Delivery<'_> {
             ScrollDelta::default()
         };
         Ok((cx.remaining.unwrap_or(default), cx.stopped))
+    }
+
+    fn invoke_pinch(
+        &mut self,
+        owner: NodeId,
+        sample: PointerSample,
+        scale: f32,
+        phase: PinchPhase,
+    ) -> Result<bool> {
+        if self.instance.blocked_by_modal(owner)
+            || !self
+                .instance
+                .bodies
+                .get(&owner)
+                .is_some_and(|b| b.visible && !b.disabled && !b.inert)
+        {
+            return Ok(false);
+        }
+        let Some(pointer) = self
+            .instance
+            .pointer
+            .frame
+            .as_ref()
+            .and_then(|frame| frame.event(owner, sample, None))
+        else {
+            return Ok(false);
+        };
+        let Some((handlers, context)) = self.handlers(owner) else {
+            return Ok(false);
+        };
+        let Some(callback) = &handlers.pinch else {
+            return Ok(false);
+        };
+        let mut cx = PinchContext {
+            context,
+            propagate: false,
+        };
+        callback(
+            &PinchEvent {
+                pointer,
+                scale,
+                phase,
+            },
+            &mut cx,
+        )?;
+        Ok(!cx.propagate)
+    }
+
+    fn bubble_pinch(
+        &mut self,
+        mut owner: NodeId,
+        sample: PointerSample,
+        scale: f32,
+        phase: PinchPhase,
+    ) -> Result<Option<NodeId>> {
+        if self.instance.blocked_by_modal(owner) {
+            return Ok(None);
+        }
+        loop {
+            let parent = self
+                .instance
+                .pointer
+                .frame
+                .as_ref()
+                .and_then(|frame| frame.pinch_parent(owner));
+            if self.invoke_pinch(owner, sample, scale, phase)? {
+                return Ok(Some(owner));
+            }
+            let Some(next) = parent else {
+                return Ok(None);
+            };
+            owner = next;
+        }
+    }
+
+    fn pinch(&mut self, sample: PointerSample, scale: f32, phase: PinchPhase) -> Result<()> {
+        match phase {
+            PinchPhase::Start => {
+                self.instance.pointer.active_pinch = None;
+                if let Some(start) = self.instance.hit_pinch(sample.position, sample.kind)
+                    && let Some(owner) = self.bubble_pinch(start, sample, scale, phase)?
+                {
+                    self.consumed = true;
+                    self.instance.pointer.active_pinch = Some(ActivePinch {
+                        owner,
+                        last: sample,
+                    });
+                }
+            }
+            PinchPhase::Update => {
+                if let Some(mut active) = self.instance.pointer.active_pinch {
+                    if self.invoke_pinch(active.owner, sample, scale, phase)? {
+                        active.last = sample;
+                        self.instance.pointer.active_pinch = Some(active);
+                        self.consumed = true;
+                        return Ok(());
+                    }
+                    let parent = self
+                        .instance
+                        .pointer
+                        .frame
+                        .as_ref()
+                        .and_then(|frame| frame.pinch_parent(active.owner));
+                    if let Some(parent) = parent
+                        && self.bubble_pinch(parent, sample, scale, phase)?.is_some()
+                    {
+                        self.consumed = true;
+                    }
+                    return Ok(());
+                }
+                if let Some(start) = self.instance.hit_pinch(sample.position, sample.kind)
+                    && self.bubble_pinch(start, sample, scale, phase)?.is_some()
+                {
+                    self.consumed = true;
+                }
+            }
+            PinchPhase::End | PinchPhase::Cancel => {
+                if let Some(active) = self.instance.pointer.active_pinch.take() {
+                    if self.invoke_pinch(active.owner, sample, scale, phase)? {
+                        self.consumed = true;
+                        return Ok(());
+                    }
+                    let parent = self
+                        .instance
+                        .pointer
+                        .frame
+                        .as_ref()
+                        .and_then(|frame| frame.pinch_parent(active.owner));
+                    if let Some(parent) = parent
+                        && self.bubble_pinch(parent, sample, scale, phase)?.is_some()
+                    {
+                        self.consumed = true;
+                    }
+                } else if let Some(start) = self.instance.hit_pinch(sample.position, sample.kind)
+                    && self.bubble_pinch(start, sample, scale, phase)?.is_some()
+                {
+                    self.consumed = true;
+                }
+            }
+        }
+        Ok(())
     }
 
     fn drag_scroll(
@@ -1309,6 +1549,29 @@ impl Delivery<'_> {
     }
 
     fn moved(&mut self, sample: PointerSample) -> Result<()> {
+        if sample.kind == super::PointerKind::Touch {
+            self.instance.pointer.touch_pinch.upsert(sample);
+            if let Some((ids, prev_dist)) = self.instance.pointer.touch_pinch.pair
+                && ids.contains(&sample.id)
+            {
+                if let Some((mid, dist)) = self
+                    .instance
+                    .pointer
+                    .touch_pinch
+                    .pair_midpoint_and_distance(ids)
+                {
+                    if prev_dist > 1.0 && dist > 1.0 {
+                        let scale = dist / prev_dist;
+                        self.instance.pointer.touch_pinch.pair = Some((ids, dist));
+                        self.pinch(mid, scale, PinchPhase::Update)?;
+                    } else if dist > 1.0 {
+                        self.instance.pointer.touch_pinch.pair = Some((ids, dist));
+                    }
+                }
+                self.consumed = true;
+                return Ok(());
+            }
+        }
         if let Some(mut tp) = self.instance.pointer.touch_pan
             && tp.id == sample.id
         {
@@ -1486,6 +1749,24 @@ impl Delivery<'_> {
         sample: PointerSample,
         button: PointerButton,
     ) -> Result<Option<WindowControl>> {
+        if button == PointerButton::Primary && sample.kind == super::PointerKind::Touch {
+            if let Some((ids, _)) = self.instance.pointer.touch_pinch.pair
+                && ids.contains(&sample.id)
+            {
+                let mid = self
+                    .instance
+                    .pointer
+                    .touch_pinch
+                    .pair_midpoint_and_distance(ids)
+                    .map_or(sample, |(mid, _)| mid);
+                self.instance.pointer.touch_pinch.pair = None;
+                self.instance.pointer.touch_pinch.remove(sample.id);
+                self.pinch(mid, 1.0, PinchPhase::End)?;
+                self.consumed = true;
+                return Ok(None);
+            }
+            self.instance.pointer.touch_pinch.remove(sample.id);
+        }
         if button == PointerButton::Primary
             && let Some(tp) = self.instance.pointer.touch_pan
             && tp.id == sample.id
@@ -1638,6 +1919,24 @@ impl Delivery<'_> {
     }
 
     fn cancel(&mut self, id: PointerId) -> Result<()> {
+        if let Some((ids, _)) = self.instance.pointer.touch_pinch.pair
+            && ids.contains(&id)
+        {
+            let mid = self
+                .instance
+                .pointer
+                .touch_pinch
+                .pair_midpoint_and_distance(ids)
+                .map(|(mid, _)| mid);
+            self.instance.pointer.touch_pinch.pair = None;
+            self.instance.pointer.touch_pinch.remove(id);
+            if let Some(mid) = mid {
+                self.pinch(mid, 1.0, PinchPhase::Cancel)?;
+            }
+            self.consumed = true;
+        } else {
+            self.instance.pointer.touch_pinch.remove(id);
+        }
         if let Some(tp) = self.instance.pointer.touch_pan
             && tp.id == id
         {
@@ -1750,6 +2049,13 @@ impl PointerInput {
                     "invalid scroll distance"
                 );
                 p
+            }
+            Self::Pinch { sample, scale, .. } => {
+                ensure!(
+                    scale.is_finite() && scale > 0.0,
+                    "pinch scale must be finite and positive"
+                );
+                sample
             }
             Self::Move(p) | Self::Down(p, _) | Self::Up(p, _) => p,
             Self::Leave(_) | Self::Cancel(_) => return Ok(()),
@@ -2723,6 +3029,25 @@ impl Ui {
             .map(|(_, consumed)| consumed)
     }
 
+    pub(crate) fn dispatch_embedded_pinch(
+        &mut self,
+        view: ViewId,
+        sample: PointerSample,
+        scale: f32,
+        phase: PinchPhase,
+    ) -> Result<bool> {
+        self.route_pointer(
+            view,
+            PointerInput::Pinch {
+                sample,
+                scale,
+                phase,
+            },
+            None,
+        )
+        .map(|(_, consumed)| consumed)
+    }
+
     pub(crate) fn route_pointer(
         &mut self,
         view: ViewId,
@@ -2746,6 +3071,11 @@ impl Ui {
                         .and(delivery.scroll(sample, delta))
                         .map(|remaining| (None, delta != remaining));
                 }
+                PointerInput::Pinch {
+                    sample,
+                    scale,
+                    phase,
+                } => delivery.pinch(sample, scale, phase).map(|()| None),
                 PointerInput::Move(sample) => delivery.moved(sample).map(|()| None),
                 PointerInput::Up(sample, button) => delivery.up(sample, button),
                 PointerInput::Cancel(id) => delivery.cancel(id).map(|()| None),
@@ -2804,6 +3134,11 @@ impl Ui {
             }
             delivery.instance.pointer.touch_scroll = None;
             delivery.instance.pointer.touch_fling = None;
+            delivery.instance.pointer.touch_pinch.contacts.clear();
+            delivery.instance.pointer.touch_pinch.pair = None;
+            if let Some(active) = delivery.instance.pointer.active_pinch.take() {
+                let _ = delivery.invoke_pinch(active.owner, active.last, 1.0, PinchPhase::Cancel);
+            }
             delivery.instance.pointer.hover.clear();
             delivery.sync_mouse_position()?;
             delivery.hover_changed().and(delivery.cancel_ids(ids))

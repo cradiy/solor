@@ -411,6 +411,18 @@ impl<R: ViewRenderer> UiWindow<R> {
         self.ui.dispatch_embedded_scroll(self.view, sample, delta)
     }
 
+    /// Dispatches a pinch zoom gesture and reports whether the view consumed it.
+    /// Embedded hosts such as the browser can suppress default page zoom when consumed.
+    pub fn dispatch_embedded_pinch(
+        &mut self,
+        sample: crate::pointer::PointerSample,
+        scale: f32,
+        phase: crate::pointer::PinchPhase,
+    ) -> Result<bool> {
+        self.ui
+            .dispatch_embedded_pinch(self.view, sample, scale, phase)
+    }
+
     /// Finds a recipient for a host that supplies files without local paths.
     pub fn file_handle_drop_target(
         &self,

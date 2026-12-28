@@ -305,6 +305,31 @@ pub struct ScrollEvent {
     pub delta: ScrollDelta,
 }
 
+/// Lifecycle phase of a pinch zoom gesture.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PinchPhase {
+    /// A pinch gesture started.
+    Start,
+    /// Relative scale changed during an active pinch gesture.
+    Update,
+    /// The pinch gesture completed normally.
+    End,
+    /// The host cancelled the active pinch gesture.
+    Cancel,
+}
+
+/// Pinch zoom delivered to a listener on the hit branch of the accepted frame.
+#[derive(Clone, Copy, Debug)]
+pub struct PinchEvent {
+    /// Focal point, modifiers, and bounds in the listening element's accepted frame.
+    pub pointer: PointerEvent,
+    /// Multiplicative scale factor relative to the previous sample (`1.0` = unchanged,
+    /// `> 1.0` zooms in, `< 1.0` zooms out). Always finite and positive.
+    pub scale: f32,
+    /// Lifecycle phase of this gesture sample.
+    pub phase: PinchPhase,
+}
+
 /// Normalized input sent by a platform adapter.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum PointerInput {
@@ -312,6 +337,15 @@ pub enum PointerInput {
     Down(PointerSample, PointerButton),
     /// A wheel or trackpad scrolled at this position.
     Scroll(PointerSample, ScrollDelta),
+    /// A pinch zoom gesture at this position with a relative multiplicative scale factor.
+    Pinch {
+        /// Focal point and modifiers in view-local logical pixels.
+        sample: PointerSample,
+        /// Multiplicative scale factor relative to the previous sample (`1.0` = unchanged).
+        scale: f32,
+        /// Lifecycle phase of the pinch gesture.
+        phase: PinchPhase,
+    },
     /// The pointer moved.
     Move(PointerSample),
     /// A button was released.
@@ -480,8 +514,25 @@ impl ScrollContext<'_> {
     }
 }
 
+/// State access and propagation control during a pinch callback.
+pub struct PinchContext<'a> {
+    context: Context<'a>,
+    propagate: bool,
+}
+
+impl PinchContext<'_> {
+    /// Forwards this pinch event to the next listening ancestor after the callback succeeds.
+    ///
+    /// By default, handling a pinch event consumes it and stops propagation, which also lets
+    /// embedded hosts such as the browser suppress default page zoom.
+    pub fn propagate(&mut self) {
+        self.propagate = true;
+    }
+}
+
 impl_event_context!(PointerDownContext);
 impl_event_context!(ScrollContext);
+impl_event_context!(PinchContext);
 
 type HoverHandler = Box<dyn Fn(bool, &mut Context<'_>) -> Result<()>>;
 
@@ -492,6 +543,7 @@ type PositionHandler = Box<dyn Fn(&PointerEvent, &mut Context<'_>) -> Result<()>
 type FileDropHandler = Box<dyn Fn(&[std::path::PathBuf], &mut Context<'_>) -> Result<()>>;
 type FileHandleDropHandler = Box<dyn Fn(&[solor_io::FileHandle], &mut Context<'_>) -> Result<()>>;
 pub(crate) type ScrollHandler = Box<dyn Fn(&ScrollEvent, &mut ScrollContext<'_>) -> Result<()>>;
+pub(crate) type PinchHandler = Box<dyn Fn(&PinchEvent, &mut PinchContext<'_>) -> Result<()>>;
 type CancelHandler = Box<dyn Fn(PointerId, &mut Context<'_>) -> Result<()>>;
 
 #[derive(Default)]
@@ -517,6 +569,7 @@ pub(crate) struct Handlers {
     moved: Option<PositionHandler>,
     scroll: Option<ScrollHandler>,
     pub(crate) scroll_remainder: Option<ScrollHandler>,
+    pub(crate) pinch: Option<PinchHandler>,
     pub(crate) touch_pan: Option<TouchPanHandler>,
     pub(crate) touch_pan_exclude: bool,
     pub(crate) touch_fling: Option<TouchFlingOverride>,
@@ -710,6 +763,19 @@ impl<E: crate::Element> crate::Node<E> {
         self.handlers
             .get_or_insert_with(Default::default)
             .scroll_remainder = Some(Box::new(handler));
+        self
+    }
+
+    /// Handles trackpad or touchscreen pinch zoom gestures over this element or its descendants.
+    ///
+    /// Events carry the focal pointer position and a relative multiplicative `scale` factor
+    /// (`1.0` = unchanged, `> 1.0` zooms in, `< 1.0` zooms out). Handling an event consumes it
+    /// unless `cx.propagate()` is called.
+    pub fn on_pinch(
+        mut self,
+        handler: impl Fn(&PinchEvent, &mut PinchContext<'_>) -> Result<()> + 'static,
+    ) -> Self {
+        self.handlers.get_or_insert_with(Default::default).pinch = Some(Box::new(handler));
         self
     }
 

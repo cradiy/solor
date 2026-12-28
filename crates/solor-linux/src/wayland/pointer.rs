@@ -9,9 +9,15 @@ use wayland_client::{
     protocol::{wl_pointer, wl_registry, wl_seat},
 };
 
-use wayland_protocols::wp::cursor_shape::v1::client::{
-    wp_cursor_shape_device_v1::{Shape, WpCursorShapeDeviceV1},
-    wp_cursor_shape_manager_v1::WpCursorShapeManagerV1,
+use wayland_protocols::wp::{
+    cursor_shape::v1::client::{
+        wp_cursor_shape_device_v1::{Shape, WpCursorShapeDeviceV1},
+        wp_cursor_shape_manager_v1::WpCursorShapeManagerV1,
+    },
+    pointer_gestures::zv1::client::{
+        zwp_pointer_gesture_pinch_v1::{self, ZwpPointerGesturePinchV1},
+        zwp_pointer_gestures_v1::ZwpPointerGesturesV1,
+    },
 };
 
 use super::{Desktop, Window, keyboard::Keyboard};
@@ -20,7 +26,8 @@ use solor::{
     layout::Origin,
     platform::WindowEvent,
     pointer::{
-        Modifiers, PointerButton, PointerId, PointerInput, PointerKind, PointerSample, ScrollDelta,
+        Modifiers, PinchPhase, PointerButton, PointerId, PointerInput, PointerKind, PointerSample,
+        ScrollDelta,
     },
     px,
     style::Cursor,
@@ -39,6 +46,7 @@ fn sample(id: u32, x: f64, y: f64, modifiers: Modifiers) -> PointerSample {
 
 delegate_noop!(Desktop: ignore WpCursorShapeDeviceV1);
 delegate_noop!(Desktop: ignore WpCursorShapeManagerV1);
+delegate_noop!(Desktop: ignore ZwpPointerGesturesV1);
 
 fn cursor_shapes(cursor: Cursor) -> Option<(Shape, cursor_icon::CursorIcon)> {
     macro_rules! shape {
@@ -94,6 +102,8 @@ pub(super) struct Seat {
     touch: Option<touch::Touch>,
     pub(super) seat: wl_seat::WlSeat,
     pub(super) pointer: Option<wl_pointer::WlPointer>,
+    pinch_gesture: Option<ZwpPointerGesturePinchV1>,
+    pinch_scale: Option<f64>,
     position: Option<PointerSample>,
     focus: Option<ObjectId>,
     shape_device: Option<WpCursorShapeDeviceV1>,
@@ -154,9 +164,13 @@ impl Seat {
         self.applied_cursor = None;
         self.position = None;
         self.scroll = None;
+        self.pinch_scale = None;
     }
 
     fn release_pointer(&mut self) {
+        if let Some(pinch) = self.pinch_gesture.take() {
+            pinch.destroy();
+        }
         if let Some(device) = self.shape_device.take() {
             device.destroy();
         }
@@ -205,6 +219,7 @@ pub(super) fn cancel_modal_gestures(seats: &mut [Seat], id: &ObjectId, window: &
                 continue;
             }
             seat.scroll = None;
+            seat.pinch_scale = None;
             window.event(WindowEvent::Pointer(PointerInput::Cancel(PointerId(
                 seat.name.into(),
             ))));
@@ -283,6 +298,8 @@ impl Desktop {
                 }),
                 seat,
                 pointer: None,
+                pinch_gesture: None,
+                pinch_scale: None,
                 touch: None,
                 keyboard: None,
                 position: None,
@@ -406,6 +423,10 @@ impl Dispatch<wl_seat::WlSeat, u32> for Desktop {
                         .cursor_shapes
                         .as_ref()
                         .map(|m| m.get_pointer(&pointer, qh, ()));
+                    input.pinch_gesture = state
+                        .pointer_gestures
+                        .as_ref()
+                        .map(|g| g.get_pinch_gesture(&pointer, qh, *name));
                     input.pointer = Some(pointer);
                 }
             } else {
@@ -578,5 +599,88 @@ impl Dispatch<wl_pointer::WlPointer, u32> for Desktop {
             window.dispatch(WindowEvent::Pointer(event), press);
         }
         drop(input);
+    }
+}
+
+impl Dispatch<ZwpPointerGesturePinchV1, u32> for Desktop {
+    fn event(
+        state: &mut Self,
+        gesture: &ZwpPointerGesturePinchV1,
+        event: zwp_pointer_gesture_pinch_v1::Event,
+        _name: &u32,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        let Some(index) = state
+            .seats
+            .iter()
+            .position(|s| s.pinch_gesture.as_ref() == Some(gesture))
+        else {
+            return;
+        };
+        let target = match &event {
+            zwp_pointer_gesture_pinch_v1::Event::Begin { surface, .. } => surface.id(),
+            _ => match &state.seats[index].focus {
+                Some(id) => id.clone(),
+                None => {
+                    state.seats[index].pinch_scale = None;
+                    return;
+                }
+            },
+        };
+        let Some(window) = state.windows.get_mut(&target) else {
+            state.seats[index].pinch_scale = None;
+            return;
+        };
+        cancel_modal_gestures(&mut state.seats, &target, window);
+        let seat = &mut state.seats[index];
+        if window.life.blocked() {
+            seat.pinch_scale = None;
+            return;
+        }
+        let Some(sample) = seat.pointer_sample() else {
+            seat.pinch_scale = None;
+            return;
+        };
+        let pinch = match event {
+            zwp_pointer_gesture_pinch_v1::Event::Begin { .. } => {
+                seat.pinch_scale = Some(1.0);
+                PointerInput::Pinch {
+                    sample,
+                    scale: 1.0,
+                    phase: PinchPhase::Start,
+                }
+            }
+            zwp_pointer_gesture_pinch_v1::Event::Update { scale, .. } => {
+                if !scale.is_finite() || scale <= 0.0 {
+                    return;
+                }
+                let previous = seat.pinch_scale.unwrap_or(1.0);
+                seat.pinch_scale = Some(scale);
+                let relative = (scale / previous) as f32;
+                if !relative.is_finite() || relative <= 0.0 {
+                    return;
+                }
+                PointerInput::Pinch {
+                    sample,
+                    scale: relative,
+                    phase: PinchPhase::Update,
+                }
+            }
+            zwp_pointer_gesture_pinch_v1::Event::End { cancelled, .. } => {
+                seat.pinch_scale = None;
+                PointerInput::Pinch {
+                    sample,
+                    scale: 1.0,
+                    phase: if cancelled != 0 {
+                        PinchPhase::Cancel
+                    } else {
+                        PinchPhase::End
+                    },
+                }
+            }
+            _ => return,
+        };
+        window.dispatch(WindowEvent::Pointer(pinch), None);
     }
 }

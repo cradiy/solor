@@ -1,19 +1,19 @@
 //! Translation between AppKit `NSEvent` inputs and Solor pointer/keyboard types.
 use objc2_app_kit::{
     NSDeleteFunctionKey, NSDownArrowFunctionKey, NSEndFunctionKey, NSEvent, NSEventModifierFlags,
-    NSF1FunctionKey, NSF2FunctionKey, NSF3FunctionKey, NSF4FunctionKey, NSF5FunctionKey,
-    NSF6FunctionKey, NSF7FunctionKey, NSF8FunctionKey, NSF9FunctionKey, NSF10FunctionKey,
-    NSF11FunctionKey, NSF12FunctionKey, NSF13FunctionKey, NSF14FunctionKey, NSF15FunctionKey,
-    NSF16FunctionKey, NSF17FunctionKey, NSF18FunctionKey, NSF19FunctionKey, NSF20FunctionKey,
-    NSF21FunctionKey, NSF22FunctionKey, NSF23FunctionKey, NSF24FunctionKey, NSHelpFunctionKey,
-    NSHomeFunctionKey, NSLeftArrowFunctionKey, NSPageDownFunctionKey, NSPageUpFunctionKey,
-    NSRightArrowFunctionKey, NSUpArrowFunctionKey,
+    NSEventPhase, NSF1FunctionKey, NSF2FunctionKey, NSF3FunctionKey, NSF4FunctionKey,
+    NSF5FunctionKey, NSF6FunctionKey, NSF7FunctionKey, NSF8FunctionKey, NSF9FunctionKey,
+    NSF10FunctionKey, NSF11FunctionKey, NSF12FunctionKey, NSF13FunctionKey, NSF14FunctionKey,
+    NSF15FunctionKey, NSF16FunctionKey, NSF17FunctionKey, NSF18FunctionKey, NSF19FunctionKey,
+    NSF20FunctionKey, NSF21FunctionKey, NSF22FunctionKey, NSF23FunctionKey, NSF24FunctionKey,
+    NSHelpFunctionKey, NSHomeFunctionKey, NSLeftArrowFunctionKey, NSPageDownFunctionKey,
+    NSPageUpFunctionKey, NSRightArrowFunctionKey, NSUpArrowFunctionKey,
 };
 use objc2_foundation::NSPoint;
 use solor::{
     keyboard::{Key, KeyEvent, KeyState, Modifiers, NamedKey, PhysicalKey},
     layout::Origin,
-    pointer::{PointerButton, PointerId, PointerKind, PointerSample, ScrollDelta},
+    pointer::{PinchPhase, PointerButton, PointerId, PointerKind, PointerSample, ScrollDelta},
     px,
 };
 
@@ -54,6 +54,27 @@ pub fn scroll_delta_from_raw(raw_x: f64, raw_y: f64, precise: bool) -> ScrollDel
         x: px((-raw_x * scale) as f32),
         y: px((-raw_y * scale) as f32),
     }
+}
+
+/// Converts an AppKit magnification delta and gesture phase to a Solor relative pinch scale and phase.
+pub fn pinch_from_magnification(
+    magnification: f64,
+    phase: NSEventPhase,
+) -> Option<(f32, PinchPhase)> {
+    if !magnification.is_finite() {
+        return None;
+    }
+    let scale = (1.0 + magnification).max(0.01) as f32;
+    let pinch_phase = if phase.contains(NSEventPhase::Began) {
+        PinchPhase::Start
+    } else if phase.contains(NSEventPhase::Ended) {
+        PinchPhase::End
+    } else if phase.contains(NSEventPhase::Cancelled) {
+        PinchPhase::Cancel
+    } else {
+        PinchPhase::Update
+    };
+    Some((scale, pinch_phase))
 }
 
 /// Maps an AppKit mouse button number to `PointerButton`.

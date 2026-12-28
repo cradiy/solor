@@ -419,16 +419,37 @@ impl Render for ZoomView {
                     Ok(())
                 }
             })
-            .on_scroll(move |event, cx| {
+            .on_scroll({
+                let state = state.clone();
+                let on_change = on_change.clone();
+                move |event, cx| {
+                    if !*cx.read(wheel_zoom_sig)? {
+                        return cx.propagate_remaining(event.delta);
+                    }
+                    state.record_viewport(event.pointer.bounds());
+                    let dy = event.delta.y.get();
+                    if dy.is_finite() && dy != 0.0 {
+                        let cur = state.zoom(cx)?;
+                        let factor = (-dy * wheel_sensitivity).clamp(-2.0, 2.0).exp();
+                        let next =
+                            state.zoom_at(cx, cur * factor, event.pointer.sample.position)?;
+                        if let Some(cb) = &on_change {
+                            cb(next, cx)?;
+                        }
+                    }
+                    Ok(())
+                }
+            })
+            .on_pinch(move |event, cx| {
                 if !*cx.read(wheel_zoom_sig)? {
-                    return cx.propagate_remaining(event.delta);
+                    cx.propagate();
+                    return Ok(());
                 }
                 state.record_viewport(event.pointer.bounds());
-                let dy = event.delta.y.get();
-                if dy.is_finite() && dy != 0.0 {
+                if (event.scale - 1.0).abs() > f32::EPSILON {
                     let cur = state.zoom(cx)?;
-                    let factor = (-dy * wheel_sensitivity).clamp(-2.0, 2.0).exp();
-                    let next = state.zoom_at(cx, cur * factor, event.pointer.sample.position)?;
+                    let next =
+                        state.zoom_at(cx, cur * event.scale, event.pointer.sample.position)?;
                     if let Some(cb) = &on_change {
                         cb(next, cx)?;
                     }

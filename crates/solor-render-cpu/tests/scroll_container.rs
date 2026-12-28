@@ -501,3 +501,78 @@ fn overflowing_row_children_keep_their_pixels_and_inherited_click_targets() -> R
     }
     Ok(())
 }
+
+#[test]
+fn embedded_ctrl_scroll_and_pinch_report_consumed_only_when_handled() -> Result<()> {
+    use solor::pointer::{Modifiers, PinchPhase};
+
+    let mut window = CpuWindow::mount(
+        Ui::new(),
+        component(|_| {
+            div()
+                .flex_row()
+                .child(
+                    div()
+                        .size(px(20.0))
+                        .overflow_y_scroll()
+                        .child(div().min_h(px(60.0))),
+                )
+                .child(
+                    div()
+                        .size(px(20.0))
+                        .on_scroll(|event, cx| {
+                            if !event.pointer.sample.modifiers.control {
+                                cx.propagate();
+                            }
+                            Ok(())
+                        })
+                        .on_pinch(|_, _| Ok(())),
+                )
+                .child(
+                    div()
+                        .size(px(20.0))
+                        .on_scroll(|_, cx| {
+                            cx.propagate();
+                            Ok(())
+                        })
+                        .on_pinch(|_, cx| {
+                            cx.propagate();
+                            Ok(())
+                        }),
+                )
+        }),
+    )?;
+    window.frame(
+        Size {
+            width: px(60.0),
+            height: px(20.0),
+        },
+        RasterScale::ONE,
+    )?;
+    window.frame_submitted()?;
+
+    let ctrl_mouse = |x: f32, y: f32| PointerSample {
+        modifiers: Modifiers {
+            control: true,
+            ..Default::default()
+        },
+        ..mouse(x, y)
+    };
+    let delta = ScrollDelta {
+        x: px(0.0),
+        y: px(-10.0),
+    };
+
+    // Plain scroll container does not consume Ctrl+wheel or pinch.
+    assert!(!window.dispatch_embedded_scroll(ctrl_mouse(5.0, 5.0), delta)?);
+    assert!(!window.dispatch_embedded_pinch(mouse(5.0, 5.0), 1.2, PinchPhase::Update)?);
+
+    // Canvas-like element consuming Ctrl+wheel and pinch reports consumed=true (suppressing browser zoom).
+    assert!(window.dispatch_embedded_scroll(ctrl_mouse(25.0, 5.0), delta)?);
+    assert!(window.dispatch_embedded_pinch(mouse(25.0, 5.0), 1.2, PinchPhase::Update)?);
+
+    // Propagating listeners without a consuming ancestor report consumed=false.
+    assert!(!window.dispatch_embedded_scroll(ctrl_mouse(45.0, 5.0), delta)?);
+    assert!(!window.dispatch_embedded_pinch(mouse(45.0, 5.0), 1.2, PinchPhase::Update)?);
+    Ok(())
+}

@@ -51,6 +51,7 @@ pub(super) struct Recipients<T = Option<NodeId>> {
     pub selection_scope: T,
     pub context_menu: T,
     pub scroll: T,
+    pub pinch: T,
     pub touch_pan: T,
     pub file_drop: T,
     pub file_handle_drop: T,
@@ -66,6 +67,7 @@ impl<T> Recipients<T> {
             selection_scope: map(self.selection_scope),
             context_menu: map(self.context_menu),
             scroll: map(self.scroll),
+            pinch: map(self.pinch),
             touch_pan: map(self.touch_pan),
             file_drop: map(self.file_drop),
             file_handle_drop: map(self.file_handle_drop),
@@ -396,6 +398,7 @@ struct HitGeometry {
     touch_slop: Vec<TouchSlopEntry>,
     hover_parents: HashMap<NodeId, Option<NodeId>>,
     scroll_parents: HashMap<NodeId, NodeId>,
+    pinch_parents: HashMap<NodeId, NodeId>,
     has_cursor: bool,
 }
 
@@ -1148,6 +1151,10 @@ impl PointerFrame {
         self.scroll_target(*self.geometry.scroll_parents.get(&owner)?)
     }
 
+    pub(super) fn pinch_parent(&self, owner: NodeId) -> Option<NodeId> {
+        self.geometry.pinch_parents.get(&owner).copied()
+    }
+
     pub(super) fn text_input_scroll(&self, owner: NodeId) -> Option<TextInputScroll> {
         let field = self.geometry.fields.get(&owner)?;
         let entry = &self.geometry.entries[field.entry];
@@ -1827,6 +1834,7 @@ impl HitGeometry {
             touch_slop: Vec::new(),
             hover_parents: HashMap::new(),
             scroll_parents: HashMap::new(),
+            pinch_parents: HashMap::new(),
             has_cursor: false,
         };
         let root = &instance.bodies[&instance.scene.root()];
@@ -2035,6 +2043,12 @@ impl HitGeometry {
                     frame.scroll_parents.insert(id, node_id(parent));
                 }
                 recipients.scroll = Some(key);
+            }
+            if hit_enabled && body.handlers.as_deref().is_some_and(|h| h.pinch.is_some()) {
+                if let Some(parent) = inherited.pinch {
+                    frame.pinch_parents.insert(id, node_id(parent));
+                }
+                recipients.pinch = Some(key);
             }
             let (node_transform_idx, local_inherited_clip, group_clip) =
                 if let Some(m) = local_transform {

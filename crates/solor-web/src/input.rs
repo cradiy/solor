@@ -4,12 +4,13 @@ use solor::{
     layout::Origin,
     platform::{WindowEvent, WindowHandler},
     pointer::{
-        Modifiers, PointerButton, PointerId, PointerInput, PointerKind, PointerSample, ScrollDelta,
+        Modifiers, PinchPhase, PointerButton, PointerId, PointerInput, PointerKind, PointerSample,
+        ScrollDelta,
     },
     px,
 };
 use std::{cell::RefCell, rc::Rc};
-use wasm_bindgen::{JsCast, closure::Closure};
+use wasm_bindgen::{JsCast, JsValue, closure::Closure};
 use web_sys::{
     DomRect, Event, FocusEvent, HtmlCanvasElement, KeyboardEvent, MouseEvent, PointerEvent,
     WheelEvent,
@@ -19,6 +20,7 @@ use web_sys::{
 // from the browser's single cursor, outside the range of DOM pointer IDs.
 pub(super) const MOUSE: PointerId = PointerId(u64::MAX);
 const SCROLL_LINE_PIXELS: f64 = 20.;
+const CTRL_WHEEL_PINCH_SENSITIVITY: f32 = 0.01;
 
 pub(super) fn listen(
     canvas: &HtmlCanvasElement,
@@ -47,7 +49,19 @@ pub(super) fn listen(
             dispatch(&weak, |state| state.wheel(event));
         }
     });
-    listeners.push(Listener::new(canvas.as_ref(), "wheel", wheel)?);
+    listeners.push(Listener::new_non_passive(canvas.as_ref(), "wheel", wheel)?);
+
+    for (name, phase) in [
+        ("gesturestart", PinchPhase::Start),
+        ("gesturechange", PinchPhase::Update),
+        ("gestureend", PinchPhase::End),
+    ] {
+        let weak = Rc::downgrade(state);
+        let callback = Closure::new(move |event: Event| {
+            dispatch(&weak, |state| state.web_gesture(phase, &event));
+        });
+        listeners.push(Listener::new_non_passive(canvas.as_ref(), name, callback)?);
+    }
 
     let editor = state.borrow().ime.element.clone();
     for target in [canvas.as_ref(), editor.as_ref()] {
@@ -200,10 +214,6 @@ impl State {
     }
 
     fn wheel(&mut self, event: &WheelEvent) -> BrowserResult<()> {
-        // Browsers use Control-modified wheel events for zoom and trackpad pinch.
-        if event.ctrl_key() {
-            return Ok(());
-        }
         let rect = self.canvas.get_bounding_client_rect();
         let (x_unit, y_unit) = match event.delta_mode() {
             WheelEvent::DOM_DELTA_PIXEL => (1., 1.),
@@ -218,16 +228,94 @@ impl State {
         }
         let sample = mouse_sample(event, &rect, MOUSE, PointerKind::Mouse);
         let delta = ScrollDelta { x: px(x), y: px(y) };
-        if self
+        let mut consumed = self
             .mounted
             .dispatch_embedded_scroll(sample, delta)
-            .map_err(js_error)?
-        {
+            .map_err(js_error)?;
+        // Chromium and Firefox report trackpad pinch as Control-modified wheel events.
+        // If no `on_scroll` handler consumed the Ctrl-wheel, fall back to `on_pinch`.
+        if !consumed && event.ctrl_key() && y != 0. {
+            let scale = (-y * CTRL_WHEEL_PINCH_SENSITIVITY).clamp(-2.0, 2.0).exp();
+            consumed = self
+                .mounted
+                .dispatch_embedded_pinch(sample, scale, PinchPhase::Update)
+                .map_err(js_error)?;
+        }
+        if consumed {
             event.prevent_default();
         }
         self.cursor.inside = mouse_inside_canvas(event, &rect);
         self.sync_cursor()?;
         self.schedule_redraw()
+    }
+
+    fn web_gesture(&mut self, phase: PinchPhase, event: &Event) -> BrowserResult<()> {
+        let rect = self.canvas.get_bounding_client_rect();
+        let sample = gesture_sample(event, &rect);
+        let scale = match phase {
+            PinchPhase::Start => {
+                self.gesture_scale = Some(1.0);
+                1.0
+            }
+            PinchPhase::Update => {
+                let Some(cumulative) =
+                    reflect_f64(event, "scale").filter(|value| value.is_finite() && *value > 0.0)
+                else {
+                    return Ok(());
+                };
+                let previous = self.gesture_scale.unwrap_or(1.0);
+                self.gesture_scale = Some(cumulative);
+                let relative = (cumulative / previous) as f32;
+                if !relative.is_finite() || relative <= 0.0 {
+                    return Ok(());
+                }
+                relative
+            }
+            PinchPhase::End | PinchPhase::Cancel => {
+                self.gesture_scale = None;
+                1.0
+            }
+        };
+        if self
+            .mounted
+            .dispatch_embedded_pinch(sample, scale, phase)
+            .map_err(js_error)?
+        {
+            event.prevent_default();
+        }
+        self.schedule_redraw()
+    }
+}
+
+fn reflect_f64(target: &JsValue, key: &str) -> Option<f64> {
+    js_sys::Reflect::get(target, &JsValue::from_str(key))
+        .ok()
+        .and_then(|val| val.as_f64())
+}
+
+fn reflect_bool(target: &JsValue, key: &str) -> bool {
+    js_sys::Reflect::get(target, &JsValue::from_str(key))
+        .ok()
+        .and_then(|val| val.as_bool())
+        .unwrap_or(false)
+}
+
+fn gesture_sample(event: &Event, rect: &DomRect) -> PointerSample {
+    let client_x = reflect_f64(event, "clientX").unwrap_or(rect.left() + rect.width() * 0.5);
+    let client_y = reflect_f64(event, "clientY").unwrap_or(rect.top() + rect.height() * 0.5);
+    PointerSample {
+        id: MOUSE,
+        kind: PointerKind::Mouse,
+        position: Origin {
+            x: px((client_x - rect.left()) as f32),
+            y: px((client_y - rect.top()) as f32),
+        },
+        modifiers: Modifiers {
+            shift: reflect_bool(event, "shiftKey"),
+            control: reflect_bool(event, "ctrlKey"),
+            alt: reflect_bool(event, "altKey"),
+            meta: reflect_bool(event, "metaKey"),
+        },
     }
 }
 
