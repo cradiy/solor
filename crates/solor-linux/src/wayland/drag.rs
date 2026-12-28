@@ -74,6 +74,7 @@ pub(super) fn resolve_drag_end(
     outcome: SourceEndEvent,
     dropped_target: Option<(WindowHandle, Origin)>,
     drop_performed: bool,
+    drop_rejected: bool,
     last_target_accepted: bool,
     cancelled_by_app: bool,
 ) -> SystemDragEnd {
@@ -82,6 +83,9 @@ pub(super) fn resolve_drag_end(
     }
     if let Some((target, position)) = dropped_target {
         return SystemDragEnd::Dropped { target, position };
+    }
+    if drop_rejected {
+        return SystemDragEnd::Unaccepted;
     }
     match outcome {
         SourceEndEvent::DndFinished => SystemDragEnd::Unaccepted,
@@ -467,6 +471,7 @@ pub(super) struct ActiveNativeDrag {
     pub(super) session: Rc<WaylandDragSession>,
     pub(super) last_target_accepted: bool,
     pub(super) drop_performed: bool,
+    pub(super) drop_rejected: bool,
     pub(super) dropped_target: Option<(WindowHandle, Origin)>,
     on_end: Option<Box<dyn FnOnce(SystemDragEnd)>>,
 }
@@ -602,6 +607,7 @@ impl Desktop {
             session: pending.session,
             last_target_accepted: false,
             drop_performed: false,
+            drop_rejected: false,
             dropped_target: None,
             on_end: Some(pending.on_end),
         });
@@ -660,9 +666,6 @@ impl Desktop {
             drag_id,
         } = enter;
         self.handle_native_drag_leave(seat);
-        if offer.0.version() >= 3 {
-            offer.0.set_actions(DndAction::Move, DndAction::Move);
-        }
         let position = Origin {
             x: px(x as f32),
             y: px(y as f32),
@@ -684,7 +687,12 @@ impl Desktop {
                     })
                     .accept
             });
-        offer.0.accept(serial, accepted.then(|| mime.clone()));
+        apply_offer_acceptance(&offer, serial, &mime, accepted);
+        if let Some(active) = &mut self.native_drag
+            && active.id == drag_id
+        {
+            active.last_target_accepted = accepted;
+        }
         self.incoming_native_drag.insert(
             seat,
             IncomingNativeDrag {
@@ -725,11 +733,13 @@ impl Desktop {
                     .accept
             });
         if accepted != incoming.accepted {
-            incoming
-                .offer
-                .0
-                .accept(incoming.serial, accepted.then(|| incoming.mime.clone()));
+            apply_offer_acceptance(&incoming.offer, incoming.serial, &incoming.mime, accepted);
             incoming.accepted = accepted;
+        }
+        if let Some(active) = &mut self.native_drag
+            && active.id == incoming.drag_id
+        {
+            active.last_target_accepted = accepted;
         }
         self.incoming_native_drag.insert(seat, incoming);
     }
@@ -767,6 +777,22 @@ impl Desktop {
             .filter(|w| target_window_available(w))
             .map(|w| w.life.clone());
 
+        if !incoming.accepted {
+            if let Some(life) = target_info {
+                let _ = life.dispatch_system_drag(SystemDragEvent::Leave {
+                    id: incoming.drag_id,
+                    source,
+                });
+            }
+            if let Some(active) = &mut self.native_drag
+                && active.id == incoming.drag_id
+            {
+                active.drop_rejected = true;
+                active.last_target_accepted = false;
+            }
+            return;
+        }
+
         let handled = target_info.as_ref().is_some_and(|life| {
             life.dispatch_system_drag(SystemDragEvent::Drop {
                 id: incoming.drag_id,
@@ -789,7 +815,7 @@ impl Desktop {
         } else if let Some(active) = &mut self.native_drag
             && active.id == incoming.drag_id
         {
-            active.drop_performed = true;
+            active.drop_rejected = true;
             active.last_target_accepted = false;
         }
     }
@@ -836,6 +862,7 @@ impl Desktop {
             outcome,
             active.dropped_target.take(),
             active.drop_performed,
+            active.drop_rejected,
             active.last_target_accepted,
             cancelled_by_app,
         );
@@ -855,6 +882,18 @@ impl Desktop {
         self.incoming_native_drag
             .retain(|_, inc| &inc.surface != surface);
     }
+}
+
+fn apply_offer_acceptance(offer: &Offer, serial: u32, mime: &str, accepted: bool) {
+    if offer.0.version() >= 3 {
+        let action = if accepted {
+            DndAction::Move
+        } else {
+            DndAction::empty()
+        };
+        offer.0.set_actions(action, action);
+    }
+    offer.0.accept(serial, accepted.then(|| mime.to_owned()));
 }
 
 fn target_window_available(window: &Window) -> bool {

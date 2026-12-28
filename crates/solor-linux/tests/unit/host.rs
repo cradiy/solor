@@ -200,6 +200,13 @@ impl Host {
     pub(in crate::wayland) fn desktop(&mut self) -> &mut Desktop {
         &mut self.events.desktop
     }
+
+    pub(in crate::wayland) fn blocking_dispatch(&mut self) -> anyhow::Result<usize> {
+        Ok(self
+            .events
+            .queue
+            .blocking_dispatch(&mut self.events.desktop)?)
+    }
     pub(in crate::wayland) fn deliver<P: Proxy>(&mut self, proxy: &P, event: P::Event)
     where
         Desktop: Dispatch<P, u32>,

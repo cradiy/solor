@@ -298,14 +298,9 @@ fn open_browser_window(
                         let Some(entry) = guard.windows.get(&key) else {
                             return SystemDragResponse::reject();
                         };
-                        let is_other_window = |src: &WindowHandle| src != &entry.handle;
                         match event {
-                            SystemDragEvent::Enter {
-                                source, position, ..
-                            }
-                            | SystemDragEvent::Move {
-                                source, position, ..
-                            } => {
+                            SystemDragEvent::Enter { position, .. }
+                            | SystemDragEvent::Move { position, .. } => {
                                 let over_strip =
                                     entry.strip_handle.contains_view_point(position, px(14.0));
                                 entry.strip_handle.set_external_hover_view_x(
@@ -313,20 +308,15 @@ fn open_browser_window(
                                     Some(drag_w),
                                     drag_item.pinned,
                                 );
-                                SystemDragResponse {
-                                    accept: is_other_window(&source) || over_strip,
-                                }
+                                SystemDragResponse { accept: over_strip }
                             }
                             SystemDragEvent::Leave { .. } => {
                                 entry.strip_handle.set_external_hover(None);
                                 SystemDragResponse::reject()
                             }
-                            SystemDragEvent::Drop {
-                                source, position, ..
-                            } => {
+                            SystemDragEvent::Drop { position, .. } => {
                                 let over_strip =
                                     entry.strip_handle.contains_view_point(position, px(14.0));
-                                let accept = is_other_window(&source) || over_strip;
                                 let drop_idx = if over_strip {
                                     entry
                                         .strip_handle
@@ -335,10 +325,10 @@ fn open_browser_window(
                                     None
                                 };
                                 entry.strip_handle.set_external_hover(None);
-                                if accept {
+                                if over_strip {
                                     guard.pending_drop_index = drop_idx;
                                 }
-                                SystemDragResponse { accept }
+                                SystemDragResponse { accept: over_strip }
                             }
                         }
                     })

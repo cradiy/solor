@@ -40,6 +40,7 @@ fn resolve_drag_end_distinguishes_dropped_unaccepted_and_cancelled() {
             SourceEndEvent::DndFinished,
             Some((target.clone(), pos)),
             true,
+            false,
             true,
             false
         ),
@@ -50,13 +51,18 @@ fn resolve_drag_end_distinguishes_dropped_unaccepted_and_cancelled() {
     );
 
     assert_eq!(
-        resolve_drag_end(SourceEndEvent::Cancelled, None, false, false, false),
+        resolve_drag_end(SourceEndEvent::Cancelled, None, false, false, false, false),
         SystemDragEnd::Unaccepted
     );
 
     assert_eq!(
-        resolve_drag_end(SourceEndEvent::Cancelled, None, false, true, false),
+        resolve_drag_end(SourceEndEvent::Cancelled, None, false, false, true, false),
         SystemDragEnd::Cancelled
+    );
+
+    assert_eq!(
+        resolve_drag_end(SourceEndEvent::Cancelled, None, true, true, false, false),
+        SystemDragEnd::Unaccepted
     );
 
     assert_eq!(
@@ -64,6 +70,7 @@ fn resolve_drag_end_distinguishes_dropped_unaccepted_and_cancelled() {
             SourceEndEvent::DndFinished,
             Some((target, pos)),
             true,
+            false,
             true,
             true
         ),
@@ -346,6 +353,241 @@ fn hide_source_window_for_drag_unmaps_without_set_minimized_and_remaps_cleanly()
             .iter()
             .any(|(obj, op, _)| *obj == surface_proto_id && *op == wl_surface::REQ_COMMIT_OPCODE),
         "expected empty commit to remap unmapped source window"
+    );
+    Ok(())
+}
+
+#[test]
+fn rejected_motion_revokes_offer_actions_and_drop_resolves_unaccepted() -> Result<()> {
+    use crate::wayland::application::fixture;
+    use solor::platform::{EventResponse, WindowEvent, WindowOptions};
+    use std::{cell::RefCell, io::Write};
+    use wayland_client::protocol::{wl_data_device, wl_data_offer};
+
+    struct Dummy;
+    impl WindowHandler<Rgba8> for Dummy {
+        fn event(&mut self, _: WindowEvent) -> Result<EventResponse> {
+            Ok(EventResponse::default())
+        }
+
+        fn frame(&mut self, _: Size, _: RasterScale) -> Result<RasterFrame<'_>> {
+            unreachable!("no frame needed for drag offer wire test")
+        }
+    }
+
+    fn write_event(peer: &mut impl Write, object_id: u32, opcode: u16, payload: &[u8]) {
+        let size = (8 + payload.len()) as u32;
+        peer.write_all(&object_id.to_ne_bytes()).unwrap();
+        peer.write_all(&((size << 16) | u32::from(opcode)).to_ne_bytes())
+            .unwrap();
+        peer.write_all(payload).unwrap();
+    }
+
+    fn wl_string(text: &str) -> Vec<u8> {
+        let bytes = text.as_bytes();
+        let len = (bytes.len() + 1) as u32;
+        let padded = (len as usize).next_multiple_of(4);
+        let mut out = Vec::with_capacity(4 + padded);
+        out.extend_from_slice(&len.to_ne_bytes());
+        out.extend_from_slice(bytes);
+        out.resize(4 + padded, 0);
+        out
+    }
+
+    let mut host = fixture::Host::with_globals(&["wl_output"], &[("wl_data_device_manager", 3)])?;
+    host.peer.set_nonblocking(true)?;
+    let (src_surface_id, src_handle) = host.open_toplevel(WindowOptions::new("Source"), Dummy)?;
+    let (dst_surface_id, dst_handle) = host.open_toplevel(WindowOptions::new("Target"), Dummy)?;
+    for sid in [&src_surface_id, &dst_surface_id] {
+        host.desktop().windows.get_mut(sid).unwrap().mapping = Mapping::Mapped;
+    }
+
+    // Target accepts only the top strip (y <= 48.0) and rejects the canvas below it.
+    let seen_events: Rc<RefCell<Vec<&'static str>>> = Rc::new(RefCell::new(Vec::new()));
+    let seen_cb = Rc::clone(&seen_events);
+    let _sub = dst_handle.set_system_drag_handler(move |event| match event {
+        SystemDragEvent::Enter { position, .. } => {
+            seen_cb.borrow_mut().push("enter");
+            SystemDragResponse {
+                accept: position.y <= px(48.0),
+            }
+        }
+        SystemDragEvent::Move { position, .. } => {
+            seen_cb.borrow_mut().push("move");
+            SystemDragResponse {
+                accept: position.y <= px(48.0),
+            }
+        }
+        SystemDragEvent::Leave { .. } => {
+            seen_cb.borrow_mut().push("leave");
+            SystemDragResponse::reject()
+        }
+        SystemDragEvent::Drop { position, .. } => {
+            seen_cb.borrow_mut().push("drop");
+            SystemDragResponse {
+                accept: position.y <= px(48.0),
+            }
+        }
+    });
+
+    // Install an active native drag owned by this process.
+    let drag_id = SystemDragId::new(19);
+    let mime = internal_drag_mime(std::process::id(), drag_id);
+    let end_outcome: Rc<RefCell<Option<SystemDragEnd>>> = Rc::new(RefCell::new(None));
+    let end_cb = Rc::clone(&end_outcome);
+    let (device_proto_id, data_source) = {
+        let desktop = host.desktop();
+        let seat_name = desktop.seats[0].name();
+        let clipboard = desktop.clipboard.as_ref().expect("bound clipboard");
+        let device = clipboard.seat_device(seat_name).expect("seat data device");
+        let source = clipboard.create_drag_source(DragSourceData { id: drag_id });
+        (device.id().protocol_id(), source)
+    };
+    let session = WaylandDragSession::new(
+        drag_id,
+        SystemDragOptions::default(),
+        Rc::new(Cell::new(false)),
+    );
+    host.desktop().native_drag = Some(ActiveNativeDrag {
+        id: drag_id,
+        mime: mime.clone(),
+        source_handle: src_handle,
+        hidden_source: None,
+        data_source,
+        icon: None,
+        session,
+        last_target_accepted: false,
+        drop_performed: false,
+        drop_rejected: false,
+        dropped_target: None,
+        on_end: Some(Box::new(move |end| {
+            *end_cb.borrow_mut() = Some(end);
+        })),
+    });
+
+    host.connection().flush()?;
+    let _ = host.drain_wire_packets();
+
+    // Server creates a wl_data_offer (0xff000000), offers our internal MIME, and enters the tab strip.
+    let offer_id = 0xff00_0000u32;
+    let serial = 77u32;
+    write_event(
+        &mut host.peer,
+        device_proto_id,
+        wl_data_device::EVT_DATA_OFFER_OPCODE,
+        &offer_id.to_ne_bytes(),
+    );
+    write_event(
+        &mut host.peer,
+        offer_id,
+        wl_data_offer::EVT_OFFER_OPCODE,
+        &wl_string(&mime),
+    );
+    let mut enter_payload = Vec::new();
+    enter_payload.extend_from_slice(&serial.to_ne_bytes());
+    enter_payload.extend_from_slice(&dst_surface_id.protocol_id().to_ne_bytes());
+    enter_payload.extend_from_slice(&(120i32 << 8).to_ne_bytes());
+    enter_payload.extend_from_slice(&(20i32 << 8).to_ne_bytes());
+    enter_payload.extend_from_slice(&offer_id.to_ne_bytes());
+    write_event(
+        &mut host.peer,
+        device_proto_id,
+        wl_data_device::EVT_ENTER_OPCODE,
+        &enter_payload,
+    );
+    host.blocking_dispatch()?;
+    host.connection().flush()?;
+    let enter_packets = host.drain_wire_packets();
+
+    let move_bits: u32 = DndAction::Move.into();
+    assert!(
+        enter_packets.iter().any(|(obj, op, payload)| {
+            *obj == offer_id
+                && *op == wl_data_offer::REQ_SET_ACTIONS_OPCODE
+                && payload.len() >= 8
+                && u32::from_ne_bytes(payload[0..4].try_into().unwrap()) == move_bits
+                && u32::from_ne_bytes(payload[4..8].try_into().unwrap()) == move_bits
+        }),
+        "expected set_actions(Move, Move) while hovering accepting tab strip"
+    );
+    assert!(
+        enter_packets.iter().any(|(obj, op, payload)| {
+            *obj == offer_id
+                && *op == wl_data_offer::REQ_ACCEPT_OPCODE
+                && payload.len() >= 8
+                && u32::from_ne_bytes(payload[4..8].try_into().unwrap()) > 0
+        }),
+        "expected accept(serial, Some(mime)) while hovering accepting tab strip"
+    );
+
+    // Move onto the canvas (y = 220.0 > 48.0): must revoke both actions and accepted MIME.
+    let mut motion_payload = Vec::new();
+    motion_payload.extend_from_slice(&100u32.to_ne_bytes());
+    motion_payload.extend_from_slice(&(120i32 << 8).to_ne_bytes());
+    motion_payload.extend_from_slice(&(220i32 << 8).to_ne_bytes());
+    write_event(
+        &mut host.peer,
+        device_proto_id,
+        wl_data_device::EVT_MOTION_OPCODE,
+        &motion_payload,
+    );
+    host.blocking_dispatch()?;
+    host.connection().flush()?;
+    let motion_packets = host.drain_wire_packets();
+
+    assert!(
+        motion_packets.iter().any(|(obj, op, payload)| {
+            *obj == offer_id
+                && *op == wl_data_offer::REQ_SET_ACTIONS_OPCODE
+                && payload.len() >= 8
+                && u32::from_ne_bytes(payload[0..4].try_into().unwrap()) == 0
+                && u32::from_ne_bytes(payload[4..8].try_into().unwrap()) == 0
+        }),
+        "expected set_actions(None, None) when pointer moves off tab strip onto canvas"
+    );
+    assert!(
+        motion_packets.iter().any(|(obj, op, payload)| {
+            *obj == offer_id
+                && *op == wl_data_offer::REQ_ACCEPT_OPCODE
+                && payload.len() >= 8
+                && u32::from_ne_bytes(payload[4..8].try_into().unwrap()) == 0
+        }),
+        "expected accept(serial, None) when pointer moves off tab strip onto canvas"
+    );
+
+    // Simulate a fast Motion->Drop race: compositor still delivers Drop before seeing accept(None).
+    write_event(
+        &mut host.peer,
+        device_proto_id,
+        wl_data_device::EVT_DROP_OPCODE,
+        &[],
+    );
+    host.blocking_dispatch()?;
+    host.connection().flush()?;
+    let drop_packets = host.drain_wire_packets();
+
+    assert_eq!(
+        seen_events.borrow().as_slice(),
+        &["enter", "move", "leave"],
+        "rejected target must receive Leave instead of Drop"
+    );
+    assert!(
+        !drop_packets
+            .iter()
+            .any(|(obj, op, _)| *obj == offer_id && *op == wl_data_offer::REQ_FINISH_OPCODE),
+        "rejected drop must not call wl_data_offer.finish"
+    );
+
+    // Compositor finishes the rejected race with DndDropPerformed + Cancelled -> must resolve Unaccepted.
+    if let Some(active) = host.desktop().native_drag.as_mut() {
+        active.drop_performed = true;
+    }
+    host.desktop()
+        .finish_native_drag(drag_id, SourceEndEvent::Cancelled, false);
+    assert_eq!(
+        *end_outcome.borrow(),
+        Some(SystemDragEnd::Unaccepted),
+        "drop over rejected canvas area must resolve as Unaccepted, not Cancelled or Dropped"
     );
     Ok(())
 }
