@@ -1,0 +1,260 @@
+#![allow(unsafe_code)]
+
+use super::{Completion, Message};
+use anyhow::{Context, Result, ensure};
+use solor_media_core::{SeekMode, VideoFrame};
+use std::{sync::mpsc::Sender, time::Duration};
+use windows::{
+    Win32::{
+        Foundation::{RECT, S_FALSE},
+        Graphics::{
+            Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM,
+            Imaging::{
+                CLSID_WICImagingFactory, GUID_WICPixelFormat32bppBGRA, IWICBitmap,
+                IWICImagingFactory, WICBitmapCacheOnLoad,
+            },
+        },
+        Media::MediaFoundation::*,
+        System::Com::{
+            CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
+            CoUninitialize,
+        },
+    },
+    core::{BSTR, Interface, implement},
+};
+
+#[implement(IMFMediaEngineNotify)]
+struct Notify(Sender<Message>);
+
+impl IMFMediaEngineNotify_Impl for Notify_Impl {
+    fn EventNotify(&self, event: u32, code: usize, detail: u32) -> windows::core::Result<()> {
+        let event = MF_MEDIA_ENGINE_EVENT(event as i32);
+        let message = match event {
+            MF_MEDIA_ENGINE_EVENT_FIRSTFRAMEREADY => Message::Complete(Completion::Ready),
+            MF_MEDIA_ENGINE_EVENT_LOADEDDATA => Message::Loaded,
+            MF_MEDIA_ENGINE_EVENT_SEEKED => Message::Complete(Completion::Seeked),
+            MF_MEDIA_ENGINE_EVENT_FRAMESTEPCOMPLETED => Message::Complete(Completion::Stepped),
+            MF_MEDIA_ENGINE_EVENT_ENDED => Message::Ended,
+            MF_MEDIA_ENGINE_EVENT_ERROR => Message::Error(anyhow::anyhow!(
+                "Media Foundation error {code} ({detail:#010x})"
+            )),
+            _ => return Ok(()),
+        };
+        let _ = self.0.send(message);
+        Ok(())
+    }
+}
+
+struct Runtime;
+
+impl Runtime {
+    fn start() -> Result<Self> {
+        // SAFETY: The playback thread owns this COM apartment and balances both initializations.
+        unsafe {
+            CoInitializeEx(None, COINIT_MULTITHREADED).ok()?;
+            if let Err(error) = MFStartup(MF_VERSION, MFSTARTUP_FULL) {
+                CoUninitialize();
+                return Err(error.into());
+            }
+        }
+        Ok(Self)
+    }
+}
+
+impl Drop for Runtime {
+    fn drop(&mut self) {
+        // SAFETY: Runtime is the last Engine field dropped, on the creating thread.
+        unsafe {
+            let _ = MFShutdown();
+            CoUninitialize();
+        }
+    }
+}
+
+pub(super) struct Engine {
+    media: IMFMediaEngine,
+    imaging: IWICImagingFactory,
+    bitmap: Option<(u32, u32, IWICBitmap)>,
+    _runtime: Runtime,
+}
+
+impl Engine {
+    pub fn open(uri: &str, events: Sender<Message>) -> Result<Self> {
+        let runtime = Runtime::start()?;
+        let callback: IMFMediaEngineNotify = Notify(events).into();
+        // SAFETY: All COM objects stay on this MTA thread. The engine retains the
+        // callback, which only sends owned events and never touches the engine.
+        let engine = unsafe {
+            let factory: IMFMediaEngineClassFactory =
+                CoCreateInstance(&CLSID_MFMediaEngineClassFactory, None, CLSCTX_INPROC_SERVER)?;
+            let imaging = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
+            let mut attributes = None;
+            MFCreateAttributes(&mut attributes, 2)?;
+            let attributes = attributes.context("missing media engine attributes")?;
+            attributes.SetUnknown(&MF_MEDIA_ENGINE_CALLBACK, &callback)?;
+            attributes.SetUINT32(
+                &MF_MEDIA_ENGINE_VIDEO_OUTPUT_FORMAT,
+                DXGI_FORMAT_B8G8R8A8_UNORM.0 as u32,
+            )?;
+            Self {
+                media: factory.CreateInstance(0, &attributes)?,
+                imaging,
+                bitmap: None,
+                _runtime: runtime,
+            }
+        };
+        // SAFETY: SetSource copies the URI and the engine remains live during loading.
+        unsafe {
+            engine.media.SetSource(&BSTR::from(uri))?;
+            engine.media.Load()?;
+        }
+        Ok(engine)
+    }
+
+    // SAFETY: Calls below use the live engine on its owner thread, before Shutdown.
+    pub fn has_video(&self) -> bool {
+        unsafe { self.media.HasVideo().as_bool() }
+    }
+    pub fn ended(&self) -> bool {
+        unsafe { self.media.IsEnded().as_bool() }
+    }
+    pub fn duration(&self) -> Option<Duration> {
+        Duration::try_from_secs_f64(unsafe { self.media.GetDuration() }).ok()
+    }
+    pub fn position(&self) -> Option<Duration> {
+        Duration::try_from_secs_f64(unsafe { self.media.GetCurrentTime() }).ok()
+    }
+    pub fn seekable(&self) -> bool {
+        unsafe {
+            self.media
+                .GetSeekable()
+                .is_ok_and(|ranges| ranges.GetLength() > 0)
+        }
+    }
+    pub fn reload(&self) -> Result<()> {
+        unsafe { self.media.Load()? };
+        Ok(())
+    }
+    pub fn play(&self) -> Result<()> {
+        unsafe { self.media.Play()? };
+        Ok(())
+    }
+    pub fn pause(&self) -> Result<()> {
+        unsafe { self.media.Pause()? };
+        Ok(())
+    }
+    pub fn seek(&self, position: Duration, mode: SeekMode) -> Result<()> {
+        let mode = match mode {
+            SeekMode::Accurate => MF_MEDIA_ENGINE_SEEK_MODE_NORMAL,
+            SeekMode::Preview => MF_MEDIA_ENGINE_SEEK_MODE_APPROXIMATE,
+        };
+        unsafe {
+            self.media
+                .cast::<IMFMediaEngineEx>()?
+                .SetCurrentTimeEx(position.as_secs_f64(), mode)?
+        };
+        Ok(())
+    }
+    pub fn step(&self) -> Result<()> {
+        unsafe { self.media.cast::<IMFMediaEngineEx>()?.FrameStep(true)? };
+        Ok(())
+    }
+    pub fn volume(&self, volume: f32) -> Result<()> {
+        unsafe { self.media.SetVolume(volume.into())? };
+        Ok(())
+    }
+    pub fn rate(&self, rate: f64) -> Result<()> {
+        unsafe {
+            self.media.SetPlaybackRate(rate)?;
+            self.media.SetDefaultPlaybackRate(rate)?;
+        }
+        Ok(())
+    }
+    pub fn rates(&self) -> std::ops::RangeInclusive<f64> {
+        if let Ok(ex) = self.media.cast::<IMFMediaEngineEx>()
+            && unsafe {
+                ex.IsPlaybackRateSupported(0.5).as_bool()
+                    && ex.IsPlaybackRateSupported(2.).as_bool()
+            }
+        {
+            0.5..=2.0
+        } else {
+            1.0..=1.0
+        }
+    }
+
+    pub fn tick(&self) -> Result<Option<i64>> {
+        let mut ticks = 0;
+        // SAFETY: A valid output slot and the interface's own vtable preserve S_FALSE,
+        // which the generated Result<i64> wrapper cannot distinguish from a new frame.
+        let result =
+            unsafe { (self.media.vtable().OnVideoStreamTick)(self.media.as_raw(), &mut ticks) };
+        result.ok()?;
+        Ok((result != S_FALSE).then_some(ticks))
+    }
+
+    pub fn frame(&mut self, ticks: i64) -> Result<VideoFrame> {
+        let timestamp = if ticks < 0 {
+            self.position()
+        } else {
+            Some(Duration::from_nanos((ticks as u64).saturating_mul(100)))
+        };
+        let (mut width, mut height) = (0, 0);
+        // SAFETY: Both out parameters are writable for the duration of the call.
+        unsafe {
+            self.media
+                .GetNativeVideoSize(Some(&mut width), Some(&mut height))?
+        };
+        let stride = width.checked_mul(4).context("video row too wide")?;
+        let len = stride
+            .checked_mul(height)
+            .context("video frame too large")?;
+        ensure!(len != 0, "empty video frame");
+        let dst = RECT {
+            right: width.try_into()?,
+            bottom: height.try_into()?,
+            ..Default::default()
+        };
+        // SAFETY: The destination exactly covers the bitmap. WIC writes into an
+        // owned, tightly packed buffer and no bitmap storage escapes this thread.
+        let mut rgba = vec![0; len as usize];
+        unsafe {
+            if self
+                .bitmap
+                .as_ref()
+                .is_none_or(|(w, h, _)| (*w, *h) != (width, height))
+            {
+                let bitmap = self.imaging.CreateBitmap(
+                    width,
+                    height,
+                    &GUID_WICPixelFormat32bppBGRA,
+                    WICBitmapCacheOnLoad,
+                )?;
+                self.bitmap = Some((width, height, bitmap));
+            }
+            let (_, _, bitmap) = self.bitmap.as_ref().context("missing video bitmap")?;
+            self.media
+                .TransferVideoFrame(bitmap, None, &dst, None)
+                .context("transfer video to WIC")?;
+            bitmap.CopyPixels(std::ptr::null(), stride, &mut rgba)?;
+        }
+        for pixel in rgba.as_chunks_mut::<4>().0 {
+            pixel.swap(0, 2);
+        }
+        Ok(VideoFrame {
+            width,
+            height,
+            timestamp,
+            rgba: rgba.into(),
+        })
+    }
+}
+
+impl Drop for Engine {
+    fn drop(&mut self) {
+        // SAFETY: The engine is still live and the playback thread owns the last session handle.
+        unsafe {
+            let _ = self.media.Shutdown();
+        }
+    }
+}
