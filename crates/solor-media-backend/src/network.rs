@@ -1,6 +1,6 @@
 //! HTTP(S) byte streams for native media backends.
 use anyhow::{Result, ensure};
-use solor_media_core::{MediaRequest, Url};
+use solor_media_core::{MediaOpenCancellation, MediaRequest, Url};
 use std::{
     io::{self, Read, Seek, SeekFrom},
     sync::{Arc, Mutex},
@@ -17,6 +17,7 @@ pub struct HttpReader {
     end: Option<u64>,
     length: Option<u64>,
     seekable: bool,
+    pub(crate) cancel: Option<Arc<MediaOpenCancellation>>,
     pub(crate) failure: Arc<Mutex<Option<String>>>,
 }
 
@@ -72,6 +73,7 @@ impl HttpReader {
             end,
             length,
             seekable,
+            cancel: None,
             failure: Default::default(),
         })
     }
@@ -86,7 +88,19 @@ impl HttpReader {
         self.length
     }
 
+    fn check_cancelled(&self) -> io::Result<()> {
+        if self
+            .cancel
+            .as_ref()
+            .is_some_and(|token| token.is_cancelled())
+        {
+            return Err(io::Error::other("media request cancelled"));
+        }
+        Ok(())
+    }
+
     fn reopen(&mut self, position: u64) -> Result<()> {
+        self.check_cancelled()?;
         let response = get_range(
             &self.agent,
             &self.source,
@@ -195,6 +209,7 @@ fn range(response: &ureq::http::Response<ureq::Body>, position: u64) -> Result<(
 
 impl Read for HttpReader {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.check_cancelled()?;
         let result = self.read_body(buf);
         if let Err(error) = &result {
             *self.failure.lock().unwrap() = Some(error.to_string());

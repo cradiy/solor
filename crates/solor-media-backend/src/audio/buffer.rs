@@ -1,7 +1,10 @@
-use super::AudioClock;
+use super::{Audio, AudioClock, DecodedAudio};
+use crate::network::HttpReader;
+use anyhow::{Context, Result};
 use rodio::{ChannelCount, SampleRate, Source, source::UniformSourceIterator};
+use solor_media_core::{MediaOpenCancellation, MediaRequest, TrackMetadata};
 use std::{
-    io,
+    sync::Arc,
     sync::mpsc::{self, Receiver, TryRecvError},
     thread,
     time::Duration,
@@ -20,37 +23,92 @@ pub(super) struct BufferedAudio {
     duration: Option<Duration>,
 }
 
-impl BufferedAudio {
-    pub fn new(source: impl Source + Send + 'static, clock: AudioClock) -> io::Result<Self> {
-        let (channels, rate, duration) = (
-            source.channels(),
-            source.sample_rate(),
-            source.total_duration(),
-        );
-        let mut source = UniformSourceIterator::new(source, channels, rate);
-        let block = BLOCK_FRAMES * usize::from(channels.get());
-        let (send, blocks) = mpsc::sync_channel(4);
-        thread::Builder::new()
-            .name("solor-audio-stream".into())
-            .spawn(move || {
-                loop {
-                    let samples: Vec<_> = source.by_ref().take(block).collect();
-                    if samples.is_empty() || send.send(samples).is_err() {
-                        break;
-                    }
+pub(super) fn open(
+    request: MediaRequest,
+    position: Duration,
+    metadata: Option<&mut TrackMetadata>,
+    cancel: &Arc<MediaOpenCancellation>,
+) -> Result<Audio> {
+    let (send, ready) = mpsc::channel();
+    let send = Arc::new(send);
+    let wake = Arc::downgrade(&send);
+    cancel.on_cancel(move || {
+        if let Some(wake) = wake.upgrade() {
+            let _ = wake.send(Err(anyhow::anyhow!("audio open cancelled")));
+        }
+    });
+    let collect = metadata.is_some();
+    let cancel = cancel.clone();
+    thread::Builder::new()
+        .name("solor-audio-stream".into())
+        .spawn(move || {
+            let mut tags = TrackMetadata::default();
+            let result = prepare(request, position, collect.then_some(&mut tags), &cancel);
+            let (audio, decoded, blocks) = match result {
+                Ok(parts) => parts,
+                Err(error) => {
+                    let _ = send.send(Err(error));
+                    return;
                 }
-            })?;
-        Ok(Self {
-            blocks,
-            current: Vec::new().into_iter(),
-            clock,
-            played: 0,
-            silence: 0,
-            channels,
-            rate,
-            duration,
-        })
+            };
+            let channels = decoded.channels();
+            let rate = decoded.sample_rate();
+            if send.send(Ok((audio, tags))).is_err() {
+                return;
+            }
+            drop(send);
+            let mut source = UniformSourceIterator::new(decoded, channels, rate);
+            let block = BLOCK_FRAMES * usize::from(channels.get());
+            while !cancel.is_cancelled() {
+                let samples: Vec<_> = source.by_ref().take(block).collect();
+                if samples.is_empty() || blocks.send(samples).is_err() {
+                    break;
+                }
+            }
+        })?;
+    let (audio, tags) = ready.recv()??;
+    if let Some(metadata) = metadata {
+        *metadata = tags;
     }
+    Ok(audio)
+}
+
+fn prepare(
+    request: MediaRequest,
+    position: Duration,
+    metadata: Option<&mut TrackMetadata>,
+    cancel: &Arc<MediaOpenCancellation>,
+) -> Result<(Audio, DecodedAudio, mpsc::SyncSender<Vec<f32>>)> {
+    anyhow::ensure!(!cancel.is_cancelled(), "audio open cancelled");
+    let mut reader = HttpReader::open_request(&request).context("open network audio")?;
+    anyhow::ensure!(!cancel.is_cancelled(), "audio open cancelled");
+    reader.cancel = Some(cancel.clone());
+    let failure = reader.failure.clone();
+    let seekable = reader.is_seekable();
+    let decoded = DecodedAudio::open(Box::new(reader), position, failure.clone(), metadata, false)
+        .context("decode audio")?;
+    let (send, blocks) = mpsc::sync_channel(4);
+    let clock = AudioClock::default();
+    let samples = Box::new(BufferedAudio {
+        blocks,
+        current: Vec::new().into_iter(),
+        clock: clock.clone(),
+        played: 0,
+        silence: 0,
+        channels: decoded.channels(),
+        rate: decoded.sample_rate(),
+        duration: decoded.total_duration(),
+    });
+    Ok((
+        Audio {
+            samples,
+            clock,
+            seekable,
+            failure,
+        },
+        decoded,
+        send,
+    ))
 }
 
 impl Iterator for BufferedAudio {

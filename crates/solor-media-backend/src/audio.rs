@@ -1,18 +1,15 @@
 #[cfg(feature = "network")]
 mod buffer;
 mod decode;
-#[cfg(feature = "network")]
-use crate::network::HttpReader;
 use anyhow::{Context, Result, ensure};
 use decode::DecodedAudio;
 use rodio::{DeviceSinkBuilder, MixerDeviceSink, Player, Source, source::EmptyCallback};
 use solor_media_core::{
-    AudioBackend, AudioSession, MediaSource, PlaybackObserver, PlaybackState, PlaybackTimeline,
-    TrackMetadata,
+    AudioBackend, AudioSession, MediaOpenCancellation, MediaSource, PlaybackObserver,
+    PlaybackState, PlaybackTimeline, TrackMetadata,
 };
 use std::{
     fs::File,
-    path::Path,
     sync::{
         Arc, Mutex,
         atomic::{AtomicU64, Ordering},
@@ -36,8 +33,18 @@ impl AudioBackend for SystemAudioBackend {
         source: &MediaSource,
         notify: PlaybackObserver,
     ) -> Result<Box<dyn AudioSession>> {
+        self.open_cancellable(source, notify, Arc::default())
+    }
+
+    fn open_cancellable(
+        &mut self,
+        source: &MediaSource,
+        notify: PlaybackObserver,
+        cancel: Arc<MediaOpenCancellation>,
+    ) -> Result<Box<dyn AudioSession>> {
         let mut metadata = TrackMetadata::default();
-        let audio = prepare(source, Duration::ZERO, Some(&mut metadata))?;
+        let audio = prepare(source, Duration::ZERO, Some(&mut metadata), &cancel)?;
+        ensure!(!cancel.is_cancelled(), "audio open cancelled");
         let notify: Arc<dyn Fn(PlaybackState) + Send + Sync> = notify.into();
         let errors = notify.clone();
         let mut device = DeviceSinkBuilder::from_default_device()
@@ -62,6 +69,7 @@ impl AudioBackend for SystemAudioBackend {
         notify(PlaybackState::Paused);
         Ok(Box::new(Session {
             source: source.clone(),
+            cancel,
             metadata: Arc::new(metadata),
             seekable,
             clock,
@@ -78,7 +86,7 @@ impl AudioBackend for SystemAudioBackend {
 type Notify = Arc<dyn Fn(PlaybackState) + Send + Sync>;
 
 #[cfg(feature = "network")]
-impl Input for HttpReader {
+impl Input for crate::network::HttpReader {
     fn is_seekable(&self) -> bool {
         self.is_seekable()
     }
@@ -111,51 +119,33 @@ fn prepare(
     source: &MediaSource,
     position: Duration,
     metadata: Option<&mut TrackMetadata>,
+    cancel: &Arc<MediaOpenCancellation>,
 ) -> Result<Audio> {
-    let open_file = |path: &Path| -> Result<(Box<dyn Input>, _)> {
-        Ok((
-            Box::new(File::open(path).with_context(|| format!("open {}", path.display()))?),
-            Arc::<Mutex<Option<String>>>::default(),
-        ))
-    };
-    let (input, failure) = match source {
-        MediaSource::File(path) => open_file(path)?,
-        MediaSource::Handle(file) => {
-            open_file(file.path().context("audio file has no native path")?)?
-        }
+    ensure!(!cancel.is_cancelled(), "audio open cancelled");
+    let path = match source {
+        MediaSource::File(path) => path.as_path(),
+        MediaSource::Handle(file) => file.path().context("audio file has no native path")?,
         #[cfg(feature = "network")]
         MediaSource::Url(request) => {
-            let reader = HttpReader::open_request(request).context("open network audio")?;
-            let failure = reader.failure.clone();
-            (Box::new(reader) as Box<dyn Input>, failure)
+            return buffer::open(request.clone(), position, metadata, cancel);
         }
         #[cfg(not(feature = "network"))]
         MediaSource::Url(_) => {
             anyhow::bail!("HTTP(S) playback requires the solor-media-backend network feature")
         }
     };
+    let input = File::open(path).with_context(|| format!("open {}", path.display()))?;
+    let failure = Arc::<Mutex<Option<String>>>::default();
     let seekable = input.is_seekable();
-    let decoded = DecodedAudio::open(
-        input,
-        position,
-        failure.clone(),
-        metadata,
-        !matches!(source, MediaSource::Url(_)),
-    )
-    .context("decode audio")?;
+    let decoded = DecodedAudio::open(Box::new(input), position, failure.clone(), metadata, true)
+        .context("decode audio")?;
     let clock = AudioClock::default();
-    let samples: Box<dyn Source + Send> = match source {
-        #[cfg(feature = "network")]
-        MediaSource::Url(_) => Box::new(buffer::BufferedAudio::new(decoded, clock.clone())?),
-        _ => {
-            let clock = clock.clone();
-            Box::new(
-                decoded.periodic_access(Duration::from_millis(5), move |source| {
-                    clock.publish(source.position_seconds());
-                }),
-            )
-        }
-    };
+    let published = clock.clone();
+    let samples = Box::new(
+        decoded.periodic_access(Duration::from_millis(5), move |source| {
+            published.publish(source.position_seconds());
+        }),
+    );
     Ok(Audio {
         samples,
         clock,
@@ -172,6 +162,7 @@ struct Transport {
 struct Session {
     metadata: Arc<TrackMetadata>,
     source: MediaSource,
+    cancel: Arc<MediaOpenCancellation>,
     seekable: bool,
     clock: AudioClock,
     player: Player,
@@ -299,7 +290,7 @@ impl AudioSession for Session {
 
 impl Session {
     fn reset(&mut self, position: Duration) -> Result<()> {
-        let audio = prepare(&self.source, position, None)?;
+        let audio = prepare(&self.source, position, None, &self.cancel)?;
         let duration = audio.samples.total_duration();
         let (revision, playing) = {
             let mut transport = self.transport.lock().unwrap();

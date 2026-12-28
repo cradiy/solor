@@ -17,7 +17,9 @@ use futures_util::{
     FutureExt, Stream, StreamExt,
     future::{Either, select},
 };
-use solor_media_core::{MediaArtwork, MediaCommand, Playback, PlaybackState, PlaybackTimeline};
+use solor_media_core::{
+    MediaArtwork, MediaCommand, MediaKind, Playback, PlaybackState, PlaybackTimeline,
+};
 use std::{
     pin::pin,
     sync::{Arc, Mutex},
@@ -171,9 +173,11 @@ impl Transport {
         cover: Option<&RandomAccessStreamReference>,
     ) -> Result<()> {
         let display = self.controls.DisplayUpdater()?;
-        display.SetType(MediaPlaybackType::Music)?;
+        display.SetType(match snapshot.kind {
+            MediaKind::Audio => MediaPlaybackType::Music,
+            MediaKind::Video => MediaPlaybackType::Video,
+        })?;
         display.SetAppMediaId(&HSTRING::from(&session.id))?;
-        let music = display.MusicProperties()?;
         let tags = &snapshot.metadata;
         let title = tags
             .title
@@ -181,9 +185,21 @@ impl Transport {
             .map(Into::into)
             .or_else(|| snapshot.source.as_ref().map(|s| s.display_name()))
             .unwrap_or_else(|| session.name.as_str().into());
-        music.SetTitle(&HSTRING::from(title.as_ref()))?;
-        music.SetArtist(&HSTRING::from(tags.artists.join(", ")))?;
-        music.SetAlbumTitle(&HSTRING::from(tags.album.as_deref().unwrap_or_default()))?;
+        let title = HSTRING::from(title.as_ref());
+        let artists = HSTRING::from(tags.artists.join(", "));
+        match snapshot.kind {
+            MediaKind::Audio => {
+                let music = display.MusicProperties()?;
+                music.SetTitle(&title)?;
+                music.SetArtist(&artists)?;
+                music.SetAlbumTitle(&HSTRING::from(tags.album.as_deref().unwrap_or_default()))?;
+            }
+            MediaKind::Video => {
+                let video = display.VideoProperties()?;
+                video.SetTitle(&title)?;
+                video.SetSubtitle(&artists)?;
+            }
+        }
         display.SetThumbnail(cover)?;
         display.Update()?;
         Ok(())
@@ -286,7 +302,9 @@ pub(super) async fn publish(
             .map(|host| &host.current)
             .filter(|p| snapshot.same_source(p));
         let metadata_changed = previous.is_none_or(|old| {
-            !Arc::ptr_eq(&snapshot.metadata, &old.metadata) || snapshot.artwork != old.artwork
+            snapshot.kind != old.kind
+                || !Arc::ptr_eq(&snapshot.metadata, &old.metadata)
+                || snapshot.artwork != old.artwork
         });
         let state_changed = previous.is_none_or(|old| {
             snapshot.state != old.state

@@ -3,6 +3,7 @@ use std::{
     borrow::Cow,
     collections::BTreeMap,
     path::{Path, PathBuf},
+    sync::Mutex,
 };
 use url::Url;
 
@@ -157,3 +158,43 @@ macro_rules! file_source {
 }
 
 file_source!(PathBuf, &PathBuf, &Path, String, &String, &str);
+
+/// Interrupts backend preparation when an opening is superseded or its player closes.
+#[derive(Default)]
+pub struct MediaOpenCancellation(Mutex<OpenState>);
+
+#[derive(Default)]
+struct OpenState {
+    cancelled: bool,
+    wake: Option<Box<dyn FnOnce() + Send>>,
+}
+
+impl MediaOpenCancellation {
+    /// Whether this source has been replaced or its player closed.
+    pub fn is_cancelled(&self) -> bool {
+        self.0.lock().unwrap().cancelled
+    }
+
+    /// Replaces the wake-up for the current wait, or runs it immediately if already cancelled.
+    /// Use a nonblocking callback so cancellation can be requested from the UI thread.
+    pub fn on_cancel(&self, wake: impl FnOnce() + Send + 'static) {
+        let mut state = self.0.lock().unwrap();
+        if state.cancelled {
+            drop(state);
+            wake();
+        } else {
+            state.wake = Some(Box::new(wake));
+        }
+    }
+
+    /// Wakes the pending open and marks future waits as cancelled.
+    pub fn cancel(&self) {
+        let mut state = self.0.lock().unwrap();
+        state.cancelled = true;
+        let wake = state.wake.take();
+        drop(state);
+        if let Some(wake) = wake {
+            wake();
+        }
+    }
+}

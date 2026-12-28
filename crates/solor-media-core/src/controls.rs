@@ -85,9 +85,21 @@ impl TransportCapabilities {
     }
 }
 
+/// The kind of media reported to system transport controls.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum MediaKind {
+    /// Music and other audio-only content.
+    #[default]
+    Audio,
+    /// Video with or without sound.
+    Video,
+}
+
 /// The current source and its latest backend state.
 #[derive(Clone, Debug)]
 pub struct Playback {
+    /// Presentation category for this source.
+    pub kind: MediaKind,
     /// Actions the application offers with this snapshot.
     pub capabilities: TransportCapabilities,
     /// Allocate a fresh handle each time a source is opened, including replays opened as new tracks.
@@ -120,6 +132,7 @@ pub struct Playback {
 impl Default for Playback {
     fn default() -> Self {
         Self {
+            kind: MediaKind::Audio,
             capabilities: TransportCapabilities::default(),
             source: None,
             rate: 1.0,

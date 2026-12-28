@@ -1,9 +1,6 @@
-use crate::{MediaSource, PlaybackState, PlaybackTimeline, TrackMetadata};
+use crate::{MediaSource, PlaybackState, PlaybackTimeline, TrackMetadata, VideoOpenCancellation};
 use anyhow::Result;
-use std::{
-    sync::{Arc, Mutex},
-    time::Duration,
-};
+use std::{sync::Arc, time::Duration};
 
 /// A decoded frame in presentation order, with tightly packed straight-alpha RGBA8 pixels.
 pub struct VideoFrame {
@@ -82,41 +79,6 @@ pub enum VideoEvent {
 
 /// Delivers events from the backend's streaming threads.
 pub type VideoObserver = Arc<dyn Fn(VideoEvent) + Send + Sync>;
-
-/// Interrupts backend preparation when a video opening is superseded or its player closes.
-#[derive(Default)]
-pub struct VideoOpenCancellation(Mutex<OpenState>);
-
-#[derive(Default)]
-struct OpenState {
-    cancelled: bool,
-    wake: Option<Box<dyn FnOnce() + Send>>,
-}
-
-impl VideoOpenCancellation {
-    /// Replaces the wake-up for the current wait, or runs it immediately if already cancelled.
-    /// Use a nonblocking callback so cancellation can be requested from the UI thread.
-    pub fn on_cancel(&self, wake: impl FnOnce() + Send + 'static) {
-        let mut state = self.0.lock().unwrap();
-        if state.cancelled {
-            drop(state);
-            wake();
-        } else {
-            state.wake = Some(Box::new(wake));
-        }
-    }
-
-    /// Wakes the pending open and marks future waits as cancelled.
-    pub fn cancel(&self) {
-        let mut state = self.0.lock().unwrap();
-        state.cancelled = true;
-        let wake = state.wake.take();
-        drop(state);
-        if let Some(wake) = wake {
-            wake();
-        }
-    }
-}
 
 /// An independent decoder for preview frames. Requests on a decoder are serialized.
 pub trait VideoFrameExtractor: Send {
