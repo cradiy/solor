@@ -2,6 +2,7 @@
 
 mod android;
 mod server;
+mod skills;
 mod toolchain;
 mod web;
 
@@ -32,6 +33,14 @@ enum Action {
     Doctor(Doctor),
     /// List Android devices or start an Android Virtual Device.
     Android(Android),
+    /// List or install embedded Solor agent skills.
+    Skills(Skills),
+}
+
+#[derive(Args)]
+struct Skills {
+    #[command(subcommand)]
+    action: skills::Action,
 }
 
 #[derive(Args)]
@@ -322,6 +331,7 @@ pub fn run_cli() -> Result<()> {
         }) => build_android(options),
         Action::Doctor(options) => doctor(options),
         Action::Android(options) => android::run(options.action),
+        Action::Skills(options) => skills::run(options.action),
     }
 }
 

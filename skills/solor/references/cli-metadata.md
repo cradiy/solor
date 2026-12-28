@@ -115,6 +115,25 @@ solor build android -p my-app --bin my-app \
 
 When signing a release artifact with `--keystore` and `--key-alias`, set `SOLOR_ANDROID_STORE_PASSWORD` in the environment (`SOLOR_ANDROID_KEY_PASSWORD` defaults to `SOLOR_ANDROID_STORE_PASSWORD` when omitted). Supported `--abi` values are `arm64-v8a` and `x86_64`.
 
+### Agent skills (bundled in `solor`)
+
+The `solor` binary embeds the Solor agent skill (`SKILL.md` and `references/*.md`) at compile time so any workspace or agent config can install or refresh it offline:
+
+```sh
+# Inspect bundled skills and files
+solor skills list
+
+# Install into a skills root directory (creates <PATH>/solor/SKILL.md)
+solor skills install ./.agents/skills
+solor skills install ~/.claude/skills
+solor skills install ~/.gemini/config/skills
+
+# Overwrite an existing installation after upgrading `solor`
+solor skills install ~/.gemini/config/skills --force
+```
+
+If `<PATH>` already ends with `/solor`, `solor skills install` writes directly into `<PATH>` instead of creating a nested `solor/solor/` directory.
+
 ## Shared metadata (`[package.metadata.solor]`)
 
 | Key | Type | Validation and behavior |
@@ -203,5 +222,7 @@ auto-verify = true
 | `solor doctor [web\|desktop\|android]` | Target selection flags, `--wasm-bindgen`, `--abi`. Defaults to `web`. |
 | `solor android devices` | Lists connected ADB devices and configured AVDs. |
 | `solor android start [AVD] [--headless]` | Starts or reuses an AVD and waits for boot. |
+| `solor skills list` | Lists embedded Solor agent skills and their bundled files. |
+| `solor skills install <PATH> [--skill <NAME>] [--force]` | Installs embedded skills into `<PATH>` (pass `--force` to update an existing installation). |
 
 [CLI entry point](https://github.com/cradiy/solor/blob/main/crates/cargo-solor/src/lib.rs) · [Web config](https://github.com/cradiy/solor/blob/main/crates/cargo-solor/src/web/config.rs) · [Android config](https://github.com/cradiy/solor/blob/main/crates/cargo-solor/src/android/app_config.rs) · [Android signing](https://github.com/cradiy/solor/blob/main/crates/cargo-solor/src/android/signing.rs)
