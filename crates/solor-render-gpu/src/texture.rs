@@ -15,6 +15,8 @@ pub struct GpuTextureSurface {
     queue: wgpu::Queue,
     pixels: OnceLock<Result<ImageAsset, String>>,
     #[cfg(target_os = "windows")]
+    pub(super) video_watch: Option<crate::GpuDeviceWatch>,
+    #[cfg(target_os = "windows")]
     pub(super) video_lease: Option<solor_media_core::frame::Dx12VideoLease>,
     thumbnail_pipeline: Arc<OnceLock<wgpu::ComputePipeline>>,
 }
@@ -98,6 +100,8 @@ impl GpuTextureSurface {
             device: device.clone(),
             queue: queue.clone(),
             pixels: OnceLock::new(),
+            #[cfg(target_os = "windows")]
+            video_watch: None,
             #[cfg(target_os = "windows")]
             video_lease: None,
             thumbnail_pipeline,
@@ -204,6 +208,14 @@ impl GpuTextureSurface {
     }
 
     fn download(&self, target: DeviceSize) -> Result<ImageAsset> {
+        #[cfg(target_os = "windows")]
+        ensure!(
+            !self
+                .video_watch
+                .as_ref()
+                .is_some_and(crate::GpuDeviceWatch::is_lost),
+            "DX12 video device lost"
+        );
         let size = wgpu::Extent3d {
             width: target.width,
             height: target.height,

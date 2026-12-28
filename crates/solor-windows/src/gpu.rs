@@ -253,6 +253,12 @@ impl ViewRenderer for Presenter {
         if self.hardware.watch.is_lost() {
             self.hooks.detach_lost();
             *self = Self::new(self.window.clone(), self.shared.clone(), self.hooks.clone())?;
+            if let Some(output) = self.hooks.video_output() {
+                let listeners = self.window.video_listeners.borrow().clone();
+                for listener in listeners.into_iter().filter_map(|weak| weak.upgrade()) {
+                    listener(output.clone());
+                }
+            }
         }
         let size = scale.buffer_size(size)?;
         let gpu = &self.hardware;

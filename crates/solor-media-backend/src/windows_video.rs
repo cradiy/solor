@@ -12,6 +12,7 @@ use solor_media_core::{
     frame::{Dx12Presenter, Dx12VideoDevice},
 };
 use std::{
+    collections::VecDeque,
     ops::RangeInclusive,
     sync::{
         Arc, Mutex,
@@ -39,6 +40,7 @@ impl std::fmt::Display for GpuUnavailable {
     }
 }
 
+#[derive(Clone)]
 enum Source {
     Uri(Url),
     #[cfg(feature = "network")]
@@ -76,6 +78,21 @@ enum Completion {
     Stepped,
 }
 
+// Commands belong to the session. Native callbacks belong to just one engine.
+#[derive(Clone)]
+struct Events {
+    tx: Sender<(usize, Message)>,
+    generation: usize,
+}
+
+impl Events {
+    fn send(&self, message: Message) -> Result<()> {
+        self.tx
+            .send((self.generation, message))
+            .map_err(|_| anyhow::anyhow!("Media Foundation session closed"))
+    }
+}
+
 enum Message {
     Loaded,
     Subtitle(native::SubtitleEvent),
@@ -106,7 +123,9 @@ struct Timeline {
 struct Worker {
     engine: Engine,
     timeline: Arc<Mutex<Timeline>>,
-    events: Receiver<Message>,
+    events: Receiver<(usize, Message)>,
+    native: Events,
+    deferred: VecDeque<Message>,
     output: Output,
     playing: bool,
     closed: bool,
@@ -135,6 +154,25 @@ impl Worker {
                 duration,
                 seekable,
             }));
+        }
+    }
+
+    fn receive(&self, timeout: Option<Duration>) -> Option<Message> {
+        let event = match timeout {
+            Some(timeout) => self.events.recv_timeout(timeout),
+            None => self
+                .events
+                .recv()
+                .map_err(|_| RecvTimeoutError::Disconnected),
+        };
+        match event {
+            Ok((generation, message))
+                if generation == 0 || generation == self.native.generation =>
+            {
+                Some(message)
+            }
+            Err(RecvTimeoutError::Disconnected) => Some(Message::Close),
+            _ => None,
         }
     }
 
@@ -180,25 +218,29 @@ impl Worker {
             } else {
                 remaining.min(POLL)
             };
-            match self.events.recv_timeout(timeout) {
-                Ok(Message::Error(error)) => return Err(error),
-                Ok(Message::CancelOpen) if expected == Completion::Ready => {
+            let Some(message) = self.receive(Some(timeout)) else {
+                continue;
+            };
+            match message {
+                command @ Message::Run(_) => self.deferred.push_back(command),
+                Message::Error(error) => return Err(error),
+                Message::CancelOpen if expected == Completion::Ready => {
                     bail!("video open cancelled")
                 }
-                Ok(Message::Buffering(active)) => self.set_buffering(active),
-                Ok(Message::TimelineChanged | Message::Progress) => timeline_changed = true,
-                Ok(Message::Subtitle(event)) => self.subtitle(event),
-                Ok(Message::Loaded) => {
+                Message::Buffering(active) => self.set_buffering(active),
+                Message::TimelineChanged | Message::Progress => timeline_changed = true,
+                Message::Subtitle(event) => self.subtitle(event),
+                Message::Loaded => {
                     ensure!(self.engine.has_video(), "source has no video stream")
                 }
-                Ok(Message::Ended) if self.engine.ended() => break None,
-                Ok(Message::Complete(event)) if event == expected => {
+                Message::Ended if self.engine.ended() => break None,
+                Message::Complete(event) if event == expected => {
                     complete = true;
                     if expected == Completion::Seeked && !self.playing {
                         deadline = Instant::now() + SEEK_FRAME_GRACE;
                     }
                 }
-                Ok(Message::Close) | Err(RecvTimeoutError::Disconnected) => {
+                Message::Close => {
                     self.closed = true;
                     bail!("video closed")
                 }
@@ -231,6 +273,68 @@ impl Worker {
     }
 
     fn present(&mut self, ticks: i64) -> Result<()> {
+        match self.deliver(ticks) {
+            Err(error) if error.is::<GpuUnavailable>() => {
+                log::warn!("{error:#}, switching video playback to WIC");
+                self.rebuild(None)
+            }
+            result => result,
+        }
+    }
+
+    fn rebuild(&mut self, gpu: Option<GpuOutput>) -> Result<()> {
+        let position = self.engine.position().unwrap_or_default();
+        let (volume, rate) = self.engine.settings();
+        let subtitle = self.engine.subtitles.as_ref().and_then(|s| s.selected());
+        self.subtitle(native::SubtitleEvent::Clear);
+        let resume = std::mem::take(&mut self.playing);
+        if resume {
+            let _ = self.engine.pause();
+        }
+        // Keep the original clock and selections even if the new GPU fails
+        // before it has reached the requested position.
+        let mut restore = |gpu| -> Result<()> {
+            self.native.generation += 1;
+            self.engine = Engine::open(self.engine.source.clone(), self.native.clone(), true, gpu)?;
+            self.preroll = None;
+            self.stalled = false;
+            let first = self
+                .wait(Completion::Ready)?
+                .context("video ended during output recovery")?;
+            self.engine.volume(volume)?;
+            self.engine.rate(rate)?;
+            if let Some(index) = self.selected_audio {
+                self.engine.select_audio(index)?;
+            }
+            if let Some(subtitles) = &mut self.engine.subtitles {
+                subtitles.select(subtitle)?;
+            }
+            let sample = if !position.is_zero() && self.engine.seekable() {
+                self.seek_frame(position, SeekMode::Accurate)?
+            } else {
+                Some(first)
+            };
+            if let Some(ticks) = sample {
+                self.deliver(ticks)?;
+            }
+            Ok(())
+        };
+        let replacing = gpu.is_some();
+        match restore(gpu) {
+            Err(error) if replacing && error.is::<GpuUnavailable>() => {
+                log::warn!("{error:#}, switching video playback to WIC");
+                restore(None)?;
+            }
+            result => result?,
+        }
+        if resume {
+            self.engine.play()?;
+            self.playing = true;
+        }
+        Ok(())
+    }
+
+    fn deliver(&mut self, ticks: i64) -> Result<()> {
         self.set_buffering(false);
         match &mut self.output {
             Output::Playback(notify) => self.engine.present(ticks, notify)?,
@@ -291,16 +395,21 @@ impl Worker {
                 return self.present(first);
             }
         }
-        self.engine.seek(position, mode)?;
-        if let Some(ticks) = self.wait(Completion::Seeked)? {
-            return self.present(ticks);
-        }
-        if !self.engine.ended() {
-            // A paused seek can advance the clock without delivering a frame.
-            // Request a single sample without restarting audio.
-            self.step()?;
+        if let Some(ticks) = self.seek_frame(position, mode)? {
+            self.present(ticks)?;
         }
         Ok(())
+    }
+
+    fn seek_frame(&mut self, position: Duration, mode: SeekMode) -> Result<Option<i64>> {
+        self.engine.seek(position, mode)?;
+        let ticks = self.wait(Completion::Seeked)?;
+        if ticks.is_some() || self.engine.ended() {
+            return Ok(ticks);
+        }
+        // A paused seek may advance the clock without delivering a sample.
+        self.engine.step()?;
+        self.wait(Completion::Stepped)
     }
 
     fn step(&mut self) -> Result<()> {
@@ -312,6 +421,18 @@ impl Worker {
     }
 
     fn run(&mut self) -> Result<()> {
+        loop {
+            match self.process_events() {
+                Err(error) if !self.closed && self.engine.device_removed() => {
+                    log::warn!("DX12 device removed: {error:#}, switching video playback to WIC");
+                    self.rebuild(None)?;
+                }
+                result => return result,
+            }
+        }
+    }
+
+    fn process_events(&mut self) -> Result<()> {
         let mut poll = Instant::now();
         let mut pending = None;
         let mut since = poll;
@@ -352,14 +473,8 @@ impl Worker {
                 pending = None;
                 None
             };
-            let event = if let Some(timeout) = timeout {
-                match self.events.recv_timeout(timeout) {
-                    Ok(event) => event,
-                    Err(RecvTimeoutError::Timeout) => continue,
-                    Err(RecvTimeoutError::Disconnected) => break,
-                }
-            } else {
-                self.events.recv()?
+            let Some(event) = self.deferred.pop_front().or_else(|| self.receive(timeout)) else {
+                continue;
             };
             match event {
                 Message::Run(command) => command(self),
@@ -397,7 +512,7 @@ impl Worker {
 }
 
 struct Session {
-    events: Sender<Message>,
+    events: Events,
     thread: Option<JoinHandle<()>>,
     timeline: Arc<Mutex<Timeline>>,
     rates: RangeInclusive<f64>,
@@ -465,24 +580,38 @@ impl Session {
     ) -> Result<Self> {
         let resolved = Source::resolve(source)?;
         let playback = matches!(output, Output::Playback(_));
-        let (events, inbox) = mpsc::channel();
+        let (tx, inbox) = mpsc::channel();
+        let events = Events {
+            tx: tx.clone(),
+            generation: 0,
+        };
+        let native = Events { tx, generation: 1 };
+        let (ready, reply) = mpsc::channel();
+        let ready = Arc::new(Mutex::new(Some(ready)));
         if let Some(cancel) = cancel {
             let wake = events.clone();
+            let pending = Arc::downgrade(&ready);
             cancel.on_cancel(move || {
-                let _ = wake.send(Message::CancelOpen);
+                // The worker may still be blocked opening an HTTP response.
+                if let Some(pending) = pending.upgrade()
+                    && let Some(reply) = pending.lock().unwrap().take()
+                {
+                    let _ = wake.send(Message::CancelOpen);
+                    let _ = reply.send(Err(anyhow::anyhow!("video open cancelled")));
+                }
             });
         }
-        let (ready, reply) = mpsc::channel();
-        let native = events.clone();
         let thread = thread::Builder::new()
             .name("solor-media-foundation".into())
             .spawn(move || {
                 let prepare = || -> Result<Worker> {
-                    let engine = Engine::open(resolved, native, playback, gpu)?;
+                    let engine = Engine::open(resolved, native.clone(), playback, gpu)?;
                     let mut worker = Worker {
                         engine,
                         timeline: Arc::default(),
                         events: inbox,
+                        native,
+                        deferred: VecDeque::new(),
                         output,
                         playing: false,
                         closed: false,
@@ -500,11 +629,18 @@ impl Session {
                     {
                         log::warn!("Could not select Windows subtitles: {error:#}");
                     }
-                    worker.present(first)?;
+                    worker.deliver(first)?;
                     worker.state(PlaybackState::Paused);
                     Ok(worker)
                 };
-                let mut worker = match prepare() {
+                if ready.lock().unwrap().is_none() {
+                    return;
+                }
+                let result = prepare();
+                let Some(ready) = ready.lock().unwrap().take() else {
+                    return;
+                };
+                let mut worker = match result {
                     Ok(worker) => worker,
                     Err(error) => {
                         let _ = ready.send(Err(error));
@@ -543,9 +679,7 @@ impl Session {
     }
 
     fn dispatch(&self, command: impl FnOnce(&mut Worker) + Send + 'static) -> Result<()> {
-        self.events
-            .send(Message::Run(Box::new(command)))
-            .map_err(|_| anyhow::anyhow!("Media Foundation session closed"))
+        self.events.send(Message::Run(Box::new(command)))
     }
 
     fn call<T: Send + 'static>(
@@ -602,6 +736,14 @@ impl VideoFrameExtractor for Extractor {
 }
 
 impl VideoSession for Session {
+    fn set_dx12_output(
+        &mut self,
+        device: Arc<dyn Dx12VideoDevice>,
+        present: Dx12Presenter,
+    ) -> Result<()> {
+        self.call(move |w| w.rebuild(Some(GpuOutput { device, present })))
+    }
+
     fn metadata(&self) -> Option<Arc<TrackMetadata>> {
         self.metadata.clone()
     }

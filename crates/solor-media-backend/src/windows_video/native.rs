@@ -8,10 +8,10 @@ mod subtitles;
 pub(super) use subtitles::SubtitleEvent;
 use subtitles::Subtitles;
 
-use super::{Completion, GpuOutput, GpuUnavailable, Message, Source};
+use super::{Completion, Events, GpuOutput, GpuUnavailable, Message, Source};
 use anyhow::{Context, Result, ensure};
 use solor_media_core::{SeekMode, VideoEvent, VideoFrame, VideoObserver};
-use std::{sync::mpsc::Sender, time::Duration};
+use std::time::Duration;
 use windows::{
     Win32::{
         Foundation::{RECT, S_FALSE},
@@ -32,7 +32,7 @@ use windows::{
 };
 
 #[implement(IMFMediaEngineNotify)]
-struct Notify(Sender<Message>);
+struct Notify(Events);
 
 impl IMFMediaEngineNotify_Impl for Notify_Impl {
     fn EventNotify(&self, event: u32, code: usize, detail: u32) -> windows::core::Result<()> {
@@ -96,7 +96,7 @@ pub(super) struct Engine {
     media: IMFMediaEngine,
     gpu: Option<dx12::Transfer>,
     bitmap: Option<(u32, u32, IWICBitmap)>,
-    source: Source,
+    pub(super) source: Source,
     #[cfg(feature = "network")]
     reads: Option<std::sync::Arc<stream::Reads>>,
     pub(super) subtitles: Option<Subtitles>,
@@ -106,7 +106,7 @@ pub(super) struct Engine {
 impl Engine {
     pub fn open(
         source: Source,
-        events: Sender<Message>,
+        events: Events,
         playback: bool,
         gpu: Option<GpuOutput>,
     ) -> Result<Self> {
@@ -282,6 +282,10 @@ impl Engine {
         unsafe { self.media.cast::<IMFMediaEngineEx>()?.FrameStep(true)? };
         Ok(())
     }
+    pub fn settings(&self) -> (f32, f64) {
+        // SAFETY: Both getters read the live engine on the playback thread.
+        unsafe { (self.media.GetVolume() as f32, self.media.GetPlaybackRate()) }
+    }
     pub fn volume(&self, volume: f32) -> Result<()> {
         unsafe { self.media.SetVolume(volume.into())? };
         Ok(())
@@ -304,6 +308,12 @@ impl Engine {
         } else {
             1.0..=1.0
         }
+    }
+
+    pub fn device_removed(&self) -> bool {
+        self.gpu
+            .as_ref()
+            .is_some_and(dx12::Transfer::device_removed)
     }
 
     pub fn tick(&self) -> Result<Option<i64>> {

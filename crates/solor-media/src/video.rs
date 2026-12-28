@@ -104,6 +104,8 @@ impl VideoPlayback {
 }
 
 struct Status {
+    #[cfg(target_os = "windows")]
+    output_listener: Option<Arc<solor::platform::VideoOutputListener>>,
     #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
     output: Option<Arc<dyn solor::platform::VideoOutput>>,
     source: Option<Arc<MediaSource>>,
@@ -320,6 +322,8 @@ struct Opening {
 
 enum Command {
     Open(Opening),
+    #[cfg(target_os = "windows")]
+    ReplaceOutput(Arc<dyn solor::platform::VideoOutput>),
     Thumbnail,
     Rate(f64, Option<oneshot::Sender<Result<()>>>),
     AudioTracks(futures_channel::oneshot::Sender<Vec<StreamInfo>>),
@@ -416,6 +420,8 @@ impl VideoPlayer {
             status: Mutex::new(Status {
                 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
                 output: None,
+                #[cfg(target_os = "windows")]
+                output_listener: None,
                 source: None,
                 preparing: None,
                 metadata: Default::default(),
@@ -451,9 +457,35 @@ impl VideoPlayer {
 
     /// Selects the rendering device used when opening or reloading a source.
     pub fn set_output_window(&self, window: &solor::platform::WindowHandle) {
-        #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         {
             self.0.shared.status.lock().unwrap().output = window.video_output();
+        }
+        #[cfg(target_os = "windows")]
+        {
+            let shared = Arc::downgrade(&self.0.shared);
+            let listener: Arc<solor::platform::VideoOutputListener> = Arc::new(move |next| {
+                let Some(shared) = shared.upgrade() else {
+                    return;
+                };
+                let mut status = shared.status.lock().unwrap();
+                status.output = Some(next.clone());
+                if let Some(id) = status.playback.source_id {
+                    status
+                        .commands
+                        .retain(|(_, cmd)| !matches!(cmd, Command::ReplaceOutput(_)));
+                    status
+                        .commands
+                        .push_back((id, Command::ReplaceOutput(next)));
+                    shared.ready.notify_one();
+                }
+            });
+            let output = window.video_output();
+            let mut status = self.0.shared.status.lock().unwrap();
+            status.output = output;
+            status.output_listener = Some(listener.clone());
+            drop(status);
+            window.observe_video_output(&listener);
         }
         #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
         let _ = window;
@@ -789,6 +821,18 @@ impl VideoUpdates {
     }
 }
 
+#[cfg(target_os = "windows")]
+fn dx12_presenter(
+    target: Arc<Shared>,
+    id: VideoSourceId,
+    output: Arc<dyn solor::platform::VideoOutput>,
+) -> solor_media_core::frame::Dx12Presenter {
+    Arc::new(move |frame, timestamp| {
+        target.present(id, output.import(frame)?, timestamp);
+        Ok(())
+    })
+}
+
 fn open_session(
     backend: &mut dyn VideoBackend,
     opening: Opening,
@@ -838,10 +882,7 @@ fn open_session(
             notify,
             &opening.cancel,
             output.clone(),
-            Arc::new(move |frame, timestamp| {
-                target.present(id, output.import(frame)?, timestamp);
-                Ok(())
-            }),
+            dx12_presenter(target, id, output),
         );
     }
     backend.open(&opening.source, notify, &opening.cancel)
@@ -959,6 +1000,10 @@ impl Worker {
                     });
                     self.session = Some(opened);
                 })
+            }
+            #[cfg(target_os = "windows")]
+            (Command::ReplaceOutput(output), Some(s)) => {
+                s.set_dx12_output(output.clone(), dx12_presenter(shared.clone(), id, output))
             }
             (Command::Rate(rate, reply), Some(s)) => {
                 let result = s.set_playback_rate(rate);

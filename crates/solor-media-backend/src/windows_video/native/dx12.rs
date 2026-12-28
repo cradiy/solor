@@ -99,6 +99,11 @@ impl Transfer {
         }
     }
 
+    pub(super) fn device_removed(&self) -> bool {
+        // SAFETY: The transfer owns a live device reference through the status query.
+        unsafe { self.device.GetDeviceRemovedReason().is_err() }
+    }
+
     pub(super) fn submit(
         &mut self,
         media: &IMFMediaEngine,

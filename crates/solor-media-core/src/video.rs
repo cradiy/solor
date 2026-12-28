@@ -215,6 +215,16 @@ pub struct StreamInfo {
 
 /// Controls one video source and its accompanying audio on a common clock.
 pub trait VideoSession {
+    /// Replaces a lost Direct3D output while preserving the playback timeline.
+    #[cfg(target_os = "windows")]
+    fn set_dx12_output(
+        &mut self,
+        _device: Arc<dyn crate::frame::Dx12VideoDevice>,
+        _present: crate::frame::Dx12Presenter,
+    ) -> Result<()> {
+        Ok(())
+    }
+
     /// Whether the session can report its initial timeline immediately.
     fn timeline_ready(&self) -> bool {
         true

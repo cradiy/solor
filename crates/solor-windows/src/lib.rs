@@ -195,6 +195,8 @@ impl WindowsApplication {
             text_shaper: OnceCell::new(),
             #[cfg(feature = "gpu")]
             gpu_hooks: Default::default(),
+            #[cfg(feature = "gpu")]
+            video_listeners: Default::default(),
             ownership: Ownership::new(&self.0, &options)?,
             native: NativeWindow::new(&options, T::DIRECT_COMPOSITION)?,
             open: Cell::new(true),
@@ -251,6 +253,8 @@ struct Window {
     text_shaper: OnceCell<solor::TextShaper>,
     #[cfg(feature = "gpu")]
     gpu_hooks: OnceCell<Weak<solor_render_gpu::GpuRenderHooks>>,
+    #[cfg(feature = "gpu")]
+    video_listeners: RefCell<Vec<std::sync::Weak<solor::platform::VideoOutputListener>>>,
     native: NativeWindow,
     ownership: Ownership,
     open: Cell<bool>,
@@ -324,6 +328,19 @@ impl PlatformWindow for Window {
     #[cfg(feature = "gpu")]
     fn video_output(&self) -> Option<std::sync::Arc<dyn solor::platform::VideoOutput>> {
         self.gpu_hooks.get()?.upgrade()?.video_output()
+    }
+
+    #[cfg(feature = "gpu")]
+    fn observe_video_output(
+        &self,
+        listener: std::sync::Weak<solor::platform::VideoOutputListener>,
+    ) {
+        if self.gpu_hooks.get().is_none() {
+            return;
+        }
+        let mut listeners = self.video_listeners.borrow_mut();
+        listeners.retain(|entry| entry.strong_count() != 0);
+        listeners.push(listener);
     }
 
     #[cfg(feature = "gpu")]

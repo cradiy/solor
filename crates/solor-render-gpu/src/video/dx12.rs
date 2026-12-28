@@ -15,6 +15,7 @@ use windows::{
 
 /// Shares a DX12 render queue with a video producer.
 pub struct WindowVideoOutput {
+    watch: Option<crate::GpuDeviceWatch>,
     device: wgpu::Device,
     queue: wgpu::Queue,
     native: ID3D12Device,
@@ -26,10 +27,9 @@ impl crate::GpuRenderHooks {
     /// Returns the current DX12 device for video playback, if available.
     pub fn video_output(&self) -> Option<Arc<dyn VideoOutput>> {
         let context = self.current()?;
-        Some(Arc::new(WindowVideoOutput::new(
-            context.device,
-            context.queue,
-        )?))
+        let mut output = WindowVideoOutput::new(context.device, context.queue)?;
+        output.watch = self.device_watch();
+        Some(Arc::new(output))
     }
 }
 
@@ -46,6 +46,7 @@ impl WindowVideoOutput {
             return None;
         }
         Some(Self {
+            watch: None,
             device,
             queue,
             native,
@@ -72,6 +73,13 @@ impl VideoOutput for WindowVideoOutput {
             frame.device().device_ptr() == self.device_ptr()
                 && frame.device().queue_ptr() == self.queue_ptr(),
             "video frame belongs to a different DX12 queue"
+        );
+        ensure!(
+            !self
+                .watch
+                .as_ref()
+                .is_some_and(crate::GpuDeviceWatch::is_lost),
+            "DX12 video device lost"
         );
         let ptr = frame.resource_ptr();
         // SAFETY: The frame lends a live resource. Take a COM reference for wgpu.
@@ -122,6 +130,7 @@ impl VideoOutput for WindowVideoOutput {
             texture,
             self.thumbnail.clone(),
         );
+        surface.video_watch = self.watch.clone();
         surface.video_lease = Some(frame.lease().clone());
         Ok(surface.into())
     }

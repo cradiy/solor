@@ -337,6 +337,10 @@ pub trait VideoOutput: Send + Sync {
     ) -> anyhow::Result<crate::DisplayImage>;
 }
 
+/// Called on the UI thread when a window replaces its Direct3D device.
+#[cfg(target_os = "windows")]
+pub type VideoOutputListener = dyn Fn(std::sync::Arc<dyn VideoOutput>) + Send + Sync;
+
 /// Imports frames submitted to the window's Direct3D command queue.
 #[cfg(target_os = "windows")]
 pub trait VideoOutput: solor_media_core::frame::Dx12VideoDevice {
@@ -384,6 +388,10 @@ pub trait PlatformWindow: std::any::Any {
     fn video_output(&self) -> Option<std::sync::Arc<dyn VideoOutput>> {
         None
     }
+    /// Tracks replacement video outputs for as long as the listener is alive.
+    #[cfg(target_os = "windows")]
+    fn observe_video_output(&self, _listener: std::sync::Weak<VideoOutputListener>) {}
+
     /// Asks the host to activate this window if supported.
     fn activate(&self) {}
     /// Shows or hides the native window while keeping its view mounted.
@@ -680,6 +688,14 @@ impl WindowHandle {
             .filter(|w| w.is_open())
             .and_then(|w| w.video_output())
     }
+    /// Tracks replacement video outputs without retaining the player.
+    #[cfg(target_os = "windows")]
+    pub fn observe_video_output(&self, listener: &std::sync::Arc<VideoOutputListener>) {
+        if let Some(window) = self.0.upgrade().filter(|w| w.is_open()) {
+            window.observe_video_output(std::sync::Arc::downgrade(listener));
+        }
+    }
+
     /// Asks the window system to bring this window to the user's attention.
     /// If a modal dialog blocks this window, activation targets the dialog that accepts input.
     /// The window system decides whether to raise it or transfer keyboard focus.

@@ -271,6 +271,14 @@ impl GpuRenderHooks {
             .map(|(context, _)| context.clone())
     }
 
+    #[cfg(target_os = "windows")]
+    pub(crate) fn device_watch(&self) -> Option<GpuDeviceWatch> {
+        self.context
+            .borrow()
+            .as_ref()
+            .map(|(_, watch)| watch.clone())
+    }
+
     /// Connects a presenter-owned renderer to this window's cache controls.
     pub fn bind_renderer(&self, mut renderer: Renderer) -> Rc<RefCell<Renderer>> {
         renderer.set_cache_budget(self.cache_budget.get());

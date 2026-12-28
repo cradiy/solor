@@ -1,7 +1,7 @@
-use super::Message;
+use super::{Events, Message};
 use anyhow::{Result, ensure};
 use solor_media_core::{StreamInfo, SubtitleCue, VideoEvent, VideoObserver};
-use std::{sync::mpsc::Sender, time::Duration};
+use std::time::Duration;
 use windows::{
     Win32::{Media::MediaFoundation::*, System::Com::CoTaskMemFree},
     core::{BOOL, HRESULT, Interface, PWSTR, Ref, implement},
@@ -21,7 +21,7 @@ pub(in super::super) struct Subtitles {
 }
 
 impl Subtitles {
-    pub fn open(media: &IMFMediaEngine, events: Sender<Message>) -> Result<Option<Self>> {
+    pub fn open(media: &IMFMediaEngine, events: Events) -> Result<Option<Self>> {
         // SAFETY: The engine owns this service and retains the callback. Only
         // owned Rust data crosses back to the playback worker.
         unsafe {
@@ -59,6 +59,10 @@ impl Subtitles {
         }
     }
 
+    pub fn selected(&self) -> Option<u32> {
+        self.selected.map(|(index, _)| index)
+    }
+
     pub fn select_first(&mut self) -> Result<()> {
         if unsafe { self.text.GetTextTracks()?.GetLength() } != 0 {
             self.select(Some(0))?;
@@ -74,7 +78,7 @@ impl Subtitles {
     }
 
     pub fn select(&mut self, index: Option<u32>) -> Result<bool> {
-        if self.selected.map(|(i, _)| i) == index {
+        if self.selected() == index {
             return Ok(false);
         }
         // SAFETY: Resolve the new track before touching the active track.
@@ -137,7 +141,7 @@ unsafe fn take_string(value: windows::core::Result<PWSTR>) -> Option<String> {
 }
 
 #[implement(IMFTimedTextNotify)]
-struct Notify(Sender<Message>);
+struct Notify(Events);
 
 impl IMFTimedTextNotify_Impl for Notify_Impl {
     fn TrackAdded(&self, _: u32) {}
