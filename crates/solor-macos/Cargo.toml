@@ -7,6 +7,7 @@ publish.workspace = true
 description = "macOS platform implementation for Solor"
 
 [features]
+tray = []
 gpu = ["dep:solor-render-gpu", "dep:wgpu", "dep:pollster"]
 
 [lints]
@@ -54,6 +55,9 @@ objc2-app-kit = { version = "0.3.2", default-features = false, features = [
     "NSResponder",
     "NSRunningApplication",
     "NSScreen",
+    "NSStatusBar",
+    "NSStatusBarButton",
+    "NSStatusItem",
     "NSTextInputClient",
     "NSTextInputContext",
     "NSTrackingArea",

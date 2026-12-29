@@ -1,15 +1,27 @@
 //! Display metadata and AppKit-to-Solor window placement conversions.
 
-use objc2::{MainThreadMarker, msg_send, rc::Retained, sel};
-use objc2_app_kit::{NSScreen, NSWindow};
-use objc2_foundation::{NSNumber, NSPoint, NSRect, NSSize, NSString};
+use crate::wake::MacWake;
+use block2::RcBlock;
+use dispatch2::MainThreadBound;
+use objc2::{MainThreadMarker, msg_send, rc::Retained, runtime::ProtocolObject, sel};
+use objc2_app_kit::{NSApplicationDidChangeScreenParametersNotification, NSScreen, NSWindow};
+use objc2_foundation::{
+    NSNotification, NSNotificationCenter, NSNumber, NSObjectProtocol, NSOperationQueue, NSPoint,
+    NSRect, NSSize, NSString,
+};
 use solor::{
     layout::{Origin, Size},
-    platform::{DisplayInfo, WindowPlacement},
+    platform::{DisplayInfo, WindowListeners, WindowPlacement, WindowSubscription},
     px,
     raster::Clip,
 };
-use std::io;
+use std::{
+    cell::{Cell, RefCell},
+    io,
+    ptr::NonNull,
+    rc::Rc,
+    sync::Arc,
+};
 
 pub(crate) fn screen_number(screen: &NSScreen) -> Option<u32> {
     let key = NSString::from_str("NSScreenNumber");
@@ -108,6 +120,90 @@ pub(crate) fn find_screen_by_id(
     all_screens(mtm)
         .into_iter()
         .find(|screen| screen_number(screen).is_some_and(|id| id.to_string() == display_id))
+}
+
+pub(crate) fn displays(mtm: MainThreadMarker) -> io::Result<Vec<DisplayInfo>> {
+    let screens = all_screens(mtm);
+    let primary_height = primary_screen_height(&screens, mtm);
+    let mut result = screens
+        .iter()
+        .enumerate()
+        .map(|(index, screen)| display_info_from_screen(screen, primary_height, index == 0))
+        .collect::<io::Result<Vec<_>>>()?;
+    result.sort_by(|a, b| b.primary.cmp(&a.primary).then_with(|| a.id.cmp(&b.id)));
+    Ok(result)
+}
+
+pub(crate) struct DisplayWatcher {
+    center: Retained<NSNotificationCenter>,
+    token: Retained<ProtocolObject<dyn NSObjectProtocol>>,
+    dirty: Rc<Cell<bool>>,
+    snapshot: RefCell<Vec<DisplayInfo>>,
+    listeners: WindowListeners<Vec<DisplayInfo>>,
+}
+
+impl DisplayWatcher {
+    pub(crate) fn new(mtm: MainThreadMarker, wake: Arc<MacWake>) -> io::Result<Rc<Self>> {
+        let initial = displays(mtm)?;
+        let dirty = Rc::new(Cell::new(false));
+        let bound_dirty = MainThreadBound::new(Rc::downgrade(&dirty), mtm);
+        let center = NSNotificationCenter::defaultCenter();
+        let callback = RcBlock::new(move |_: NonNull<NSNotification>| {
+            if let Some(main) = MainThreadMarker::new()
+                && let Some(flag) = bound_dirty.get(main).upgrade()
+            {
+                flag.set(true);
+                wake.schedule_tick();
+            }
+        });
+        #[allow(unsafe_code)]
+        // SAFETY: `NSApplicationDidChangeScreenParametersNotification` is a framework constant
+        // delivered on the main operation queue; the block only touches a main-thread weak flag
+        // and schedules the `Send + Sync` wakeup handle.
+        let token = unsafe {
+            center.addObserverForName_object_queue_usingBlock(
+                Some(NSApplicationDidChangeScreenParametersNotification),
+                None,
+                Some(&NSOperationQueue::mainQueue()),
+                &callback,
+            )
+        };
+        Ok(Rc::new(Self {
+            center,
+            token,
+            dirty,
+            snapshot: RefCell::new(initial),
+            listeners: WindowListeners::default(),
+        }))
+    }
+
+    pub(crate) fn observe(&self, listener: Box<dyn FnMut(Vec<DisplayInfo>)>) -> WindowSubscription {
+        self.listeners.observe(listener)
+    }
+
+    pub(crate) fn dispatch(&self, mtm: MainThreadMarker) {
+        if !self.dirty.replace(false) {
+            return;
+        }
+        match displays(mtm) {
+            Ok(current) if current != *self.snapshot.borrow() => {
+                self.snapshot.replace(current.clone());
+                self.listeners.notify(current);
+            }
+            Err(error) => log::warn!("Failed to refresh macOS displays: {error}"),
+            _ => {}
+        }
+    }
+}
+
+impl Drop for DisplayWatcher {
+    fn drop(&mut self) {
+        #[allow(unsafe_code)]
+        // SAFETY: `self.token` was registered on `self.center` and is removed once on drop.
+        unsafe {
+            self.center.removeObserver((*self.token).as_ref());
+        }
+    }
 }
 
 pub(crate) fn rect_to_physical_clip(rect: NSRect, primary_height: f64, scale: f64) -> Clip {

@@ -28,9 +28,9 @@ use objc2_foundation::{
 use solor::{
     layout::Origin,
     platform::{
-        ApplicationSender, DragSourceWindowPolicy, Platform, PlatformWindow, PopupOptions,
-        SurfaceRect, SystemDragEnd, SystemDragEvent, SystemDragId, SystemDragOptions,
-        SystemDragSession, WindowHandle, WindowHandler, WindowOptions,
+        ApplicationSender, DisplayInfo, DragSourceWindowPolicy, Platform, PlatformWindow,
+        PopupOptions, SurfaceRect, SystemDragEnd, SystemDragEvent, SystemDragId, SystemDragOptions,
+        SystemDragSession, WindowHandle, WindowHandler, WindowOptions, WindowSubscription,
         channel::{self, Inbox, Poll},
     },
     raster::Rgba8,
@@ -56,6 +56,7 @@ pub(crate) struct AppState {
     trace_submissions: bool,
     error_handler: Option<Rc<WindowErrorHandler>>,
     first_error: Option<anyhow::Error>,
+    display_watcher: Option<Rc<crate::placement::DisplayWatcher>>,
     revisit: Rc<Cell<bool>>,
     wake: Arc<MacWake>,
     redraw_timer: RedrawTimer,
@@ -470,6 +471,10 @@ impl AppState {
             windows.clear();
 
             Self::sync_app_menu(state);
+            let display_watcher = state.borrow().display_watcher.clone();
+            if let Some(watcher) = display_watcher {
+                watcher.dispatch(mtm);
+            }
             Self::begin_pending_drag(state);
             if let Some(drag_deadline) = Self::sync_active_drag(state, &waker) {
                 earliest_redraw = Some(match earliest_redraw {
@@ -1029,6 +1034,35 @@ impl MacApplication {
         Ok(sender)
     }
 
+    /// Lists desktop displays in virtual desktop physical pixels.
+    pub fn displays(&self) -> Result<Vec<DisplayInfo>> {
+        let state = self.0.upgrade().context("application has exited")?;
+        let mtm = state.borrow().mtm;
+        Ok(crate::placement::displays(mtm)?)
+    }
+
+    /// Observes display topology, scale, and work area changes on the UI thread.
+    pub fn observe_displays(
+        &self,
+        listener: impl FnMut(Vec<DisplayInfo>) + 'static,
+    ) -> Result<WindowSubscription> {
+        let state = self.0.upgrade().context("application has exited")?;
+        let existing = state.borrow().display_watcher.clone();
+        let watcher = match existing {
+            Some(watcher) => watcher,
+            None => {
+                let (mtm, wake) = {
+                    let st = state.borrow();
+                    (st.mtm, st.wake.clone())
+                };
+                let created = crate::placement::DisplayWatcher::new(mtm, wake)?;
+                state.borrow_mut().display_watcher = Some(created.clone());
+                created
+            }
+        };
+        Ok(watcher.observe(Box::new(listener)))
+    }
+
     /// Mounts a window handler and opens a window on the running `NSApplication`.
     pub fn open_window(
         &self,
@@ -1217,6 +1251,7 @@ impl MacOs {
             trace_submissions: self.trace_submissions,
             error_handler: None,
             first_error: None,
+            display_watcher: None,
             revisit: Rc::new(Cell::new(false)),
             wake,
             redraw_timer: RedrawTimer::default(),

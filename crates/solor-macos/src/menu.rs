@@ -238,7 +238,7 @@ fn plan_action(action: &solor::platform::AppMenuAction, actions: &mut Vec<String
 
 type MenuActionCallback = Rc<dyn Fn(isize)>;
 
-struct TargetIvars {
+pub(crate) struct TargetIvars {
     on_action: RefCell<Option<MenuActionCallback>>,
 }
 
@@ -246,7 +246,7 @@ define_class!(
     #[unsafe(super(NSObject))]
     #[thread_kind = MainThreadOnly]
     #[ivars = TargetIvars]
-    struct SolorMenuTarget;
+    pub(crate) struct SolorMenuTarget;
 
     unsafe impl NSObjectProtocol for SolorMenuTarget {}
 
@@ -266,7 +266,7 @@ define_class!(
 );
 
 impl SolorMenuTarget {
-    fn new(mtm: MainThreadMarker) -> Retained<Self> {
+    pub(crate) fn new(mtm: MainThreadMarker) -> Retained<Self> {
         let allocated = mtm.alloc::<Self>().set_ivars(TargetIvars {
             on_action: RefCell::new(None),
         });
@@ -276,6 +276,56 @@ impl SolorMenuTarget {
             msg_send![super(allocated), init]
         }
     }
+
+    pub(crate) fn set_handler(&self, handler: Rc<dyn Fn(isize)>) {
+        *self.ivars().on_action.borrow_mut() = Some(handler);
+    }
+
+    pub(crate) fn clear_handler(&self) {
+        *self.ivars().on_action.borrow_mut() = None;
+    }
+}
+
+#[cfg(feature = "tray")]
+pub(crate) fn build_popup_menu(
+    menu: &AppMenu,
+    target: &SolorMenuTarget,
+    mtm: MainThreadMarker,
+) -> (Retained<NSMenu>, Vec<String>) {
+    let mut actions = Vec::new();
+    let ns_menu = NSMenu::initWithTitle(NSMenu::alloc(mtm), &NSString::from_str(""));
+    ns_menu.setAutoenablesItems(false);
+    let mut pending_separator = false;
+
+    for item in &menu.items {
+        match item {
+            AppMenuItem::Action(action) if action.visible => {
+                if pending_separator && ns_menu.numberOfItems() > 0 {
+                    ns_menu.addItem(&NSMenuItem::separatorItem(mtm));
+                }
+                pending_separator = false;
+                let planned = plan_action(action, &mut actions);
+                add_planned_item(&ns_menu, &planned, target, mtm);
+            }
+            AppMenuItem::Submenu(sub) if sub.visible => {
+                if pending_separator && ns_menu.numberOfItems() > 0 {
+                    ns_menu.addItem(&NSMenuItem::separatorItem(mtm));
+                }
+                pending_separator = false;
+                let planned = plan_submenu(sub, &mut actions);
+                let (sub_item, _) = build_submenu_item(&planned, target, mtm);
+                ns_menu.addItem(&sub_item);
+            }
+            AppMenuItem::Separator => {
+                if ns_menu.numberOfItems() > 0 {
+                    pending_separator = true;
+                }
+            }
+            AppMenuItem::Action(_) | AppMenuItem::Submenu(_) => {}
+        }
+    }
+
+    (ns_menu, actions)
 }
 
 pub(crate) struct MenuController {
@@ -294,11 +344,11 @@ impl MenuController {
     }
 
     pub(crate) fn set_handler(&self, handler: Rc<dyn Fn(isize)>) {
-        *self.target.ivars().on_action.borrow_mut() = Some(handler);
+        self.target.set_handler(handler);
     }
 
     pub(crate) fn clear_handler(&self) {
-        *self.target.ivars().on_action.borrow_mut() = None;
+        self.target.clear_handler();
     }
 
     pub(crate) fn resolve_action(&self, tag: isize) -> Option<(Rc<WindowLife>, String)> {
@@ -490,54 +540,7 @@ fn build_submenu_item(
     submenu.setAutoenablesItems(false);
 
     for item in &planned.items {
-        match item {
-            PlannedItem::Action {
-                tag,
-                title,
-                enabled,
-                checked,
-                shortcut,
-            } => {
-                let key_eq = shortcut
-                    .as_ref()
-                    .map_or_else(|| NSString::from_str(""), |eq| NSString::from_str(&eq.key));
-                #[allow(unsafe_code)]
-                // SAFETY: `solorMenuAction:` matches `SolorMenuTarget::solor_menu_action` taking `Option<&NSMenuItem>`.
-                let menu_item = unsafe {
-                    NSMenuItem::initWithTitle_action_keyEquivalent(
-                        NSMenuItem::alloc(mtm),
-                        &NSString::from_str(title),
-                        Some(sel!(solorMenuAction:)),
-                        &key_eq,
-                    )
-                };
-                #[allow(unsafe_code)]
-                // SAFETY: `target` is a live main-thread `SolorMenuTarget` owned by `MenuController`
-                // on `AppState` for the lifetime of the menu bar.
-                unsafe {
-                    menu_item.setTarget(Some(target));
-                }
-                menu_item.setTag(*tag);
-                menu_item.setEnabled(*enabled);
-                let state = if *checked {
-                    NSControlStateValueOn
-                } else {
-                    NSControlStateValueOff
-                };
-                menu_item.setState(state);
-                if let Some(eq) = shortcut {
-                    menu_item.setKeyEquivalentModifierMask(eq.modifiers);
-                }
-                submenu.addItem(&menu_item);
-            }
-            PlannedItem::Submenu(child) => {
-                let (child_item, _) = build_submenu_item(child, target, mtm);
-                submenu.addItem(&child_item);
-            }
-            PlannedItem::Separator => {
-                submenu.addItem(&NSMenuItem::separatorItem(mtm));
-            }
-        }
+        add_planned_item(&submenu, item, target, mtm);
     }
 
     #[allow(unsafe_code)]
@@ -553,6 +556,61 @@ fn build_submenu_item(
     item.setEnabled(planned.enabled);
     item.setSubmenu(Some(&submenu));
     (item, submenu)
+}
+
+fn add_planned_item(
+    menu: &NSMenu,
+    item: &PlannedItem,
+    target: &SolorMenuTarget,
+    mtm: MainThreadMarker,
+) {
+    match item {
+        PlannedItem::Action {
+            tag,
+            title,
+            enabled,
+            checked,
+            shortcut,
+        } => {
+            let key_eq = shortcut
+                .as_ref()
+                .map_or_else(|| NSString::from_str(""), |eq| NSString::from_str(&eq.key));
+            #[allow(unsafe_code)]
+            // SAFETY: `solorMenuAction:` matches `SolorMenuTarget::solor_menu_action` taking `Option<&NSMenuItem>`.
+            let menu_item = unsafe {
+                NSMenuItem::initWithTitle_action_keyEquivalent(
+                    NSMenuItem::alloc(mtm),
+                    &NSString::from_str(title),
+                    Some(sel!(solorMenuAction:)),
+                    &key_eq,
+                )
+            };
+            #[allow(unsafe_code)]
+            // SAFETY: `target` is a live main-thread `SolorMenuTarget`.
+            unsafe {
+                menu_item.setTarget(Some(target));
+            }
+            menu_item.setTag(*tag);
+            menu_item.setEnabled(*enabled);
+            let state = if *checked {
+                NSControlStateValueOn
+            } else {
+                NSControlStateValueOff
+            };
+            menu_item.setState(state);
+            if let Some(eq) = shortcut {
+                menu_item.setKeyEquivalentModifierMask(eq.modifiers);
+            }
+            menu.addItem(&menu_item);
+        }
+        PlannedItem::Submenu(child) => {
+            let (child_item, _) = build_submenu_item(child, target, mtm);
+            menu.addItem(&child_item);
+        }
+        PlannedItem::Separator => {
+            menu.addItem(&NSMenuItem::separatorItem(mtm));
+        }
+    }
 }
 
 #[cfg(test)]

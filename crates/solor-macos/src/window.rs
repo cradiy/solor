@@ -5,7 +5,10 @@ use crate::{
     clipboard::MacClipboard,
     cursor::CursorState,
     display_link::DisplayLink,
-    drag::{INTERNAL_DRAG_PASTEBOARD_TYPE, read_internal_drag_from_pasteboard},
+    drag::{
+        INTERNAL_DRAG_PASTEBOARD_TYPE, SolorDragSource, build_file_drag_items,
+        read_internal_drag_from_pasteboard,
+    },
     events::{
         MOUSE_POINTER_ID, key_event_from_ns_event, modifier_key_transition,
         pointer_button_from_number, pointer_sample_from_event_in_view, scroll_delta_from_raw,
@@ -27,12 +30,13 @@ use objc2::{
 use objc2_app_kit::{
     NSAccessibilityGroupRole, NSAccessibilityRole, NSAppearanceCustomization, NSApplication,
     NSAutoresizingMaskOptions, NSBackingStoreType, NSButton, NSColor, NSDragOperation,
-    NSDraggingDestination, NSDraggingInfo, NSEvent, NSFloatingWindowLevel, NSNormalWindowLevel,
-    NSPasteboardReadingOptionKey, NSPasteboardTypeFileURL, NSPopUpMenuWindowLevel, NSScreen,
-    NSTextInputClient, NSTrackingArea, NSTrackingAreaOptions, NSView,
-    NSViewLayerContentsRedrawPolicy, NSVisualEffectBlendingMode, NSVisualEffectMaterial,
-    NSVisualEffectState, NSVisualEffectView, NSWindow, NSWindowButton, NSWindowDelegate,
-    NSWindowLevel, NSWindowOrderingMode, NSWindowStyleMask, NSWindowTitleVisibility,
+    NSDraggingDestination, NSDraggingInfo, NSDraggingSession, NSDraggingSource, NSEvent,
+    NSFloatingWindowLevel, NSNormalWindowLevel, NSPasteboardReadingOptionKey,
+    NSPasteboardTypeFileURL, NSPopUpMenuWindowLevel, NSScreen, NSTextInputClient, NSTrackingArea,
+    NSTrackingAreaOptions, NSView, NSViewLayerContentsRedrawPolicy, NSVisualEffectBlendingMode,
+    NSVisualEffectMaterial, NSVisualEffectState, NSVisualEffectView, NSWindow, NSWindowButton,
+    NSWindowDelegate, NSWindowLevel, NSWindowOrderingMode, NSWindowStyleMask,
+    NSWindowTitleVisibility,
 };
 use objc2_foundation::{
     NSArray, NSAttributedString, NSAttributedStringKey, NSDictionary, NSNotFound, NSNotification,
@@ -254,6 +258,12 @@ pub(crate) struct PopupState {
     pub(crate) input_region: InputRegion,
 }
 
+struct ActiveFileDrag {
+    _session: Retained<NSDraggingSession>,
+    source: Retained<SolorDragSource>,
+    result: futures_channel::oneshot::Sender<std::io::Result<bool>>,
+}
+
 pub(crate) struct WindowRecord {
     pending_presentation: Option<PendingPresentation>,
     pending_fullscreen_restore: Option<(NSRect, bool)>,
@@ -296,6 +306,7 @@ pub(crate) struct WindowRecord {
     blur_views: Vec<Retained<NSVisualEffectView>>,
     file_drop_hover: Option<solor::NodeId>,
     internal_drag_hover: Option<SystemDragId>,
+    active_file_drag: Option<ActiveFileDrag>,
     pub(crate) accessibility: AccessibilityBridge,
     presented_once: bool,
     revisit: Rc<Cell<bool>>,
@@ -1760,6 +1771,7 @@ impl WindowRecord {
             blur_views: Vec::new(),
             file_drop_hover: None,
             internal_drag_hover: None,
+            active_file_drag: None,
             accessibility: AccessibilityBridge::default(),
             presented_once: false,
             revisit,
@@ -1974,6 +1986,71 @@ impl WindowRecord {
         Self::apply_placement_request(record);
         Self::apply_maximized_request(record);
         Self::apply_fullscreen_request(record);
+        Self::apply_file_drag_request(record);
+    }
+
+    fn apply_file_drag_request(record: &Rc<RefCell<Self>>) {
+        let (pending, ns_view, life) = {
+            let rec = record.borrow();
+            let Some(pending) = rec.life.take_file_drag_request() else {
+                return;
+            };
+            (pending, rec.ns_view.clone(), rec.life.clone())
+        };
+
+        if !life.is_open()
+            || life.is_popup()
+            || life.blocked()
+            || pending.result.is_canceled()
+            || record.borrow().active_file_drag.is_some()
+        {
+            let _ = pending.result.send(Ok(false));
+            return;
+        }
+
+        let pointer_view =
+            ns_view.convertPoint_fromView(pending.trigger_event.locationInWindow(), None);
+        let items = match build_file_drag_items(&pending.paths, pointer_view) {
+            Ok(items) => items,
+            Err(error) => {
+                let _ = pending.result.send(Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    error,
+                )));
+                return;
+            }
+        };
+
+        let mtm = MainThreadMarker::from(&*ns_view);
+        let weak_record = Rc::downgrade(record);
+        let source = SolorDragSource::new_file_copy(
+            Rc::new(move |_, operation, ended_by_escape| {
+                if let Some(rec_ref) = weak_record.upgrade()
+                    && let Some(active) = rec_ref.borrow_mut().active_file_drag.take()
+                {
+                    rec_ref.borrow().life.set_file_drag_active(false);
+                    active.source.clear_handlers();
+                    let accepted = !ended_by_escape && operation.contains(NSDragOperation::Copy);
+                    let _ = active.result.send(Ok(accepted));
+                }
+                invoke_main_tick();
+            }),
+            mtm,
+        );
+        let source_proto: &ProtocolObject<dyn NSDraggingSource> =
+            ProtocolObject::from_ref(&*source);
+        let view_ref: &NSView = &ns_view;
+        let session = view_ref.beginDraggingSessionWithItems_event_source(
+            &items,
+            &pending.trigger_event,
+            source_proto,
+        );
+        life.set_file_drag_active(true);
+        record.borrow_mut().active_file_drag = Some(ActiveFileDrag {
+            _session: session,
+            source,
+            result: pending.result,
+        });
     }
 
     fn apply_visibility_request(record: &Rc<RefCell<Self>>) {
@@ -2709,7 +2786,16 @@ impl WindowRecord {
     }
 
     pub(crate) fn destroy(record: &Rc<RefCell<Self>>) {
-        let (ns_window, ns_view, view, display_link, blur_views, popup_child, popup_parent) = {
+        let (
+            ns_window,
+            ns_view,
+            view,
+            display_link,
+            blur_views,
+            popup_child,
+            popup_parent,
+            active_file_drag,
+        ) = {
             let mut rec = record.borrow_mut();
             rec.life.close();
             rec.accessibility.clear();
@@ -2721,8 +2807,13 @@ impl WindowRecord {
                 std::mem::take(&mut rec.blur_views),
                 rec.take_popup_child(),
                 rec.popup.as_ref().and_then(|p| p.parent.upgrade()),
+                rec.active_file_drag.take(),
             )
         };
+        if let Some(active) = active_file_drag {
+            active.source.clear_handlers();
+            let _ = active.result.send(Ok(false));
+        }
         if let Some(child) = popup_child {
             Self::dismiss_popup_tree(&child);
         }

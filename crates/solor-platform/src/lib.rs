@@ -478,11 +478,11 @@ fn unsupported_popup<T>() -> Result<T> {
 }
 
 impl Application {
-    /// Lists desktop displays on Windows. Other hosts return `Unsupported`.
+    /// Lists desktop displays on macOS and Windows. Other hosts return `Unsupported`.
     pub fn displays(&self) -> Result<Vec<DisplayInfo>> {
-        #[cfg(target_os = "windows")]
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
         return self.windows.displays();
-        #[cfg(not(target_os = "windows"))]
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
         Err(std::io::Error::from(std::io::ErrorKind::Unsupported).into())
     }
 
@@ -499,9 +499,9 @@ impl Application {
         &self,
         listener: impl FnMut(Vec<DisplayInfo>) + 'static,
     ) -> Result<WindowSubscription> {
-        #[cfg(target_os = "windows")]
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
         return self.windows.observe_displays(listener);
-        #[cfg(not(target_os = "windows"))]
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
         {
             let _ = listener;
             Err(std::io::Error::from(std::io::ErrorKind::Unsupported).into())

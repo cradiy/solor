@@ -26,6 +26,8 @@ mod placement;
 mod popup;
 mod resources;
 mod sharing;
+#[cfg(feature = "tray")]
+mod tray;
 mod url_requests;
 mod wake;
 mod window;
@@ -38,6 +40,8 @@ pub use resources::{
 };
 pub use sharing::share;
 pub use solor::platform::ApplicationSender;
+#[cfg(feature = "tray")]
+pub use tray::StatusNotifier;
 pub use url_requests::{UrlRequests, open_url_requests};
 
 /// Opens a URL with the default application through AppKit.

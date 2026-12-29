@@ -1,13 +1,15 @@
 //! Window lifecycle, modal hierarchy, and host-state listeners.
 use crate::{
+    drag::is_pointer_drag_event,
     motion::{AccentObserver, MotionObserver},
     placement,
 };
 use block2::StackBlock;
+use futures_channel::oneshot;
 use objc2::{MainThreadMarker, rc::Retained};
 use objc2_app_kit::{
     NSAppearance, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSApplication, NSColor,
-    NSColorSpace, NSWindow, NSWindowStyleMask, NSWorkspace,
+    NSColorSpace, NSEvent, NSWindow, NSWindowStyleMask, NSWorkspace,
 };
 use objc2_core_foundation::CGFloat;
 use objc2_foundation::{NSArray, NSRect};
@@ -15,16 +17,25 @@ use solor::{
     Instant, Rgba,
     layout::Size,
     platform::{
-        AppMenu, AppMenuPresentation, ColorScheme, DisplayInfo, FrameStats, PlatformWindow,
-        SurfaceRect, SystemDragEvent, SystemDragResponse, TitleBarControls, WindowControl,
-        WindowHandle, WindowListeners, WindowPlacement, WindowState, WindowSubscription,
+        AppMenu, AppMenuPresentation, ColorScheme, DisplayInfo, FileDrag, FrameStats,
+        PlatformWindow, SurfaceRect, SystemDragEvent, SystemDragResponse, TitleBarControls,
+        WindowControl, WindowHandle, WindowListeners, WindowPlacement, WindowState,
+        WindowSubscription,
     },
 };
 use std::{
     cell::{Cell, RefCell},
+    future::ready,
     io,
+    path::PathBuf,
     rc::{Rc, Weak},
 };
+
+pub(crate) struct PendingFileDrag {
+    pub(crate) paths: Vec<PathBuf>,
+    pub(crate) trigger_event: Retained<NSEvent>,
+    pub(crate) result: oneshot::Sender<io::Result<bool>>,
+}
 
 #[derive(Clone)]
 pub(crate) struct NativeWindowBridge {
@@ -74,6 +85,8 @@ pub struct WindowLife {
     pending_maximized: Cell<Option<bool>>,
     pending_always_on_top: Cell<Option<bool>>,
     pending_placement: RefCell<Option<WindowPlacement>>,
+    pending_file_drag: RefCell<Option<PendingFileDrag>>,
+    file_drag_active: Cell<bool>,
     rendered_frames: Cell<u64>,
     submitted_frames: Cell<u64>,
     blur_region: RefCell<Option<Vec<SurfaceRect>>>,
@@ -149,6 +162,8 @@ impl WindowLife {
             pending_maximized: Cell::default(),
             pending_always_on_top: Cell::default(),
             pending_placement: RefCell::default(),
+            pending_file_drag: RefCell::default(),
+            file_drag_active: Cell::default(),
             rendered_frames: Cell::default(),
             submitted_frames: Cell::default(),
             blur_region: RefCell::default(),
@@ -395,6 +410,14 @@ impl WindowLife {
 
     pub(crate) fn take_placement_request(&self) -> Option<WindowPlacement> {
         self.pending_placement.borrow_mut().take()
+    }
+
+    pub(crate) fn take_file_drag_request(&self) -> Option<PendingFileDrag> {
+        self.pending_file_drag.borrow_mut().take()
+    }
+
+    pub(crate) fn set_file_drag_active(&self, active: bool) {
+        self.file_drag_active.set(active);
     }
 
     pub(crate) fn take_title_request(&self) -> Option<String> {
@@ -803,6 +826,51 @@ impl PlatformWindow for WindowLife {
         self.app_menu_action_listeners.observe(listener)
     }
 
+    fn drag_files(&self, paths: Vec<PathBuf>) -> FileDrag {
+        if !self.is_open() {
+            return Box::pin(ready(Err(io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "window closed",
+            ))));
+        }
+        if self.is_popup {
+            return Box::pin(ready(Err(io::ErrorKind::Unsupported.into())));
+        }
+        if paths.is_empty()
+            || paths
+                .iter()
+                .any(|p| !p.is_absolute() || p.as_os_str().as_encoded_bytes().contains(&0))
+        {
+            return Box::pin(ready(Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "file drag requires absolute paths",
+            ))));
+        }
+        if self.pending_file_drag.borrow().is_some() || self.file_drag_active.get() {
+            return Box::pin(ready(Err(io::ErrorKind::WouldBlock.into())));
+        }
+        if self.blocked() {
+            return Box::pin(ready(Ok(false)));
+        }
+        let Some(mtm) = MainThreadMarker::new() else {
+            return Box::pin(ready(Err(io::ErrorKind::Unsupported.into())));
+        };
+        let Some(trigger_event) = NSApplication::sharedApplication(mtm)
+            .currentEvent()
+            .filter(|event| is_pointer_drag_event(event))
+        else {
+            return Box::pin(ready(Ok(false)));
+        };
+        let (result, receive) = oneshot::channel();
+        *self.pending_file_drag.borrow_mut() = Some(PendingFileDrag {
+            paths,
+            trigger_event,
+            result,
+        });
+        self.mark_revisit();
+        Box::pin(async move { receive.await.unwrap_or(Ok(false)) })
+    }
+
     fn set_system_drag_handler(
         &self,
         handler: Box<dyn FnMut(SystemDragEvent) -> SystemDragResponse>,
@@ -836,6 +904,10 @@ impl PlatformWindow for WindowLife {
             self.pending_maximized.set(None);
             self.pending_always_on_top.set(None);
             *self.pending_placement.borrow_mut() = None;
+            if let Some(pending) = self.pending_file_drag.borrow_mut().take() {
+                let _ = pending.result.send(Ok(false));
+            }
+            self.file_drag_active.set(false);
             *self.native.borrow_mut() = None;
             *self.app_menu.borrow_mut() = None;
             self.app_menu_presentation.set(AppMenuPresentation::Local);
