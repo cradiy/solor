@@ -40,3 +40,21 @@ fn translated_input_emits_one_press_per_printable_scalar() {
     assert_eq!(press(WM_CHAR, 0xd83d), None);
     assert_eq!(press(WM_CHAR, 0xde00), Some(Key::Character('\u{1f600}')));
 }
+
+#[test]
+fn named_keys_without_scan_codes_release_independently_of_text() {
+    let mut keyboard = Keyboard::default();
+    let mut event = |msg, code| {
+        keyboard
+            .event(msg, code, 0, Modifiers::default(), |_| None)
+            .unwrap()
+            .key
+    };
+    event(WM_KEYDOWN, VK_APPS);
+    event(WM_KEYDOWN, VK_F24);
+    // The right bracket shares VK_APPS's numeric value.
+    assert_eq!(event(WM_CHAR, b']' as u16), Key::BracketRight);
+    assert_eq!(event(WM_KEYUP, VK_F24), Key::F24);
+    assert_eq!(event(WM_KEYUP, VK_APPS), Key::Named(NamedKey::ContextMenu));
+    assert_eq!(event(WM_KEYUP, VK_PACKET), Key::BracketRight);
+}

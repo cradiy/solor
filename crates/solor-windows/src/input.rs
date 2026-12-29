@@ -353,6 +353,10 @@ impl Input {
                     }
                 }
                 WM_CHAR | WM_KEYDOWN | WM_KEYUP | WM_SYSKEYDOWN | WM_SYSKEYUP => {
+                    // Leave media, volume and launch keys to DefWindowProc.
+                    if msg != WM_CHAR && (VK_VOLUME_MUTE..=VK_LAUNCH_APP2).contains(&(wp as u16)) {
+                        return None;
+                    }
                     if let Some(event) = self.keyboard.borrow_mut().event(
                         msg,
                         wp as u16,
