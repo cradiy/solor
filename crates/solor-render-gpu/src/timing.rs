@@ -66,6 +66,13 @@ impl Renderer {
         }
     }
 
+    pub(super) fn has_pending_timing(&self) -> bool {
+        self.timer
+            .as_ref()
+            .and_then(|timer| timer.pending.as_ref())
+            .is_some_and(|pending| !pending.is_canceled())
+    }
+
     pub(super) fn begin_timing(
         &mut self,
         encoder: &mut CommandEncoder,

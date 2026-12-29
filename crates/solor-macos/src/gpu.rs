@@ -9,7 +9,7 @@ use solor::{
     raster::{DeviceSize, RasterScale},
 };
 use solor_render_gpu::{
-    GpuDeviceWatch, GpuRenderHooks, GpuRequirements, Renderer, WindowGpuContext,
+    GpuDeviceWatch, GpuRenderHooks, GpuRequirements, PresentedFrame, Renderer, WindowGpuContext,
 };
 use std::cell::OnceCell;
 use std::rc::Rc;
@@ -23,8 +23,14 @@ pub(crate) struct GpuFrame {
     pub(crate) request_callback: bool,
 }
 
+pub(crate) enum GpuOutput {
+    Present(GpuFrame),
+    Skipped { request_callback: bool },
+    Retry,
+}
+
 impl Presentation for Native {
-    type Frame<'a> = Option<GpuFrame>;
+    type Frame<'a> = GpuOutput;
 }
 
 pub(crate) struct GpuContext {
@@ -68,6 +74,7 @@ pub(crate) struct Presenter {
     pub(crate) watch: GpuDeviceWatch,
     fills: Rc<std::cell::RefCell<Renderer>>,
     clear: wgpu::Color,
+    presented: PresentedFrame,
 }
 
 #[allow(unsafe_code)]
@@ -174,6 +181,10 @@ impl Presenter {
         self.device.limits().max_texture_dimension_2d
     }
 
+    pub(crate) fn invalidate_presented(&mut self) {
+        self.presented.invalidate();
+    }
+
     pub(crate) fn video_output(&self) -> std::sync::Arc<dyn solor::platform::VideoOutput> {
         std::sync::Arc::new(solor_render_gpu::video::WindowVideoOutput::new(
             self.device.clone(),
@@ -244,6 +255,7 @@ impl Presenter {
             queue: queue.clone(),
             fills,
             clear,
+            presented: PresentedFrame::default(),
         })
     }
 }
@@ -256,38 +268,60 @@ impl ViewRenderer for Presenter {
         frame: ViewFrame,
         size: Size,
         scale: RasterScale,
-        _reset: bool,
+        reset: bool,
     ) -> Result<<Native as Presentation>::Frame<'_>> {
         if self.watch.is_lost() {
-            return Ok(None);
+            self.presented.invalidate();
+            return Ok(GpuOutput::Retry);
         }
         let request_callback = frame.requests_animation_frame();
         let size = scale.buffer_size(size)?;
         self.metal_layer.setContentsScale(scale.0);
-        if !self.configured || (self.config.width, self.config.height) != (size.width, size.height)
-        {
+        let reconfigure = !self.configured
+            || (self.config.width, self.config.height) != (size.width, size.height);
+        if !reconfigure {
+            let renderer = self.fills.try_borrow()?;
+            if self.presented.is_unchanged(
+                &frame,
+                size,
+                scale,
+                self.clear,
+                reset,
+                &self.hooks,
+                &renderer,
+            ) {
+                return Ok(GpuOutput::Skipped { request_callback });
+            }
+        } else {
+            self.presented.invalidate();
             self.config.width = size.width;
             self.config.height = size.height;
             self.surface.configure(&self.device, &self.config);
             self.configured = true;
         }
         let texture = match self.surface.get_current_texture() {
-            _ if self.watch.is_lost() => return Ok(None),
+            _ if self.watch.is_lost() => {
+                self.presented.invalidate();
+                return Ok(GpuOutput::Retry);
+            }
             Acquisition::Success(texture) => texture,
             Acquisition::Suboptimal(texture) => {
                 self.configured = false;
+                self.presented.invalidate();
                 texture
             }
             Acquisition::Outdated => {
                 self.configured = false;
-                return Ok(None);
+                self.presented.invalidate();
+                return Ok(GpuOutput::Retry);
             }
             Acquisition::Lost => {
                 self.surface = native_surface(&self.instance, &self.metal_layer)?;
                 self.configured = false;
-                return Ok(None);
+                self.presented.invalidate();
+                return Ok(GpuOutput::Retry);
             }
-            Acquisition::Timeout | Acquisition::Occluded => return Ok(None),
+            Acquisition::Timeout | Acquisition::Occluded => return Ok(GpuOutput::Retry),
             Acquisition::Validation => bail!("GPU surface acquisition failed validation"),
         };
         let drawn = self.hooks.draw(
@@ -299,10 +333,15 @@ impl ViewRenderer for Presenter {
             self.clear,
         );
         if self.watch.is_lost() {
-            return Ok(None);
+            self.presented.invalidate();
+            return Ok(GpuOutput::Retry);
         }
         drawn?;
-        Ok(Some(GpuFrame {
+        if self.configured {
+            self.presented
+                .record(frame, size, scale, self.clear, &self.hooks);
+        }
+        Ok(GpuOutput::Present(GpuFrame {
             queue: self.queue.clone(),
             texture,
             request_callback,
@@ -316,6 +355,7 @@ impl ViewRenderer for Presenter {
     }
 
     fn trim_hidden(&mut self) {
+        self.presented.invalidate();
         if let Ok(mut renderer) = self.fills.try_borrow_mut() {
             renderer.trim_cache();
         }

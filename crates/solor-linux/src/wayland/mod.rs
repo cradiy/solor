@@ -505,41 +505,67 @@ impl Window {
         let request_callback = self.pacer.uses_callbacks() && self.waiting.is_none();
         #[cfg(feature = "gpu")]
         if let WindowView::Gpu(view, _) = &mut self.view {
-            let output = view.frame(self.size, scale)?;
-            let Some((queue, texture, animate)) = output else {
-                // An unmapped surface may never receive a frame callback.
-                self.acquire_retry = Some(Instant::now() + std::time::Duration::from_millis(100));
-                return Ok(());
-            };
-            if request_callback {
-                self.waiting = Some(
-                    self.surface
-                        .frame(qh, (self.surface.id(), Some(self.commits + 1))),
-                );
+            if self.full_damage || self.mapping != Mapping::Mapped {
+                view.renderer_mut().invalidate_presented();
             }
-            if let Some(p) = &self.presentation {
-                p.feedback(&self.surface, qh, (self.surface.id(), self.commits + 1));
-            }
-            if matches!(self.role, Role::Menu(_) | Role::Popup { .. })
-                && self.input_region.changed()
-            {
-                self.input_region
-                    .apply(self.mapping, compositor, &self.surface, qh, None, false);
-            }
-            set_surface_size(
-                self.viewport.as_ref(),
-                self.floating.as_ref().map_or(&self.surface, |p| &p.content),
-                self.size,
-                scale_120,
-            );
-            queue.present(texture);
-            if let Some(panel) = &self.floating {
-                if self.mapping == Mapping::Ready {
-                    panel.map(&self.surface);
+            match view.frame(self.size, scale)? {
+                gpu::GpuOutput::Retry => {
+                    // An unmapped surface may never receive a frame callback.
+                    self.acquire_retry =
+                        Some(Instant::now() + std::time::Duration::from_millis(100));
+                    return Ok(());
                 }
-                self.surface.commit();
+                gpu::GpuOutput::Skipped { animate } => {
+                    let region_changed = matches!(self.role, Role::Popup { .. } | Role::Menu(_))
+                        && self.apply_input_region(compositor, qh);
+                    let callback =
+                        request_callback && (animate || self.life.redraw_requested.get());
+                    if callback {
+                        self.waiting = Some(self.surface.frame(qh, (self.surface.id(), None)));
+                    }
+                    if callback || region_changed || self.configure_pending {
+                        self.surface.commit();
+                    }
+                    return self.finish_frame(start, animate, false);
+                }
+                gpu::GpuOutput::Present(queue, texture, animate) => {
+                    if request_callback {
+                        self.waiting = Some(
+                            self.surface
+                                .frame(qh, (self.surface.id(), Some(self.commits + 1))),
+                        );
+                    }
+                    if let Some(p) = &self.presentation {
+                        p.feedback(&self.surface, qh, (self.surface.id(), self.commits + 1));
+                    }
+                    if matches!(self.role, Role::Menu(_) | Role::Popup { .. })
+                        && self.input_region.changed()
+                    {
+                        self.input_region.apply(
+                            self.mapping,
+                            compositor,
+                            &self.surface,
+                            qh,
+                            None,
+                            false,
+                        );
+                    }
+                    set_surface_size(
+                        self.viewport.as_ref(),
+                        self.floating.as_ref().map_or(&self.surface, |p| &p.content),
+                        self.size,
+                        scale_120,
+                    );
+                    queue.present(texture);
+                    if let Some(panel) = &self.floating {
+                        if self.mapping == Mapping::Ready {
+                            panel.map(&self.surface);
+                        }
+                        self.surface.commit();
+                    }
+                    return self.finish_frame(start, animate, true);
+                }
             }
-            return self.finish_frame(start, animate, true);
         }
         let region_changed = matches!(self.role, Role::Popup { .. } | Role::Menu(_))
             && self.apply_input_region(compositor, qh);

@@ -1751,8 +1751,12 @@ impl EventLoop {
                             &mut first_window_error,
                         )?;
                     }
+                    let mut redraw_deadline = None;
                     match window.present_if_due(&self.windows.compositor, &qh) {
-                        Ok(Some(next)) => deadline = Some(deadline.map_or(next, |d| d.min(next))),
+                        Ok(Some(next)) => {
+                            redraw_deadline = Some(next);
+                            deadline = Some(deadline.map_or(next, |d| d.min(next)));
+                        }
                         Ok(None) => {}
                         Err(error) => {
                             self.windows.fail_window(
@@ -1761,6 +1765,11 @@ impl EventLoop {
                                 &mut first_window_error,
                             )?;
                         }
+                    }
+                    if redraw_deadline.is_none()
+                        && let Some(trim) = window.trim_idle_if_due()
+                    {
+                        deadline = Some(deadline.map_or(trim, |d| d.min(trim)));
                     }
                     if window.accessibility.is_active()
                         && let Err(error) = window.sync_accessibility()
@@ -1946,26 +1955,11 @@ impl Window {
             }
         }
         let Some(next) = self.pacer.deadline(redraw) else {
-            if let Some(trim_at) = self.idle_trim_at {
-                if Instant::now() >= trim_at {
-                    self.idle_trim_at = None;
-                    self.view.trim_idle();
-                    if self.slots[self.next_slot]
-                        .as_ref()
-                        .is_some_and(|slot| !slot.busy)
-                    {
-                        self.slots[self.next_slot] = None;
-                    }
-                } else {
-                    return Ok(Some(trim_at));
-                }
-            }
             return Ok(None);
         };
         let now = Instant::now();
         if next > now && !self.configure_pending {
-            let earliest = self.idle_trim_at.map_or(next, |t| t.min(next));
-            return Ok(Some(earliest));
+            return Ok(Some(next));
         }
         let Some(index) = [self.next_slot, 1 - self.next_slot]
             .into_iter()
@@ -2002,13 +1996,34 @@ impl Window {
             } else {
                 self.view.next_redraw()
             };
-            let redraw_deadline = self.pacer.deadline(next);
-            Ok(match (redraw_deadline, self.idle_trim_at) {
-                (Some(a), Some(b)) => Some(a.min(b)),
-                (a, b) => a.or(b),
-            })
+            Ok(self.pacer.deadline(next))
         } else {
             Ok(None)
+        }
+    }
+
+    fn trim_idle_if_due(&mut self) -> Option<Instant> {
+        if self.failure.is_some()
+            || self.mapping != Mapping::Mapped
+            || self.dirty
+            || self.waiting.is_some()
+            || self.life.redraw_requested.get()
+        {
+            return None;
+        }
+        let trim_at = self.idle_trim_at?;
+        if Instant::now() >= trim_at {
+            self.idle_trim_at = None;
+            self.view.trim_idle();
+            if self.slots[self.next_slot]
+                .as_ref()
+                .is_some_and(|slot| !slot.busy)
+            {
+                self.slots[self.next_slot] = None;
+            }
+            None
+        } else {
+            Some(trim_at)
         }
     }
 

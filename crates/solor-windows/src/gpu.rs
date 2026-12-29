@@ -15,7 +15,7 @@ use solor::{
     raster::{DeviceSize, RasterScale},
 };
 use solor_render_gpu::{
-    GpuDeviceWatch, GpuRenderHooks, GpuRequirements, Renderer, WindowGpuContext,
+    GpuDeviceWatch, GpuRenderHooks, GpuRequirements, PresentedFrame, Renderer, WindowGpuContext,
 };
 use wgpu::{CurrentSurfaceTexture as Acquisition, rwh::WindowsDisplayHandle};
 
@@ -147,10 +147,12 @@ struct Presenter {
     config: wgpu::SurfaceConfiguration,
     configured: bool,
     mailbox: bool,
+    presented: PresentedFrame,
 }
 
 enum Frame {
     Ready(wgpu::Queue, wgpu::SurfaceTexture, bool),
+    Skipped { animate: bool },
     Retry,
     Deferred,
 }
@@ -171,6 +173,10 @@ impl Target for Presenter {
                     submitted: true,
                 }
             }
+            Frame::Skipped { animate } => Submission::Complete {
+                callback: animate,
+                submitted: false,
+            },
             Frame::Retry => Submission::Retry,
             Frame::Deferred => Submission::Deferred,
         })
@@ -257,6 +263,7 @@ impl Presenter {
             config,
             configured: false,
             mailbox,
+            presented: PresentedFrame::default(),
         })
     }
 }
@@ -269,7 +276,7 @@ impl ViewRenderer for Presenter {
         frame: ViewFrame,
         size: Size,
         scale: RasterScale,
-        _: bool,
+        reset: bool,
     ) -> Result<Frame> {
         if self.hardware.watch.is_lost() {
             self.hooks.detach_lost();
@@ -283,20 +290,40 @@ impl ViewRenderer for Presenter {
         }
         let size = scale.buffer_size(size)?;
         let gpu = &self.hardware;
+        let clear = match self.window.native.background {
+            WindowBackground::Opaque => wgpu::Color::WHITE,
+            WindowBackground::Transparent => wgpu::Color::TRANSPARENT,
+        };
         let mode = if self.mailbox && self.window.schedule.get().interval().is_some() {
             wgpu::PresentMode::Mailbox
         } else {
             wgpu::PresentMode::Fifo
         };
-        if !self.configured
+        let reconfigure = !self.configured
             || self.config.width != size.width
             || self.config.height != size.height
-            || self.config.present_mode != mode
-        {
+            || self.config.present_mode != mode;
+        if !reconfigure {
+            let renderer = self.renderer.try_borrow()?;
+            if self.presented.is_unchanged(
+                &frame,
+                size,
+                scale,
+                clear,
+                reset,
+                &self.hooks,
+                &renderer,
+            ) {
+                return Ok(Frame::Skipped {
+                    animate: frame.requests_animation_frame(),
+                });
+            }
+        } else {
             // A replacement device may have a lower limit than the lost one.
             if !self.window.fits_surface(size) {
                 return Ok(Frame::Deferred);
             }
+            self.presented.invalidate();
             self.config.width = size.width;
             self.config.height = size.height;
             self.config.present_mode = mode;
@@ -304,19 +331,25 @@ impl ViewRenderer for Presenter {
             self.configured = true;
         }
         let texture = match self.surface.get_current_texture() {
-            _ if gpu.watch.is_lost() => return Ok(Frame::Retry),
+            _ if gpu.watch.is_lost() => {
+                self.presented.invalidate();
+                return Ok(Frame::Retry);
+            }
             Acquisition::Success(texture) => texture,
             Acquisition::Suboptimal(texture) => {
                 self.configured = false;
+                self.presented.invalidate();
                 texture
             }
             Acquisition::Lost => {
                 self.surface = Self::surface(&self.shared, &self.window)?;
                 self.configured = false;
+                self.presented.invalidate();
                 return Ok(Frame::Retry);
             }
             Acquisition::Outdated => {
                 self.configured = false;
+                self.presented.invalidate();
                 return Ok(Frame::Retry);
             }
             Acquisition::Timeout => return Ok(Frame::Retry),
@@ -329,20 +362,19 @@ impl ViewRenderer for Presenter {
             &texture.texture.create_view(&Default::default()),
             size,
             scale,
-            match self.window.native.background {
-                WindowBackground::Opaque => wgpu::Color::WHITE,
-                WindowBackground::Transparent => wgpu::Color::TRANSPARENT,
-            },
+            clear,
         );
         if gpu.watch.is_lost() {
+            self.presented.invalidate();
             return Ok(Frame::Retry);
         }
         drawn?;
-        Ok(Frame::Ready(
-            gpu.queue.clone(),
-            texture,
-            frame.requests_animation_frame(),
-        ))
+        let animate = frame.requests_animation_frame();
+        if self.configured {
+            self.presented
+                .record(frame, size, scale, clear, &self.hooks);
+        }
+        Ok(Frame::Ready(gpu.queue.clone(), texture, animate))
     }
 
     fn trim_idle(&mut self) {
@@ -352,6 +384,7 @@ impl ViewRenderer for Presenter {
     }
 
     fn trim_hidden(&mut self) {
+        self.presented.invalidate();
         if let Ok(mut renderer) = self.renderer.try_borrow_mut() {
             renderer.trim_cache();
         }

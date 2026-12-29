@@ -156,6 +156,12 @@ impl WindowCaptures {
         drop(self.0.take());
     }
 
+    pub(super) fn has_pending(&self) -> bool {
+        let mut requests = self.0.borrow_mut();
+        requests.retain(|r| !r.is_canceled());
+        !requests.is_empty()
+    }
+
     pub(super) fn begin<'a>(
         &self,
         renderer: &Renderer,

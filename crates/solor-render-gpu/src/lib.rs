@@ -15,7 +15,8 @@ mod effect;
 mod hooks;
 mod images;
 pub use hooks::{
-    GpuDeviceWatch, GpuFrame, GpuRenderHooks, GpuStage, GpuWindowExt, WindowGpuContext,
+    GpuDeviceWatch, GpuFrame, GpuRenderHooks, GpuStage, GpuWindowExt, PresentedFrame,
+    WindowGpuContext,
 };
 pub use images::{ImageSampler, ImageTexture, SampledImage};
 mod layers;

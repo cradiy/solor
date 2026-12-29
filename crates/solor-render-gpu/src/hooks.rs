@@ -340,6 +340,14 @@ impl GpuRenderHooks {
         })
     }
 
+    /// Whether application render hooks, pixel captures, or GPU timing require a fresh draw.
+    pub fn has_pending_work(&self, renderer: &Renderer) -> bool {
+        self.before.borrow().is_some()
+            || self.after.borrow().is_some()
+            || self.captures.has_pending()
+            || renderer.has_pending_timing()
+    }
+
     /// Records both application stages and the UI in one submission.
     /// Root backdrop effects sample the before-UI scene and preceding UI draws.
     pub fn draw(
@@ -399,6 +407,344 @@ impl GpuRenderHooks {
         } else {
             renderer.submit(encoder, timer, sample);
         }
+        Ok(())
+    }
+}
+
+/// Tracks the last presented frame for a GPU window so identical recordings can skip
+/// swapchain acquisition, command encoding, and presentation.
+#[derive(Default)]
+pub struct PresentedFrame {
+    last: Option<LastPresented>,
+}
+
+struct LastPresented {
+    frame: ViewFrame,
+    size: DeviceSize,
+    scale: RasterScale,
+    clear: [u64; 4],
+}
+
+fn color_bits(color: wgpu::Color) -> [u64; 4] {
+    [
+        color.r.to_bits(),
+        color.g.to_bits(),
+        color.b.to_bits(),
+        color.a.to_bits(),
+    ]
+}
+
+fn is_skippable_fill(fill: &solor::Fill) -> bool {
+    match fill {
+        solor::Fill::Solid(_)
+        | solor::Fill::Gradient(_)
+        | solor::Fill::PointGradient(_)
+        | solor::Fill::Checkerboard(_)
+        | solor::Fill::DiagonalStripes(_)
+        | solor::Fill::Shader(_) => true,
+        solor::Fill::Image(image) => matches!(image.asset(), solor::DisplayImage::Bitmap(_)),
+        _ => false,
+    }
+}
+
+fn is_skippable_draw(draw: &solor::Draw) -> bool {
+    match draw {
+        solor::Draw::Shadow { .. }
+        | solor::Draw::ImageBatch { .. }
+        | solor::Draw::BackdropBlur { .. }
+        | solor::Draw::BackdropEffect { .. }
+        | solor::Draw::WavyUnderline { .. }
+        | solor::Draw::Polyline { .. }
+        | solor::Draw::Svg { .. }
+        | solor::Draw::Text { .. } => true,
+        solor::Draw::Border { paint, .. } => paint
+            .visible_fills()
+            .into_iter()
+            .flatten()
+            .all(is_skippable_fill),
+        solor::Draw::Fill { fill, .. } | solor::Draw::Polygon { fill, .. } => {
+            is_skippable_fill(fill)
+        }
+        solor::Draw::Group { draws, .. } => draws.iter().all(is_skippable_draw),
+        solor::Draw::Bloom { content, .. }
+        | solor::Draw::ProgressiveBlur { content, .. }
+        | solor::Draw::Pixelate { content, .. } => content.iter().all(is_skippable_draw),
+        solor::Draw::Masked { mask, content, .. } => {
+            mask.iter().all(is_skippable_draw) && content.iter().all(is_skippable_draw)
+        }
+        solor::Draw::LayerPair { inputs, .. } => {
+            inputs[0].iter().all(is_skippable_draw) && inputs[1].iter().all(is_skippable_draw)
+        }
+        solor::Draw::Host { primitive, .. } => crate::canvas::is_reusable(primitive),
+    }
+}
+
+fn same_frame_draws(prev: &ViewFrame, next: &ViewFrame) -> bool {
+    let a = prev.draws();
+    let b = next.draws();
+    if a.len() != b.len() {
+        return false;
+    }
+    let (prefix, suffix) = next.common_draw_edges(prev);
+    let end = a.len().saturating_sub(suffix);
+    let start = prefix.min(end);
+    a[start..end]
+        .iter()
+        .zip(&b[start..end])
+        .all(|(lhs, rhs)| solor::raster::same_draw(lhs, rhs))
+}
+
+impl PresentedFrame {
+    /// Discards the retained frame so the next render always presents.
+    pub fn invalidate(&mut self) {
+        self.last = None;
+    }
+
+    /// Returns whether `frame` produces the exact same output as the last presented frame
+    /// and has no pending hooks, captures, or GPU timing requests.
+    #[allow(clippy::too_many_arguments)]
+    pub fn is_unchanged(
+        &self,
+        frame: &ViewFrame,
+        size: DeviceSize,
+        scale: RasterScale,
+        clear: wgpu::Color,
+        reset: bool,
+        hooks: &GpuRenderHooks,
+        renderer: &Renderer,
+    ) -> bool {
+        if reset || hooks.has_pending_work(renderer) {
+            return false;
+        }
+        self.matches_retained(frame, size, scale, clear)
+    }
+
+    pub(crate) fn matches_retained(
+        &self,
+        frame: &ViewFrame,
+        size: DeviceSize,
+        scale: RasterScale,
+        clear: wgpu::Color,
+    ) -> bool {
+        let Some(prev) = &self.last else {
+            return false;
+        };
+        prev.size == size
+            && prev.scale == scale
+            && prev.clear == color_bits(clear)
+            && prev.frame.warm_layer_shaders() == frame.warm_layer_shaders()
+            && same_frame_draws(&prev.frame, frame)
+    }
+
+    /// Records a newly presented frame when all of its commands are purely retained.
+    pub fn record(
+        &mut self,
+        frame: ViewFrame,
+        size: DeviceSize,
+        scale: RasterScale,
+        clear: wgpu::Color,
+        hooks: &GpuRenderHooks,
+    ) {
+        if hooks.before.borrow().is_none()
+            && hooks.after.borrow().is_none()
+            && frame.draws().iter().all(is_skippable_draw)
+        {
+            self.last = Some(LastPresented {
+                frame,
+                size,
+                scale,
+                clear: color_bits(clear),
+            });
+        } else {
+            self.last = None;
+        }
+    }
+}
+
+#[cfg(test)]
+mod presented_tests {
+    use super::*;
+    use crate::{cached_gpu_canvas, gpu_canvas};
+    use solor::{Styled, Ui, component, div, layout::Size, px, rgb};
+
+    fn record_ui(ui: &mut Ui, view: solor::ViewId, size: Size) -> Result<ViewFrame> {
+        ui.flush()?;
+        ui.layout(view, size)?;
+        let frame = ui.record_frame(view)?;
+        ui.accept_pointer_frame(frame.pointer_frame().clone())?;
+        Ok(frame)
+    }
+
+    #[test]
+    fn identical_static_frames_match_and_invalidate_on_change_or_reset() -> Result<()> {
+        let mut ui = Ui::new();
+        let accent = ui.context().signal(rgb(0x224466));
+        let view = ui.mount(component(move |_| {
+            div()
+                .w_full()
+                .h_full()
+                .bg(accent)
+                .child(solor::text("idle"))
+        }))?;
+        let logical = Size {
+            width: px(64.0),
+            height: px(48.0),
+        };
+        let physical = DeviceSize {
+            width: 64,
+            height: 48,
+        };
+        let hooks = GpuRenderHooks::new(|| {});
+        let mut presented = PresentedFrame::default();
+
+        let first = record_ui(&mut ui, view, logical)?;
+        assert!(!presented.matches_retained(
+            &first,
+            physical,
+            RasterScale::ONE,
+            wgpu::Color::WHITE
+        ));
+        presented.record(
+            first,
+            physical,
+            RasterScale::ONE,
+            wgpu::Color::WHITE,
+            &hooks,
+        );
+
+        let second = record_ui(&mut ui, view, logical)?;
+        assert!(presented.matches_retained(
+            &second,
+            physical,
+            RasterScale::ONE,
+            wgpu::Color::WHITE
+        ));
+        assert!(!presented.matches_retained(
+            &second,
+            DeviceSize {
+                width: 65,
+                height: 48
+            },
+            RasterScale::ONE,
+            wgpu::Color::WHITE,
+        ));
+        assert!(!presented.matches_retained(
+            &second,
+            physical,
+            RasterScale(2.0),
+            wgpu::Color::WHITE,
+        ));
+        assert!(!presented.matches_retained(
+            &second,
+            physical,
+            RasterScale::ONE,
+            wgpu::Color::TRANSPARENT,
+        ));
+
+        ui.context().set(accent, rgb(0x664422))?;
+        let third = record_ui(&mut ui, view, logical)?;
+        assert!(!presented.matches_retained(
+            &third,
+            physical,
+            RasterScale::ONE,
+            wgpu::Color::WHITE
+        ));
+        presented.record(
+            third,
+            physical,
+            RasterScale::ONE,
+            wgpu::Color::WHITE,
+            &hooks,
+        );
+
+        let fourth = record_ui(&mut ui, view, logical)?;
+        assert!(presented.matches_retained(
+            &fourth,
+            physical,
+            RasterScale::ONE,
+            wgpu::Color::WHITE
+        ));
+
+        presented.invalidate();
+        assert!(!presented.matches_retained(
+            &fourth,
+            physical,
+            RasterScale::ONE,
+            wgpu::Color::WHITE
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn unrevisioned_gpu_canvas_and_hooks_prevent_skip_while_revisioned_canvas_matches() -> Result<()>
+    {
+        let logical = Size {
+            width: px(64.0),
+            height: px(48.0),
+        };
+        let physical = DeviceSize {
+            width: 64,
+            height: 48,
+        };
+        let hooks = GpuRenderHooks::new(|| {});
+
+        // Unrevisioned gpu_canvas must never be cached as skippable.
+        let mut live_ui = Ui::new();
+        let live_view = live_ui.mount(component(|_| {
+            gpu_canvas(|_| Ok(())).w(px(32.0)).h(px(32.0))
+        }))?;
+        let mut live_presented = PresentedFrame::default();
+        let live_frame = record_ui(&mut live_ui, live_view, logical)?;
+        live_presented.record(
+            live_frame,
+            physical,
+            RasterScale::ONE,
+            wgpu::Color::WHITE,
+            &hooks,
+        );
+        let live_next = record_ui(&mut live_ui, live_view, logical)?;
+        assert!(!live_presented.matches_retained(
+            &live_next,
+            physical,
+            RasterScale::ONE,
+            wgpu::Color::WHITE,
+        ));
+
+        // Revisioned cached_gpu_canvas can skip when revision is unchanged and redraws on bump.
+        let mut cached_ui = Ui::new();
+        let rev = cached_ui.context().signal(1u64);
+        let cached_view = cached_ui.mount(component(move |_| {
+            cached_gpu_canvas(rev, |_| Ok(())).w(px(32.0)).h(px(32.0))
+        }))?;
+        let mut cached_presented = PresentedFrame::default();
+        let f1 = record_ui(&mut cached_ui, cached_view, logical)?;
+        cached_presented.record(f1, physical, RasterScale::ONE, wgpu::Color::WHITE, &hooks);
+        let f2 = record_ui(&mut cached_ui, cached_view, logical)?;
+        assert!(cached_presented.matches_retained(
+            &f2,
+            physical,
+            RasterScale::ONE,
+            wgpu::Color::WHITE,
+        ));
+        cached_ui.context().set(rev, 2u64)?;
+        let f3 = record_ui(&mut cached_ui, cached_view, logical)?;
+        assert!(!cached_presented.matches_retained(
+            &f3,
+            physical,
+            RasterScale::ONE,
+            wgpu::Color::WHITE,
+        ));
+
+        // Active before/after hooks prevent caching as skippable.
+        let _sub = hooks.register(GpuStage::BeforeUi, |_| Ok(()));
+        cached_presented.record(f3, physical, RasterScale::ONE, wgpu::Color::WHITE, &hooks);
+        let f4 = record_ui(&mut cached_ui, cached_view, logical)?;
+        assert!(!cached_presented.matches_retained(
+            &f4,
+            physical,
+            RasterScale::ONE,
+            wgpu::Color::WHITE,
+        ));
         Ok(())
     }
 }

@@ -2368,20 +2368,31 @@ impl WindowRecord {
             } => {
                 let (effective_scale, _physical) =
                     crate::gpu::budgeted_gpu_target(size, scale, *max_dimension)?;
-                let Some(crate::gpu::GpuFrame {
-                    queue,
-                    texture,
-                    request_callback,
-                }) = handler.frame(size, effective_scale)?
-                else {
-                    return Ok(PresentOutcome::Retry);
-                };
-                queue.present(texture);
-                handler.frame_submitted()?;
-                Ok(PresentOutcome::Presented {
-                    animate: request_callback,
-                    uploaded: true,
-                })
+                if full_damage || !record.borrow().presented_once {
+                    handler.renderer_mut().invalidate_presented();
+                }
+                match handler.frame(size, effective_scale)? {
+                    crate::gpu::GpuOutput::Present(crate::gpu::GpuFrame {
+                        queue,
+                        texture,
+                        request_callback,
+                    }) => {
+                        queue.present(texture);
+                        handler.frame_submitted()?;
+                        Ok(PresentOutcome::Presented {
+                            animate: request_callback,
+                            uploaded: true,
+                        })
+                    }
+                    crate::gpu::GpuOutput::Skipped { request_callback } => {
+                        handler.frame_submitted()?;
+                        Ok(PresentOutcome::Presented {
+                            animate: request_callback,
+                            uploaded: false,
+                        })
+                    }
+                    crate::gpu::GpuOutput::Retry => Ok(PresentOutcome::Retry),
+                }
             }
         })();
 
@@ -2395,8 +2406,11 @@ impl WindowRecord {
                 rec.redraw_on_tick = rec.life.redraw_requested.take();
                 rec.wants_animation = animate || rec.redraw_on_tick;
                 rec.hidden_trimmed = false;
-                rec.idle_trim_deadline =
-                    (!rec.wants_animation).then(|| Instant::now() + IDLE_TRIM_DELAY);
+                if rec.wants_animation {
+                    rec.idle_trim_deadline = None;
+                } else if uploaded || rec.idle_trim_deadline.is_none() {
+                    rec.idle_trim_deadline = Some(Instant::now() + IDLE_TRIM_DELAY);
+                }
                 #[cfg(feature = "gpu")]
                 {
                     rec.acquire_retry = None;
