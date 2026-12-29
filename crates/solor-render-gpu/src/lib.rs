@@ -23,6 +23,8 @@ mod layers;
 mod masks;
 mod pair;
 mod path;
+mod pipelines;
+pub use pipelines::SharedPipelines;
 mod readback;
 mod shadow;
 mod texture;
@@ -41,7 +43,7 @@ use solor::{
 };
 use std::ops::Range;
 pub use viewport::GpuViewport;
-use wgpu::{BufferUsages, ShaderStages, TextureFormat};
+use wgpu::{BufferUsages, TextureFormat};
 
 /// Pipelines and upload buffers for one device and SDR render-target format.
 pub struct Renderer {
@@ -53,28 +55,16 @@ pub struct Renderer {
     device: wgpu::Device,
     queue: wgpu::Queue,
     format: TextureFormat,
-    layout: wgpu::PipelineLayout,
-    bindings: wgpu::BindGroupLayout,
-    texture_layout: wgpu::PipelineLayout,
-    brush: wgpu::RenderPipeline,
-    border: [Option<wgpu::RenderPipeline>; 2],
-    shadow: Option<wgpu::RenderPipeline>,
-    path: Option<wgpu::RenderPipeline>,
-    image_path: Option<wgpu::RenderPipeline>,
-    composite: [Option<wgpu::RenderPipeline>; layers::Composite::DestinationOut as usize + 1],
+    pipelines: SharedPipelines,
     capture_blit: std::cell::OnceCell<wgpu::util::TextureBlitter>,
     backdrop_snapshot: Option<layers::Layer>,
     backdrop: Option<backdrop::Filter>,
     layers: Vec<layers::Layer>,
     canvas_targets: Vec<canvas::Target>,
-    canvas_clear: std::cell::OnceCell<wgpu::RenderPipeline>,
-    underline: Option<wgpu::RenderPipeline>,
     images: Images,
     masks: masks::Atlas,
     rasterizer: GlyphRasterizer,
-    mask_pipeline: wgpu::RenderPipeline,
     files: solor::ImageCache,
-    image_pipeline: wgpu::RenderPipeline,
     effects: Vec<effect::Pipeline>,
     pairs: Vec<pair::Pipeline>,
     pair_frame: u64,
@@ -275,77 +265,26 @@ const BRUSH: &str = concat!(include_str!("gradient.wgsl"), include_str!("brush.w
 impl Renderer {
     /// Creates a renderer for an RGBA8 or BGRA8 unorm target using encoded sRGB colors.
     pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, format: TextureFormat) -> Result<Self> {
-        ensure!(
-            matches!(
-                format,
-                TextureFormat::Rgba8Unorm | TextureFormat::Bgra8Unorm
-            ),
-            "unsupported Solor render target {format:?}"
-        );
-        let entry = |binding, visibility| wgpu::BindGroupLayoutEntry {
-            binding,
-            visibility,
-            ty: wgpu::BindingType::Buffer {
-                ty: wgpu::BufferBindingType::Storage { read_only: true },
-                has_dynamic_offset: false,
-                min_binding_size: None,
-            },
-            count: None,
-        };
-        let bindings = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("Solor fills"),
-            entries: &[
-                entry(0, ShaderStages::VERTEX_FRAGMENT),
-                entry(1, ShaderStages::VERTEX_FRAGMENT),
-            ],
-        });
-        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            bind_group_layouts: &[Some(&bindings)],
-            ..Default::default()
-        });
-        let brush = pipeline(device, &layout, format, BRUSH, effect::Target::Fill);
-        let images = Images::new(device, queue);
-        let texture_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            bind_group_layouts: &[Some(&bindings), Some(images.layout())],
-            ..Default::default()
-        });
-        let image_pipeline = pipeline(
-            device,
-            &texture_layout,
-            format,
-            concat!(
-                include_str!("image_sample.wgsl"),
-                include_str!("image.wgsl")
-            ),
-            effect::Target::Fill,
-        );
-        let mask_pipeline = pipeline(
-            device,
-            &texture_layout,
-            format,
-            concat!(
-                include_str!("gradient.wgsl"),
-                "fn solor_foreground(local: vec2f, size: vec2f, q: solor_Quad, ramp: vec4f) -> vec4f {
-                    return gradient_color(local, size, q.params, ramp, q.viewport.w != 0.);
-                }",
-                include_str!("mask.wgsl")
-            ),
-            effect::Target::Mask,
-        );
-        Ok(Self {
-            mask_pipeline,
-            underline: None,
-            border: [None, None],
-            shadow: None,
-            path: None,
-            image_path: None,
-            composite: Default::default(),
+        let pipelines = SharedPipelines::new(device, format)?;
+        Ok(Self::with_pipelines(device, queue, pipelines))
+    }
+
+    /// Creates a renderer reusing immutable pipelines and layouts compiled for the same
+    /// device and render-target format.
+    pub fn with_pipelines(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        pipelines: SharedPipelines,
+    ) -> Self {
+        let format = pipelines.format();
+        let (image_bindings, image_sampler) = pipelines.image_parts();
+        let images = Images::with_parts(device, queue, image_bindings, image_sampler);
+        Self {
             backdrop: None,
             capture_blit: Default::default(),
             backdrop_snapshot: None,
             layers: Vec::new(),
             canvas_targets: Vec::new(),
-            canvas_clear: Default::default(),
             masks: Default::default(),
             timer: None,
             cache_budget: Default::default(),
@@ -355,20 +294,21 @@ impl Renderer {
             rasterizer: Default::default(),
             images,
             files: Default::default(),
-            image_pipeline,
             device: device.clone(),
             queue: queue.clone(),
             format,
-            bindings,
-            layout,
-            texture_layout,
-            brush,
+            pipelines,
             effects: Vec::new(),
             pairs: Vec::new(),
             pair_frame: 0,
             buffers: None,
             outputs: Default::default(),
-        })
+        }
+    }
+
+    /// Returns the shared immutable pipeline handle used by this renderer.
+    pub fn shared_pipelines(&self) -> SharedPipelines {
+        self.pipelines.clone()
     }
 
     /// Align vertical text origins to half device pixels at 2x density and above
@@ -526,8 +466,10 @@ impl Renderer {
             return Ok(index);
         }
         let layout = match target {
-            effect::Target::Fill | effect::Target::Underline | effect::Target::Path => &self.layout,
-            effect::Target::Mask => &self.texture_layout,
+            effect::Target::Fill | effect::Target::Underline | effect::Target::Path => {
+                self.pipelines.layout()
+            }
+            effect::Target::Mask => self.pipelines.texture_layout(),
         };
         let pipeline = effect::pipeline(
             &self.device,
@@ -1659,12 +1601,7 @@ impl Renderer {
         }
         if passes.iter().any(|p| p.blur.is_some()) {
             self.backdrop.get_or_insert_with(|| {
-                backdrop::Filter::new(
-                    &self.device,
-                    &self.bindings,
-                    &self.texture_layout,
-                    self.format,
-                )
+                backdrop::Filter::from_pipelines(self.pipelines.backdrop(&self.device))
             });
         }
         if let Some(filter) = &mut self.backdrop {
@@ -1730,7 +1667,7 @@ impl Renderer {
             let stops = buffer(s_len);
             let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: None,
-                layout: &self.bindings,
+                layout: self.pipelines.bindings(),
                 entries: &[
                     wgpu::BindGroupEntry {
                         binding: 0,
@@ -1878,10 +1815,10 @@ impl Renderer {
             pass.set_bind_group(0, &buffers.group, &[]);
             for batch in layer_pass.batches {
                 match batch.material {
-                    Material::Brush => pass.set_pipeline(&self.brush),
+                    Material::Brush => pass.set_pipeline(self.pipelines.brush()),
                     Material::Blur => {
                         let filter = self.backdrop.as_ref().expect("prepared backdrop filter");
-                        pass.set_pipeline(&filter.vertical);
+                        pass.set_pipeline(filter.vertical_pipeline());
                         pass.set_bind_group(1, filter.rows(), &[]);
                     }
                     Material::BackdropEffect {
@@ -1917,15 +1854,7 @@ impl Renderer {
                         {
                             continue;
                         }
-                        pass.set_pipeline(self.composite[op as usize].get_or_insert_with(|| {
-                            op.pipeline(
-                                &self.device,
-                                &self.bindings,
-                                &self.texture_layout,
-                                self.images.layout(),
-                                self.format,
-                            )
-                        }));
+                        pass.set_pipeline(self.pipelines.composite(&self.device, op));
                         if op.samples_backdrop() {
                             pass.set_bind_group(
                                 2,
@@ -1936,120 +1865,43 @@ impl Renderer {
                         pass.set_bind_group(1, &self.layers[layer_pass.depth].binding, &[]);
                     }
                     Material::Path => {
-                        pass.set_pipeline(self.path.get_or_insert_with(|| {
-                            module_pipeline(
-                                &self.device,
-                                &self.layout,
-                                self.format,
-                                concat!(
-                                    include_str!("vertex.wgsl"),
-                                    include_str!("coverage.wgsl"),
-                                    "\n",
-                                    include_str!("gradient.wgsl"),
-                                    "\n",
-                                    include_str!("brush.wgsl"),
-                                    "\n",
-                                    include_str!("path_brush.wgsl"),
-                                    "\n",
-                                    include_str!("path.wgsl")
-                                )
-                                .to_owned(),
-                                "solor_",
-                                wgpu::BlendState::ALPHA_BLENDING,
-                            )
-                        }));
+                        pass.set_pipeline(self.pipelines.path(&self.device));
                     }
                     Material::Shadow => {
-                        pass.set_pipeline(self.shadow.get_or_insert_with(|| {
-                            module_pipeline(
-                                &self.device,
-                                &self.layout,
-                                self.format,
-                                concat!(
-                                    include_str!("vertex.wgsl"),
-                                    include_str!("coverage.wgsl"),
-                                    include_str!("shadow.wgsl")
-                                )
-                                .to_owned(),
-                                "solor_",
-                                wgpu::BlendState::ALPHA_BLENDING,
-                            )
-                        }));
+                        pass.set_pipeline(self.pipelines.shadow(&self.device));
                     }
                     Material::Border { patterned } => {
-                        pass.set_pipeline(self.border[usize::from(patterned)].get_or_insert_with(
-                            || {
-                                let coverage = if patterned {
-                                    include_str!("border_pattern.wgsl")
-                                } else {
-                                    include_str!("border_solid.wgsl")
-                                };
-                                module_pipeline(
-                                    &self.device,
-                                    &self.layout,
-                                    self.format,
-                                    [
-                                        include_str!("vertex.wgsl"),
-                                        include_str!("coverage.wgsl"),
-                                        include_str!("gradient.wgsl"),
-                                        coverage,
-                                        include_str!("border.wgsl"),
-                                    ]
-                                    .join("\n"),
-                                    "solor_",
-                                    wgpu::BlendState::ALPHA_BLENDING,
-                                )
-                            },
-                        ));
+                        pass.set_pipeline(self.pipelines.border(&self.device, patterned));
                     }
                     Material::Underline => {
-                        pass.set_pipeline(self.underline.get_or_insert_with(|| {
-                            pipeline(
-                                &self.device,
-                                &self.layout,
-                                self.format,
-                                BRUSH,
-                                effect::Target::Underline,
-                            )
-                        }))
+                        pass.set_pipeline(self.pipelines.underline(&self.device));
                     }
                     Material::Effect(i) => pass.set_pipeline(&self.effects[i].pipeline),
                     Material::Mask { page, effect } => {
-                        pass.set_pipeline(
-                            effect.map_or(&self.mask_pipeline, |i| &self.effects[i].pipeline),
-                        );
+                        pass.set_pipeline(effect.map_or(self.pipelines.mask_pipeline(), |i| {
+                            &self.effects[i].pipeline
+                        }));
                         pass.set_bind_group(1, self.masks.group(page), &[]);
                     }
                     Material::ImagePath(i) => {
                         let Some(group) = &image_groups[i] else {
                             continue;
                         };
-                        pass.set_pipeline(self.image_path.get_or_insert_with(|| {
-                            pipeline(
-                                &self.device,
-                                &self.texture_layout,
-                                self.format,
-                                concat!(
-                                    include_str!("image_sample.wgsl"),
-                                    include_str!("path_image.wgsl")
-                                ),
-                                effect::Target::Path,
-                            )
-                        }));
+                        pass.set_pipeline(self.pipelines.image_path(&self.device));
                         pass.set_bind_group(1, group, &[]);
                     }
                     Material::Canvas(i) => {
                         let Some(group) = canvases[i].binding(&self.canvas_targets) else {
                             continue;
                         };
-                        pass.set_pipeline(&self.image_pipeline);
+                        pass.set_pipeline(self.pipelines.image_pipeline());
                         pass.set_bind_group(1, group, &[]);
                     }
                     Material::Image(i) => {
                         let Some(group) = &image_groups[i] else {
                             continue;
                         };
-                        pass.set_pipeline(&self.image_pipeline);
+                        pass.set_pipeline(self.pipelines.image_pipeline());
                         pass.set_bind_group(1, group, &[]);
                     }
                 }

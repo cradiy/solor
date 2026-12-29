@@ -270,8 +270,10 @@ impl FrameImages {
 }
 
 impl ImageSampler {
-    /// Creates a sampler shared across images on one device.
-    pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, sampling: solor::ImageSampling) -> Self {
+    pub(super) fn create_parts(
+        device: &wgpu::Device,
+        sampling: solor::ImageSampling,
+    ) -> (wgpu::BindGroupLayout, wgpu::Sampler) {
         let entry = |binding, ty| wgpu::BindGroupLayoutEntry {
             binding,
             visibility: wgpu::ShaderStages::FRAGMENT,
@@ -304,12 +306,27 @@ impl ImageSampler {
             min_filter: filter,
             ..Default::default()
         });
+        (bindings, sampler)
+    }
+
+    pub(super) fn from_parts(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        bindings: wgpu::BindGroupLayout,
+        sampler: wgpu::Sampler,
+    ) -> Self {
         Self {
             device: device.clone(),
             queue: queue.clone(),
             bindings,
             sampler,
         }
+    }
+
+    /// Creates a sampler shared across images on one device.
+    pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, sampling: solor::ImageSampling) -> Self {
+        let (bindings, sampler) = Self::create_parts(device, sampling);
+        Self::from_parts(device, queue, bindings, sampler)
     }
 
     /// Fragment bindings 0 and 1 are a filterable 2D texture and its sampler.
@@ -375,9 +392,14 @@ impl Images {
             .retain(|_, texture| super::cache::reserve(&mut remaining, &texture.pixels));
     }
 
-    pub(super) fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Self {
+    pub(super) fn with_parts(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        bindings: wgpu::BindGroupLayout,
+        sampler: wgpu::Sampler,
+    ) -> Self {
         Self {
-            sampler: ImageSampler::new(device, queue, Default::default()),
+            sampler: ImageSampler::from_parts(device, queue, bindings, sampler),
             activity: Default::default(),
             resident: HashMap::new(),
             #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
@@ -387,10 +409,6 @@ impl Images {
 
     pub(super) fn bind(&self, pixels: &wgpu::Texture) -> wgpu::BindGroup {
         self.sampler.bind(pixels)
-    }
-
-    pub(super) fn layout(&self) -> &wgpu::BindGroupLayout {
-        self.sampler.layout()
     }
 
     pub(super) fn prepare(

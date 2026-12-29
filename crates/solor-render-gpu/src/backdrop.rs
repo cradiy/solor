@@ -126,23 +126,14 @@ struct Rows {
     size: DeviceSize,
 }
 
-pub(super) struct Filter {
+#[derive(Clone)]
+pub(super) struct FilterPipelines {
     horizontal: wgpu::RenderPipeline,
     pub vertical: wgpu::RenderPipeline,
     layout: wgpu::BindGroupLayout,
-    rows: Option<Rows>,
-    pub(super) row_allocations: u64,
 }
 
-impl Filter {
-    pub(super) fn rows_texture(&self) -> Option<&wgpu::Texture> {
-        self.rows.as_ref().map(|rows| rows.view.texture())
-    }
-
-    pub(super) fn clear_rows(&mut self) {
-        self.rows = None;
-    }
-
+impl FilterPipelines {
     pub fn new(
         device: &wgpu::Device,
         bindings: &wgpu::BindGroupLayout,
@@ -197,6 +188,32 @@ impl Filter {
             horizontal,
             vertical,
             layout,
+        }
+    }
+}
+
+pub(super) struct Filter {
+    pipelines: FilterPipelines,
+    rows: Option<Rows>,
+    pub(super) row_allocations: u64,
+}
+
+impl Filter {
+    pub(super) fn rows_texture(&self) -> Option<&wgpu::Texture> {
+        self.rows.as_ref().map(|rows| rows.view.texture())
+    }
+
+    pub(super) fn clear_rows(&mut self) {
+        self.rows = None;
+    }
+
+    pub(super) fn vertical_pipeline(&self) -> &wgpu::RenderPipeline {
+        &self.pipelines.vertical
+    }
+
+    pub fn from_pipelines(pipelines: FilterPipelines) -> Self {
+        Self {
+            pipelines,
             rows: None,
             row_allocations: 0,
         }
@@ -240,7 +257,7 @@ impl Filter {
             .create_view(&Default::default());
         let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("Solor backdrop rows"),
-            layout: &self.layout,
+            layout: &self.pipelines.layout,
             entries: &[wgpu::BindGroupEntry {
                 binding: 2,
                 resource: wgpu::BindingResource::TextureView(&view),
@@ -284,7 +301,7 @@ impl Filter {
         pass.set_scissor_rect(0, 0, blur.size.width, blur.size.height);
         pass.set_bind_group(0, data, &[]);
         pass.set_bind_group(1, source, &[]);
-        pass.set_pipeline(&self.horizontal);
+        pass.set_pipeline(&self.pipelines.horizontal);
         pass.draw(0..6, blur.quad..blur.quad + 1);
     }
 }

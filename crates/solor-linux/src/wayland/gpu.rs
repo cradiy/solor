@@ -18,9 +18,10 @@ use solor::{
     raster::RasterScale,
 };
 use solor_render_gpu::{
-    GpuDeviceWatch, GpuRenderHooks, GpuRequirements, PresentedFrame, Renderer, WindowGpuContext,
+    GpuDeviceWatch, GpuRenderHooks, GpuRequirements, PresentedFrame, Renderer, SharedPipelines,
+    WindowGpuContext,
 };
-use std::{ptr::NonNull, rc::Rc, sync::Arc};
+use std::{cell::RefCell, collections::HashMap, ptr::NonNull, rc::Rc, sync::Arc};
 use wayland_client::{Proxy, backend::Backend, protocol::wl_surface::WlSurface};
 use wgpu::{
     CurrentSurfaceTexture as Acquisition,
@@ -140,6 +141,7 @@ struct Hardware {
     device: wgpu::Device,
     queue: wgpu::Queue,
     nv12_modifiers: Arc<[u64]>,
+    pipelines: RefCell<HashMap<wgpu::TextureFormat, SharedPipelines>>,
 }
 
 impl Hardware {
@@ -155,7 +157,18 @@ impl Hardware {
             device,
             queue,
             nv12_modifiers: Arc::default(),
+            pipelines: RefCell::default(),
         })
+    }
+
+    fn pipelines(&self, format: wgpu::TextureFormat) -> Result<SharedPipelines> {
+        let mut cache = self.pipelines.borrow_mut();
+        if let Some(existing) = cache.get(&format) {
+            return Ok(existing.clone());
+        }
+        let created = SharedPipelines::new(&self.device, format)?;
+        cache.insert(format, created.clone());
+        Ok(created)
     }
 }
 
@@ -204,6 +217,7 @@ fn open_for_video(
             device,
             queue,
             nv12_modifiers: modifiers,
+            pipelines: RefCell::default(),
         }))
     }
 }
@@ -420,11 +434,11 @@ impl Presenter {
             }
             WindowBackground::Opaque => wgpu::Color::WHITE,
         };
-        let fills = hooks.bind_renderer(Renderer::new(
+        let fills = hooks.bind_renderer(Renderer::with_pipelines(
             &hardware.device,
             &hardware.queue,
-            config.format,
-        )?);
+            hardware.pipelines(config.format)?,
+        ));
         Ok(Self {
             surface,
             instance,

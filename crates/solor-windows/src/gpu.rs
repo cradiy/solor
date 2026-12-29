@@ -1,5 +1,6 @@
 use std::{
     cell::{OnceCell, RefCell},
+    collections::HashMap,
     rc::Rc,
     task::Waker,
 };
@@ -15,7 +16,8 @@ use solor::{
     raster::{DeviceSize, RasterScale},
 };
 use solor_render_gpu::{
-    GpuDeviceWatch, GpuRenderHooks, GpuRequirements, PresentedFrame, Renderer, WindowGpuContext,
+    GpuDeviceWatch, GpuRenderHooks, GpuRequirements, PresentedFrame, Renderer, SharedPipelines,
+    WindowGpuContext,
 };
 use wgpu::{CurrentSurfaceTexture as Acquisition, rwh::WindowsDisplayHandle};
 
@@ -95,6 +97,19 @@ struct Hardware {
     device: wgpu::Device,
     queue: wgpu::Queue,
     watch: GpuDeviceWatch,
+    pipelines: RefCell<HashMap<wgpu::TextureFormat, SharedPipelines>>,
+}
+
+impl Hardware {
+    fn pipelines(&self, format: wgpu::TextureFormat) -> Result<SharedPipelines> {
+        let mut cache = self.pipelines.borrow_mut();
+        if let Some(existing) = cache.get(&format) {
+            return Ok(existing.clone());
+        }
+        let created = SharedPipelines::new(&self.device, format)?;
+        cache.insert(format, created.clone());
+        Ok(created)
+    }
 }
 
 impl Shared {
@@ -131,6 +146,7 @@ impl Shared {
             device,
             queue,
             watch,
+            pipelines: RefCell::default(),
         });
         *slot = Some(hardware.clone());
         Ok(hardware)
@@ -235,7 +251,11 @@ impl Presenter {
         let validation = hardware
             .device
             .push_error_scope(wgpu::ErrorFilter::Validation);
-        let renderer = Renderer::new(&hardware.device, &hardware.queue, config.format)?;
+        let renderer = Renderer::with_pipelines(
+            &hardware.device,
+            &hardware.queue,
+            hardware.pipelines(config.format)?,
+        );
         let error = pollster::block_on(validation.pop()).or(pollster::block_on(internal.pop()));
         if let Some(error) = error {
             return Err(error).context("creating Solor DX12 pipelines");

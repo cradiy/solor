@@ -169,30 +169,9 @@ impl Renderer {
             self.pairs[i].last_used = self.pair_frame;
             return Ok(i);
         }
-        let code = validate_composition_source(source, backdrop)?;
-        let layouts = [
-            Some(&self.bindings),
-            Some(self.images.layout()),
-            Some(self.images.layout()),
-        ];
-        let layout = self
-            .device
-            .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                bind_group_layouts: &layouts,
-                ..Default::default()
-            });
-        let pipeline = super::module_pipeline(
-            &self.device,
-            &layout,
-            self.format,
-            code,
-            "solor_",
-            if backdrop {
-                wgpu::BlendState::REPLACE
-            } else {
-                wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING
-            },
-        );
+        let pipeline = self
+            .pipelines
+            .composition_pipeline(&self.device, source, backdrop)?;
         let i = self.pairs.len();
         self.pairs.push(Pipeline {
             source: source.clone(),

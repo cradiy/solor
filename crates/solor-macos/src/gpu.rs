@@ -9,9 +9,11 @@ use solor::{
     raster::{DeviceSize, RasterScale},
 };
 use solor_render_gpu::{
-    GpuDeviceWatch, GpuRenderHooks, GpuRequirements, PresentedFrame, Renderer, WindowGpuContext,
+    GpuDeviceWatch, GpuRenderHooks, GpuRequirements, PresentedFrame, Renderer, SharedPipelines,
+    WindowGpuContext,
 };
 use std::cell::OnceCell;
+use std::collections::HashMap;
 use std::rc::Rc;
 use wgpu::CurrentSurfaceTexture as Acquisition;
 
@@ -39,6 +41,7 @@ pub(crate) struct GpuContext {
     instance: OnceCell<wgpu::Instance>,
     wake: std::task::Waker,
     hardware: Option<(wgpu::Adapter, wgpu::Device, wgpu::Queue, GpuDeviceWatch)>,
+    pipelines: HashMap<wgpu::TextureFormat, SharedPipelines>,
 }
 
 impl GpuContext {
@@ -53,6 +56,7 @@ impl GpuContext {
             memory_policy,
             instance: OnceCell::new(),
             hardware: None,
+            pipelines: HashMap::new(),
         }
     }
 }
@@ -207,7 +211,13 @@ impl Presenter {
             })
             .clone();
         let surface = native_surface(&instance, &metal_layer)?;
-        context.hardware.take_if(|(_, _, _, watch)| watch.is_lost());
+        if context
+            .hardware
+            .take_if(|(_, _, _, watch)| watch.is_lost())
+            .is_some()
+        {
+            context.pipelines.clear();
+        }
         if context.hardware.is_none() {
             let adapter = pollster::block_on(context.requirements.request_adapter(
                 &instance,
@@ -228,31 +238,42 @@ impl Presenter {
             let watch = GpuDeviceWatch::new(&device, context.wake.clone());
             context.hardware = Some((adapter, device, queue, watch));
         }
-        let (adapter, device, queue, watch) =
-            context.hardware.as_ref().expect("initialized GPU hardware");
-        let caps = surface.get_capabilities(adapter);
+        let (adapter, device, queue, watch) = context
+            .hardware
+            .as_ref()
+            .expect("initialized GPU hardware")
+            .clone();
+        let caps = surface.get_capabilities(&adapter);
         let mut config = surface
-            .get_default_config(adapter, 1, 1)
+            .get_default_config(&adapter, 1, 1)
             .context("GPU cannot present to this Metal surface")?;
         config.format = select_surface_format(&caps.formats)
             .context("surface requires an unsupported color format")?;
         let (alpha_mode, clear) = select_alpha_mode(background, &caps.alpha_modes)?;
         config.alpha_mode = alpha_mode;
-        let fills = hooks.bind_renderer(Renderer::new(device, queue, config.format)?);
+        let pipelines = match context.pipelines.get(&config.format) {
+            Some(existing) => existing.clone(),
+            None => {
+                let created = SharedPipelines::new(&device, config.format)?;
+                context.pipelines.insert(config.format, created.clone());
+                created
+            }
+        };
+        let fills = hooks.bind_renderer(Renderer::with_pipelines(&device, &queue, pipelines));
         Ok(Self {
             shared: shared.clone(),
             background,
             trace,
-            adapter: adapter.clone(),
-            watch: watch.clone(),
+            adapter,
+            watch,
             hooks,
             surface,
             instance,
             metal_layer,
             config,
             configured: false,
-            device: device.clone(),
-            queue: queue.clone(),
+            device,
+            queue,
             fills,
             clear,
             presented: PresentedFrame::default(),

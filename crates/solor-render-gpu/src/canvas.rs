@@ -323,7 +323,7 @@ impl Renderer {
                     scale,
                     revision: request.revision,
                     previous_revision,
-                    clear: &self.canvas_clear,
+                    clear: self.pipelines.canvas_clear(),
                 };
                 match request
                     .render
