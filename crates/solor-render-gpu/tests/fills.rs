@@ -160,6 +160,7 @@ fn ordered_fills_match_cpu_across_scales() -> Result<()> {
     compare_text_runs(&device, &queue, &mut renderer)?;
     compare_host_text(&device, &queue, &mut renderer)?;
     compare_svg(&device, &queue, &mut renderer)?;
+    compare_scrolling_svg(&device, &queue, &mut renderer)?;
     check_svg_pair(&device, &queue, &mut renderer)?;
     let mut bgra = Renderer::new(&device, &queue, wgpu::TextureFormat::Bgra8Unorm)?;
     compare_transparent_blending(&device, &queue, &mut bgra)
@@ -3483,6 +3484,56 @@ fn compare_svg(device: &wgpu::Device, queue: &wgpu::Queue, renderer: &mut Render
                 );
             }
         }
+    }
+    Ok(())
+}
+
+fn compare_scrolling_svg(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    renderer: &mut Renderer,
+) -> Result<()> {
+    let art = solor::SvgAsset::from_bytes(
+        br#"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20">
+          <path fill="red" d="M0 0h20v6H0z"/><path fill="blue" d="M0 12h20v8H0z"/>
+        </svg>"#,
+    )?;
+    let mut ui = Ui::new();
+    let top = ui.context().signal(px(0.));
+    let view = ui.mount(component(move |_| {
+        div().w_full().h_full().bg(rgb(0xffffff)).paint(move |cx| {
+            let tile = Size {
+                width: px(19.),
+                height: px(19.),
+            };
+            let y = *cx.read(top)?;
+            cx.paint_color_svg(Origin { x: px(0.), y }, tile, &art)?;
+            cx.paint_svg(Origin { x: px(20.), y }, tile, &art, rgb(0x008800))
+        })
+    }))?;
+    let scale = RasterScale(1.25);
+    let logical = Size {
+        width: px(40.),
+        height: px(20.),
+    };
+    let size = scale.buffer_size(logical)?;
+    ui.layout(view, logical)?;
+    let mut warm = None;
+    for y in [0., -1.1, -6., -24., -13.] {
+        ui.context().set(top, px(y))?;
+        ui.flush()?;
+        let frame = ui.record_frame(view)?;
+        let cpu = Surface::draw_view(&frame, size, scale)?;
+        let gpu = pixels(device, queue, renderer, &frame, size, scale)?;
+        assert!(gpu == cpu.rgba, "SVG crop at {y}");
+        if y == -13. {
+            let tinted = scale.edge(20.) as usize * 4;
+            assert_eq!(&gpu[..4], &[0, 0, 255, 255]);
+            assert_eq!(&gpu[tinted..tinted + 4], &[0, 136, 0, 255]);
+        }
+        let stats = renderer.cache_stats();
+        let misses = (stats.images.misses, stats.masks.misses);
+        assert_eq!(misses, *warm.get_or_insert(misses), "SVG re-upload at {y}");
     }
     Ok(())
 }

@@ -174,6 +174,7 @@ impl Renderer {
     /// Drops transient offscreen targets and oversized upload buffers after a visible window
     /// goes idle, while keeping warm glyph masks, visible image textures, and revisioned canvases.
     pub fn trim_idle_targets(&mut self) {
+        self.images.trim_idle();
         self.layers.clear();
         self.backdrop_snapshot = None;
         if let Some(filter) = &mut self.backdrop {

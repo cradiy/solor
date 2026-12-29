@@ -9,7 +9,7 @@ use solor::{
     px,
     raster::{
         BoxShadowGeometry, Damage, OpaqueLinearGradient, glyphs::GlyphRasterizer, same_draw,
-        shift_draws,
+        shift_draws, svg::SvgRaster,
     },
     style::Corners,
 };
@@ -1079,7 +1079,7 @@ impl Surface {
                     rounded_clip,
                     ..
                 } => {
-                    let viewport = scale.bounds(*origin, *size);
+                    let viewport = SvgRaster::viewport(scale.bounds(*origin, *size), *size, scale);
                     let visible = visible.intersect(Clip::canvas(self.size));
                     let tint = tint
                         .as_ref()
@@ -1304,15 +1304,16 @@ impl Surface {
             && gradient_map.is_none()
             && let Some(direct) = extract_direct_svg(draws)
         {
-            let svg_viewport = scale.bounds(direct.origin, direct.size);
-            if !svg_viewport.empty()
+            let destination = scale.bounds(direct.origin, direct.size);
+            let svg_viewport = SvgRaster::viewport(destination, direct.size, scale);
+            if !destination.empty()
                 && let Some(pixels) = replay
                     .svgs
                     .resolve_full(direct.asset, svg_viewport, false)?
             {
                 let src_w = svg_viewport.right - svg_viewport.left;
                 let src_h = svg_viewport.bottom - svg_viewport.top;
-                let clipped = direct.clips.into_iter().fold(svg_viewport, |acc, clip| {
+                let clipped = direct.clips.into_iter().fold(destination, |acc, clip| {
                     clip_to_content(acc, Some(clip), scale)
                 });
                 let allowed = Clip {

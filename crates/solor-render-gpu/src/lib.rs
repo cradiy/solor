@@ -39,7 +39,7 @@ use solor::{
     ColorSpace, Draw, EffectShader, Fill, GradientKind, Rgba, Transform2D, ViewFrame,
     layout::{Origin, Size},
     px,
-    raster::{Clip, DeviceSize, RasterScale, glyphs::GlyphRasterizer, shift_draws},
+    raster::{Clip, DeviceSize, RasterScale, glyphs::GlyphRasterizer, shift_draws, svg::SvgRaster},
 };
 use std::ops::Range;
 pub use viewport::GpuViewport;
@@ -975,11 +975,18 @@ impl Renderer {
                         ..
                     } = cmd
                     {
-                        let region = solor::raster::svg::SvgRaster::new(asset, viewport, bounds)?;
+                        let viewport = SvgRaster::viewport(viewport, *extent, scale);
+                        let source = self.svg_source(viewport, bounds, ink.is_some());
+                        let region = SvgRaster::new(asset, viewport, source)?;
                         let region_size = region.size();
                         let width = region_size.width as f32;
                         let height = region_size.height as f32;
-                        let rect = [clip_edges[0], clip_edges[1], width, height];
+                        let rect = [
+                            clip_edges[0],
+                            clip_edges[1],
+                            clip_edges[2] - clip_edges[0],
+                            clip_edges[3] - clip_edges[1],
+                        ];
                         let (rect, radii) = rounded_clip.as_ref().map_or((rect, [0.; 4]), |clip| {
                             let device = |v: solor::Pixels| (f64::from(v) * scale.0) as f32;
                             let r = clip.radii;
@@ -1005,8 +1012,8 @@ impl Renderer {
                                 radii,
                                 clip_edges,
                                 [
-                                    clip_edges[0] - rect[0],
-                                    clip_edges[1] - rect[1],
+                                    source.left as f32 - rect[0],
+                                    source.top as f32 - rect[1],
                                     width,
                                     height,
                                 ],
@@ -1016,7 +1023,7 @@ impl Renderer {
                             batch(batches, Material::Image(image), clip_id, index..index + 1);
                             return Ok(());
                         }
-                        Some((region, rect, radii))
+                        Some((region, rect, radii, source))
                     } else {
                         None
                     };
@@ -1072,7 +1079,7 @@ impl Renderer {
                             index..index + 1,
                         );
                     };
-                    if let Some((region, rect, radii)) = svg {
+                    if let Some((region, rect, radii, source)) = svg {
                         let tile =
                             self.masks
                                 .svg(&self.device, &self.queue, &self.images, region)?;
@@ -1081,8 +1088,8 @@ impl Renderer {
                             rect,
                             radii,
                             [
-                                tile.uv[0] as f32 + (rect[0] - bounds.left as f32),
-                                tile.uv[1] as f32 + (rect[1] - bounds.top as f32),
+                                tile.uv[0] as f32 + (rect[0] - source.left as f32),
+                                tile.uv[1] as f32 + (rect[1] - source.top as f32),
                             ],
                         );
                     } else if let Draw::Text {
@@ -1614,6 +1621,7 @@ impl Renderer {
         });
         let image_groups = self.images.prepare(
             frame_images,
+            size,
             match &recording {
                 Recording::External(encoder) => Some(encoder),
                 _ => None,

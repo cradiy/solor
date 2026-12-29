@@ -1,6 +1,6 @@
 //! Rasterization of a visible region of a scaled SVG.
-use super::{Clip, DeviceSize};
-use crate::SvgAsset;
+use super::{Clip, DeviceSize, RasterScale};
+use crate::{SvgAsset, layout::Size};
 use resvg::tiny_skia::{Pixmap, Transform};
 use std::{
     hash::{Hash, Hasher},
@@ -34,6 +34,30 @@ pub struct SvgRaster {
 }
 
 impl SvgRaster {
+    /// Keeps the raster extent independent of the fractional scroll offset.
+    /// Clip drawing to the rounded destination, which can be one pixel smaller.
+    pub fn viewport(destination: Clip, size: Size, scale: RasterScale) -> Clip {
+        let width = (f64::from(size.width) * scale.0).ceil() as i64;
+        let height = (f64::from(size.height) * scale.0).ceil() as i64;
+        Clip {
+            right: destination
+                .left
+                .saturating_add(width)
+                .max(destination.right),
+            bottom: destination
+                .top
+                .saturating_add(height)
+                .max(destination.bottom),
+            ..destination
+        }
+    }
+
+    /// Only complete rasters with a live source can be reused across arbitrary clips.
+    pub fn reusable(&self) -> bool {
+        self.viewport == [u64::from(self.width), u64::from(self.height)]
+            && self.tree.0.strong_count() != 0
+    }
+
     /// Selects a nonempty device-pixel rectangle within the scaled viewport.
     pub fn new(asset: &SvgAsset, viewport: Clip, visible: Clip) -> Result<Self> {
         if visible.empty() || viewport.intersect(visible) != visible {

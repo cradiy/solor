@@ -1,10 +1,10 @@
 use anyhow::{Result, ensure};
 use solor::{
     DisplayImage, ImageSurface,
-    raster::{DeviceSize, svg::SvgRaster},
+    raster::{Clip, DeviceSize, svg::SvgRaster},
 };
 use std::borrow::Cow;
-use std::collections::{HashMap, hash_map::Entry};
+use std::collections::{HashMap, VecDeque, hash_map::Entry};
 
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 mod browser_upload;
@@ -144,6 +144,7 @@ pub(super) struct Images {
     activity: super::cache::Activity,
     sampler: ImageSampler,
     resident: HashMap<TextureSource, Texture>,
+    recent_svgs: VecDeque<(SvgRaster, Texture)>,
     #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
     browser_upload: browser_upload::BrowserUpload,
 }
@@ -378,18 +379,50 @@ fn surface_view<'a>(
     Some((image.view_on(device)?, image))
 }
 
+impl super::Renderer {
+    pub(super) fn svg_source(&self, viewport: Clip, visible: Clip, mask: bool) -> Clip {
+        // Even a single visible row can belong to a very large SVG. Bound the
+        // temporary RGBA raster as well as the resident texture or mask.
+        const MAX_PIXELS: u64 = 4 * 1024 * 1024;
+        let budget = if mask {
+            self.cache_budget.mask_bytes
+        } else {
+            self.cache_budget.image_bytes.map(|bytes| bytes / 4)
+        };
+        let width = viewport.left.abs_diff(viewport.right);
+        let height = viewport.top.abs_diff(viewport.bottom);
+        if width.saturating_mul(height) <= budget.unwrap_or(MAX_PIXELS).min(MAX_PIXELS)
+            && width.max(height) <= u64::from(self.device.limits().max_texture_dimension_2d)
+        {
+            viewport
+        } else {
+            visible
+        }
+    }
+}
+
 impl Images {
     pub(super) fn stats(&self) -> super::GpuTextureStats {
         let mut stats = self.activity.stats();
-        for texture in self.resident.values() {
+        for texture in self
+            .resident
+            .values()
+            .chain(self.recent_svgs.iter().map(|(_, t)| t))
+        {
             stats.add(&texture.pixels);
         }
         stats
     }
 
+    pub(super) fn trim_idle(&mut self) {
+        self.recent_svgs.clear();
+    }
+
     pub(super) fn trim(&mut self, mut remaining: u64) {
         self.resident
             .retain(|_, texture| super::cache::reserve(&mut remaining, &texture.pixels));
+        self.recent_svgs
+            .retain(|(_, texture)| super::cache::reserve(&mut remaining, &texture.pixels));
     }
 
     pub(super) fn with_parts(
@@ -402,6 +435,7 @@ impl Images {
             sampler: ImageSampler::from_parts(device, queue, bindings, sampler),
             activity: Default::default(),
             resident: HashMap::new(),
+            recent_svgs: VecDeque::new(),
             #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
             browser_upload: Default::default(),
         }
@@ -414,9 +448,14 @@ impl Images {
     pub(super) fn prepare(
         &mut self,
         frame: FrameImages,
+        size: DeviceSize,
         encoder: Option<&wgpu::CommandEncoder>,
         preserve_unused: bool,
     ) -> Vec<Option<wgpu::BindGroup>> {
+        const RECENT_SVG_COUNT: usize = 128;
+        // Allow up to half a viewport of hidden RGBA artwork, capped at 8 MiB.
+        let pixels = u64::from(size.width) * u64::from(size.height);
+        let recent_bytes = pixels.saturating_mul(2).min(8 * 1024 * 1024);
         let external = encoder.is_some();
         let device = &self.sampler.device;
         let queue = &self.sampler.queue;
@@ -426,10 +465,22 @@ impl Images {
         // warm so ending the transition does not force full image re-uploads.
         let mut reusable = HashMap::<(u32, u32, wgpu::TextureUsages), Vec<Texture>>::new();
         if !preserve_unused {
+            // Give newly hidden SVGs priority when reversing a scroll.
+            let mut remaining = recent_bytes;
+            let mut slots = RECENT_SVG_COUNT;
             for (asset, texture) in self
                 .resident
                 .extract_if(|asset, _| !frame.indices.contains_key(asset))
             {
+                if let TextureSource::Svg(region) = &asset
+                    && slots > 0
+                    && region.reusable()
+                    && super::cache::reserve(&mut remaining, &texture.pixels)
+                {
+                    slots -= 1;
+                    self.recent_svgs.push_front((region.clone(), texture));
+                    continue;
+                }
                 if texture.external {
                     continue;
                 }
@@ -461,6 +512,15 @@ impl Images {
                         entry.into_mut()
                     }
                     Entry::Vacant(entry) => {
+                        if let TextureSource::Svg(region) = entry.key()
+                            && let Some(index) =
+                                self.recent_svgs.iter().position(|(key, _)| key == region)
+                            && let Some((_, mut texture)) = self.recent_svgs.remove(index)
+                        {
+                            self.activity.hits += 1;
+                            texture.external |= external;
+                            return Ok(entry.insert(texture).group.clone());
+                        }
                         self.activity.misses += 1;
                         let extent = entry.key().extent(device)?;
                         let usage = entry.key().texture_usage();
@@ -493,6 +553,11 @@ impl Images {
                 }
             });
         }
+        let mut remaining = recent_bytes;
+        self.recent_svgs.truncate(RECENT_SVG_COUNT);
+        self.recent_svgs.retain(|(region, texture)| {
+            region.reusable() && super::cache::reserve(&mut remaining, &texture.pixels)
+        });
         groups
     }
 }
