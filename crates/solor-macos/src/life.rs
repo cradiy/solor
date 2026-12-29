@@ -9,7 +9,7 @@ use futures_channel::oneshot;
 use objc2::{MainThreadMarker, rc::Retained};
 use objc2_app_kit::{
     NSAppearance, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSApplication, NSColor,
-    NSColorSpace, NSEvent, NSWindow, NSWindowStyleMask, NSWorkspace,
+    NSColorSpace, NSEvent, NSView, NSWindow, NSWindowStyleMask, NSWorkspace,
 };
 use objc2_core_foundation::CGFloat;
 use objc2_foundation::{NSArray, NSRect};
@@ -40,6 +40,7 @@ pub(crate) struct PendingFileDrag {
 #[derive(Clone)]
 pub(crate) struct NativeWindowBridge {
     pub(crate) ns_window: Retained<NSWindow>,
+    pub(crate) ns_view: Retained<NSView>,
     pub(crate) min_size: Option<Size>,
     pub(crate) max_size: Option<Size>,
 }
@@ -87,6 +88,10 @@ pub struct WindowLife {
     pending_placement: RefCell<Option<WindowPlacement>>,
     pending_file_drag: RefCell<Option<PendingFileDrag>>,
     file_drag_active: Cell<bool>,
+    wants_pointer_lock: Cell<bool>,
+    pointer_locked: Cell<bool>,
+    pointer_lock_listeners: WindowListeners<bool>,
+    relative_pointer_listeners: WindowListeners<[f64; 2]>,
     rendered_frames: Cell<u64>,
     submitted_frames: Cell<u64>,
     blur_region: RefCell<Option<Vec<SurfaceRect>>>,
@@ -164,6 +169,10 @@ impl WindowLife {
             pending_placement: RefCell::default(),
             pending_file_drag: RefCell::default(),
             file_drag_active: Cell::default(),
+            wants_pointer_lock: Cell::default(),
+            pointer_locked: Cell::default(),
+            pointer_lock_listeners: WindowListeners::default(),
+            relative_pointer_listeners: WindowListeners::default(),
             rendered_frames: Cell::default(),
             submitted_frames: Cell::default(),
             blur_region: RefCell::default(),
@@ -339,6 +348,7 @@ impl WindowLife {
     pub(crate) fn attach_native(
         &self,
         ns_window: Retained<NSWindow>,
+        ns_view: Retained<NSView>,
         resizable: bool,
         always_on_top: bool,
         min_size: Option<Size>,
@@ -350,9 +360,57 @@ impl WindowLife {
         self.normal_frame.set(Some(initial_frame));
         *self.native.borrow_mut() = Some(NativeWindowBridge {
             ns_window,
+            ns_view,
             min_size,
             max_size,
         });
+    }
+
+    pub(crate) fn with_ns_view<R>(&self, f: impl FnOnce(&NSView) -> R) -> Option<R> {
+        let guard = self.native.borrow();
+        guard.as_ref().map(|native| f(&native.ns_view))
+    }
+
+    pub(crate) fn request_pointer_lock(&self, locked: bool) -> anyhow::Result<()> {
+        self.require_toplevel()?;
+        if self.wants_pointer_lock.replace(locked) != locked {
+            self.mark_revisit();
+        }
+        Ok(())
+    }
+
+    pub(crate) fn wants_pointer_lock(&self) -> bool {
+        self.wants_pointer_lock.get()
+    }
+
+    pub(crate) fn is_pointer_locked(&self) -> bool {
+        self.pointer_locked.get()
+    }
+
+    pub(crate) fn confirm_pointer_locked(&self, locked: bool) {
+        if self.pointer_locked.replace(locked) != locked {
+            self.pointer_lock_listeners.notify(locked);
+        }
+    }
+
+    pub(crate) fn observe_pointer_lock(
+        &self,
+        listener: Box<dyn FnMut(bool)>,
+    ) -> WindowSubscription {
+        self.pointer_lock_listeners.observe(listener)
+    }
+
+    pub(crate) fn observe_relative_pointer(
+        &self,
+        listener: Box<dyn FnMut([f64; 2])>,
+    ) -> WindowSubscription {
+        self.relative_pointer_listeners.observe(listener)
+    }
+
+    pub(crate) fn notify_relative_pointer(&self, delta: [f64; 2]) {
+        if self.is_open() && self.pointer_locked.get() {
+            self.relative_pointer_listeners.notify(delta);
+        }
     }
 
     #[cfg(test)]
@@ -908,6 +966,12 @@ impl PlatformWindow for WindowLife {
                 let _ = pending.result.send(Ok(false));
             }
             self.file_drag_active.set(false);
+            self.wants_pointer_lock.set(false);
+            if self.pointer_locked.replace(false) {
+                self.pointer_lock_listeners.notify(false);
+            }
+            self.pointer_lock_listeners.clear();
+            self.relative_pointer_listeners.clear();
             *self.native.borrow_mut() = None;
             *self.app_menu.borrow_mut() = None;
             self.app_menu_presentation.set(AppMenuPresentation::Local);

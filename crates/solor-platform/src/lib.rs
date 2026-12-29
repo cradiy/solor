@@ -16,6 +16,8 @@ pub use notifications::{
 };
 mod resources;
 mod sharing;
+#[cfg(target_os = "macos")]
+pub use solor_macos::MacWindowExt;
 #[cfg(all(feature = "notifications", target_os = "windows"))]
 pub use solor_windows::WindowsNotificationRegistration;
 #[cfg(target_os = "windows")]

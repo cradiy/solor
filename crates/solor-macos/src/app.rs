@@ -965,9 +965,23 @@ define_class!(
             false
         }
 
+        #[unsafe(method(applicationDidBecomeActive:))]
+        fn application_did_become_active(&self, _notification: &NSNotification) {
+            if let Some(state) = self.ivars().state.upgrade() {
+                let windows = state.borrow().windows.clone();
+                for record in &windows {
+                    WindowRecord::sync_pointer_lock(record);
+                }
+            }
+        }
+
         #[unsafe(method(applicationDidResignActive:))]
         fn application_did_resign_active(&self, _notification: &NSNotification) {
             if let Some(state) = self.ivars().state.upgrade() {
+                let windows = state.borrow().windows.clone();
+                for record in &windows {
+                    WindowRecord::sync_pointer_lock(record);
+                }
                 AppState::dismiss_grabbing_if_outside(&state, None);
             }
         }

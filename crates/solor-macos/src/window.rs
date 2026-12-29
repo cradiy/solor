@@ -17,6 +17,7 @@ use crate::{
     ime::Document,
     life::WindowLife,
     placement,
+    pointer::PointerLockLease,
     popup::{InputRegion, compute_popup_frame, validate_popup_size},
     wake::{MacWake, invoke_main_tick},
 };
@@ -307,6 +308,7 @@ pub(crate) struct WindowRecord {
     file_drop_hover: Option<solor::NodeId>,
     internal_drag_hover: Option<SystemDragId>,
     active_file_drag: Option<ActiveFileDrag>,
+    pointer_lock: Option<PointerLockLease>,
     pub(crate) accessibility: AccessibilityBridge,
     presented_once: bool,
     revisit: Rc<Cell<bool>>,
@@ -416,6 +418,7 @@ define_class!(
                 WindowRecord::dispatch_event(&record, WindowEvent::StateChanged(state));
             }
             WindowRecord::dispatch_event(&record, WindowEvent::KeyboardFocus(true));
+            WindowRecord::sync_pointer_lock(&record);
             if let Some(dismiss) = dismiss {
                 dismiss(Some(&handle));
             }
@@ -427,6 +430,7 @@ define_class!(
             let Some(record) = self.ivars().record.borrow().upgrade() else {
                 return;
             };
+            WindowRecord::sync_pointer_lock(&record);
             let state = {
                 let mut rec = record.borrow_mut();
                 rec.resize_drag = None;
@@ -1122,6 +1126,19 @@ impl SolorView {
             apply_resize_drag(&record, drag);
             return;
         }
+        let locked_life = {
+            let rec = record.borrow();
+            rec.pointer_lock.is_some().then(|| rec.life.clone())
+        };
+        if let Some(life) = locked_life {
+            let dx = event.deltaX();
+            let dy = event.deltaY();
+            if (dx != 0.0 || dy != 0.0) && dx.is_finite() && dy.is_finite() {
+                life.notify_relative_pointer([dx, dy]);
+                invoke_main_tick();
+            }
+            return;
+        }
         let local_point = self.convertPoint_fromView(event.locationInWindow(), None);
         let sample = {
             let mut rec = record.borrow_mut();
@@ -1772,6 +1789,7 @@ impl WindowRecord {
             file_drop_hover: None,
             internal_drag_hover: None,
             active_file_drag: None,
+            pointer_lock: None,
             accessibility: AccessibilityBridge::default(),
             presented_once: false,
             revisit,
@@ -1780,8 +1798,10 @@ impl WindowRecord {
 
         let initial_always_on_top = ns_window.level() >= NSFloatingWindowLevel;
         let base_window: &NSWindow = &ns_window;
+        let base_view: &NSView = &ns_view;
         life.attach_native(
             base_window.retain(),
+            base_view.retain(),
             resizable,
             initial_always_on_top,
             min_size,
@@ -1987,6 +2007,42 @@ impl WindowRecord {
         Self::apply_maximized_request(record);
         Self::apply_fullscreen_request(record);
         Self::apply_file_drag_request(record);
+        Self::sync_pointer_lock(record);
+    }
+
+    pub(crate) fn sync_pointer_lock(record: &Rc<RefCell<Self>>) {
+        let (should_lock, currently_locked, life) = {
+            let rec = record.borrow();
+            let mtm = MainThreadMarker::from(&*rec.ns_window);
+            let active_app = NSApplication::sharedApplication(mtm).isActive();
+            let should_lock = rec.life.is_open()
+                && !rec.life.is_popup()
+                && !rec.life.blocked()
+                && rec.life.wants_pointer_lock()
+                && active_app
+                && rec.ns_window.isKeyWindow()
+                && rec.ns_window.isVisible()
+                && !rec.ns_window.isMiniaturized();
+            (should_lock, rec.pointer_lock.is_some(), rec.life.clone())
+        };
+        if should_lock == currently_locked {
+            return;
+        }
+        if should_lock {
+            match PointerLockLease::acquire(Rc::as_ptr(record) as usize) {
+                Ok(lease) => {
+                    record.borrow_mut().pointer_lock = Some(lease);
+                    life.confirm_pointer_locked(true);
+                }
+                Err(error) => {
+                    log::debug!("Pointer lock unavailable on macOS: {error}");
+                }
+            }
+        } else {
+            let lease = record.borrow_mut().pointer_lock.take();
+            drop(lease);
+            life.confirm_pointer_locked(false);
+        }
     }
 
     fn apply_file_drag_request(record: &Rc<RefCell<Self>>) {
@@ -2764,7 +2820,7 @@ impl WindowRecord {
     }
 
     pub(crate) fn sync_cursor(&mut self, mtm: MainThreadMarker) {
-        if !self.cursor_inside || !self.life.is_open() {
+        if !self.cursor_inside || !self.life.is_open() || self.pointer_lock.is_some() {
             return;
         }
         let cursor = if self.life.blocked() {
@@ -2795,6 +2851,7 @@ impl WindowRecord {
             popup_child,
             popup_parent,
             active_file_drag,
+            pointer_lock,
         ) = {
             let mut rec = record.borrow_mut();
             rec.life.close();
@@ -2808,8 +2865,10 @@ impl WindowRecord {
                 rec.take_popup_child(),
                 rec.popup.as_ref().and_then(|p| p.parent.upgrade()),
                 rec.active_file_drag.take(),
+                rec.pointer_lock.take(),
             )
         };
+        drop(pointer_lock);
         if let Some(active) = active_file_drag {
             active.source.clear_handlers();
             let _ = active.result.send(Ok(false));

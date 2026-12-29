@@ -102,7 +102,10 @@ objc2-core-graphics = { version = "0.3.2", default-features = false, features = 
     "std",
     "CGColorSpace",
     "CGDataProvider",
+    "CGError",
     "CGImage",
+    "CGRemoteOperation",
+    "libc",
 ] }
 objc2-foundation = { version = "0.3.2", default-features = false, features = [
     "std",
@@ -137,6 +140,7 @@ objc2-quartz-core = { version = "0.3.2", default-features = false, features = [
     "objc2-core-foundation",
 ] }
 pollster = { workspace = true, optional = true }
+raw-window-handle = "0.6"
 solor = { workspace = true, features = ["rich-clipboard"] }
 solor-render-gpu = { workspace = true, optional = true }
 wgpu = { workspace = true, optional = true, features = ["metal"] }
