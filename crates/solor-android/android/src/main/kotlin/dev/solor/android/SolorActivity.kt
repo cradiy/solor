@@ -39,7 +39,7 @@ import android.widget.FrameLayout
 import android.view.WindowInsets
 import java.io.File
 import java.util.Locale
-import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.abs
 import org.xmlpull.v1.XmlPullParser
 
@@ -82,7 +82,9 @@ internal object Bridge {
     @JvmStatic external fun mediaNotificationCommand(id: Long, action: Int, position: Long, rate: Float)
     @JvmStatic external fun windowInsetsChanged(density: Float, insets: IntArray)
     @JvmStatic external fun fullscreenChanged(fullscreen: Boolean)
-    @JvmStatic external fun poll(): Boolean
+    const val POLL_CLOSED = 0
+    const val POLL_REDRAW = 2
+    @JvmStatic external fun poll(): Int
     @JvmStatic external fun draw(timestamp: Long): Long
     @JvmStatic external fun touch(action: Int, id: Int, x: Float, y: Float, timestamp: Long)
     @JvmStatic external fun mouse(action: Int, device: Int, buttons: Int, modifiers: Int, x: Float, y: Float, scrollX: Float, scrollY: Float)
@@ -293,7 +295,8 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
 
     private val handler = Handler(Looper.getMainLooper())
     private val choreographer = Choreographer.getInstance()
-    private val wakeQueued = AtomicBoolean()
+    private enum class Wake { TASKS, REDRAW }
+    private val wakeQueued = AtomicReference<Wake?>()
     private val screenOrientation = ScreenOrientationHost(activity)
     private val motionPreferences = MotionPreferences(activity.applicationContext.contentResolver, handler, ::reportReducedMotion)
     private val contacts = mutableSetOf<Int>()
@@ -393,9 +396,19 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
         if (accessibility.dispatchHoverEvent(event)) true else super.dispatchHoverEvent(event)
 
     fun wake() {
-        if (disposed || wakeQueued.getAndSet(true)) return
+        if (disposed || wakeQueued.getAndSet(Wake.REDRAW) != null) return
+        postWake()
+    }
+
+    @Suppress("unused") // Called from Rust.
+    fun wakeTasks() {
+        if (disposed || !wakeQueued.compareAndSet(null, Wake.TASKS)) return
+        postWake()
+    }
+
+    private fun postWake() {
         handler.post {
-            wakeQueued.set(false)
+            val redraw = wakeQueued.getAndSet(null) == Wake.REDRAW
             if (hasSession && !disposed) {
                 val fullscreen = pendingFullscreen
                 pendingFullscreen = null
@@ -407,11 +420,12 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
                     insetsDirty = false
                     latestInsets?.let { Bridge.windowInsetsChanged(resources.displayMetrics.density, it) }
                 }
-                if (Bridge.poll()) {
+                val result = Bridge.poll()
+                if (result != Bridge.POLL_CLOSED) {
                     screenOrientation.applyPending()
                     syncIme(updateSelection = true)
                     accessibility.syncEvents()
-                    requestFrame()
+                    if (redraw || result == Bridge.POLL_REDRAW) requestFrame()
                 } else activity.finish()
             }
         }

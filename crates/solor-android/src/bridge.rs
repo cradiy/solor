@@ -55,8 +55,12 @@ impl WakeHost {
     }
 
     pub(crate) fn request(&self) {
+        self.post("wake");
+    }
+
+    fn post(&self, method: &'static str) {
         if let Ok(mut env) = self.vm.attach_current_thread() {
-            let _ = env.call_method(self.view.as_obj(), "wake", "()V", &[]);
+            let _ = env.call_method(self.view.as_obj(), method, "()V", &[]);
         }
     }
 
@@ -235,10 +239,10 @@ impl WakeHost {
 
 impl Wake for WakeHost {
     fn wake(self: Arc<Self>) {
-        self.request();
+        self.wake_by_ref();
     }
     fn wake_by_ref(self: &Arc<Self>) {
-        self.request();
+        self.post("wakeTasks");
     }
 }
 
@@ -343,7 +347,7 @@ pub fn initialize(vm: JavaVM, entry: fn() -> ExitCode) -> Result<()> {
             "(Z)V",
             fullscreen_changed as *mut c_void,
         ),
-        method("poll", "()Z", poll as *mut c_void),
+        method("poll", "()I", poll as *mut c_void),
         method("draw", "(J)J", draw as *mut c_void),
         method("touch", "(IIFFJ)V", touch as *mut c_void),
         method("mouse", "(IIIIFFFF)V", mouse as *mut c_void),
@@ -799,7 +803,10 @@ extern "system" fn fullscreen_changed(mut env: JNIEnv<'_>, _: JClass<'_>, fullsc
     });
 }
 
-extern "system" fn poll(mut env: JNIEnv<'_>, _: JClass<'_>) -> jboolean {
+extern "system" fn poll(mut env: JNIEnv<'_>, _: JClass<'_>) -> jint {
+    const CLOSED: jint = 0;
+    const IDLE: jint = 1;
+    const REDRAW: jint = 2;
     call(&mut env, |_| {
         let life = SESSION.with_borrow(|session| session.as_ref().map(|s| s.life.clone()));
         // Listeners may call window services, so publish outside the session borrow.
@@ -810,19 +817,24 @@ extern "system" fn poll(mut env: JNIEnv<'_>, _: JClass<'_>) -> jboolean {
         }
         SESSION.with_borrow_mut(|session| {
             let Some(session) = session else {
-                return Ok(JNI_TRUE);
+                return Ok(IDLE);
             };
+            let mut redraw = false;
             if session.life.open.get()
                 && let Some(ui) = &mut session.ui
             {
                 let waker = Waker::from(session.life.wake.clone());
                 #[cfg(feature = "gpu")]
                 if let super::Backend::Gpu(presenter) = &mut ui.renderer_mut().backend {
-                    presenter.recover()?;
+                    redraw = presenter.recover()?;
                 }
                 session.file_drop.poll(ui, &waker, &session.life)?;
                 if session.life.open.get() {
                     ui.poll_tasks(&waker)?;
+                    // Semantic updates can flush pending bindings before the next draw.
+                    redraw |= ui
+                        .next_redraw()
+                        .is_some_and(|at| at <= solor::Instant::now());
                     if let Some(title) = session.life.pending_a11y_title.borrow_mut().take() {
                         session
                             .accessibility
@@ -831,10 +843,12 @@ extern "system" fn poll(mut env: JNIEnv<'_>, _: JClass<'_>) -> jboolean {
                     session.accessibility.sync(ui, session.scale.0 as f32)?;
                 }
             }
-            Ok(if session.life.open.get() {
-                JNI_TRUE
+            Ok(if !session.life.open.get() {
+                CLOSED
+            } else if redraw {
+                REDRAW
             } else {
-                JNI_FALSE
+                IDLE
             })
         })
     })

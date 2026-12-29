@@ -429,7 +429,7 @@ impl GpuPresenter {
         })
     }
 
-    pub(crate) fn recover(&mut self) -> Result<()> {
+    pub(crate) fn recover(&mut self) -> Result<bool> {
         if self.watch.is_lost() {
             self.hooks.detach_lost();
             if let Some(ActiveSurface {
@@ -438,9 +438,10 @@ impl GpuPresenter {
             {
                 drop(surface);
                 self.attach_surface(native)?;
+                return Ok(true);
             }
         }
-        Ok(())
+        Ok(false)
     }
 
     fn wait_idle(&self) {
