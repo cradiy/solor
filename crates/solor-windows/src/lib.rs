@@ -120,6 +120,9 @@ impl WindowsApplication {
             windows.append(&mut runtime.windows.borrow_mut());
             for registered in &windows {
                 let mut mounted = registered.mounted.borrow_mut();
+                if let Some(next) = mounted.window().native.update_touchpad() {
+                    deadline = Some(deadline.map_or(next, |d| d.min(next)));
+                }
                 match mounted.update(&runtime.waker) {
                     Ok(Some(next)) => deadline = Some(deadline.map_or(next, |d| d.min(next))),
                     Ok(None) => {}

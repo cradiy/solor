@@ -381,7 +381,7 @@ fn down(key: u16) -> bool {
     unsafe { GetKeyState(key as i32) < 0 }
 }
 
-fn modifiers(mouse_flags: Option<u32>) -> Modifiers {
+pub(super) fn modifiers(mouse_flags: Option<u32>) -> Modifiers {
     let (shift, control) = match mouse_flags {
         Some(flags) => (flags & MK_SHIFT.0 != 0, flags & MK_CONTROL.0 != 0),
         None => (down(VK_SHIFT), down(VK_CONTROL)),

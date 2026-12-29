@@ -116,6 +116,7 @@ impl NativeWindow {
                 return Err(e);
             }
             m.locked.set(true);
+            m.cancel_touchpad();
             self.enqueue(Event::PointerLock(true));
         } else if let Err(e) = clip(self.hwnd) {
             m.unlock(self.hwnd);

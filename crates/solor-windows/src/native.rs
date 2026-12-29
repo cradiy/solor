@@ -59,6 +59,7 @@ mod lock;
 mod menu;
 mod popup;
 mod taskbar;
+mod touchpad;
 #[cfg(feature = "tray")]
 mod tray;
 #[cfg(feature = "tray")]
@@ -253,6 +254,7 @@ struct Messages {
     pending_fullscreen: Cell<Option<bool>>,
     refit: Cell<bool>,
     input: Input,
+    touchpad: OnceCell<touchpad::Touchpad>,
     locked: Cell<bool>,
     want_lock: Cell<bool>,
     ime: Ime,
@@ -468,6 +470,7 @@ impl NativeWindow {
                 pending_fullscreen: Cell::default(),
                 refit: Cell::new(false),
                 input: Input::default(),
+                touchpad: OnceCell::new(),
                 locked: Cell::default(),
                 want_lock: Cell::default(),
                 ime: Ime::default(),
@@ -475,6 +478,12 @@ impl NativeWindow {
                 max: options.max_size,
             });
             WINDOWS.with_borrow_mut(|all| all.insert(hwnd, Rc::downgrade(&messages)));
+            if !matches!(popup, Some((_, true))) {
+                match touchpad::Touchpad::new(hwnd, &messages, wake) {
+                    Ok(pad) => _ = messages.touchpad.set(pad),
+                    Err(error) => log::warn!("Could not enable touchpad gestures: {error}"),
+                }
+            }
             let dc = GetDC(hwnd);
             let hz = if dc.is_null() {
                 0
@@ -969,6 +978,9 @@ impl NativeWindow {
 
 impl Drop for NativeWindow {
     fn drop(&mut self) {
+        if let Some(pad) = self.messages.touchpad.get() {
+            pad.detach(self.hwnd);
+        }
         self.messages.unlock(self.hwnd);
         WINDOWS.with_borrow_mut(|all| all.remove(&self.hwnd));
         self.release_menu();
@@ -1003,10 +1015,17 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                 || (msg == WM_SIZE && wp == SIZE_MINIMIZED as usize)
             {
                 m.unlock(hwnd);
+                m.cancel_touchpad();
             }
             let send_ime =
                 |session, event| m.queue.borrow_mut().push_back(Event::Ime(session, event));
             match msg {
+                DM_POINTERHITTEST if m.mapping.get() == Mapping::Mapped && !m.locked.get() => {
+                    if let Some(pad) = m.touchpad.get() {
+                        pad.contact(wp as u16 as u32);
+                    }
+                }
+                WM_CANCELMODE => m.cancel_touchpad(),
                 WM_GETOBJECT => {
                     if let Some(result) = m
                         .accessibility
