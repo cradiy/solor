@@ -5,7 +5,7 @@ mod window_state;
 
 use solor::{
     Rgba,
-    layout::Edges,
+    layout::{Edges, Size},
     platform::{AppLifecycle, ColorScheme},
     px,
 };
@@ -172,6 +172,19 @@ fn insets_are_logical_and_only_unconsumed_occlusion_needs_padding() -> anyhow::R
     assert_eq!(insets.ime.bottom, px(200.0));
     assert_eq!(insets.effective(), Edges::default());
 
+    let state = PresentationState::default();
+    let surface = Size {
+        width: px(360.0),
+        height: px(720.0),
+    };
+    state.set_insets(insets);
+    assert_eq!(state.viewport(surface).height, px(536.0));
+    state.set_insets(solor::platform::WindowInsets {
+        consumed: Edges::default(),
+        ..insets
+    });
+    assert_eq!(state.viewport(surface), surface);
+
     insets.consumed = Edges {
         left: px(2.0),
         top: px(9.0),
@@ -226,7 +239,7 @@ fn inset_observers_receive_latest_host_geometry_and_skip_unchanged_reports() -> 
 #[test]
 fn reduced_motion_is_readable_at_mount_and_observers_receive_only_new_values() {
     let state = PresentationState::default();
-    state.set_reduced_motion(true);
+    state.set_animation_scale(0.0);
     state.publish();
     assert!(state.prefers_reduced_motion());
 
@@ -236,19 +249,26 @@ fn reduced_motion_is_readable_at_mount_and_observers_receive_only_new_values() {
         observer.borrow_mut().push(reduced);
     }));
 
-    state.set_reduced_motion(false);
-    state.set_reduced_motion(true);
+    let scales = Rc::new(RefCell::new(Vec::new()));
+    let recorded = scales.clone();
+    let _scales =
+        state.observe_animation_scale(Box::new(move |scale| recorded.borrow_mut().push(scale)));
+    state.set_animation_scale(1.0);
+    state.set_animation_scale(0.0);
     state.set_active(true);
     state.publish();
     assert!(seen.borrow().is_empty());
 
-    state.set_reduced_motion(false);
+    state.set_animation_scale(1.0);
     assert!(!state.prefers_reduced_motion());
     state.publish();
     state.publish();
+    state.set_animation_scale(0.5);
+    state.publish();
+    assert_eq!(*scales.borrow(), [1.0, 0.5]);
     assert_eq!(*seen.borrow(), [false]);
 
-    state.set_reduced_motion(true);
+    state.set_animation_scale(0.0);
     state.clear();
     state.publish();
     assert_eq!(*seen.borrow(), [false]);

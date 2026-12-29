@@ -506,6 +506,10 @@ pub trait PlatformWindow: std::any::Any {
     fn set_screen_orientation(&self, _orientation: ScreenOrientation) -> std::io::Result<()> {
         Err(std::io::ErrorKind::Unsupported.into())
     }
+    /// Requests software keyboard visibility without changing editor focus.
+    fn set_soft_keyboard_visible(&self, _visible: bool) -> std::io::Result<()> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
     /// Requests system touch feedback. Returns whether the host accepted the request.
     fn perform_haptic_feedback(&self, _feedback: HapticFeedback) -> bool {
         false
@@ -587,6 +591,20 @@ pub trait PlatformWindow: std::any::Any {
     /// Observes the host's reduced-motion preference on the UI thread.
     fn observe_reduced_motion(&self, _listener: Box<dyn FnMut(bool)>) -> WindowSubscription {
         WindowSubscription::default()
+    }
+    /// The host's preferred multiplier for UI animation durations.
+    fn animation_scale(&self) -> f32 {
+        if self.prefers_reduced_motion() {
+            0.0
+        } else {
+            1.0
+        }
+    }
+    /// Observes changes to the preferred UI animation duration multiplier.
+    fn observe_animation_scale(&self, mut listener: Box<dyn FnMut(f32)>) -> WindowSubscription {
+        self.observe_reduced_motion(Box::new(move |reduced| {
+            listener(if reduced { 0.0 } else { 1.0 })
+        }))
     }
     /// Reads the host's color scheme, when reported.
     fn color_scheme(&self) -> Option<ColorScheme> {
@@ -929,6 +947,12 @@ impl WindowHandle {
         self.live_window()?.set_screen_orientation(orientation)
     }
 
+    /// Requests the software keyboard for the focused editor, or dismisses it without blurring.
+    /// The host decides whether to show it. Observe [`Self::observe_insets`] for occlusion.
+    pub fn set_soft_keyboard_visible(&self, visible: bool) -> std::io::Result<()> {
+        self.live_window()?.set_soft_keyboard_visible(visible)
+    }
+
     /// Requests system touch feedback for an interaction in this window.
     /// Returns whether the host accepted the request. The system controls the effect and playback.
     pub fn perform_haptic_feedback(&self, feedback: HapticFeedback) -> bool {
@@ -1079,6 +1103,26 @@ impl WindowHandle {
             .upgrade()
             .filter(|window| window.is_open())
             .map(|window| window.observe_reduced_motion(Box::new(listener)))
+            .unwrap_or_default()
+    }
+
+    /// Suggested multiplier for UI animation durations. Zero requests instant transitions.
+    pub fn animation_scale(&self) -> f32 {
+        self.0
+            .upgrade()
+            .filter(|w| w.is_open())
+            .map_or(1.0, |w| w.animation_scale())
+    }
+
+    /// Receives changes to the preferred UI animation duration multiplier on the UI thread.
+    pub fn observe_animation_scale(
+        &self,
+        listener: impl FnMut(f32) + 'static,
+    ) -> WindowSubscription {
+        self.0
+            .upgrade()
+            .filter(|w| w.is_open())
+            .map(|w| w.observe_animation_scale(Box::new(listener)))
             .unwrap_or_default()
     }
 

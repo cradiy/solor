@@ -161,6 +161,32 @@ impl WakeHost {
         }
     }
 
+    pub(super) fn set_soft_keyboard_visible(&self, visible: bool) -> io::Result<()> {
+        self.with_view("requesting Android keyboard visibility", |env, view| {
+            env.call_method(
+                view,
+                "setSoftKeyboardVisible",
+                "(Z)V",
+                &[JValue::Bool(visible.into())],
+            )?;
+            Ok(())
+        })
+        .map_err(io::Error::other)
+    }
+
+    pub(super) fn scaled_font_size(&self, size: solor::Pixels) -> solor::Pixels {
+        self.with_view("scaling Android font size", |env, view| {
+            let value = env
+                .call_method(view, "scaledFontSize", "(F)F", &[JValue::Float(size.get())])?
+                .f()?;
+            Ok(solor::px(value))
+        })
+        .unwrap_or_else(|error| {
+            log::warn!("Android font scaling failed: {error:#}");
+            size
+        })
+    }
+
     pub(super) fn use_application_insets(&self) -> io::Result<()> {
         let accepted = self
             .with_view("enabling Android edge-to-edge layout", |env, view| {
@@ -323,10 +349,11 @@ pub fn initialize(vm: JavaVM, entry: fn() -> ExitCode) -> Result<()> {
             super::url_requests::receive_url as *mut c_void,
         ),
         method(
-            "reducedMotionChanged",
-            "(Z)V",
-            reduced_motion_changed as *mut c_void,
+            "animationScaleChanged",
+            "(F)V",
+            animation_scale_changed as *mut c_void,
         ),
+        method("fontScaleChanged", "()V", font_scale_changed as *mut c_void),
         method(
             "colorSchemeChanged",
             "(I)V",
@@ -494,7 +521,6 @@ extern "system" fn attach(
                     }),
                     pending_surface: None,
                     ime_geometry_ready: false,
-                    size: Default::default(),
                     scale: RasterScale::ONE,
                     animation_origin: None,
                     mouse: Default::default(),
@@ -512,10 +538,8 @@ extern "system" fn attach(
             Ok::<_, anyhow::Error>(first.then(|| session.life.clone()))
         })?;
         if let Some(life) = opened {
-            let reduced = env
-                .call_method(&view, "prefersReducedMotion", "()Z", &[])?
-                .z()?;
-            life.state.set_reduced_motion(reduced);
+            let scale = env.call_method(&view, "animationScale", "()F", &[])?.f()?;
+            life.state.set_animation_scale(scale);
             life.state.publish();
             let scheme = env
                 .call_method(&view, "colorSchemePreference", "()I", &[])?
@@ -573,11 +597,22 @@ extern "system" fn app_foreground_changed(
     });
 }
 
-extern "system" fn reduced_motion_changed(mut env: JNIEnv<'_>, _: JClass<'_>, reduced: jboolean) {
+extern "system" fn font_scale_changed(mut env: JNIEnv<'_>, _: JClass<'_>) {
+    call(&mut env, |_| {
+        SESSION.with_borrow_mut(|session| {
+            if let Some(ui) = session.as_mut().and_then(|s| s.ui.as_mut()) {
+                ui.context().refresh_font_scale()?;
+            }
+            Ok(())
+        })
+    });
+}
+
+extern "system" fn animation_scale_changed(mut env: JNIEnv<'_>, _: JClass<'_>, scale: jfloat) {
     call(&mut env, |_| {
         SESSION.with_borrow(|session| {
             if let Some(session) = session.as_ref().filter(|session| session.life.open.get()) {
-                session.life.state.set_reduced_motion(reduced != JNI_FALSE);
+                session.life.state.set_animation_scale(scale);
             }
         });
         Ok(())
@@ -895,7 +930,8 @@ extern "system" fn draw(mut env: JNIEnv<'_>, _: JClass<'_>, timestamp: jlong) ->
                 &mut session.animation_origin,
                 timestamp,
             )))?;
-            let frame = ui.frame(session.size, session.scale)?;
+            let viewport = session.life.state.viewport(ui.renderer().surface_size);
+            let frame = ui.frame(viewport, session.scale)?;
             session.life.wake.sync_back(
                 env,
                 &mut session.back_enabled,

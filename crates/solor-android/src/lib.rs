@@ -125,6 +125,7 @@ enum Backend {
 
 pub(crate) struct AndroidRenderer {
     backend: Backend,
+    surface_size: Size,
     #[cfg(feature = "video")]
     video: video_layers::VideoLayerSync,
 }
@@ -176,7 +177,7 @@ impl ViewRenderer for AndroidRenderer {
     fn render(
         &mut self,
         frame: ViewFrame,
-        size: Size,
+        _viewport: Size,
         scale: RasterScale,
         reset: bool,
     ) -> Result<AndroidFrame> {
@@ -195,8 +196,10 @@ impl ViewRenderer for AndroidRenderer {
                     }
                 }
             };
-            self.video.prepare(&mut frame, size, scale, mode)?;
+            self.video.prepare(&mut frame, _viewport, scale, mode)?;
         }
+        // The keyboard changes the layout viewport without resizing the swapchain.
+        let size = self.surface_size;
         match &mut self.backend {
             Backend::Cpu {
                 renderer,
@@ -240,9 +243,8 @@ impl ViewRenderer for AndroidRenderer {
 struct Session {
     ui: Option<AndroidWindow>,
     life: Rc<WindowLife>,
-    pending_surface: Option<surface::Surface>,
+    pending_surface: Option<(surface::Surface, Size)>,
     ime_geometry_ready: bool,
-    size: Size,
     scale: RasterScale,
     animation_origin: Option<i64>,
     mouse: mouse::Mouse,
@@ -273,16 +275,17 @@ impl Session {
             "invalid Android surface extent or density"
         );
         self.ime_geometry_ready = false;
-        self.size = Size {
+        let size = Size {
             width: solor::px(width as f32 / density),
             height: solor::px(height as f32 / density),
         };
         self.scale = RasterScale(f64::from(density));
         if let Some(ui) = &mut self.ui {
             self.pending_surface = None;
+            ui.renderer_mut().surface_size = size;
             ui.renderer_mut().attach_surface(surface)?;
         } else {
-            self.pending_surface = Some(surface);
+            self.pending_surface = Some((surface, size));
         }
         self.life.schedule.reset_deadline();
         Ok(())
@@ -403,6 +406,12 @@ impl PlatformWindow for WindowLife {
     fn observe_reduced_motion(&self, listener: Box<dyn FnMut(bool)>) -> WindowSubscription {
         self.state.observe_reduced_motion(listener)
     }
+    fn animation_scale(&self) -> f32 {
+        self.state.animation_scale()
+    }
+    fn observe_animation_scale(&self, listener: Box<dyn FnMut(f32)>) -> WindowSubscription {
+        self.state.observe_animation_scale(listener)
+    }
     fn color_scheme(&self) -> Option<solor::platform::ColorScheme> {
         self.state.color_scheme()
     }
@@ -433,6 +442,9 @@ impl PlatformWindow for WindowLife {
     }
     fn set_screen_orientation(&self, orientation: ScreenOrientation) -> std::io::Result<()> {
         self.wake.screen_orientation(orientation)
+    }
+    fn set_soft_keyboard_visible(&self, visible: bool) -> std::io::Result<()> {
+        self.wake.set_soft_keyboard_visible(visible)
     }
     fn perform_haptic_feedback(&self, feedback: HapticFeedback) -> bool {
         self.is_open()
@@ -495,6 +507,8 @@ fn mount_window<R: Render>(
         );
         Ok::<_, anyhow::Error>((session.life.clone(), session.pending_surface.take()))
     })?;
+    let (pending_surface, surface_size) = pending_surface.unzip();
+    let surface_size = surface_size.unwrap_or_default();
     life.schedule.set(options.frame_pacing);
     if options.inset_handling == InsetHandling::Application {
         life.wake.use_application_insets()?;
@@ -511,6 +525,8 @@ fn mount_window<R: Render>(
         .context("setting Android Activity title")?;
     *life.pending_a11y_title.borrow_mut() = Some(options.title.to_owned());
     ui.set_clipboard(Rc::new(services::ActivityClipboard(Rc::downgrade(&life))));
+    let host = life.wake.clone();
+    ui.set_font_scaler(move |size| host.scaled_font_size(size))?;
     let _ = life.text_shaper.set(ui.text_shaper());
     let platform: Rc<dyn PlatformWindow> = life.clone();
     let requested = options.renderer.unwrap_or(if cfg!(feature = "gpu") {
@@ -549,7 +565,7 @@ fn mount_window<R: Render>(
                         Err((error, surface)) if require_gpu => {
                             SESSION.with_borrow_mut(|session| {
                                 if let Some(session) = session {
-                                    session.pending_surface = Some(surface);
+                                    session.pending_surface = Some((surface, surface_size));
                                 }
                             });
                             return Err(error);
@@ -594,6 +610,7 @@ fn mount_window<R: Render>(
     };
     let renderer = AndroidRenderer {
         backend,
+        surface_size,
         #[cfg(feature = "video")]
         video: video_layers::VideoLayerSync::new(life.wake.clone()),
     };

@@ -69,11 +69,16 @@ internal class AndroidImeAnchor(
     val editor: FloatArray?,
 )
 
+internal class EditorSession(val token: Long) {
+    var connection: SolorInputConnection? = null
+}
+
 internal class SolorInputConnection(
     private val view: SolorView,
-    private val session: Long,
+    private val owner: EditorSession,
     editor: AndroidImeEditor,
 ) : BaseInputConnection(view, true) {
+    private val session = owner.token
     private val action = editor.action
     private val imeAction = editor.imeAction
     private var textRevision = editor.textRevision
@@ -83,7 +88,13 @@ internal class SolorInputConnection(
     private var cursorMode = 0
     private var lastCursorAnchor: CursorAnchorInfo? = null
 
-    private fun current() = !closed && view.ownsInput(this)
+    // Android can discard a new connection after onCreateInputConnection and keep using
+    // the previous one. Route selection and cursor updates to the connection the IME uses.
+    private fun current(): Boolean {
+        if (closed || !view.acceptsInput(owner)) return false
+        owner.connection = this
+        return true
+    }
 
     override fun getEditable(): Editable? = null
 
@@ -269,18 +280,15 @@ internal class SolorInputConnection(
     override fun performContextMenuAction(id: Int): Boolean =
         current() && !refreshTextContext() && view.performTextAction(session, id)
 
-    fun invalidate() {
+    override fun closeConnection() {
+        val wasCurrent = owner.connection === this
+        if (wasCurrent) owner.connection = null
         closed = true
         batches = 0
         extractedToken = null
         cursorMode = 0
         lastCursorAnchor = null
-    }
-
-    override fun closeConnection() {
-        val wasCurrent = current()
-        invalidate()
-        if (wasCurrent) {
+        if (wasCurrent && view.acceptsInput(owner)) {
             Bridge.imeEdit(session, expectedRevision(), 2, null, 0, 0)
             view.imeChanged()
         }

@@ -9,9 +9,9 @@ import android.util.Log
 internal class MotionPreferences(
     private val resolver: ContentResolver,
     private val handler: Handler,
-    private val changed: (Boolean) -> Unit,
+    private val changed: (Float) -> Unit,
 ) {
-    var reduced = read() ?: false
+    var scale = read() ?: 1f
         private set
     private var observer: ContentObserver? = null
 
@@ -40,13 +40,14 @@ internal class MotionPreferences(
 
     private fun refresh() {
         val next = read() ?: return
-        if (reduced == next) return
-        reduced = next
+        if (scale == next) return
+        scale = next
         changed(next)
     }
 
-    private fun read(): Boolean? = try {
-        Settings.Global.getFloat(resolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f
+    private fun read(): Float? = try {
+        Settings.Global.getFloat(resolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f)
+            .takeIf { it.isFinite() && it >= 0f }
     } catch (error: RuntimeException) {
         Log.w("Solor", "Unable to read Android motion preferences", error)
         null
