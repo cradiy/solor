@@ -962,10 +962,49 @@ impl ShapedCache {
 }
 
 type PlatformFamilyProvider = fn() -> Option<String>;
+type SharedSystemEngineKey = (Option<String>, bool);
+
+thread_local! {
+    static SHARED_SYSTEM_ENGINES: RefCell<Vec<(SharedSystemEngineKey, Weak<RefCell<Engine>>)>> =
+        const { RefCell::new(Vec::new()) };
+}
+
+fn shared_system_engine(
+    resolved_family: Option<String>,
+    allow_missing_glyphs: bool,
+) -> SharedEngine {
+    let key = (resolved_family.clone(), allow_missing_glyphs);
+    if let Some(engine) = SHARED_SYSTEM_ENGINES.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        cache.retain(|(_, weak)| weak.strong_count() > 0);
+        cache
+            .iter()
+            .find(|(k, _)| k == &key)
+            .and_then(|(_, weak)| weak.upgrade())
+    }) {
+        return engine;
+    }
+    let mut fonts = Fonts::system();
+    fonts.apply_platform_family_name(resolved_family);
+    let engine = Engine::with_fonts(fonts);
+    engine.borrow_mut().allow_missing_glyphs = allow_missing_glyphs;
+    SHARED_SYSTEM_ENGINES.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        cache.retain(|(_, weak)| weak.strong_count() > 0);
+        if let Some((_, weak)) = cache.iter().find(|(k, _)| k == &key)
+            && let Some(existing) = weak.upgrade()
+        {
+            return existing;
+        }
+        cache.push((key, Rc::downgrade(&engine)));
+        engine
+    })
+}
 
 struct TextSystemInner {
     host_draws_caret: std::cell::Cell<bool>,
-    engine: std::cell::OnceCell<SharedEngine>,
+    engine: RefCell<Option<SharedEngine>>,
+    shared_engine: std::cell::Cell<bool>,
     collection: std::cell::Cell<Option<Box<Fonts>>>,
     platform_family: std::cell::Cell<Option<PlatformFamilyProvider>>,
     allow_missing_glyphs: std::cell::Cell<bool>,
@@ -978,7 +1017,8 @@ impl Default for TextSystemInner {
     fn default() -> Self {
         Self {
             host_draws_caret: std::cell::Cell::new(false),
-            engine: std::cell::OnceCell::new(),
+            engine: RefCell::new(None),
+            shared_engine: std::cell::Cell::new(false),
             collection: std::cell::Cell::new(None),
             platform_family: std::cell::Cell::new(None),
             allow_missing_glyphs: std::cell::Cell::new(true),
@@ -1013,28 +1053,33 @@ impl TextSystem {
         self.0.platform_family.set(provider);
     }
 
-    pub(crate) fn engine(&self) -> &SharedEngine {
-        self.0.engine.get_or_init(|| {
-            let platform = self.0.platform.borrow().clone();
-            let mut fonts = self.0.collection.take().map_or_else(
-                || {
-                    if platform.is_some() {
-                        Fonts::empty()
-                    } else {
-                        Fonts::system()
-                    }
-                },
-                |fonts| *fonts,
-            );
+    pub(crate) fn engine(&self) -> SharedEngine {
+        if let Some(engine) = self.0.engine.borrow().as_ref() {
+            return Rc::clone(engine);
+        }
+        let platform = self.0.platform.borrow().clone();
+        let allow_missing_glyphs = self.0.allow_missing_glyphs.get();
+        let custom = self.0.collection.take();
+        let (engine, shared) = if custom.is_none() && platform.is_none() {
+            let resolved_family = self.0.platform_family.get().and_then(|read| read());
+            (
+                shared_system_engine(resolved_family, allow_missing_glyphs),
+                true,
+            )
+        } else {
+            let mut fonts = custom.map_or_else(Fonts::empty, |fonts| *fonts);
             fonts.apply_platform_family(self.0.platform_family.get());
             let engine = Engine::with_fonts(fonts);
             {
                 let mut engine = engine.borrow_mut();
-                engine.allow_missing_glyphs = self.0.allow_missing_glyphs.get();
+                engine.allow_missing_glyphs = allow_missing_glyphs;
                 engine.platform = platform;
             }
-            engine
-        })
+            (engine, false)
+        };
+        self.0.shared_engine.set(shared);
+        *self.0.engine.borrow_mut() = Some(Rc::clone(&engine));
+        engine
     }
 
     pub(crate) fn cell_size(&self) -> Option<Size> {
@@ -1045,7 +1090,10 @@ impl TextSystem {
         if self.0.isolated_fonts && platform.cell_size().is_none() {
             return;
         }
-        if let Some(engine) = self.0.engine.get() {
+        if self.0.shared_engine.get() {
+            self.0.engine.borrow_mut().take();
+            self.0.shared_engine.set(false);
+        } else if let Some(engine) = self.0.engine.borrow().as_ref() {
             engine.borrow_mut().platform = Some(platform.clone());
         }
         *self.0.platform.borrow_mut() = Some(platform);
@@ -1054,7 +1102,10 @@ impl TextSystem {
 
     pub(crate) fn use_missing_glyph_placeholders(&self) {
         self.0.allow_missing_glyphs.set(true);
-        if let Some(engine) = self.0.engine.get() {
+        if self.0.shared_engine.get() {
+            self.0.engine.borrow_mut().take();
+            self.0.shared_engine.set(false);
+        } else if let Some(engine) = self.0.engine.borrow().as_ref() {
             engine.borrow_mut().allow_missing_glyphs = true;
         }
         self.0.shaped_cache.borrow_mut().clear();
@@ -1062,7 +1113,10 @@ impl TextSystem {
 
     pub(crate) fn reject_missing_glyphs(&self) {
         self.0.allow_missing_glyphs.set(false);
-        if let Some(engine) = self.0.engine.get() {
+        if self.0.shared_engine.get() {
+            self.0.engine.borrow_mut().take();
+            self.0.shared_engine.set(false);
+        } else if let Some(engine) = self.0.engine.borrow().as_ref() {
             engine.borrow_mut().allow_missing_glyphs = false;
         }
         self.0.shaped_cache.borrow_mut().clear();
@@ -1078,7 +1132,7 @@ impl TextSystem {
         let content = content.into();
         let key = ShapedKey::new(content.clone(), typography, runs, query);
         if let Some(cached) = self.0.shaped_cache.borrow_mut().get(&key) {
-            if let Some(engine) = self.0.engine.get() {
+            if let Some(engine) = self.0.engine.borrow().as_ref() {
                 let mut engine = engine.borrow_mut();
                 engine.counts.requests += 1;
                 engine.counts.hits += 1;
@@ -1086,7 +1140,7 @@ impl TextSystem {
             return Ok(cached);
         }
         let mut text = Text::new(
-            self.engine().clone(),
+            self.engine(),
             content,
             TextStyle {
                 size: typography.size,
@@ -1103,6 +1157,12 @@ impl TextSystem {
         Ok(paragraph)
     }
 
+    pub(crate) fn clear_recent_shapes(&self) {
+        if let Some(engine) = self.0.engine.borrow().as_ref() {
+            engine.borrow_mut().recent_shapes.clear();
+        }
+    }
+
     pub(crate) fn clear_shaped_cache(&self) {
         self.0.shaped_cache.borrow_mut().clear();
     }
@@ -1113,6 +1173,10 @@ impl TextSystem {
 
     pub(crate) fn shares_storage_with(&self, other: &Self) -> bool {
         Rc::ptr_eq(&self.0, &other.0)
+    }
+
+    pub(crate) fn shares_engine_with(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.engine(), &other.engine())
     }
 }
 
@@ -1212,7 +1276,8 @@ impl TextShaper {
     ///
     /// Reuses the shared [`Engine`] font database without re-scanning system fonts.
     pub fn font_families(&self) -> Vec<SharedString> {
-        let engine = self.system.engine().borrow();
+        let engine = self.system.engine();
+        let engine = engine.borrow();
         let mut names: Vec<SharedString> = engine
             .fonts
             .db()
@@ -1231,6 +1296,11 @@ impl TextShaper {
     /// Returns whether two shapers share the same underlying font system and cache.
     pub fn shares_fonts_with(&self, other: &Self) -> bool {
         self.system.shares_storage_with(&other.system)
+    }
+
+    /// Returns whether two shapers share the same underlying font engine and loaded face tables.
+    pub fn shares_engine_with(&self, other: &Self) -> bool {
+        self.system.shares_engine_with(&other.system)
     }
 
     /// Returns the number of cached paragraphs and their estimated retained bytes.

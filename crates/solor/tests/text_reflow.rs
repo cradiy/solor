@@ -401,3 +401,115 @@ fn text_shaper_font_families_returns_sorted_loaded_families() -> anyhow::Result<
     assert_eq!(families, vec![SharedString::from("Noto Sans CJK SC")]);
     Ok(())
 }
+
+#[test]
+fn default_uis_share_system_engine_while_keeping_custom_and_strict_uis_isolated()
+-> anyhow::Result<()> {
+    use solor::{Ui, layout::Query, style::Typography};
+
+    let mut first = Ui::new();
+    let mut second = Ui::new();
+    let custom = Ui::with_font(
+        include_bytes!("../../../fixtures/fonts/NotoSansCJKsc-fixture.otf").to_vec(),
+    )?;
+
+    assert!(
+        first
+            .text_shaper()
+            .shares_engine_with(&second.text_shaper())
+    );
+    assert!(!first.text_shaper().shares_fonts_with(&second.text_shaper()));
+    assert!(
+        !first
+            .text_shaper()
+            .shares_engine_with(&custom.text_shaper())
+    );
+
+    let typo = Typography::default();
+    first
+        .text_shaper()
+        .shape_text("Window A", &typo, Query::Natural)?;
+    second
+        .text_shaper()
+        .shape_text("Window B", &typo, Query::Natural)?;
+    assert_eq!(first.text_shaper().cache_usage().0, 1);
+    assert_eq!(second.text_shaper().cache_usage().0, 1);
+
+    first.trim_hidden_caches();
+    assert_eq!(first.text_shaper().cache_usage(), (0, 0));
+    assert_eq!(second.text_shaper().cache_usage().0, 1);
+
+    // Changing missing-glyph policy on one default UI decouples it without mutating peers.
+    second.reject_missing_glyphs();
+    assert!(
+        !first
+            .text_shaper()
+            .shares_engine_with(&second.text_shaper())
+    );
+    assert_eq!(second.text_shaper().cache_usage(), (0, 0));
+    Ok(())
+}
+
+#[cfg(feature = "glyph-raster")]
+#[test]
+fn glyph_rasterizer_clear_cache_resets_outlines_and_rebuilds_identically() -> anyhow::Result<()> {
+    use solor::{
+        Ui,
+        layout::{Origin, Query},
+        raster::{
+            Clip, RasterScale,
+            glyphs::{GlyphMask, GlyphRasterizer},
+        },
+        style::Typography,
+    };
+
+    let ui = Ui::with_font(
+        include_bytes!("../../../fixtures/fonts/NotoSansCJKsc-fixture.otf").to_vec(),
+    )?;
+    let paragraph = ui
+        .text_shaper()
+        .shape_text("中", &Typography::default(), Query::Natural)?;
+    let bounds = Clip {
+        left: 0,
+        top: 0,
+        right: 128,
+        bottom: 128,
+    };
+    let mut rasterizer = GlyphRasterizer::with_outline_cache(64 * 1024);
+    let mut first_pixels = Vec::new();
+    let mut mask = GlyphMask::default();
+    rasterizer.visit(
+        &paragraph,
+        None,
+        Origin::default(),
+        RasterScale::ONE,
+        bounds,
+        |_, _, render| {
+            render(&mut mask)?;
+            first_pixels.extend_from_slice(&mask.data);
+            Ok(())
+        },
+    )?;
+    assert!(!first_pixels.is_empty());
+    assert!(rasterizer.outline_cache_usage().0 > 0);
+
+    rasterizer.clear_cache();
+    assert_eq!(rasterizer.outline_cache_usage(), (0, 0));
+
+    let mut second_pixels = Vec::new();
+    rasterizer.visit(
+        &paragraph,
+        None,
+        Origin::default(),
+        RasterScale::ONE,
+        bounds,
+        |_, _, render| {
+            render(&mut mask)?;
+            second_pixels.extend_from_slice(&mask.data);
+            Ok(())
+        },
+    )?;
+    assert_eq!(first_pixels, second_pixels);
+    assert!(rasterizer.outline_cache_usage().0 > 0);
+    Ok(())
+}

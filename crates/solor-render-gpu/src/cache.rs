@@ -163,7 +163,9 @@ impl Renderer {
     /// invalidating published images and already encoded commands.
     pub fn trim_cache(&mut self) {
         self.images.trim(0);
+        self.files.clear();
         self.masks.clear();
+        self.rasterizer.clear_cache();
         self.trim_targets(0);
         self.buffers = None;
         let _ = self.device.poll(wgpu::PollType::Poll);
@@ -178,6 +180,7 @@ impl Renderer {
             filter.clear_rows();
         }
         self.outputs.trim(0);
+        self.masks.trim_scratch();
         const IDLE_BUFFER_LIMIT: u64 = 64 * 1024;
         if self.buffer_bytes() > IDLE_BUFFER_LIMIT {
             self.buffers = None;

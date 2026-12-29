@@ -3,7 +3,7 @@ use std::{
     collections::HashSet,
     path::Path,
     sync::{
-        Arc,
+        Arc, OnceLock,
         atomic::{AtomicU64, Ordering},
     },
 };
@@ -29,13 +29,46 @@ pub struct Fonts {
     pub(super) system_fonts: bool,
 }
 
-impl Fonts {
-    /// Uses host fonts alongside any fonts registered by the application.
-    pub fn system() -> Self {
-        let mut fonts = Self::empty();
+struct SystemFontsSnapshot {
+    faces: Vec<fontdb::FaceInfo>,
+    serif: String,
+    sans_serif: String,
+    cursive: String,
+    fantasy: String,
+    monospace: String,
+}
+
+fn system_fonts_snapshot() -> &'static SystemFontsSnapshot {
+    static SYSTEM_FONTS: OnceLock<SystemFontsSnapshot> = OnceLock::new();
+    SYSTEM_FONTS.get_or_init(|| {
+        let mut fonts = Fonts::empty();
         fonts.db.load_system_fonts();
         #[cfg(target_os = "android")]
         fonts.load_android_system_fonts();
+        SystemFontsSnapshot {
+            faces: fonts.db.faces().cloned().collect(),
+            serif: fonts.db.family_name(&Family::Serif).to_owned(),
+            sans_serif: fonts.db.family_name(&Family::SansSerif).to_owned(),
+            cursive: fonts.db.family_name(&Family::Cursive).to_owned(),
+            fantasy: fonts.db.family_name(&Family::Fantasy).to_owned(),
+            monospace: fonts.db.family_name(&Family::Monospace).to_owned(),
+        }
+    })
+}
+
+impl Fonts {
+    /// Uses host fonts alongside any fonts registered by the application.
+    pub fn system() -> Self {
+        let snapshot = system_fonts_snapshot();
+        let mut fonts = Self::empty();
+        for face in &snapshot.faces {
+            fonts.db.push_face_info(face.clone());
+        }
+        fonts.db.set_serif_family(snapshot.serif.clone());
+        fonts.db.set_sans_serif_family(snapshot.sans_serif.clone());
+        fonts.db.set_cursive_family(snapshot.cursive.clone());
+        fonts.db.set_fantasy_family(snapshot.fantasy.clone());
+        fonts.db.set_monospace_family(snapshot.monospace.clone());
         fonts.system_fonts = true;
         fonts
     }
@@ -146,12 +179,16 @@ impl Fonts {
     }
 
     pub(super) fn apply_platform_family(&mut self, provider: Option<fn() -> Option<String>>) {
+        self.apply_platform_family_name(provider.and_then(|read| read()));
+    }
+
+    pub(super) fn apply_platform_family_name(&mut self, name: Option<String>) {
         if self.system_fonts
             && !self
                 .preferences
                 .generics
                 .contains_key(&GenericFontFamily::SystemUi)
-            && let Some(name) = provider.and_then(|read| read())
+            && let Some(name) = name
             && self.check_family(&name).is_ok()
         {
             self.preferences

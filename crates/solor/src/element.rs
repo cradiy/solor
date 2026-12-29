@@ -4023,12 +4023,7 @@ impl IntoElement for Label {
                 ),
             };
             let initial_for_selection = initial.clone();
-            let mut leaf = Text::new(
-                Rc::clone(cx.engine.engine()),
-                initial,
-                TextStyle::default(),
-                true,
-            )?;
+            let mut leaf = Text::new(cx.engine.engine(), initial, TextStyle::default(), true)?;
             leaf.runs = runs;
             if let Some(input) = input {
                 leaf.bind_input(

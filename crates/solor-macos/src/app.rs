@@ -426,6 +426,7 @@ impl AppState {
                 WindowRecord::handle_activation(record);
                 WindowRecord::apply_fullscreen_request(record);
                 WindowRecord::present_if_dirty(record);
+                WindowRecord::trim_if_due(record);
                 WindowRecord::sync_accessibility(record, mtm);
                 let failure = record.borrow_mut().take_failure();
                 if let Some(error) = failure {
@@ -440,7 +441,7 @@ impl AppState {
                     rec.sync_blur_views(mtm);
                     rec.sync_cursor(mtm);
                 }
-                let deadline = record.borrow().next_redraw();
+                let deadline = record.borrow().next_wakeup();
                 if let Some(deadline) = deadline {
                     earliest_redraw = Some(match earliest_redraw {
                         Some(old) if old <= deadline => old,

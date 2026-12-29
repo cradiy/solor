@@ -432,6 +432,29 @@ pub struct ImageCache {
 }
 
 impl ImageCache {
+    /// Releases cached decoded file images and prunes dropped failure records.
+    pub fn clear(&mut self) {
+        #[cfg(feature = "image")]
+        {
+            self.entries.clear();
+            self.entries.shrink_to_fit();
+            self.bytes = 0;
+            self.failed_sources.retain(|path| path.strong_count() != 0);
+        }
+    }
+
+    /// Returns the number of cached decoded images and their estimated pixel bytes.
+    pub fn usage(&self) -> (usize, usize) {
+        #[cfg(feature = "image")]
+        {
+            (self.entries.len(), self.bytes)
+        }
+        #[cfg(not(feature = "image"))]
+        {
+            (0, 0)
+        }
+    }
+
     /// Resolves file pixels for a visible paint command, keeping its placement.
     pub fn resolve<'a>(&mut self, fill: &'a Fill) -> Result<Cow<'a, Fill>> {
         #[cfg(feature = "image")]

@@ -85,6 +85,12 @@ pub(super) struct ShadowCache {
 }
 
 impl ShadowCache {
+    pub(super) fn clear(&mut self) {
+        self.entries.clear();
+        self.entries.shrink_to_fit();
+        self.remaining = 0;
+    }
+
     pub(super) fn begin_frame(&mut self, pixel_budget: Option<u64>) {
         // One byte per budgeted surface pixel, capped per renderer.
         const MAX_BYTES: u64 = 2 * 1024 * 1024;

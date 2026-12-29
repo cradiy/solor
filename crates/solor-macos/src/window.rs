@@ -63,6 +63,7 @@ use std::{
 
 const DEFAULT_INTEGRATED_TITLEBAR_HEIGHT: f64 = 52.0;
 const DEFAULT_TRAFFIC_LIGHT_LEFT_INSET: f64 = 16.0;
+const IDLE_TRIM_DELAY: std::time::Duration = std::time::Duration::from_secs(3);
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct TrafficLightFrames {
@@ -192,6 +193,14 @@ impl WindowView {
     ) -> Result<bool> {
         dispatch_view_mut!(self, h => h.dispatch_semantic_action(target, action))
     }
+
+    fn trim_idle(&mut self) {
+        dispatch_view_mut!(self, h => h.trim_idle());
+    }
+
+    fn trim_hidden(&mut self) {
+        dispatch_view_mut!(self, h => h.trim_hidden());
+    }
 }
 
 struct PendingPresentation {
@@ -266,6 +275,8 @@ pub(crate) struct WindowRecord {
     full_damage: bool,
     wants_animation: bool,
     redraw_on_tick: bool,
+    idle_trim_deadline: Option<Instant>,
+    hidden_trimmed: bool,
     #[cfg(feature = "gpu")]
     acquire_retry: Option<Instant>,
     failure: Option<anyhow::Error>,
@@ -472,7 +483,12 @@ define_class!(
             let Some(record) = self.ivars().record.borrow().upgrade() else {
                 return;
             };
-            record.borrow_mut().sync_display_link();
+            let visible = record.borrow_mut().sync_display_link();
+            if visible {
+                record.borrow_mut().hidden_trimmed = false;
+            } else {
+                WindowRecord::trim_if_hidden(&record);
+            }
         }
     }
 );
@@ -1691,6 +1707,8 @@ impl WindowRecord {
             full_damage: true,
             wants_animation: false,
             redraw_on_tick: false,
+            idle_trim_deadline: None,
+            hidden_trimmed: false,
             #[cfg(feature = "gpu")]
             acquire_retry: None,
             failure: None,
@@ -2195,6 +2213,66 @@ impl WindowRecord {
         self.view.as_ref().and_then(WindowView::next_redraw)
     }
 
+    pub(crate) fn next_wakeup(&self) -> Option<Instant> {
+        if self.failure.is_some() || !self.life.is_open() {
+            return None;
+        }
+        let redraw = self.next_redraw();
+        let idle = (!self.dirty && !self.wants_animation)
+            .then_some(self.idle_trim_deadline)
+            .flatten();
+        match (redraw, idle) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (Some(a), None) => Some(a),
+            (None, Some(b)) => Some(b),
+            (None, None) => None,
+        }
+    }
+
+    pub(crate) fn trim_if_due(record: &Rc<RefCell<Self>>) {
+        let mut view = {
+            let mut rec = record.borrow_mut();
+            if rec.dirty
+                || rec.wants_animation
+                || !rec.life.is_open()
+                || rec.failure.is_some()
+                || !rec
+                    .idle_trim_deadline
+                    .is_some_and(|deadline| deadline <= Instant::now())
+            {
+                return;
+            }
+            rec.idle_trim_deadline = None;
+            if let Some(presenter) = rec.presenter.as_mut() {
+                presenter.trim_unused_surfaces();
+            }
+            rec.view.take()
+        };
+        if let Some(ref mut v) = view {
+            v.trim_idle();
+        }
+        record.borrow_mut().view = view;
+    }
+
+    pub(crate) fn trim_if_hidden(record: &Rc<RefCell<Self>>) {
+        let mut view = {
+            let mut rec = record.borrow_mut();
+            if rec.hidden_trimmed || !rec.life.is_open() || rec.failure.is_some() {
+                return;
+            }
+            rec.hidden_trimmed = true;
+            rec.idle_trim_deadline = None;
+            if let Some(presenter) = rec.presenter.as_mut() {
+                presenter.trim_unused_surfaces();
+            }
+            rec.view.take()
+        };
+        if let Some(ref mut v) = view {
+            v.trim_hidden();
+        }
+        record.borrow_mut().view = view;
+    }
+
     pub(crate) fn present_if_dirty(record: &Rc<RefCell<Self>>) {
         enum PresentOutcome {
             Presented {
@@ -2306,6 +2384,9 @@ impl WindowRecord {
                 rec.full_damage = false;
                 rec.redraw_on_tick = rec.life.redraw_requested.take();
                 rec.wants_animation = animate || rec.redraw_on_tick;
+                rec.hidden_trimmed = false;
+                rec.idle_trim_deadline =
+                    (!rec.wants_animation).then(|| Instant::now() + IDLE_TRIM_DELAY);
                 #[cfg(feature = "gpu")]
                 {
                     rec.acquire_retry = None;
@@ -2313,7 +2394,7 @@ impl WindowRecord {
                 if uploaded {
                     rec.presented_once = true;
                 }
-                rec.sync_display_link();
+                let _ = rec.sync_display_link();
             }
             #[cfg(feature = "gpu")]
             Ok(PresentOutcome::Retry) => {
@@ -2699,7 +2780,7 @@ impl WindowRecord {
         self.life.confirm_state(state).then_some(state)
     }
 
-    fn sync_display_link(&mut self) {
+    fn sync_display_link(&mut self) -> bool {
         let visible = self
             .ns_window
             .occlusionState()
@@ -2707,6 +2788,7 @@ impl WindowRecord {
         if let Some(link) = self.display_link.as_mut() {
             link.set_active(visible && self.wants_animation);
         }
+        visible
     }
 
     fn has_marked_text(&mut self) -> bool {

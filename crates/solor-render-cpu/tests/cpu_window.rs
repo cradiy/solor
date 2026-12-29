@@ -1054,3 +1054,48 @@ fn frame_timing_tracks_render_attempts_independently_of_presentation() -> Result
     }
     Ok(())
 }
+
+#[test]
+fn trim_idle_and_hidden_release_caches_and_reproduce_identical_pixels() -> Result<()> {
+    use solor::{layout::Query, style::Typography};
+
+    let mut window = CpuWindow::mount(
+        Ui::new(),
+        component(|_| {
+            div().w_full().h_full().bg(rgb(0x182030)).child(
+                div()
+                    .size(px(48.))
+                    .rounded(px(8.))
+                    .bg(rgb(0x2d6cdf))
+                    .shadow([
+                        solor::style::BoxShadow::new(px(0.), px(2.), solor::rgba(0x00000080))
+                            .blur(px(6.)),
+                    ])
+                    .child(solor::text("Hi")),
+            )
+        }),
+    )?;
+    let size = Size {
+        width: px(96.),
+        height: px(64.),
+    };
+    let baseline = window.frame(size, RasterScale::ONE)?.rgba.to_vec();
+    window.frame_submitted()?;
+
+    let shaper = window.text_shaper().expect("mounted text shaper");
+    shaper.shape_text("Cached", &Typography::default(), Query::Natural)?;
+    assert_eq!(shaper.cache_usage().0, 1);
+
+    window.trim_idle();
+    assert_eq!(shaper.cache_usage().0, 1);
+    let after_idle = window.frame(size, RasterScale::ONE)?.rgba.to_vec();
+    window.frame_submitted()?;
+    assert_eq!(after_idle, baseline);
+
+    window.trim_hidden();
+    assert_eq!(shaper.cache_usage(), (0, 0));
+    let after_hidden = window.frame(size, RasterScale::ONE)?.rgba.to_vec();
+    window.frame_submitted()?;
+    assert_eq!(after_hidden, baseline);
+    Ok(())
+}

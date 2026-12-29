@@ -28,6 +28,12 @@ pub(super) struct SvgCache {
 const SVG_CACHE_BUDGET: usize = 16 * 1024 * 1024;
 
 impl SvgCache {
+    pub(super) fn clear(&mut self) {
+        self.entries.clear();
+        self.entries.shrink_to_fit();
+        self.bytes = 0;
+    }
+
     fn resolve(&mut self, region: SvgRaster, monochrome: bool) -> Result<Rc<Vec<u8>>> {
         if let Some(entry) = self
             .entries

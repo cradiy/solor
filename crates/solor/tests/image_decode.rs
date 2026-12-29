@@ -278,3 +278,38 @@ fn removed_animated_file_leaves_the_sibling_frame_and_does_not_request_animation
     }
     Ok(())
 }
+
+#[cfg(feature = "png")]
+#[test]
+fn image_cache_clear_releases_decoded_entries_and_reloads_on_demand() -> Result<()> {
+    use image::{ExtendedColorType, ImageEncoder, codecs::png::PngEncoder};
+    use solor::{Fill, ImageCache, ImageFile};
+    use std::io::Write as _;
+
+    let path = std::env::temp_dir().join(format!(
+        "solor-image-cache-clear-{}.png",
+        std::process::id()
+    ));
+    let mut png = Vec::new();
+    PngEncoder::new(&mut png).write_image(&[12, 34, 56, 255], 1, 1, ExtendedColorType::Rgba8)?;
+    std::fs::File::create_new(&path)?.write_all(&png)?;
+
+    let fill = Fill::from(ImageFile::new(path.clone()));
+    let mut cache = ImageCache::default();
+    assert_eq!(cache.usage(), (0, 0));
+    let resolved = cache.resolve(&fill)?;
+    assert!(matches!(resolved.as_ref(), Fill::Image(_)));
+    assert_eq!(cache.usage(), (1, 4));
+
+    cache.clear();
+    assert_eq!(cache.usage(), (0, 0));
+
+    let reloaded = cache.resolve(&fill)?;
+    std::fs::remove_file(path)?;
+    let Fill::Image(bitmap) = reloaded.as_ref() else {
+        anyhow::bail!("expected decoded image fill after cache clear");
+    };
+    assert_eq!(bitmap.asset().readback()?.pixels(), &[[12, 34, 56, 255]]);
+    assert_eq!(cache.usage(), (1, 4));
+    Ok(())
+}

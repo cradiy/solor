@@ -638,10 +638,12 @@ impl<R: ViewRenderer> WindowHandler<R::Target> for UiWindow<R> {
     }
 
     fn trim_idle(&mut self) {
+        self.ui.trim_idle_caches();
         self.renderer.trim_idle();
     }
 
     fn trim_hidden(&mut self) {
+        self.ui.trim_hidden_caches();
         self.renderer.trim_hidden();
     }
 }

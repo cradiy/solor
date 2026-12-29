@@ -168,6 +168,13 @@ impl Atlas {
         self.storage.activity = activity;
     }
 
+    pub(super) fn trim_scratch(&mut self) {
+        self.scratch = GlyphMask::default();
+        if self.storage.pending.width == 0 {
+            self.storage.pending.pixels = Vec::new();
+        }
+    }
+
     pub(super) fn trim(&mut self, budget: u64) {
         const SCRATCH_BUDGET: u64 = 4 * 1024 * 1024;
         const ENTRY_BUDGET: usize = 16 * 1024;

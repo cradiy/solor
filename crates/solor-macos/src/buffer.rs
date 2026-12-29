@@ -67,6 +67,12 @@ impl CpuLayerPresenter {
         })
     }
 
+    /// Drops spare IOSurface ring entries not currently held by Core Animation.
+    pub(crate) fn trim_unused_surfaces(&mut self) {
+        self.surfaces.retain(|surface| surface.is_in_use());
+        self.surfaces.shrink_to_fit();
+    }
+
     fn acquire_surface(&mut self, size: DeviceSize) -> Option<CFRetained<IOSurfaceRef>> {
         if !self.iosurface_available || size.width == 0 || size.height == 0 {
             return None;

@@ -69,6 +69,8 @@ impl BackdropEffectCache {
 
     fn clear(&mut self) {
         self.entries.clear();
+        self.entries.shrink_to_fit();
+        self.scratch = Vec::new();
         self.total_pixels = 0;
     }
 
@@ -299,6 +301,16 @@ impl ViewCaches {
 
     pub(super) fn clear_snapshot_cache(&mut self) {
         self.snapshot = None;
+    }
+
+    pub(super) fn clear_hidden_caches(&mut self) {
+        self.images.clear();
+        self.glyphs.release();
+        self.rasterizer.clear_cache();
+        self.svgs.clear();
+        self.snapshot = None;
+        self.shadows.clear();
+        self.backdrop_cache.clear();
     }
 }
 

@@ -2289,6 +2289,17 @@ impl Ui {
         TextShaper::from_system(self.engine.clone())
     }
 
+    /// Releases transient shaping buffers after a visible window goes idle.
+    pub fn trim_idle_caches(&mut self) {
+        self.engine.clear_recent_shapes();
+    }
+
+    /// Releases rebuildable shaping caches while a window is hidden or minimized.
+    pub fn trim_hidden_caches(&mut self) {
+        self.engine.clear_recent_shapes();
+        self.engine.clear_shaped_cache();
+    }
+
     /// Uses the font's missing glyph when registered fonts cannot cover a character.
     ///
     /// Enabled by default on `Ui`; call this after [`Ui::reject_missing_glyphs`] to

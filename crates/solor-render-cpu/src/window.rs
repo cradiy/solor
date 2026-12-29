@@ -107,12 +107,11 @@ impl CpuRenderer {
         self.caches.clear_snapshot_cache();
     }
 
-    /// Drops the retained framebuffer and all transient caches while a window is hidden.
+    /// Drops the retained framebuffer and all rebuildable raster caches while a window is hidden.
     pub fn trim_hidden_caches(&mut self) {
         self.retained = None;
         self.prefix_spare = None;
-        self.caches.clear_backdrop_cache();
-        self.caches.clear_snapshot_cache();
+        self.caches.clear_hidden_caches();
     }
 }
 impl ViewRenderer for CpuRenderer {

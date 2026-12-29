@@ -49,6 +49,21 @@ struct OutlineCache {
 }
 
 impl OutlineCache {
+    fn clear(&mut self) {
+        self.entries.clear();
+        self.entries.shrink_to_fit();
+        self.order.clear();
+        self.order.shrink_to_fit();
+        self.remaining = self.budget;
+    }
+
+    fn usage(&self) -> (usize, usize) {
+        (
+            self.entries.len(),
+            self.budget.saturating_sub(self.remaining),
+        )
+    }
+
     fn insert(&mut self, key: GlyphKey, points: &[Point], verbs: &[Verb], bounds: Bounds) {
         let bytes = size_of_val(points)
             + size_of_val(verbs)
@@ -92,6 +107,19 @@ impl GlyphRasterizer {
             },
             ..Default::default()
         }
+    }
+
+    /// Releases cached glyph outlines and temporary rasterization state while preserving settings.
+    pub fn clear_cache(&mut self) {
+        self.context = ScaleContext::default();
+        self.outline = Outline::default();
+        self.scratch = Scratch::default();
+        self.outlines.clear();
+    }
+
+    /// Returns the number of cached outlines and their estimated retained bytes.
+    pub fn outline_cache_usage(&self) -> (usize, usize) {
+        self.outlines.usage()
     }
 
     /// Visits glyphs in paint order with their device-space baseline and a mask producer
