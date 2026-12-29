@@ -233,6 +233,7 @@ enum Mapping {
 }
 
 struct Messages {
+    accessibility: Option<crate::accessibility::Provider>,
     mapping: Cell<Mapping>,
     taskbar: taskbar::Taskbar,
     menu: RefCell<Option<menu::Menu>>,
@@ -379,6 +380,7 @@ impl NativeWindow {
         options: &WindowOptions<'_>,
         direct_composition: bool,
         role: &crate::Role,
+        wake: &Waker,
     ) -> Result<Self> {
         let title = wide_string(options.title)?;
         let taskbar = taskbar::Taskbar::new(options.skip_taskbar)?;
@@ -439,6 +441,8 @@ impl NativeWindow {
             }
             ImmAssociateContextEx(hwnd, null_mut(), 0);
             let messages = Rc::new(Messages {
+                accessibility: (!matches!(role, crate::Role::DragIcon(_)))
+                    .then(|| crate::accessibility::Provider::new(hwnd, options.title, wake)),
                 mapping: Cell::new(Mapping::Initial),
                 taskbar,
                 menu: RefCell::default(),
@@ -517,6 +521,10 @@ impl NativeWindow {
             }
             Ok(window)
         }
+    }
+
+    pub(super) fn accessibility(&self) -> Option<&crate::accessibility::Provider> {
+        self.messages.accessibility.as_ref()
     }
 
     pub(super) fn attach_view(&self, view: Weak<RefCell<dyn super::Mounted>>) {
@@ -709,10 +717,13 @@ impl NativeWindow {
     }
 
     pub(super) fn set_title(&self, title: &str) -> io::Result<()> {
-        let title = wide_string(title)?;
+        let wide = wide_string(title)?;
         // SAFETY: The terminated string lives until the synchronous call returns.
-        if unsafe { SetWindowTextW(self.hwnd, title.as_ptr()) } == 0 {
+        if unsafe { SetWindowTextW(self.hwnd, wide.as_ptr()) } == 0 {
             return Err(io::Error::last_os_error());
+        }
+        if let Some(provider) = self.accessibility() {
+            provider.set_title(title);
         }
         Ok(())
     }
@@ -994,6 +1005,15 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             let send_ime =
                 |session, event| m.queue.borrow_mut().push_back(Event::Ime(session, event));
             match msg {
+                WM_GETOBJECT => {
+                    if let Some(result) = m
+                        .accessibility
+                        .as_ref()
+                        .and_then(|provider| provider.object(wp, lp))
+                    {
+                        return result;
+                    }
+                }
                 _ if msg == m.taskbar.created_message => {
                     if let Err(error) = m.taskbar.created(hwnd) {
                         log::error!("Failed to configure taskbar button: {error}");

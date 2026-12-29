@@ -23,6 +23,8 @@ gpu = ["dep:solor-render-gpu", "dep:wgpu", "dep:pollster"]
 workspace = true
 
 [target.'cfg(target_os = "windows")'.dependencies]
+accesskit.workspace = true
+accesskit_windows = "0.35"
 anyhow.workspace = true
 async-channel = { version = "2", optional = true }
 jiff = { workspace = true, optional = true }
@@ -33,6 +35,7 @@ solor-render-gpu = { workspace = true, optional = true }
 wgpu = { workspace = true, optional = true }
 futures-channel = "0.3"
 log.workspace = true
+solor-accesskit.workspace = true
 solor = { workspace = true, features = ["rich-clipboard"] }
 windows = { version = "0.61", features = [
     "UI_ViewManagement",

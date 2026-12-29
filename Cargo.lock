@@ -54,6 +54,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "accesskit_windows"
+version = "0.35.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "498668b90da9995302a0055aaecad4756932333da2ddef6baee1c00844c430fc"
+dependencies = [
+ "accesskit",
+ "accesskit_consumer",
+ "hashbrown 0.17.1",
+ "static_assertions",
+ "windows 0.62.2",
+ "windows-core 0.62.2",
+]
+
+[[package]]
 name = "adler2"
 version = "2.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3724,6 +3738,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "solor-accesskit"
+version = "0.1.0"
+dependencies = [
+ "accesskit",
+ "solor",
+]
+
+[[package]]
 name = "solor-android"
 version = "0.1.0"
 dependencies = [
@@ -3853,6 +3875,7 @@ dependencies = [
  "rustix",
  "smallvec",
  "solor",
+ "solor-accesskit",
  "solor-io",
  "solor-render-gpu",
  "wayland-client",
@@ -4145,6 +4168,8 @@ dependencies = [
 name = "solor-windows"
 version = "0.1.0"
 dependencies = [
+ "accesskit",
+ "accesskit_windows",
  "anyhow",
  "async-channel",
  "futures-channel",
@@ -4152,6 +4177,7 @@ dependencies = [
  "log",
  "pollster",
  "solor",
+ "solor-accesskit",
  "solor-render-gpu",
  "uuid",
  "wgpu",

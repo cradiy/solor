@@ -1,6 +1,7 @@
 //! Win32 desktop windows with CPU and optional DX12 presentation.
 #![cfg(target_os = "windows")]
 
+mod accessibility;
 mod clipboard;
 mod drag;
 mod file_drag;
@@ -218,7 +219,7 @@ impl WindowsApplication {
             #[cfg(feature = "gpu")]
             video_listeners: Default::default(),
             ownership: Ownership::new(&self.0, &options)?,
-            native: NativeWindow::new(&options, T::DIRECT_COMPOSITION, &role)?,
+            native: NativeWindow::new(&options, T::DIRECT_COMPOSITION, &role, &runtime.waker)?,
             popup: match role {
                 Role::Popup(p) => Some(p),
                 _ => None,
@@ -270,6 +271,7 @@ impl WindowsApplication {
                     handler,
                     started: Instant::now(),
                     last_frame: None,
+                    semantics: Default::default(),
                     callback_pending: false,
                 },
                 icon.is_none(),
@@ -643,6 +645,7 @@ struct View<T: Target> {
     handler: Box<dyn WindowHandler<T>>,
     started: Instant,
     last_frame: Option<Instant>,
+    semantics: accessibility::Tree,
     callback_pending: bool,
 }
 
@@ -731,6 +734,11 @@ impl<T: Target> Mounted for View<T> {
                     false,
                 )?,
                 Event::Input(event) => {
+                    if let WindowEvent::KeyboardFocus(focused) = &event
+                        && let Some(provider) = w.native.accessibility()
+                    {
+                        provider.focus(*focused);
+                    }
                     if matches!(event, WindowEvent::KeyboardFocus(true))
                         && let Err(e) = w.native.sync_lock()
                     {
@@ -755,6 +763,9 @@ impl<T: Target> Mounted for View<T> {
                     }
                 }
             }
+        }
+        if self.semantics.dispatch(&w, self.handler.as_mut())? {
+            w.dirty.set(true);
         }
         if !w.is_open() {
             return Ok(None);
@@ -815,6 +826,9 @@ impl<T: Target> Mounted for View<T> {
         // A dirty view can return Instant::now() on every query.
         let now = Instant::now();
         let redraw = repaint || w.dirty.get() || deadline.is_some_and(|next| next <= now);
+        if !redraw && let Some(provider) = w.native.accessibility() {
+            self.semantics.sync(provider, self.handler.as_mut(), None)?;
+        }
         if !redraw && !self.callback_pending {
             return Ok(deadline);
         }
@@ -848,6 +862,10 @@ impl<T: Target> Mounted for View<T> {
                     w.submitted.set(w.submitted.get() + 1);
                 }
                 self.handler.frame_submitted()?;
+                if let Some(provider) = w.native.accessibility() {
+                    self.semantics
+                        .sync(provider, self.handler.as_mut(), Some(scale.0))?;
+                }
                 w.native.ime_caret(self.handler.caret_bounds());
                 w.native.cursor(self.handler.pointer_cursor(input::MOUSE));
                 self.last_frame = Some(now);
