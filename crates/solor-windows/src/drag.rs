@@ -6,10 +6,11 @@ use solor::{
         DragSourceWindowPolicy, PlatformDragSession, SystemDragEnd, SystemDragEvent, SystemDragId,
         SystemDragOptions, SystemDragResponse, SystemDragSession,
     },
-    pointer::{PointerButton, PointerInput},
+    pointer::{PointerButton, PointerId, PointerInput},
     px,
 };
 use std::io;
+use windows_sys::Win32::Foundation::POINT;
 
 type Handler = dyn FnMut(SystemDragEvent) -> SystemDragResponse;
 type Completion = Box<dyn FnOnce(SystemDragEnd)>;
@@ -39,6 +40,8 @@ pub(super) struct Drags {
 struct Session {
     id: SystemDragId,
     source: WindowHandle,
+    pointer: PointerId,
+    point: Cell<POINT>,
     hidden: bool,
     icon: Option<WindowHandle>,
     size: Cell<Size>,
@@ -83,7 +86,7 @@ impl PlatformDragSession for Session {
 }
 
 impl WindowsApplication {
-    /// Starts an application-local drag using the source window's mouse capture.
+    /// Starts an application-local drag from a primary mouse, touch or pen press.
     pub fn start_system_drag(
         &self,
         source: &WindowHandle,
@@ -94,14 +97,21 @@ impl WindowsApplication {
         let runtime = self.0.upgrade().context("application has exited")?;
         let drags = &runtime.drags;
         ensure!(drags.current.borrow().is_none(), "a drag is already active");
-        ensure!(
-            source.with_platform_window::<Window, _>(|w| w.belongs_to(self)
-                && !w.native.pointer_locked()
-                && w.file_drag.borrow().is_none()
-                && file_drag::can_drag(w))
-                == Some(true),
-            "drag requires a captured primary mouse press"
-        );
+        let (pointer, point) = source
+            .with_platform_window::<Window, _>(|w| {
+                if !w.belongs_to(self)
+                    || !w.is_open()
+                    || w.blocked()
+                    || w.native.pointer_locked()
+                    || w.file_drag.borrow().is_some()
+                {
+                    return None;
+                }
+                let (id, point) = w.native.drag_start(w.drag_pointer.get())?;
+                (id != input::MOUSE || file_drag::can_drag(w)).then_some((id, point))
+            })
+            .flatten()
+            .context("drag requires a captured primary pointer press")?;
         let size = options.icon_size.unwrap_or(Size {
             width: px(160.),
             height: px(48.),
@@ -116,7 +126,10 @@ impl WindowsApplication {
                 .always_on_top()
                 .skip_taskbar(true)
                 .resizable(false);
-            Some(self.open::<Rgba8>(options, Role::DragIcon(hotspot), |_, _| Ok(handler))?)
+            Some(self.open::<Rgba8>(options, Role::DragIcon, |w, _| {
+                w.native.move_icon(size, hotspot, point)?;
+                Ok(handler)
+            })?)
         } else {
             None
         };
@@ -136,6 +149,8 @@ impl WindowsApplication {
         let drag = Rc::new(Session {
             id,
             source: source.clone(),
+            pointer,
+            point: Cell::new(point),
             hidden,
             icon,
             size: Cell::new(size),
@@ -150,7 +165,7 @@ impl WindowsApplication {
         let handle =
             SystemDragSession::new(id, Rc::downgrade(&drag) as Weak<dyn PlatformDragSession>);
         drags.current.replace(Some(drag));
-        source.with_platform_window::<Window, _>(|w| w.native.enqueue(Event::BeginDrag));
+        source.with_platform_window::<Window, _>(|w| w.native.enqueue(Event::BeginDrag(pointer)));
         runtime.waker.wake_by_ref();
         Ok(handle)
     }
@@ -170,18 +185,23 @@ impl Drags {
             return false;
         }
         match event {
-            WindowEvent::Pointer(PointerInput::Move(s)) if s.id == input::MOUSE => {
-                drag.pending.set(true)
-            }
-            WindowEvent::Pointer(PointerInput::Up(s, PointerButton::Primary))
-                if s.id == input::MOUSE =>
-            {
-                drag.released.set(true)
+            WindowEvent::Pointer(
+                PointerInput::Move(s) | PointerInput::Up(s, PointerButton::Primary),
+            ) if s.id == drag.pointer => {
+                if let Some(point) = source.native.screen_point(s.position) {
+                    drag.point.set(point);
+                    drag.pending.set(true);
+                    if matches!(event, WindowEvent::Pointer(PointerInput::Up(..))) {
+                        drag.released.set(true);
+                    }
+                } else {
+                    drag.cancel();
+                }
             }
             WindowEvent::Key(key) if key.key == Key::Escape && key.state == KeyState::Down => {
                 drag.cancel()
             }
-            WindowEvent::Pointer(PointerInput::Cancel(input::MOUSE)) => drag.cancel(),
+            WindowEvent::Pointer(PointerInput::Cancel(id)) if *id == drag.pointer => drag.cancel(),
             WindowEvent::KeyboardFocus(false) => {
                 drag.cancel();
                 return false;
@@ -198,13 +218,14 @@ impl Drags {
         let end = if drag.cancelled.get() || !drag.source.is_open() {
             SystemDragEnd::Cancelled
         } else if drag.pending.take() || drag.released.get() {
-            let hit = drag
-                .source
-                .with_platform_window::<Window, _>(|w| w.native.drag_target(windows))
-                .flatten();
+            let point = drag.point.get();
+            let hit = NativeWindow::drag_target(windows, point);
             if let Some(icon) = &drag.icon {
                 icon.with_platform_window::<Window, _>(|w| {
-                    if let Err(e) = w.native.move_icon(drag.size.get(), drag.hotspot.get()) {
+                    if let Err(e) = w
+                        .native
+                        .move_icon(drag.size.get(), drag.hotspot.get(), point)
+                    {
                         log::warn!("Unable to position drag icon: {e}");
                     }
                 });
@@ -233,7 +254,7 @@ impl Drags {
             {
                 log::error!("Failed to restore drag source: {e}");
             }
-            if !drag.released.get() {
+            if drag.pointer == input::MOUSE && !drag.released.get() {
                 w.native.release_mouse();
             }
         });

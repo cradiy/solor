@@ -2,24 +2,40 @@ use super::*;
 use crate::{Window, file_drop::RegisteredWindow};
 use solor::layout::Origin;
 use solor::platform::PlatformWindow;
+use solor::pointer::{PointerId, PointerSample};
 use windows_sys::Win32::Graphics::Dwm::{DWMWA_CLOAK, DwmSetWindowAttribute};
 
 impl NativeWindow {
-    pub(crate) fn drag_target(&self, windows: &[RegisteredWindow]) -> Option<(Rc<Window>, Origin)> {
-        // Use the last dispatched sample, not a newer position from the OS queue.
-        let pos = self.messages.input.mouse.get();
-        // SAFETY: The point is local. A foreign HWND is only compared with live windows.
-        let (hit, point) = unsafe {
+    pub(crate) fn drag_start(&self, sample: Option<PointerSample>) -> Option<(PointerId, POINT)> {
+        let input = &self.messages.input;
+        let (id, pos) = match sample {
+            Some(s) if s.id == crate::input::MOUSE || input.primary_contact(s.id) => {
+                (s.id, s.position)
+            }
+            Some(_) => return None,
+            None => (crate::input::MOUSE, input.mouse.get()),
+        };
+        Some((id, self.screen_point(pos)?))
+    }
+
+    pub(crate) fn screen_point(&self, pos: Origin) -> Option<POINT> {
+        // SAFETY: The source HWND is live and ClientToScreen only writes the local point.
+        unsafe {
             let scale = GetDpiForWindow(self.hwnd) as f32 / 96.;
             let mut point = POINT {
                 x: (pos.x.get() * scale).round() as i32,
                 y: (pos.y.get() * scale).round() as i32,
             };
-            if ClientToScreen(self.hwnd, &mut point) == 0 {
-                return None;
-            }
-            (WindowFromPoint(point), point)
-        };
+            (ClientToScreen(self.hwnd, &mut point) != 0).then_some(point)
+        }
+    }
+
+    pub(crate) fn drag_target(
+        windows: &[RegisteredWindow],
+        point: POINT,
+    ) -> Option<(Rc<Window>, Origin)> {
+        // SAFETY: A foreign HWND is only compared with live windows.
+        let hit = unsafe { WindowFromPoint(point) };
         let target = windows.iter().find_map(|entry| {
             let mounted = entry.mounted.borrow();
             let w = mounted.window();
@@ -41,7 +57,7 @@ impl NativeWindow {
     }
 
     pub(crate) fn cloak(&self, hide: bool) -> Result<()> {
-        // Keep the source HWND active so Windows continues sending captured mouse events.
+        // Keep the source HWND active so Windows continues sending captured pointer events.
         let value = i32::from(hide);
         // SAFETY: DWMWA_CLOAK reads a BOOL synchronously on a live window.
         let hr = unsafe {
@@ -56,14 +72,10 @@ impl NativeWindow {
         Ok(())
     }
 
-    pub(crate) fn move_icon(&self, size: Size, hotspot: Origin) -> Result<()> {
-        let mut point = POINT::default();
+    pub(crate) fn move_icon(&self, size: Size, hotspot: Origin, point: POINT) -> Result<()> {
         // SAFETY: All coordinates are copied by value. Moving the nonactivating
         // preview must leave focus and mouse capture with the source HWND.
         unsafe {
-            if GetCursorPos(&mut point) == 0 {
-                return Err(io::Error::last_os_error().into());
-            }
             let dpi = GetDpiForWindow(self.hwnd);
             let scale = f64::from(dpi) / 96.;
             ensure!(

@@ -158,7 +158,9 @@ impl Pump {
                 // Start a native move before its release, and finish a drag before the next press.
                 if matches!(
                     msg.message,
-                    WM_LBUTTONDOWN
+                    WM_POINTERDOWN
+                        | WM_POINTERUP
+                        | WM_LBUTTONDOWN
                         | WM_LBUTTONUP
                         | WM_LBUTTONDBLCLK
                         | WM_NCLBUTTONDOWN
@@ -167,10 +169,10 @@ impl Pump {
                 {
                     break;
                 }
-                if msg.message == WM_MOUSEMOVE
-                    && msg.wParam & MK_LBUTTON.0 as usize != 0
+                if (msg.message == WM_POINTERUPDATE
+                    || (msg.message == WM_MOUSEMOVE && msg.wParam & MK_LBUTTON.0 as usize != 0))
                     && PeekMessageW(&mut msg, null_mut(), 0, 0, PM_NOREMOVE) != 0
-                    && msg.message == WM_LBUTTONUP
+                    && matches!(msg.message, WM_LBUTTONUP | WM_POINTERUP)
                 {
                     break;
                 }
@@ -208,7 +210,7 @@ impl Drop for Pump {
 }
 
 pub(super) enum Event {
-    BeginDrag,
+    BeginDrag(solor::pointer::PointerId),
     Relative([f64; 2]),
     PointerLock(bool),
     RenderError(anyhow::Error),
@@ -389,7 +391,7 @@ impl NativeWindow {
         let popup = match role {
             crate::Role::Window => None,
             crate::Role::Popup(p) => Some((p.options.grab, p.options.input_transparent)),
-            crate::Role::DragIcon(_) => Some((false, true)),
+            crate::Role::DragIcon => Some((false, true)),
         };
         let decorated_style = if popup.is_some() {
             WS_POPUP
@@ -409,7 +411,7 @@ impl NativeWindow {
         if popup.is_some() {
             ex |= WS_EX_TOOLWINDOW;
         }
-        if matches!(role, crate::Role::DragIcon(_)) {
+        if matches!(role, crate::Role::DragIcon) {
             ex |= WS_EX_TRANSPARENT;
         }
         if no_activate {
@@ -441,7 +443,7 @@ impl NativeWindow {
             }
             ImmAssociateContextEx(hwnd, null_mut(), 0);
             let messages = Rc::new(Messages {
-                accessibility: (!matches!(role, crate::Role::DragIcon(_)))
+                accessibility: (!matches!(role, crate::Role::DragIcon))
                     .then(|| crate::accessibility::Provider::new(hwnd, options.title, wake)),
                 mapping: Cell::new(Mapping::Initial),
                 taskbar,
@@ -543,7 +545,7 @@ impl NativeWindow {
     }
 
     pub(super) fn enqueue(&self, event: Event) {
-        if matches!(event, Event::BeginDrag) {
+        if matches!(event, Event::BeginDrag(_)) {
             self.messages.queue.borrow_mut().push_front(event);
         } else {
             self.messages.queue.borrow_mut().push_back(event);

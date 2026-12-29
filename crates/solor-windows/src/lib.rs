@@ -57,7 +57,7 @@ type ErrorHandler = Rc<dyn Fn(WindowHandle, &anyhow::Error)>;
 enum Role {
     Window,
     Popup(Box<popup::Popup>),
-    DragIcon(solor::layout::Origin),
+    DragIcon,
 }
 
 struct Runtime {
@@ -208,10 +208,7 @@ impl WindowsApplication {
         build: impl FnOnce(&Rc<Window>, &Runtime) -> Result<Box<dyn WindowHandler<T>>>,
     ) -> Result<WindowHandle> {
         let runtime = self.0.upgrade().context("application has exited")?;
-        let icon = match role {
-            Role::DragIcon(hotspot) => Some(hotspot),
-            _ => None,
-        };
+        let icon = matches!(role, Role::DragIcon);
         let window = Rc::new(Window {
             text_shaper: OnceCell::new(),
             #[cfg(feature = "gpu")]
@@ -224,6 +221,7 @@ impl WindowsApplication {
                 Role::Popup(p) => Some(p),
                 _ => None,
             },
+            drag_pointer: Cell::default(),
             drag_target: Default::default(),
             lock_listeners: Default::default(),
             relative_listeners: Default::default(),
@@ -251,9 +249,6 @@ impl WindowsApplication {
         if let Some(popup) = &window.popup {
             window.position_popup(popup, options.size)?;
         }
-        if let Some(hotspot) = icon {
-            window.native.move_icon(options.size, hotspot)?;
-        }
         window.schedule.set(options.frame_pacing);
         let handle = window.handle();
         let mut handler = build(&window, &runtime)?;
@@ -274,7 +269,7 @@ impl WindowsApplication {
                     semantics: Default::default(),
                     callback_pending: false,
                 },
-                icon.is_none(),
+                !icon,
             )?;
             window
                 .native
@@ -295,6 +290,7 @@ struct Window {
     video_listeners: RefCell<Vec<std::sync::Weak<solor::platform::VideoOutputListener>>>,
     native: NativeWindow,
     ownership: Ownership,
+    drag_pointer: Cell<Option<solor::pointer::PointerSample>>,
     drag_target: drag::TargetHandler,
     lock_listeners: WindowListeners<bool>,
     relative_listeners: WindowListeners<[f64; 2]>,
@@ -670,7 +666,14 @@ impl<T: Target> View<T> {
             .as_ref()
             .filter(|_| matches!(event, WindowEvent::Pointer(_) | WindowEvent::Key(_)));
         let previous = input.and_then(|runtime| runtime.input_window.replace(Some(w.handle())));
+        let pointer = w.drag_pointer.replace(match &event {
+            WindowEvent::Pointer(
+                solor::pointer::PointerInput::Down(s, _) | solor::pointer::PointerInput::Move(s),
+            ) => Some(*s),
+            _ => None,
+        });
         let response = self.handler.event(event);
+        w.drag_pointer.set(pointer);
         if let Some(runtime) = input {
             runtime.input_window.replace(previous);
         }
@@ -729,8 +732,8 @@ impl<T: Target> Mounted for View<T> {
                 Event::ThumbnailAction(id) => w.thumbnail_actions.notify(id),
                 Event::PointerLock(active) => w.lock_listeners.notify(active),
                 Event::Relative(delta) => w.relative_listeners.notify(delta),
-                Event::BeginDrag => self.dispatch_input(
-                    WindowEvent::Pointer(solor::pointer::PointerInput::Cancel(input::MOUSE)),
+                Event::BeginDrag(id) => self.dispatch_input(
+                    WindowEvent::Pointer(solor::pointer::PointerInput::Cancel(id)),
                     false,
                 )?,
                 Event::Input(event) => {

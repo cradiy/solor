@@ -106,6 +106,12 @@ impl Input {
         })
     }
 
+    pub(super) fn primary_contact(&self, id: PointerId) -> bool {
+        self.contacts
+            .borrow()
+            .contains(&(id, PointerButton::Primary))
+    }
+
     fn pointer(
         &self,
         hwnd: HWND,
