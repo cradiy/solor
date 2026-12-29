@@ -84,7 +84,8 @@ pub use solor_android::usb;
 #[cfg(target_os = "android")]
 pub mod android {
     pub use solor_android::{
-        PermissionStatus, jni, permission_status, request_permissions, with_activity,
+        PermissionStatus, jni, on_save_state, permission_status, request_permissions,
+        take_saved_state, with_activity,
     };
 }
 

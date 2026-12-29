@@ -326,6 +326,11 @@ pub fn initialize(vm: JavaVM, entry: fn() -> ExitCode) -> Result<()> {
             attach as *mut c_void,
         ),
         method("detachSurface", "()V", detach_surface as *mut c_void),
+        method(
+            "saveInstanceState",
+            "(Landroid/os/Bundle;)V",
+            super::saved_state::save as *mut c_void,
+        ),
         method("destroy", "()V", destroy as *mut c_void),
         method("active", "(Z)V", active as *mut c_void),
         method(
@@ -501,6 +506,7 @@ extern "system" fn attach(
                         state: Default::default(),
                         lifecycle: super::LifecycleState::new(lifecycle_phase(foreground)),
                         resources: Default::default(),
+                        saved_state: Default::default(),
                         #[cfg(feature = "audio-routing")]
                         audio_output_listeners: Default::default(),
                         #[cfg(feature = "bluetooth-le")]

@@ -30,6 +30,7 @@ mod notifications;
 pub use notifications::NotificationCenter;
 mod permissions;
 mod resource_state;
+mod saved_state;
 mod services;
 #[cfg(feature = "sharing")]
 mod sharing;
@@ -77,6 +78,7 @@ pub use incoming_share::{IncomingShares, ReceivedShare, incoming_shares};
 #[cfg(feature = "system-controls")]
 pub use media_notification::MediaNotification;
 pub use permissions::{PermissionStatus, permission_status, request_permissions};
+pub use saved_state::{on_save_state, take_saved_state};
 pub use services::{
     app_lifecycle, observe_app_lifecycle, observe_memory_trim, observe_thermal_state, open_url,
     thermal_state, with_activity,
@@ -311,6 +313,7 @@ struct WindowLife {
     state: PresentationState,
     lifecycle: LifecycleState,
     resources: resource_state::ResourceState,
+    saved_state: saved_state::Providers,
     #[cfg(feature = "audio-routing")]
     audio_output_listeners: solor::platform::WindowListeners<()>,
     #[cfg(feature = "bluetooth-le")]

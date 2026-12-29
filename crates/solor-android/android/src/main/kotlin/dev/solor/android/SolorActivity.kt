@@ -54,6 +54,7 @@ internal object Bridge {
         insets: IntArray?, foreground: Boolean,
     )
     @JvmStatic external fun detachSurface()
+    @JvmStatic external fun saveInstanceState(state: Bundle)
     @JvmStatic external fun destroy()
     @JvmStatic external fun active(active: Boolean)
     @JvmStatic external fun appForegroundChanged(foreground: Boolean)
@@ -124,6 +125,7 @@ internal object Bridge {
 }
 
 open class SolorActivity : Activity() {
+    private var restoredState: Bundle? = null
     private lateinit var view: SolorView
     private var fullscreenHost: FullscreenHost? = null
     private var systemBarHost: SystemBarHost? = null
@@ -141,6 +143,7 @@ open class SolorActivity : Activity() {
 
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
+        restoredState = state?.getBundle("dev.solor.ui")
         audioPlaybackHost = AudioPlaybackHost(applicationContext)
         mediaNotificationHost = MediaNotificationHost(applicationContext, audioPlaybackHost)
         view = SolorView(this)
@@ -169,6 +172,22 @@ open class SolorActivity : Activity() {
         if (state == null) receiveOpenRequest(intent)
         setContentView(container)
         view.requestFocus()
+    }
+
+    @Suppress("unused") // Called from Rust.
+    fun takeSavedState(key: String): ByteArray? {
+        val state = restoredState ?: return null
+        val bytes = state.getByteArray(key) ?: return null
+        state.remove(key)
+        return bytes
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        // A second recreation can happen before the first surface or a lazy page mounts.
+        val state = restoredState?.let { Bundle(it) } ?: Bundle()
+        if (view.hasSession) Bridge.saveInstanceState(state)
+        if (!state.isEmpty) outState.putBundle("dev.solor.ui", state)
     }
 
     override fun onNewIntent(intent: Intent) {
