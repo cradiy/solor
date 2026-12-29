@@ -125,10 +125,13 @@ struct FixedEdges {
     suffix: usize,
 }
 
-// Fixed ranges address cached commands. Live ranges address the matching geometry.
+// Fixed ranges address cached commands. Live ranges address the matching geometry and replay slots.
 enum PaintRun {
     Fixed(std::ops::Range<usize>),
-    Live(std::ops::Range<usize>),
+    Live {
+        entries: std::ops::Range<usize>,
+        slots: std::ops::Range<usize>,
+    },
     Colors(std::ops::Range<usize>),
 }
 
@@ -137,9 +140,22 @@ impl FixedCommands {
         if !boundary {
             match (self.runs.last_mut(), &run) {
                 (Some(PaintRun::Fixed(prev)), PaintRun::Fixed(next))
-                | (Some(PaintRun::Colors(prev)), PaintRun::Colors(next))
-                | (Some(PaintRun::Live(prev)), PaintRun::Live(next)) => {
+                | (Some(PaintRun::Colors(prev)), PaintRun::Colors(next)) => {
                     prev.end = next.end;
+                    return;
+                }
+                (
+                    Some(PaintRun::Live {
+                        entries: prev_entries,
+                        slots: prev_slots,
+                    }),
+                    PaintRun::Live {
+                        entries: next_entries,
+                        slots: next_slots,
+                    },
+                ) => {
+                    prev_entries.end = next_entries.end;
+                    prev_slots.end = next_slots.end;
                     return;
                 }
                 _ => {}
@@ -600,6 +616,318 @@ fn translate_draws(draws: &mut [Draw], offset: Origin) -> Result<()> {
             .context("paint origin outside layout range")?;
     }
     Ok(())
+}
+
+struct CachedOccluder {
+    run_index: usize,
+    in_run_offset: usize,
+    paint_index: usize,
+    live_offset: usize,
+    event_cursor: usize,
+}
+
+fn corners_are_square(radii: Corners<Pixels>) -> bool {
+    radii.top_left.get() <= 0.0
+        && radii.top_right.get() <= 0.0
+        && radii.bottom_right.get() <= 0.0
+        && radii.bottom_left.get() <= 0.0
+}
+
+fn is_opaque_fill(fill: &Fill) -> bool {
+    match fill {
+        Fill::Solid(color) => color.alpha == 255,
+        Fill::Gradient(gradient) => {
+            gradient.alpha_multiplier() >= 1.0
+                && !gradient.stops().is_empty()
+                && gradient.stops().iter().all(|stop| stop.color.alpha == 255)
+        }
+        _ => false,
+    }
+}
+
+fn clip_covers_logical_viewport(clip: Option<&ContentClip>, viewport: Size) -> bool {
+    let Some(clip) = clip else {
+        return true;
+    };
+    clip.rounded.is_none()
+        && clip
+            .x
+            .as_ref()
+            .is_none_or(|r| r.start.get() <= 0.0 && r.end.get() >= viewport.width.get())
+        && clip
+            .y
+            .as_ref()
+            .is_none_or(|r| r.start.get() <= 0.0 && r.end.get() >= viewport.height.get())
+}
+
+fn covers_logical_viewport(
+    origin: Origin,
+    size: Size,
+    clip: Option<&ContentClip>,
+    viewport: Size,
+) -> bool {
+    if viewport.width.get() <= 0.0 || viewport.height.get() <= 0.0 {
+        return false;
+    }
+    origin.x.get() <= 0.0
+        && origin.y.get() <= 0.0
+        && origin.x.get() + size.width.get() >= viewport.width.get()
+        && origin.y.get() + size.height.get() >= viewport.height.get()
+        && clip_covers_logical_viewport(clip, viewport)
+}
+
+fn clip_covers_physical_target(
+    clip: Option<&ContentClip>,
+    scale: crate::raster::RasterScale,
+    target: crate::raster::Clip,
+) -> bool {
+    let Some(clip) = clip else {
+        return true;
+    };
+    let s = scale.0;
+    clip.rounded.is_none()
+        && clip.x.as_ref().is_none_or(|r| {
+            f64::from(r.start) * s <= target.left as f64
+                && f64::from(r.end) * s >= target.right as f64
+        })
+        && clip.y.as_ref().is_none_or(|r| {
+            f64::from(r.start) * s <= target.top as f64
+                && f64::from(r.end) * s >= target.bottom as f64
+        })
+}
+
+fn covers_physical_target(
+    origin: Origin,
+    size: Size,
+    clip: Option<&ContentClip>,
+    scale: crate::raster::RasterScale,
+    target: crate::raster::Clip,
+) -> bool {
+    if target.empty() {
+        return false;
+    }
+    let s = scale.0;
+    let left = f64::from(origin.x) * s;
+    let top = f64::from(origin.y) * s;
+    let right = (f64::from(origin.x) + f64::from(size.width)) * s;
+    let bottom = (f64::from(origin.y) + f64::from(size.height)) * s;
+    left <= target.left as f64
+        && top <= target.top as f64
+        && right >= target.right as f64
+        && bottom >= target.bottom as f64
+        && clip_covers_physical_target(clip, scale, target)
+}
+
+fn uses_alpha_reducing_blend(draw: &Draw) -> bool {
+    match draw {
+        Draw::Group {
+            blend_mode, draws, ..
+        } => {
+            *blend_mode == crate::BlendMode::DestinationOut
+                || draws.iter().any(uses_alpha_reducing_blend)
+        }
+        Draw::Masked { .. } => true,
+        _ => false,
+    }
+}
+
+fn draw_occludes_logical_viewport(draw: &Draw, viewport: Size) -> bool {
+    match draw {
+        Draw::Fill {
+            clip,
+            origin,
+            size,
+            fill,
+            corner_radii,
+            ..
+        } => {
+            is_opaque_fill(fill)
+                && corners_are_square(*corner_radii)
+                && covers_logical_viewport(*origin, *size, clip.as_deref(), viewport)
+        }
+        Draw::Group {
+            clip,
+            transform: None,
+            alpha: 255,
+            gradient_map: None,
+            blend_mode: crate::BlendMode::Normal,
+            draws,
+        } => {
+            clip_covers_logical_viewport(clip.as_deref(), viewport)
+                && draws
+                    .iter()
+                    .rposition(|child| draw_occludes_logical_viewport(child, viewport))
+                    .is_some_and(|pos| !draws[pos + 1..].iter().any(uses_alpha_reducing_blend))
+        }
+        _ => false,
+    }
+}
+
+fn draw_occludes_physical_target(
+    draw: &Draw,
+    scale: crate::raster::RasterScale,
+    target: crate::raster::Clip,
+) -> bool {
+    match draw {
+        Draw::Fill {
+            clip,
+            origin,
+            size,
+            fill,
+            corner_radii,
+            ..
+        } => {
+            is_opaque_fill(fill)
+                && corners_are_square(*corner_radii)
+                && covers_physical_target(*origin, *size, clip.as_deref(), scale, target)
+        }
+        Draw::Group {
+            clip,
+            transform: None,
+            alpha: 255,
+            gradient_map: None,
+            blend_mode: crate::BlendMode::Normal,
+            draws,
+        } => {
+            clip_covers_physical_target(clip.as_deref(), scale, target)
+                && draws
+                    .iter()
+                    .rposition(|child| draw_occludes_physical_target(child, scale, target))
+                    .is_some_and(|pos| !draws[pos + 1..].iter().any(uses_alpha_reducing_blend))
+        }
+        _ => false,
+    }
+}
+
+/// Returns the first top-level draw index that can contribute visible pixels inside `target`.
+///
+/// Any top-level command preceding a square-cornered, unclipped opaque cover of `target` is
+/// completely occluded and may be skipped during rendering.
+pub fn visible_draw_start(
+    draws: &[Draw],
+    scale: crate::raster::RasterScale,
+    target: crate::raster::Clip,
+) -> usize {
+    if target.empty() || !scale.0.is_finite() || scale.0 <= 0.0 {
+        return 0;
+    }
+    draws
+        .iter()
+        .rposition(|draw| draw_occludes_physical_target(draw, scale, target))
+        .unwrap_or(0)
+}
+
+fn find_cached_occluder(
+    commands: &FixedCommands,
+    slots: &[ReplaySlot],
+    events: &[(usize, GroupEvent)],
+    state: &Runtime<()>,
+    viewport: Size,
+) -> Option<CachedOccluder> {
+    if viewport.width.get() <= 0.0 || viewport.height.get() <= 0.0 {
+        return None;
+    }
+    let mut event_cursor = 0usize;
+    let mut group_depth = 0usize;
+    let mut paint_index = 0usize;
+    let mut live_cursor = 0usize;
+    let mut last: Option<CachedOccluder> = None;
+    for (run_index, run) in commands.runs.iter().enumerate() {
+        while event_cursor < events.len() && events[event_cursor].0 <= paint_index {
+            match events[event_cursor].1 {
+                GroupEvent::Open { .. } => group_depth += 1,
+                GroupEvent::Close => group_depth = group_depth.saturating_sub(1),
+                _ => {}
+            }
+            event_cursor += 1;
+        }
+        let run_len = match run {
+            PaintRun::Fixed(r) | PaintRun::Colors(r) => r.len(),
+            PaintRun::Live { slots, .. } => slots.len(),
+        };
+        if group_depth == 0 {
+            match run {
+                PaintRun::Fixed(range) => {
+                    let slice = &commands.primitives[range.clone()];
+                    if let Some(offset) = slice.iter().rposition(|cmd| {
+                        let (opaque, radii) = match &cmd.kind {
+                            FixedKind::Solid(color, radii, _) => (color.alpha == 255, *radii),
+                            FixedKind::Brush(index, radii, _) => {
+                                (is_opaque_fill(&commands.fills[*index]), *radii)
+                            }
+                            FixedKind::Label(..) => (false, Corners::default()),
+                        };
+                        opaque
+                            && corners_are_square(radii)
+                            && covers_logical_viewport(
+                                cmd.origin,
+                                cmd.size,
+                                cmd.clip.as_deref(),
+                                viewport,
+                            )
+                    }) {
+                        last = Some(CachedOccluder {
+                            run_index,
+                            in_run_offset: offset,
+                            paint_index: paint_index + offset,
+                            live_offset: live_cursor,
+                            event_cursor,
+                        });
+                    }
+                }
+                PaintRun::Colors(range) => {
+                    let slice = &commands.colors[range.clone()];
+                    if let Some(offset) = slice.iter().rposition(|cmd| {
+                        cmd.color
+                            .sample(state)
+                            .is_some_and(|color| color.alpha == 255)
+                            && corners_are_square(cmd.corner_radii)
+                            && covers_logical_viewport(
+                                cmd.origin,
+                                cmd.size,
+                                cmd.clip.as_deref(),
+                                viewport,
+                            )
+                    }) {
+                        last = Some(CachedOccluder {
+                            run_index,
+                            in_run_offset: offset,
+                            paint_index: paint_index + offset,
+                            live_offset: live_cursor,
+                            event_cursor,
+                        });
+                    }
+                }
+                PaintRun::Live {
+                    slots: live_range, ..
+                } => {
+                    let slice = &slots[live_range.clone()];
+                    if let Some(offset) = slice.iter().rposition(|slot| {
+                        slot.0.as_ref().and_then(Weak::upgrade).is_some_and(|cmds| {
+                            cmds.iter()
+                                .rposition(|draw| draw_occludes_logical_viewport(draw, viewport))
+                                .is_some_and(|pos| {
+                                    !cmds[pos + 1..].iter().any(uses_alpha_reducing_blend)
+                                })
+                        })
+                    }) {
+                        last = Some(CachedOccluder {
+                            run_index,
+                            in_run_offset: offset,
+                            paint_index: paint_index + offset,
+                            live_offset: live_range.start + offset,
+                            event_cursor,
+                        });
+                    }
+                }
+            }
+        }
+        paint_index += run_len;
+        if let PaintRun::Live { slots, .. } = run {
+            live_cursor = slots.end;
+        }
+    }
+    last.filter(|occluder| occluder.paint_index > 0)
 }
 
 /// Compares retained commands for damage tracking. Shaped paragraphs must
@@ -1289,6 +1617,10 @@ impl Ui {
             (repaints.layout_epoch, reuse)
         };
         let previous_peak = cache.previous_peak.get();
+        let viewport = instance
+            .scene
+            .geometry(instance.scene.root())
+            .map(|g| g.metrics.size);
         let mut draws = Vec::with_capacity(previous_peak.unwrap_or_default());
         let mut groups = PaintGroups {
             events: pointer.group_events(),
@@ -1298,23 +1630,41 @@ impl Ui {
             layout_epoch,
             snapshot_reuse,
         };
+        let mut culled_prefix = false;
         if let Some(commands) = cache.commands.get() {
-            let mut index = 0;
             let mut live = commands.live.borrow_mut();
             if live.epoch != layout_epoch {
                 // Even unchanged bounds can require revalidating custom layout output.
                 live.slots.fill(ReplaySlot::default());
                 live.epoch = layout_epoch;
             }
-            let mut slots = live.slots.iter_mut();
+            let occluder = viewport.and_then(|vp| {
+                find_cached_occluder(commands, &live.slots, pointer.group_events(), &state, vp)
+            });
+            let (start_run, first_run_offset, mut index, live_start) = match occluder {
+                Some(occ) => {
+                    groups.events = &pointer.group_events()[occ.event_cursor..];
+                    culled_prefix = true;
+                    (
+                        occ.run_index,
+                        occ.in_run_offset,
+                        occ.paint_index,
+                        occ.live_offset,
+                    )
+                }
+                None => (0, 0, 0, 0),
+            };
+            let mut slots = live.slots[live_start..].iter_mut();
             let mut skip_to: Option<usize> = None;
-            for run in &commands.runs {
+            for (run_offset, run) in commands.runs[start_run..].iter().enumerate() {
+                let trim = if run_offset == 0 { first_run_offset } else { 0 };
                 let run_len = match run {
-                    PaintRun::Fixed(r) | PaintRun::Colors(r) | PaintRun::Live(r) => r.len(),
+                    PaintRun::Fixed(r) | PaintRun::Colors(r) => r.len() - trim,
+                    PaintRun::Live { slots, .. } => slots.len() - trim,
                 };
                 if let Some(target) = skip_to {
                     if index < target {
-                        if let PaintRun::Live(_) = run {
+                        if let PaintRun::Live { .. } = run {
                             for _ in 0..run_len {
                                 let _ = slots.next();
                             }
@@ -1330,7 +1680,7 @@ impl Ui {
                 if let Some(target) = groups.advance_with_skip(index, instance, &mut draws, true)
                     && index < target
                 {
-                    if let PaintRun::Live(_) = run {
+                    if let PaintRun::Live { .. } = run {
                         for _ in 0..run_len {
                             let _ = slots.next();
                         }
@@ -1343,15 +1693,17 @@ impl Ui {
                 }
                 match run {
                     PaintRun::Fixed(range) => {
+                        let slice = range.start + trim..range.end;
                         draws.extend(
-                            commands.primitives[range.clone()]
+                            commands.primitives[slice.clone()]
                                 .iter()
                                 .map(|command| command.draw(&commands.fills)),
                         );
-                        index += range.len();
+                        index += slice.len();
                     }
                     PaintRun::Colors(range) => {
-                        for command in &commands.colors[range.clone()] {
+                        let slice = range.start + trim..range.end;
+                        for command in &commands.colors[slice.clone()] {
                             if let Some(value) = command.color.sample(&state) {
                                 draws.push(Draw::Fill {
                                     clip: command.clip.clone(),
@@ -1363,10 +1715,14 @@ impl Ui {
                                 });
                             }
                         }
-                        index += range.len();
+                        index += slice.len();
                     }
-                    PaintRun::Live(range) => {
-                        for (entry, slot) in pointer.paint_range(range.clone()).zip(&mut slots) {
+                    PaintRun::Live { entries, .. } => {
+                        for (entry, slot) in pointer
+                            .paint_range(entries.clone())
+                            .skip(trim)
+                            .zip(&mut slots)
+                        {
                             let start = draws.len();
                             if !slot.replay(&mut draws)
                                 && instance.paint_at(&entry, &mut state, &mut draws, Some(slot))?
@@ -1411,7 +1767,14 @@ impl Ui {
                         fixed.push(PaintRun::Colors(i..i + 1), boundary);
                         fixed.colors.push(command);
                     } else {
-                        fixed.push(PaintRun::Live(slot..slot + 1), boundary);
+                        let live_index = fixed.live.get_mut().slots.len();
+                        fixed.push(
+                            PaintRun::Live {
+                                entries: slot..slot + 1,
+                                slots: live_index..live_index + 1,
+                            },
+                            boundary,
+                        );
                         fixed.live.get_mut().slots.push(replay);
                     }
                     prefix.get_or_insert(index);
@@ -1478,7 +1841,7 @@ impl Ui {
         Ok(ViewFrame {
             sequence: None,
             submission: None,
-            fixed_edges: if pointer.group_events().is_empty() {
+            fixed_edges: if !culled_prefix && pointer.group_events().is_empty() {
                 cache
                     .commands
                     .get()

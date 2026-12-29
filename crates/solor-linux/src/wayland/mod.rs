@@ -480,6 +480,7 @@ impl Window {
                         *slot = None;
                     }
                 }
+                application::trim_heap();
                 self.frame_clock.clear_refresh();
                 self.pacer.reset();
                 self.full_damage = true;

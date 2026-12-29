@@ -949,11 +949,7 @@ impl ShapedCache {
     }
 
     fn clear(&mut self) {
-        self.index.clear();
-        self.slots.clear();
-        self.head = None;
-        self.tail = None;
-        self.bytes = 0;
+        *self = Self::default();
     }
 
     fn usage(&self) -> (usize, usize) {

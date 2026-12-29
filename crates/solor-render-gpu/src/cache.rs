@@ -171,17 +171,23 @@ impl Renderer {
         let _ = self.device.poll(wgpu::PollType::Poll);
     }
 
-    /// Drops transient offscreen targets and oversized upload buffers after a visible window
-    /// goes idle, while keeping warm glyph masks, visible image textures, and revisioned canvases.
+    /// Drops transient offscreen targets, CPU decode/outline caches, oversized upload buffers,
+    /// and excess glyph atlas pages after a visible window goes idle, while keeping visible
+    /// GPU image textures and active revisioned canvases warm.
     pub fn trim_idle_targets(&mut self) {
         self.images.trim_idle();
+        self.files.clear();
+        self.rasterizer.clear_cache();
         self.layers.clear();
+        self.layers.shrink_to_fit();
+        self.canvas_targets.shrink_to_fit();
         self.backdrop_snapshot = None;
         if let Some(filter) = &mut self.backdrop {
             filter.clear_rows();
         }
         self.outputs.trim(0);
-        self.masks.trim_scratch();
+        const IDLE_MASK_LIMIT: u64 = 512 * 1024;
+        self.masks.trim_idle(IDLE_MASK_LIMIT);
         const IDLE_BUFFER_LIMIT: u64 = 64 * 1024;
         if self.buffer_bytes() > IDLE_BUFFER_LIMIT {
             self.buffers = None;

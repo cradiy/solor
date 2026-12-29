@@ -175,6 +175,15 @@ impl Atlas {
         }
     }
 
+    pub(super) fn trim_idle(&mut self, budget: u64) {
+        self.trim_scratch();
+        self.trim(budget);
+        self.entries.shrink_to_fit();
+        self.svgs.shrink_to_fit();
+        self.platform_text.shrink_to_fit();
+        self.storage.pages.shrink_to_fit();
+    }
+
     pub(super) fn trim(&mut self, budget: u64) {
         const SCRATCH_BUDGET: u64 = 4 * 1024 * 1024;
         const ENTRY_BUDGET: usize = 16 * 1024;

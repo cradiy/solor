@@ -416,6 +416,8 @@ impl Images {
 
     pub(super) fn trim_idle(&mut self) {
         self.recent_svgs.clear();
+        self.recent_svgs.shrink_to_fit();
+        self.resident.shrink_to_fit();
     }
 
     pub(super) fn trim(&mut self, mut remaining: u64) {

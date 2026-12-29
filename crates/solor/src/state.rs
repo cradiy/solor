@@ -277,7 +277,7 @@ impl<N> Runtime<N> {
         Ok(removed)
     }
 
-    fn shrink_if_sparse(&mut self) {
+    pub(crate) fn shrink_if_sparse(&mut self) {
         maybe_shrink_map(&mut self.bindings.by_node);
         let active_pending = self.bindings.entries.len().max(self.bindings.pending.len());
         maybe_shrink_vec_for(&mut self.bindings.pending, active_pending);

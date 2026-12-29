@@ -1962,6 +1962,11 @@ impl Instance {
         state::maybe_shrink_map(&mut self.inspector_saved);
         state::maybe_shrink_map(&mut self.pointer.scroll_offsets);
         state::maybe_shrink_map(&mut self.observers.borrow_mut());
+        capacity::maybe_shrink_vec(&mut self.paint_reads.borrow_mut());
+        capacity::maybe_shrink_vec(&mut self.pending_focus_restore);
+        capacity::maybe_shrink_vec(&mut self.active_overlays);
+        capacity::maybe_shrink_vec(&mut self.back.nodes);
+        capacity::maybe_shrink_vec(&mut self.inspector_applied);
         self.repaints.borrow_mut().shrink_if_sparse();
     }
 
@@ -2289,15 +2294,31 @@ impl Ui {
         TextShaper::from_system(self.engine.clone())
     }
 
-    /// Releases transient shaping buffers after a visible window goes idle.
+    /// Releases rebuildable shaping caches and shrinks sparse internal tables after a visible
+    /// window goes idle.
     pub fn trim_idle_caches(&mut self) {
         self.engine.clear_recent_shapes();
+        self.engine.clear_shaped_cache();
+        self.state.get_mut().shrink_if_sparse();
+        for instance in self.instances.values_mut() {
+            instance.shrink_if_sparse();
+        }
+        state::maybe_shrink_map(&mut self.pending.borrow_mut());
+        state::maybe_shrink_map(&mut self.overlay_pending.borrow_mut());
+        state::maybe_shrink_map(&mut self.overlay_point_updates.borrow_mut());
+        state::maybe_shrink_map(&mut self.styles.borrow_mut());
+        state::maybe_shrink_map(&mut self.content_updates.borrow_mut());
+        state::maybe_shrink_map(&mut self.visibility.borrow_mut());
+        state::maybe_shrink_map(&mut self.disabled_updates.borrow_mut());
+        state::maybe_shrink_map(&mut self.inert_updates.borrow_mut());
+        state::maybe_shrink_map(&mut self.focus_trap_updates.borrow_mut());
+        capacity::maybe_shrink_set(&mut self.semantic_updates.borrow_mut());
     }
 
-    /// Releases rebuildable shaping caches while a window is hidden or minimized.
+    /// Releases rebuildable shaping caches and shrinks sparse internal tables while a window is
+    /// hidden or minimized.
     pub fn trim_hidden_caches(&mut self) {
-        self.engine.clear_recent_shapes();
-        self.engine.clear_shaped_cache();
+        self.trim_idle_caches();
     }
 
     /// Uses the font's missing glyph when registered fonts cannot cover a character.

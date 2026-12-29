@@ -1397,7 +1397,7 @@ impl Renderer {
 
     fn build_frame_data(
         &mut self,
-        frame: &ViewFrame,
+        draws: &[Draw],
         size: DeviceSize,
         scale: RasterScale,
         load: wgpu::LoadOp<wgpu::Color>,
@@ -1421,7 +1421,7 @@ impl Renderer {
             canvases: Vec::new(),
             passes: vec![layers::Pass::new(base_depth, base_load)],
         };
-        self.record_draws(frame.draws(), size, scale, base_depth, &mut frame_data);
+        self.record_draws(draws, size, scale, base_depth, &mut frame_data);
         self.masks.flush(&self.queue);
         if backdrop {
             let vw = size.width as f32 / scale.0 as f32;
@@ -1466,11 +1466,15 @@ impl Renderer {
                 }
             }
         }
+        // Skip top-level draws completely occluded by a later opaque full-canvas cover.
+        let visible_start =
+            solor::raster::visible_draw_start(frame.draws(), scale, Clip::canvas(size));
+        let visible_draws = &frame.draws()[visible_start..];
         // Presentation views may be render-only. Backdrop reads need an intermediate target.
-        let backdrop = Self::root_needs_backdrop(frame.draws(), size, scale);
+        let backdrop = Self::root_needs_backdrop(visible_draws, size, scale);
         let window_recording = matches!(recording, Recording::Window(..));
         let mut frame_data =
-            self.build_frame_data(frame, size, scale, load, window_recording, backdrop);
+            self.build_frame_data(visible_draws, size, scale, load, window_recording, backdrop);
         let compute_sizes = |passes: &[layers::Pass]| -> Vec<DeviceSize> {
             let mut sizes: Vec<DeviceSize> = Vec::new();
             for pass in passes.iter().filter(|pass| pass.depth > 0) {
@@ -1508,7 +1512,7 @@ impl Renderer {
         if reallocated_reused_layer {
             self.clear_layer_captures();
             frame_data =
-                self.build_frame_data(frame, size, scale, load, window_recording, backdrop);
+                self.build_frame_data(visible_draws, size, scale, load, window_recording, backdrop);
             sizes = compute_sizes(&frame_data.passes);
         }
         let FrameData {

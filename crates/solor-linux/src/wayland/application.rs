@@ -1782,12 +1782,16 @@ impl EventLoop {
                     }
                 }
             }
+            let had_closed = !closed.is_empty();
             for id in closed {
                 self.desktop.cleanup_incoming_drag_for_window(&id);
                 if let Some(mut window) = self.desktop.windows.remove(&id) {
                     pointer::cancel_focus(&mut self.desktop.seats, &id, &mut window);
                     window.destroy();
                 }
+            }
+            if had_closed {
+                trim_heap();
             }
             if let Some(icon_deadline) = self.desktop.sync_native_drag(&waker, &qh)? {
                 deadline = Some(deadline.map_or(icon_deadline, |d: Instant| d.min(icon_deadline)));
@@ -2021,6 +2025,7 @@ impl Window {
             {
                 self.slots[self.next_slot] = None;
             }
+            trim_heap();
             None
         } else {
             Some(trim_at)
@@ -2155,6 +2160,22 @@ fn wait_for_events(
     }
     Ok(ready.contains(PollFlags::IN))
 }
+
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+#[allow(unsafe_code)]
+pub(super) fn trim_heap() {
+    unsafe extern "C" {
+        fn malloc_trim(pad: usize) -> std::ffi::c_int;
+    }
+    // SAFETY: `malloc_trim(0)` is a thread-safe GNU glibc function that requests the allocator
+    // to return freed heap pages to the OS without invalidating any live allocation.
+    unsafe {
+        let _ = malloc_trim(0);
+    }
+}
+
+#[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+pub(super) fn trim_heap() {}
 
 #[cfg(test)]
 #[path = "../../tests/unit/window_handle.rs"]

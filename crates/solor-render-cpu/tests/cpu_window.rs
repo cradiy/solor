@@ -1087,10 +1087,13 @@ fn trim_idle_and_hidden_release_caches_and_reproduce_identical_pixels() -> Resul
     assert_eq!(shaper.cache_usage().0, 1);
 
     window.trim_idle();
-    assert_eq!(shaper.cache_usage().0, 1);
+    assert_eq!(shaper.cache_usage(), (0, 0));
     let after_idle = window.frame(size, RasterScale::ONE)?.rgba.to_vec();
     window.frame_submitted()?;
     assert_eq!(after_idle, baseline);
+
+    shaper.shape_text("Cached", &Typography::default(), Query::Natural)?;
+    assert_eq!(shaper.cache_usage().0, 1);
 
     window.trim_hidden();
     assert_eq!(shaper.cache_usage(), (0, 0));

@@ -299,8 +299,11 @@ impl ViewCaches {
         self.backdrop_cache.end_frame();
     }
 
-    pub(super) fn clear_snapshot_cache(&mut self) {
+    pub(super) fn clear_idle_caches(&mut self) {
+        self.images.clear();
+        self.rasterizer.clear_cache();
         self.snapshot = None;
+        self.backdrop_cache.clear();
     }
 
     pub(super) fn clear_hidden_caches(&mut self) {
@@ -558,7 +561,8 @@ impl Surface {
         clip: Clip,
         replay: &mut Replay<'_>,
     ) {
-        for draw in draws {
+        let start = solor::raster::visible_draw_start(draws, scale, clip);
+        for draw in &draws[start..] {
             if let Err(error) = self.replay_draw(draw, scale, clip, replay) {
                 log::warn!("rasterizing CPU draw: {error}");
             }

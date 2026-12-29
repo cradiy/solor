@@ -96,15 +96,14 @@ impl CpuRenderer {
         self
     }
 
-    /// Drops transient snapshot, prefix, and backdrop caches while keeping the retained surface
-    /// for incremental damage repair on the next repaint.
+    /// Drops transient snapshot, prefix, backdrop, file-decode, and outline caches while keeping
+    /// the retained surface for incremental damage repair on the next repaint.
     pub fn trim_idle_caches(&mut self) {
         if let Some(retained) = &mut self.retained {
             retained.prefix_cache = None;
         }
         self.prefix_spare = None;
-        self.caches.clear_backdrop_cache();
-        self.caches.clear_snapshot_cache();
+        self.caches.clear_idle_caches();
     }
 
     /// Drops the retained framebuffer and all rebuildable raster caches while a window is hidden.
