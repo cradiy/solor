@@ -1,4 +1,17 @@
 use super::*;
+mod placement;
+
+fn native_placement(hwnd: HWND) -> io::Result<WINDOWPLACEMENT> {
+    let mut placement = WINDOWPLACEMENT {
+        length: size_of::<WINDOWPLACEMENT>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: The owner passes a live window and a sized output buffer.
+    if unsafe { GetWindowPlacement(hwnd, &mut placement) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(placement)
+}
 
 #[derive(Clone, Copy)]
 pub(super) struct Restore {
@@ -148,15 +161,7 @@ impl NativeWindow {
             if self.fullscreen() {
                 return fit(hwnd);
             }
-            let mut placement = WINDOWPLACEMENT {
-                length: size_of::<WINDOWPLACEMENT>() as u32,
-                ..Default::default()
-            };
-            // SAFETY: The live HWND belongs to this thread. The placement is sized
-            // for this ABI and copied before the call returns.
-            if unsafe { GetWindowPlacement(hwnd, &mut placement) } == 0 {
-                return Err(io::Error::last_os_error());
-            }
+            let placement = native_placement(hwnd)?;
             let frame = set_frame(hwnd, WS_POPUP)?;
             restore.set(Some(Restore { frame, placement }));
             if let Err(error) = fit(hwnd) {
@@ -178,11 +183,7 @@ impl NativeWindow {
         set_frame(self.hwnd, saved.frame)?;
         self.messages.restore.set(None);
         self.messages.refit.set(true);
-        // SAFETY: This placement came from the same window. Reapply it in
-        // workspace coordinates, then refresh the restored non-client area.
-        if unsafe { SetWindowPlacement(self.hwnd, &saved.placement) } == 0 {
-            return Err(io::Error::last_os_error());
-        }
+        self.apply_placement(&saved.placement)?;
         refresh(self.hwnd)
     }
 }
@@ -239,7 +240,10 @@ pub(super) fn monitor_info(hwnd: HWND) -> io::Result<MONITORINFO> {
 }
 
 fn fit(hwnd: HWND) -> io::Result<()> {
-    let r = monitor_info(hwnd)?.rcMonitor;
+    fit_rect(hwnd, monitor_info(hwnd)?.rcMonitor)
+}
+
+fn fit_rect(hwnd: HWND, r: RECT) -> io::Result<()> {
     // SAFETY: Position the live HWND on its owning thread.
     unsafe {
         if SetWindowPos(

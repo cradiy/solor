@@ -53,6 +53,7 @@ use windows::Win32::System::SystemServices::MK_LBUTTON;
 mod appearance;
 use appearance::Appearance;
 mod content;
+pub(super) mod display;
 mod drag;
 mod frame;
 mod icon;
@@ -260,6 +261,7 @@ struct Messages {
     appearance_dirty: Cell<bool>,
     restore: Cell<Option<frame::Restore>>,
     pending_fullscreen: Cell<Option<bool>>,
+    placing: Cell<bool>,
     refit: Cell<bool>,
     input: Input,
     touchpad: OnceCell<touchpad::Touchpad>,
@@ -305,6 +307,7 @@ impl Messages {
 pub(super) struct NativeWindow {
     pub(super) hwnd: HWND,
     icon: Cell<Option<icon::Icon>>,
+    has_app_id: bool,
     pub(super) background: WindowBackground,
     bgra: Cell<Vec<[u8; 4]>>,
     pub(super) appearance: Cell<Appearance>,
@@ -315,11 +318,10 @@ pub(super) struct NativeWindow {
     pending_maximized: Cell<Option<bool>>,
 }
 
-fn initial_size(options: &WindowOptions<'_>) -> Result<Size> {
+fn bounded_size(size: Size, min: Option<Size>, max: Option<Size>) -> Result<Size> {
     // Fixed windows can skip WM_GETMINMAXINFO.
-    let size = options.size;
-    let min = options.min_size.unwrap_or_default();
-    let max = options.max_size.unwrap_or(Size {
+    let min = min.unwrap_or_default();
+    let max = max.unwrap_or(Size {
         width: px(f32::MAX),
         height: px(f32::MAX),
     });
@@ -395,7 +397,7 @@ impl NativeWindow {
     ) -> Result<Self> {
         let title = wide_string(options.title)?;
         let taskbar = taskbar::Taskbar::new(options.skip_taskbar)?;
-        let initial = initial_size(options)?;
+        let initial = bounded_size(options.size, options.min_size, options.max_size)?;
         let content = content::ContentFit::new(options)?;
         let popup = match role {
             crate::Role::Window => None,
@@ -476,6 +478,7 @@ impl NativeWindow {
                 appearance_dirty: Cell::new(true),
                 restore: Cell::default(),
                 pending_fullscreen: Cell::default(),
+                placing: Cell::new(false),
                 refit: Cell::new(false),
                 input: Input::default(),
                 touchpad: OnceCell::new(),
@@ -492,8 +495,9 @@ impl NativeWindow {
                     Err(error) => log::warn!("Could not enable touchpad gestures: {error}"),
                 }
             }
-            let window = Self {
+            let mut window = Self {
                 hwnd,
+                has_app_id: false,
                 icon: Cell::default(),
                 background: options.background,
                 bgra: Cell::default(),
@@ -504,6 +508,10 @@ impl NativeWindow {
                 start_minimized: Cell::new(false),
                 pending_maximized: Cell::new(None),
             };
+            if let Some(id) = options.app_id {
+                taskbar::set_app_id(hwnd, Some(id))?;
+                window.has_app_id = true;
+            }
             if options.icon.is_some() {
                 window.set_icon(options.icon)?;
             }
@@ -546,36 +554,6 @@ impl NativeWindow {
         // SAFETY: NativeWindow owns the HWND on this thread until Drop. The
         // borrowed handle cannot outlive this reference, even on logical close.
         Some(unsafe { raw_window_handle::WindowHandle::borrow_raw(raw.into()) })
-    }
-
-    pub(super) fn refresh_interval(&self) -> Duration {
-        if let Some((_, interval)) = self.messages.refresh.get() {
-            return interval;
-        }
-        let mut info = MONITORINFOEXW::default();
-        info.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
-        let mut mode = DEVMODEW {
-            dmSize: size_of::<DEVMODEW>() as u16,
-            ..Default::default()
-        };
-        // SAFETY: Both buffers include their sizes. GetMonitorInfoW supplies
-        // the terminated display name for the current monitor.
-        let (monitor, hz) = unsafe {
-            let monitor = MonitorFromWindow(self.hwnd, MONITOR_DEFAULTTONEAREST);
-            let hz = if GetMonitorInfoW(monitor, &mut info.monitorInfo) != 0
-                && EnumDisplaySettingsW(info.szDevice.as_ptr(), ENUM_CURRENT_SETTINGS, &mut mode)
-                    != 0
-                && mode.dmDisplayFrequency > 1
-            {
-                mode.dmDisplayFrequency
-            } else {
-                60
-            };
-            (monitor, hz)
-        };
-        let interval = Duration::from_secs_f64(1. / f64::from(hz));
-        self.messages.refresh.set(Some((monitor, interval)));
-        interval
     }
 
     pub(super) fn pending(&self) -> bool {
@@ -1061,6 +1039,11 @@ impl Drop for NativeWindow {
         self.messages.unlock(self.hwnd);
         WINDOWS.with_borrow_mut(|all| all.remove(&self.hwnd));
         self.release_menu();
+        if self.has_app_id
+            && let Err(error) = taskbar::set_app_id(self.hwnd, None)
+        {
+            log::warn!("Failed to clear window AppUserModelID: {error}");
+        }
         // SAFETY: Exactly one owner destroys the HWND on its creating thread.
         unsafe {
             DestroyWindow(self.hwnd);
@@ -1069,6 +1052,9 @@ impl Drop for NativeWindow {
 }
 
 unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    if matches!(msg, WM_DISPLAYCHANGE | WM_SETTINGCHANGE | WM_DPICHANGED) {
+        display::changed();
+    }
     let messages = WINDOWS.with_borrow(|all| all.get(&hwnd).and_then(Weak::upgrade));
     #[cfg(feature = "tray")]
     if messages.is_none() && tray::dispatch(hwnd, msg, wp, lp) {
@@ -1285,6 +1271,10 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                     return 0;
                 }
                 WM_DISPLAYCHANGE => m.refit.set(true),
+                WM_DPICHANGED if m.placing.get() => {
+                    m.repaint.set(Some(Repaint::Full));
+                    return 0;
+                }
                 WM_DPICHANGED if lp != 0 => {
                     m.refit.set(true);
                     let rect = *(lp as *const RECT);

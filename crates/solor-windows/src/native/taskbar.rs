@@ -2,16 +2,37 @@ use super::*;
 use solor::platform::{TaskbarOverlay, TaskbarProgress};
 use windows::Win32::{
     Foundation::HWND as ShellWindow,
-    System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance},
+    Storage::EnhancedStorage::PKEY_AppUserModel_ID,
+    System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, StructuredStorage::PROPVARIANT},
     UI::Shell::{
-        ITaskbarList3, TBPF_ERROR, TBPF_INDETERMINATE, TBPF_NOPROGRESS, TBPF_NORMAL, TBPF_PAUSED,
-        TaskbarList,
+        ITaskbarList3,
+        PropertiesSystem::{IPropertyStore, PSCoerceToCanonicalValue, SHGetPropertyStoreForWindow},
+        TBPF_ERROR, TBPF_INDETERMINATE, TBPF_NOPROGRESS, TBPF_NORMAL, TBPF_PAUSED, TaskbarList,
     },
     UI::WindowsAndMessaging::HICON as ShellIcon,
 };
 use windows::core::PCWSTR;
 
 mod toolbar;
+
+pub(super) fn set_app_id(hwnd: HWND, id: Option<&str>) -> io::Result<()> {
+    if id.is_some_and(|id| {
+        id.is_empty() || id.contains(['\0', ' ']) || id.encode_utf16().count() > 128
+    }) {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let mut value = id.map(PROPVARIANT::from).unwrap_or_default();
+    // SAFETY: The UI apartment owns the HWND. The store copies the canonical
+    // string, or VT_EMPTY to release the property before DestroyWindow.
+    unsafe {
+        if id.is_some() {
+            PSCoerceToCanonicalValue(&PKEY_AppUserModel_ID, &mut value)?;
+        }
+        let store: IPropertyStore = SHGetPropertyStoreForWindow(ShellWindow(hwnd))?;
+        store.SetValue(&PKEY_AppUserModel_ID, &value)?;
+    }
+    Ok(())
+}
 
 struct Overlay {
     icon: icon::Icon,

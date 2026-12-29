@@ -20,7 +20,7 @@ mod notifications;
 mod ownership;
 mod pointer;
 mod popup;
-pub use pointer::WindowsWindowExt;
+pub use pointer::{WindowsBackdrop, WindowsWindowExt};
 mod shell;
 
 use std::{
@@ -34,10 +34,10 @@ use anyhow::{Context, Result, ensure};
 use solor::{
     Instant, Rgba,
     platform::{
-        AppMenu, AppMenuPresentation, ApplicationSender, ColorScheme, FrameSchedule, FrameStats,
-        PlatformWindow, Presentation, TaskbarOverlay, TaskbarProgress, ThumbnailButton,
+        AppMenu, AppMenuPresentation, ApplicationSender, ColorScheme, DisplayInfo, FrameSchedule,
+        FrameStats, PlatformWindow, Presentation, TaskbarOverlay, TaskbarProgress, ThumbnailButton,
         TitleBarControls, WindowControl, WindowEvent, WindowHandle, WindowHandler, WindowListeners,
-        WindowOptions, WindowState, WindowSubscription, channel,
+        WindowOptions, WindowPlacement, WindowState, WindowSubscription, channel,
     },
     raster::{DeviceSize, Rgba8},
 };
@@ -63,6 +63,7 @@ enum Role {
 }
 
 struct Runtime {
+    displays: OnceCell<native::display::Watcher>,
     lifecycle: Rc<lifecycle::Lifecycle>,
     drags: drag::Drags,
     #[cfg(feature = "gpu")]
@@ -95,6 +96,7 @@ impl WindowsApplication {
         let pump = native::Pump::new()?;
         let _ole = file_drop::Ole::initialize()?;
         let runtime = Rc::new(Runtime {
+            displays: OnceCell::new(),
             lifecycle: lifecycle::Lifecycle::start()?,
             drags: Default::default(),
             #[cfg(feature = "gpu")]
@@ -156,6 +158,9 @@ impl WindowsApplication {
             }
             runtime.drags.update(&windows);
             windows.retain(|w| w.mounted.borrow().window().is_open());
+            if let Some(displays) = runtime.displays.get() {
+                displays.dispatch();
+            }
             runtime.lifecycle.dispatch();
             if !runtime.windows.borrow().is_empty() || !runtime.inboxes.borrow().is_empty() {
                 continue;
@@ -198,6 +203,28 @@ impl WindowsApplication {
         let (sender, inbox) = channel::channel(capacity, runtime.waker.clone(), receive);
         runtime.inboxes.borrow_mut().push(inbox);
         Ok(sender)
+    }
+
+    /// Enumerates the current desktop in physical pixels.
+    pub fn displays(&self) -> Result<Vec<DisplayInfo>> {
+        self.0.upgrade().context("application has exited")?;
+        Ok(native::display::displays()?)
+    }
+
+    /// Observes display topology, scale and work area changes on the UI thread.
+    pub fn observe_displays(
+        &self,
+        listener: impl FnMut(Vec<DisplayInfo>) + 'static,
+    ) -> Result<WindowSubscription> {
+        let runtime = self.0.upgrade().context("application has exited")?;
+        let watcher = match runtime.displays.get() {
+            Some(existing) => existing,
+            None => {
+                let watcher = native::display::Watcher::new()?;
+                runtime.displays.get_or_init(|| watcher)
+            }
+        };
+        Ok(watcher.observe(listener))
     }
 
     /// Creates a hidden window and shows it once the handler is ready.
@@ -502,6 +529,20 @@ impl PlatformWindow for Window {
 
     fn frame_schedule(&self) -> Option<&FrameSchedule> {
         Some(&self.schedule)
+    }
+
+    fn display(&self) -> std::io::Result<DisplayInfo> {
+        self.native.display()
+    }
+
+    fn placement(&self) -> std::io::Result<WindowPlacement> {
+        self.native.placement()
+    }
+
+    fn set_placement(&self, placement: &WindowPlacement) -> std::io::Result<()> {
+        self.native.set_placement(placement)?;
+        self.waker.wake_by_ref();
+        Ok(())
     }
 
     fn set_title(&self, title: &str) -> std::io::Result<()> {

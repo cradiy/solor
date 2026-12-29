@@ -19,7 +19,7 @@ mod sharing;
 #[cfg(all(feature = "notifications", target_os = "windows"))]
 pub use solor_windows::WindowsNotificationRegistration;
 #[cfg(target_os = "windows")]
-pub use solor_windows::WindowsWindowExt;
+pub use solor_windows::{WindowsBackdrop, WindowsWindowExt};
 #[cfg(feature = "tray")]
 mod tray;
 #[cfg(feature = "tray")]
@@ -101,14 +101,15 @@ pub use solor::platform::{
     AppLifecycle, AppMenu, AppMenuAction, AppMenuItem, AppMenuPresentation, AppMenuRole,
     AppMenuSubmenu, AppMenuToggle, ApplicationSender, AudioOutput, AudioOutputKind,
     AudioOutputState, BackdropCapabilities, BackdropFallback, BackdropMaterial, BackdropRegion,
-    BevelProfile, ColorScheme, DragSourceWindowPolicy, FileFilter, FilePickerOptions, FramePacing,
-    FrameRates, FrameStats, FrameTiming, GpuMemoryPolicy, HapticFeedback, InsetHandling, JumpList,
-    JumpListTask, MemoryTrimLevel, PendingContentSize, PickerOptions, PopupAdjustment, PopupAnchor,
-    PopupOptions, Renderer, ResizeEdge, ScreenOrientation, SubmissionTiming, SurfaceRect,
-    SystemBarAppearance, SystemBarStyle, SystemDragEnd, SystemDragEvent, SystemDragId,
-    SystemDragOptions, SystemDragResponse, SystemDragSession, TaskbarOverlay, TaskbarProgress,
-    ThermalState, ThumbnailButton, TitleBarControls, WindowBackground, WindowContentSize,
-    WindowControl, WindowHandle, WindowInsets, WindowOptions, WindowState, WindowSubscription,
+    BevelProfile, ColorScheme, DisplayInfo, DragSourceWindowPolicy, FileFilter, FilePickerOptions,
+    FramePacing, FrameRates, FrameStats, FrameTiming, GpuMemoryPolicy, HapticFeedback,
+    InsetHandling, JumpList, JumpListTask, MemoryTrimLevel, PendingContentSize, PickerOptions,
+    PopupAdjustment, PopupAnchor, PopupOptions, Renderer, ResizeEdge, ScreenOrientation,
+    SubmissionTiming, SurfaceRect, SystemBarAppearance, SystemBarStyle, SystemDragEnd,
+    SystemDragEvent, SystemDragId, SystemDragOptions, SystemDragResponse, SystemDragSession,
+    TaskbarOverlay, TaskbarProgress, ThermalState, ThumbnailButton, TitleBarControls,
+    WindowBackground, WindowContentSize, WindowControl, WindowHandle, WindowInsets, WindowOptions,
+    WindowPlacement, WindowState, WindowSubscription,
 };
 #[cfg(target_os = "linux")]
 pub use solor_linux::{
@@ -475,6 +476,36 @@ fn unsupported_popup<T>() -> Result<T> {
 }
 
 impl Application {
+    /// Lists desktop displays on Windows. Other hosts return `Unsupported`.
+    pub fn displays(&self) -> Result<Vec<DisplayInfo>> {
+        #[cfg(target_os = "windows")]
+        return self.windows.displays();
+        #[cfg(not(target_os = "windows"))]
+        Err(std::io::Error::from(std::io::ErrorKind::Unsupported).into())
+    }
+
+    /// Returns the primary display in the current desktop configuration.
+    pub fn primary_display(&self) -> Result<DisplayInfo> {
+        self.displays()?
+            .into_iter()
+            .find(|d| d.primary)
+            .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::NotFound).into())
+    }
+
+    /// Delivers changed display snapshots on the UI thread. Use `displays()` for the initial state.
+    pub fn observe_displays(
+        &self,
+        listener: impl FnMut(Vec<DisplayInfo>) + 'static,
+    ) -> Result<WindowSubscription> {
+        #[cfg(target_os = "windows")]
+        return self.windows.observe_displays(listener);
+        #[cfg(not(target_os = "windows"))]
+        {
+            let _ = listener;
+            Err(std::io::Error::from(std::io::ErrorKind::Unsupported).into())
+        }
+    }
+
     /// Sets the callback invoked when an individual window closes due to an error.
     /// The event loop also returns its first window error when it exits normally.
     pub fn on_window_error(

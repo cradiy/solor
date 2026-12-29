@@ -1,6 +1,22 @@
 use super::*;
 
-/// Native interop and raw mouse input for Win32 windows.
+/// Desktop Window Manager material behind the window contents.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum WindowsBackdrop {
+    /// Let Windows choose the backdrop.
+    #[default]
+    Auto,
+    /// Disable the system backdrop.
+    None,
+    /// Main window material.
+    Mica,
+    /// Tabbed window material.
+    MicaAlt,
+    /// Transient window material.
+    Acrylic,
+}
+
+/// Native interop, appearance and raw mouse input for Win32 windows.
 pub trait WindowsWindowExt {
     /// Borrows the Win32 handle on the UI thread. Returns None for closed or
     /// non-Win32 windows. Callers must not destroy the HWND or retain it after the callback.
@@ -8,6 +24,10 @@ pub trait WindowsWindowExt {
         &self,
         f: impl FnOnce(raw_window_handle::WindowHandle<'_>) -> R,
     ) -> Option<R>;
+
+    /// Requests a system backdrop on Windows 11 22H2 or later. Use a transparent
+    /// window and leave the desired areas unpainted. System settings can suppress effects.
+    fn set_system_backdrop(&self, backdrop: WindowsBackdrop) -> Result<()>;
 
     /// Confines and hides the cursor while focused. Fails if another raw mouse registration is active.
     fn set_pointer_lock(&self, locked: bool) -> Result<()>;
@@ -28,6 +48,11 @@ impl WindowsWindowExt for WindowHandle {
         f: impl FnOnce(raw_window_handle::WindowHandle<'_>) -> R,
     ) -> Option<R> {
         self.with_platform_window::<Window, _>(|w| w.native.window_handle().map(f))?
+    }
+
+    fn set_system_backdrop(&self, backdrop: WindowsBackdrop) -> Result<()> {
+        self.with_platform_window::<Window, _>(|w| w.native.set_system_backdrop(backdrop))
+            .context("expected an open Win32 window")?
     }
 
     fn set_pointer_lock(&self, locked: bool) -> Result<()> {

@@ -94,6 +94,40 @@ impl SurfaceRect {
     }
 }
 
+/// A desktop display. Bounds use signed physical pixels in the virtual desktop.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DisplayInfo {
+    /// Host-supplied identifier. Recheck it after a display is disconnected.
+    pub id: String,
+    /// Display label for selectors. Different displays can share a label.
+    pub name: String,
+    /// Whether this is the primary desktop display.
+    pub primary: bool,
+    /// Full display rectangle, including reserved space.
+    pub bounds: crate::raster::Clip,
+    /// Desktop area excluding reserved space such as the taskbar.
+    pub work_area: crate::raster::Clip,
+    /// Physical pixels per logical pixel.
+    pub scale_factor: f64,
+    /// Nominal refresh rate when available.
+    pub refresh_rate_hz: Option<u32>,
+}
+
+/// Restorable top-level layout. Maximizing or entering fullscreen preserves normal bounds.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WindowPlacement {
+    /// Target display identifier from [DisplayInfo].
+    pub display_id: String,
+    /// Outer frame origin in logical pixels relative to the display's work area.
+    pub position: Origin,
+    /// Client area in logical pixels, excluding system decorations.
+    pub size: Size,
+    /// Whether to maximize the window outside fullscreen.
+    pub maximized: bool,
+    /// Whether the window should cover the entire display.
+    pub fullscreen: bool,
+}
+
 /// Presentation state confirmed by the host for a top-level window.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct WindowState {
@@ -423,6 +457,18 @@ pub trait PlatformWindow: std::any::Any {
     /// Observes action IDs from this window's thumbnail toolbar.
     fn observe_thumbnail_actions(&self, _listener: Box<dyn FnMut(String)>) -> WindowSubscription {
         WindowSubscription::default()
+    }
+    /// Returns the display currently hosting this window.
+    fn display(&self) -> std::io::Result<DisplayInfo> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+    /// Returns the restorable top-level layout.
+    fn placement(&self) -> std::io::Result<WindowPlacement> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+    /// Applies a normal window rectangle and presentation state.
+    fn set_placement(&self, _placement: &WindowPlacement) -> std::io::Result<()> {
+        Err(std::io::ErrorKind::Unsupported.into())
     }
     /// Requests a title update on the host.
     fn set_title(&self, _title: &str) -> std::io::Result<()> {
@@ -795,6 +841,46 @@ impl WindowHandle {
     /// Pass `None` to restore the executable's default icon. Other hosts return `Unsupported`.
     pub fn set_icon(&self, icon: Option<&crate::ImageAsset>) -> std::io::Result<()> {
         self.live_window()?.set_icon(icon)
+    }
+
+    /// Returns the current display, including its work area and scale.
+    pub fn display(&self) -> std::io::Result<DisplayInfo> {
+        self.live_window()?.display()
+    }
+
+    /// Reads normal bounds and the maximized and fullscreen states for later restoration.
+    pub fn placement(&self) -> std::io::Result<WindowPlacement> {
+        self.live_window()?.placement()
+    }
+
+    /// Restores a window layout. Returns `NotFound` for a disconnected display and
+    /// `Unsupported` on hosts without desktop placement.
+    pub fn set_placement(&self, placement: &WindowPlacement) -> std::io::Result<()> {
+        self.live_window()?.set_placement(placement)
+    }
+
+    /// Changes the normal client size in logical pixels.
+    pub fn resize(&self, size: Size) -> std::io::Result<()> {
+        self.set_placement(&WindowPlacement {
+            size,
+            ..self.placement()?
+        })
+    }
+
+    /// Positions the normal frame relative to the current work area in logical pixels.
+    pub fn set_position(&self, position: Origin) -> std::io::Result<()> {
+        self.set_placement(&WindowPlacement {
+            position,
+            ..self.placement()?
+        })
+    }
+
+    /// Moves to a display while retaining the logical client size.
+    pub fn move_to_display(&self, display: &DisplayInfo) -> std::io::Result<()> {
+        self.set_placement(&WindowPlacement {
+            display_id: display.id.clone(),
+            ..self.placement()?
+        })
     }
 
     /// Requests minimization. The window system decides whether to honor it.
@@ -1584,7 +1670,8 @@ impl<'a> WindowOptions<'a> {
         self
     }
 
-    /// Associates the window with an application identifier.
+    /// Associates the window with an application identifier. On Windows this sets the
+    /// per-window AppUserModelID for taskbar grouping (at most 128 UTF-16 units, no spaces).
     pub const fn app_id(mut self, id: &'a str) -> Self {
         self.app_id = Some(id);
         self

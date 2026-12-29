@@ -8,11 +8,13 @@ use windows::{
     core::{Interface, RuntimeName},
 };
 use windows_sys::Win32::Graphics::Dwm::{
-    DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DEFAULT,
-    DWMWCP_DONOTROUND, DWMWCP_ROUND, DwmSetWindowAttribute,
+    DWMSBT_AUTO, DWMSBT_MAINWINDOW, DWMSBT_NONE, DWMSBT_TABBEDWINDOW, DWMSBT_TRANSIENTWINDOW,
+    DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE,
+    DWMWCP_DEFAULT, DWMWCP_DONOTROUND, DWMWCP_ROUND, DwmSetWindowAttribute,
 };
 
 use super::NativeWindow;
+use crate::WindowsBackdrop;
 
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Appearance {
@@ -22,6 +24,27 @@ pub(crate) struct Appearance {
 }
 
 impl NativeWindow {
+    pub(crate) fn set_system_backdrop(&self, backdrop: WindowsBackdrop) -> anyhow::Result<()> {
+        let kind = match backdrop {
+            WindowsBackdrop::Auto => DWMSBT_AUTO,
+            WindowsBackdrop::None => DWMSBT_NONE,
+            WindowsBackdrop::Mica => DWMSBT_MAINWINDOW,
+            WindowsBackdrop::MicaAlt => DWMSBT_TABBEDWINDOW,
+            WindowsBackdrop::Acrylic => DWMSBT_TRANSIENTWINDOW,
+        };
+        // SAFETY: DWM reads one DWM_SYSTEMBACKDROP_TYPE from this stack frame.
+        let result = unsafe {
+            DwmSetWindowAttribute(
+                self.hwnd,
+                DWMWA_SYSTEMBACKDROP_TYPE as u32,
+                (&raw const kind).cast(),
+                size_of_val(&kind) as u32,
+            )
+        };
+        windows_core::HRESULT(result).ok()?;
+        Ok(())
+    }
+
     pub(super) fn sync_corners(&self) {
         let preference = if self.fullscreen() {
             DWMWCP_DONOTROUND
