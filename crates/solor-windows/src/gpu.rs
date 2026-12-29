@@ -19,7 +19,7 @@ use solor_render_gpu::{
 };
 use wgpu::{CurrentSurfaceTexture as Acquisition, rwh::WindowsDisplayHandle};
 
-use super::{Submission, Target, Window, WindowsApplication};
+use super::{Submission, SurfaceLimit, Target, Window, WindowsApplication};
 
 impl WindowsApplication {
     /// Configures the device shared by GPU windows. CPU-only sessions do not open a device.
@@ -152,7 +152,7 @@ struct Presenter {
 enum Frame {
     Ready(wgpu::Queue, wgpu::SurfaceTexture, bool),
     Retry,
-    Occluded,
+    Deferred,
 }
 
 impl Presentation for Presenter {
@@ -172,7 +172,7 @@ impl Target for Presenter {
                 }
             }
             Frame::Retry => Submission::Retry,
-            Frame::Occluded => Submission::Occluded,
+            Frame::Deferred => Submission::Deferred,
         })
     }
 }
@@ -235,6 +235,9 @@ impl Presenter {
             return Err(error).context("creating Solor DX12 pipelines");
         }
         let renderer = hooks.bind_renderer(renderer);
+        window.surface_limit.set(Some(SurfaceLimit::Dimension(
+            hardware.device.limits().max_texture_dimension_2d,
+        )));
         hooks.attach(
             WindowGpuContext {
                 adapter: adapter.clone(),
@@ -290,10 +293,10 @@ impl ViewRenderer for Presenter {
             || self.config.height != size.height
             || self.config.present_mode != mode
         {
-            ensure!(
-                size.width.max(size.height) <= gpu.device.limits().max_texture_dimension_2d,
-                "window exceeds DX12 device texture limits"
-            );
+            // A replacement device may have a lower limit than the lost one.
+            if !self.window.fits_surface(size) {
+                return Ok(Frame::Deferred);
+            }
             self.config.width = size.width;
             self.config.height = size.height;
             self.config.present_mode = mode;
@@ -317,7 +320,7 @@ impl ViewRenderer for Presenter {
                 return Ok(Frame::Retry);
             }
             Acquisition::Timeout => return Ok(Frame::Retry),
-            Acquisition::Occluded => return Ok(Frame::Occluded),
+            Acquisition::Occluded => return Ok(Frame::Deferred),
             Acquisition::Validation => bail!("DX12 surface acquisition failed validation"),
         };
         let drawn = self.hooks.draw(

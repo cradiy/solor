@@ -934,14 +934,11 @@ impl NativeWindow {
         let pixels = frame.rgba.as_chunks::<4>().0;
         let stride = expected.width as usize;
         let transparent = self.background == WindowBackground::Transparent;
-        let width = if transparent {
-            (area.right - area.left) as usize
-        } else {
-            stride
-        };
+        let width = (area.right - area.left) as usize;
+        let row_pixels = if transparent { width } else { stride };
         let mut header = BITMAPV4HEADER {
             bV4Size: size_of::<BITMAPV4HEADER>() as u32,
-            bV4Width: width.try_into()?,
+            bV4Width: row_pixels.try_into()?,
             bV4Planes: 1,
             bV4BitCount: 32,
             ..Default::default()
@@ -958,19 +955,20 @@ impl NativeWindow {
         // SAFETY: This thread owns the HWND and releases the DC after all synchronous uploads.
         let dc = unsafe { GetDC(self.hwnd) };
         ensure!(!dc.is_null(), "cannot acquire the window device context");
-        let mut upload = |x, y, data: &[[u8; 4]]| {
-            let rows = (data.len() / width) as u32;
+        let mut upload = |x, y, copy_width, data: &[[u8; 4]]| {
+            let rows = (data.len() / row_pixels) as u32;
             header.bV4Height = -(rows as i32);
-            // SAFETY: Each top-down row consists of exactly width 32-bit pixels.
-            // GDI borrows both the header and the pixel slice only during this call.
+            // SAFETY: The DIB describes whole source rows. Only opaque frames
+            // retain their original stride, so their source starts at x.
+            // Frame validation bounds the rectangle within the borrowed pixels.
             unsafe {
                 SetDIBitsToDevice(
                     dc,
                     x,
                     y,
-                    width as u32,
+                    copy_width,
                     rows,
-                    0,
+                    if transparent { 0 } else { x },
                     0,
                     0,
                     rows,
@@ -999,16 +997,24 @@ impl NativeWindow {
                             .map(|&[r, g, b, a]| [b, g, r, a]),
                     );
                 }
-                upload(left, y, &strip)
+                upload(left, y, width as u32, &strip)
             });
             self.bgra.set(strip);
             uploaded
         } else {
-            upload(
-                0,
-                top,
-                &pixels[top as usize * stride..bottom as usize * stride],
-            )
+            let mut blit = |rect: Clip| {
+                upload(
+                    rect.left as i32,
+                    rect.top as i32,
+                    (rect.right - rect.left) as u32,
+                    &pixels[rect.top as usize * stride..rect.bottom as usize * stride],
+                )
+            };
+            if repaint {
+                blit(area)
+            } else {
+                frame.damage.rects().iter().copied().all(blit)
+            }
         };
         // SAFETY: This is the DC acquired above on the same thread.
         unsafe {

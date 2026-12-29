@@ -39,7 +39,7 @@ use solor::{
         TitleBarControls, WindowControl, WindowEvent, WindowHandle, WindowHandler, WindowListeners,
         WindowOptions, WindowState, WindowSubscription, channel,
     },
-    raster::Rgba8,
+    raster::{DeviceSize, Rgba8},
 };
 
 pub use file_picker::{select_directories, select_files, select_save_path};
@@ -236,6 +236,11 @@ impl WindowsApplication {
             relative_listeners: Default::default(),
             open: Cell::new(true),
             dirty: Cell::new(true),
+            surface_limit: Cell::new(if app_window {
+                options.cpu_pixel_budget.map(SurfaceLimit::Pixels)
+            } else {
+                None
+            }),
             guard: RefCell::default(),
             move_resize: Cell::default(),
             file_drag: RefCell::default(),
@@ -294,6 +299,13 @@ impl WindowsApplication {
     }
 }
 
+#[derive(Clone, Copy)]
+enum SurfaceLimit {
+    Pixels(u64),
+    #[cfg(feature = "gpu")]
+    Dimension(u32),
+}
+
 struct Window {
     text_shaper: OnceCell<solor::TextShaper>,
     #[cfg(feature = "gpu")]
@@ -309,6 +321,7 @@ struct Window {
     popup: Option<Box<popup::Popup>>,
     open: Cell<bool>,
     dirty: Cell<bool>,
+    surface_limit: Cell<Option<SurfaceLimit>>,
     guard: RefCell<Option<Rc<dyn Fn() -> bool>>>,
     move_resize: Cell<Option<WindowControl>>,
     file_drag: RefCell<Option<file_drag::Request>>,
@@ -330,6 +343,17 @@ struct Window {
 }
 
 impl Window {
+    fn fits_surface(&self, size: DeviceSize) -> bool {
+        match self.surface_limit.get() {
+            Some(SurfaceLimit::Pixels(max)) => {
+                u64::from(size.width) * u64::from(size.height) <= max
+            }
+            #[cfg(feature = "gpu")]
+            Some(SurfaceLimit::Dimension(max)) => size.width.max(size.height) <= max,
+            None => true,
+        }
+    }
+
     fn handle(self: &Rc<Self>) -> WindowHandle {
         WindowHandle::new(Rc::downgrade(self) as Weak<dyn PlatformWindow>)
     }
@@ -609,7 +633,7 @@ enum Submission {
     #[cfg(feature = "gpu")]
     Retry,
     #[cfg(feature = "gpu")]
-    Occluded,
+    Deferred,
 }
 
 trait Target: Presentation {
@@ -618,7 +642,7 @@ trait Target: Presentation {
     fn submit(
         window: &Window,
         frame: Self::Frame<'_>,
-        size: solor::raster::DeviceSize,
+        size: DeviceSize,
         repaint: bool,
     ) -> Result<Submission>;
 }
@@ -629,7 +653,7 @@ impl Target for Rgba8 {
     fn submit(
         window: &Window,
         frame: Self::Frame<'_>,
-        size: solor::raster::DeviceSize,
+        size: DeviceSize,
         repaint: bool,
     ) -> Result<Submission> {
         let callback = frame.request_callback;
@@ -834,6 +858,7 @@ impl<T: Target> Mounted for View<T> {
         if let Some(hooks) = w.gpu_hooks.get().and_then(Weak::upgrade)
             && hooks.detach_lost()
         {
+            w.surface_limit.set(None);
             w.dirty.set(true);
         }
         let repaint = w.native.repaint();
@@ -856,6 +881,14 @@ impl<T: Target> Mounted for View<T> {
         let Some((size, scale)) = w.native.dimensions()? else {
             return Ok(None);
         };
+        let expected = scale.buffer_size(size)?;
+        if !w.fits_surface(expected) {
+            // WM_SIZE requests a full repaint. Keep pending work without
+            // scheduling animation ticks while the surface cannot be drawn.
+            self.last_frame = None;
+            w.dirty.set(true);
+            return Ok(None);
+        }
         w.dirty.set(false);
         self.callback_pending = false;
         let requested = self.dispatch(WindowEvent::FrameReady(now - self.started), false)?;
@@ -865,7 +898,6 @@ impl<T: Target> Mounted for View<T> {
         if !redraw && !requested && !w.dirty.get() {
             return Ok(self.handler.next_redraw());
         }
-        let expected = scale.buffer_size(size)?;
         let frame = self.handler.frame(size, scale)?;
         match T::submit(&w, frame, expected, repaint)? {
             Submission::Complete {
@@ -892,7 +924,7 @@ impl<T: Target> Mounted for View<T> {
                 return Ok(Some(now + w.native.refresh_interval()));
             }
             #[cfg(feature = "gpu")]
-            Submission::Occluded => return Ok(None),
+            Submission::Deferred => return Ok(None),
         }
         if w.dirty.get() || self.callback_pending {
             return Ok(Some(now + w.interval()));
