@@ -921,24 +921,24 @@ impl NativeWindow {
         repaint: bool,
     ) -> Result<bool> {
         frame.validate(expected)?;
-        let area = if repaint {
-            Clip::canvas(expected)
-        } else if let Some(area) = frame.damage.bounds() {
-            area
+        let canvas = Clip::canvas(expected);
+        let rects = if repaint {
+            std::slice::from_ref(&canvas)
         } else {
-            return Ok(false);
+            frame.damage.rects()
         };
-        if area.empty() {
+        if rects.is_empty() || canvas.empty() {
             return Ok(false);
         }
+        ensure!(
+            expected.width.max(expected.height) <= i32::MAX as u32,
+            "frame dimensions exceed GDI coordinate range"
+        );
         let pixels = frame.rgba.as_chunks::<4>().0;
         let stride = expected.width as usize;
         let transparent = self.background == WindowBackground::Transparent;
-        let width = (area.right - area.left) as usize;
-        let row_pixels = if transparent { width } else { stride };
         let mut header = BITMAPV4HEADER {
             bV4Size: size_of::<BITMAPV4HEADER>() as u32,
-            bV4Width: row_pixels.try_into()?,
             bV4Planes: 1,
             bV4BitCount: 32,
             ..Default::default()
@@ -949,13 +949,12 @@ impl NativeWindow {
             header.bV4GreenMask = 0xff00;
             header.bV4BlueMask = 0xff0000;
         }
-        let top = i32::try_from(area.top)?;
-        let bottom = i32::try_from(area.bottom)?;
-        let left = i32::try_from(area.left)?;
         // SAFETY: This thread owns the HWND and releases the DC after all synchronous uploads.
         let dc = unsafe { GetDC(self.hwnd) };
         ensure!(!dc.is_null(), "cannot acquire the window device context");
-        let mut upload = |x, y, copy_width, data: &[[u8; 4]]| {
+        let mut upload = |x, y, width: usize, data: &[[u8; 4]]| {
+            let row_pixels = if transparent { width } else { stride };
+            header.bV4Width = row_pixels as i32;
             let rows = (data.len() / row_pixels) as u32;
             header.bV4Height = -(rows as i32);
             // SAFETY: The DIB describes whole source rows. Only opaque frames
@@ -966,7 +965,7 @@ impl NativeWindow {
                     dc,
                     x,
                     y,
-                    copy_width,
+                    width as u32,
                     rows,
                     if transparent { 0 } else { x },
                     0,
@@ -979,42 +978,42 @@ impl NativeWindow {
             }
         };
         let ok = if transparent {
-            // GDI's bitfield conversion drops alpha. Upload premultiplied BGRA
-            // directly, reusing a strip rather than duplicating the full frame.
             let mut strip = self.bgra.take();
-            const STRIP_PIXELS: usize = 64 * 1024;
-            let rows = (STRIP_PIXELS / width).max(1);
-            strip.clear();
-            strip.reserve_exact(width * rows.min((bottom - top) as usize));
-            let uploaded = (top..bottom).step_by(rows).all(|y| {
-                let height = rows.min((bottom - y) as usize);
+            let uploaded = bgra_regions(rects).all(|rect| {
+                let left = rect.left as usize;
+                let width = (rect.right - rect.left) as usize;
+                let top = rect.top as usize;
+                let bottom = rect.bottom as usize;
+                // GDI's bitfield conversion drops alpha. Pack only the damaged
+                // columns into a reusable strip of premultiplied BGRA pixels.
+                const STRIP_PIXELS: usize = 64 * 1024;
+                let rows = (STRIP_PIXELS / width).max(1);
                 strip.clear();
-                for row in y as usize..y as usize + height {
-                    let start = row * stride + left as usize;
-                    strip.extend(
-                        pixels[start..start + width]
-                            .iter()
-                            .map(|&[r, g, b, a]| [b, g, r, a]),
-                    );
-                }
-                upload(left, y, width as u32, &strip)
+                strip.reserve_exact(width * rows.min(bottom - top));
+                (top..bottom).step_by(rows).all(|y| {
+                    strip.clear();
+                    for row in y..(y + rows).min(bottom) {
+                        let start = row * stride + left;
+                        strip.extend(
+                            pixels[start..start + width]
+                                .iter()
+                                .map(|&[r, g, b, a]| [b, g, r, a]),
+                        );
+                    }
+                    upload(left as i32, y as i32, width, &strip)
+                })
             });
             self.bgra.set(strip);
             uploaded
         } else {
-            let mut blit = |rect: Clip| {
+            rects.iter().all(|rect| {
                 upload(
                     rect.left as i32,
                     rect.top as i32,
-                    (rect.right - rect.left) as u32,
+                    (rect.right - rect.left) as usize,
                     &pixels[rect.top as usize * stride..rect.bottom as usize * stride],
                 )
-            };
-            if repaint {
-                blit(area)
-            } else {
-                frame.damage.rects().iter().copied().all(blit)
-            }
+            })
         };
         // SAFETY: This is the DC acquired above on the same thread.
         unsafe {
@@ -1023,6 +1022,25 @@ impl NativeWindow {
         ensure!(ok, "GDI failed to present the window");
         Ok(true)
     }
+}
+
+fn bgra_regions(rects: &[Clip]) -> impl Iterator<Item = Clip> {
+    // Packing a small gap into a BGRA strip can cost less than a separate GDI upload.
+    const GAP_PIXELS: i64 = 16 * 1024;
+    let area = |r: Clip| (r.right - r.left) * (r.bottom - r.top);
+    let mut remaining = rects.iter().copied().peekable();
+    std::iter::from_fn(move || {
+        let mut rect = remaining.next()?;
+        while let Some(&next) = remaining.peek() {
+            let merged = rect.union(next);
+            if area(merged) - area(rect) - area(next) > GAP_PIXELS {
+                break;
+            }
+            rect = merged;
+            remaining.next();
+        }
+        Some(rect)
+    })
 }
 
 impl Drop for NativeWindow {
