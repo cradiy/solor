@@ -104,7 +104,7 @@ thread_local! {
 pub(crate) struct AndroidPresentation;
 
 pub(crate) enum AndroidFrame {
-    Presented { animate: bool },
+    Ready { animate: bool },
     Retry,
     Skipped { animate: bool },
 }
@@ -197,13 +197,13 @@ impl ViewRenderer for AndroidRenderer {
             };
             self.video.prepare(&mut frame, size, scale, mode)?;
         }
-        let animate = frame.requests_animation_frame();
         match &mut self.backend {
             Backend::Cpu {
                 renderer,
                 surface,
                 needs_present,
             } => {
+                let animate = frame.requests_animation_frame();
                 let raster = renderer.render(frame, size, scale, reset || *needs_present)?;
                 let Some(surface) = surface.as_ref() else {
                     return Ok(AndroidFrame::Skipped { animate });
@@ -212,14 +212,26 @@ impl ViewRenderer for AndroidRenderer {
                     return Ok(AndroidFrame::Retry);
                 }
                 *needs_present = false;
-                Ok(AndroidFrame::Presented { animate })
+                Ok(AndroidFrame::Ready { animate })
             }
             #[cfg(feature = "gpu")]
-            Backend::Gpu(gpu) => match gpu.render(&frame, size, scale)? {
-                gpu::DrawOutcome::Presented => Ok(AndroidFrame::Presented { animate }),
-                gpu::DrawOutcome::Retry => Ok(AndroidFrame::Retry),
-                gpu::DrawOutcome::Skipped => Ok(AndroidFrame::Skipped { animate }),
-            },
+            Backend::Gpu(gpu) => gpu.render(frame, size, scale, reset),
+        }
+    }
+
+    fn trim_idle(&mut self) {
+        match &mut self.backend {
+            Backend::Cpu { renderer, .. } => renderer.trim_idle(),
+            #[cfg(feature = "gpu")]
+            Backend::Gpu(gpu) => gpu.trim_idle(),
+        }
+    }
+
+    fn trim_hidden(&mut self) {
+        match &mut self.backend {
+            Backend::Cpu { renderer, .. } => renderer.trim_hidden(),
+            #[cfg(feature = "gpu")]
+            Backend::Gpu(gpu) => gpu.trim_hidden(),
         }
     }
 }

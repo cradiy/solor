@@ -43,6 +43,8 @@ import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.abs
 import org.xmlpull.v1.XmlPullParser
 
+private const val IDLE_TRIM_DELAY_MS = 3_000L
+
 internal object Bridge {
     init { System.loadLibrary("solor_app") }
 
@@ -56,6 +58,7 @@ internal object Bridge {
     @JvmStatic external fun appForegroundChanged(foreground: Boolean)
     @JvmStatic external fun colorSchemeChanged(scheme: Int)
     @JvmStatic external fun accentColorChanged(argb: Int)
+    @JvmStatic external fun trimIdle()
     @JvmStatic external fun trimMemory(level: Int)
     @JvmStatic external fun thermalStatusChanged(status: Int)
     @JvmStatic external fun audioOutputsChanged()
@@ -324,6 +327,7 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
         private set
 
     private val delayedFrame = Runnable { requestFrame() }
+    private val idleTrim = Runnable { Bridge.trimIdle() }
     private val longPress = Runnable {
         val active = activeSelectionSession()
         if (!tap || active == 0L || !canAcceptIme() ||
@@ -358,7 +362,12 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
                 queueFrame(FrameRequest.CONTINUOUS)
             } else {
                 if (queued == FrameRequest.RESERVED) stopFrames()
-                if (delay > 0L && queued == FrameRequest.IDLE) handler.postDelayed(delayedFrame, delay)
+                if (queued == FrameRequest.IDLE) {
+                    if (delay > 0L) handler.postDelayed(delayedFrame, delay)
+                    if (delay < 0L || delay > IDLE_TRIM_DELAY_MS) {
+                        handler.postDelayed(idleTrim, IDLE_TRIM_DELAY_MS)
+                    }
+                }
             }
         }
     }
@@ -647,12 +656,16 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
     private fun queueFrame(request: FrameRequest) {
         if (!resumed || !attached || disposed) return
         handler.removeCallbacks(delayedFrame)
-        if (queued == FrameRequest.IDLE) choreographer.postFrameCallback(frame)
+        if (queued == FrameRequest.IDLE) {
+            handler.removeCallbacks(idleTrim)
+            choreographer.postFrameCallback(frame)
+        }
         if (queued != FrameRequest.CONTINUOUS) queued = request
     }
 
     private fun stopFrames() {
         handler.removeCallbacks(delayedFrame)
+        handler.removeCallbacks(idleTrim)
         choreographer.removeFrameCallback(frame)
         queued = FrameRequest.IDLE
     }

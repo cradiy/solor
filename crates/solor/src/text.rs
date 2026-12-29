@@ -961,6 +961,10 @@ type PlatformFamilyProvider = fn() -> Option<String>;
 type SharedSystemEngineKey = (Option<String>, bool);
 
 thread_local! {
+    #[cfg_attr(
+        target_os = "android",
+        allow(clippy::missing_const_for_thread_local, reason = "Android TLS expansion creates additional non-const initializers")
+    )]
     static SHARED_SYSTEM_ENGINES: RefCell<Vec<(SharedSystemEngineKey, Weak<RefCell<Engine>>)>> =
         const { RefCell::new(Vec::new()) };
 }

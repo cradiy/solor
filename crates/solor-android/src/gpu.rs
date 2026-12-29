@@ -1,5 +1,5 @@
 //! Vulkan GPU presentation on Android `ANativeWindow` surfaces via `wgpu`.
-use crate::surface;
+use crate::{AndroidFrame, surface};
 use anyhow::{Context, Result, bail};
 use solor::{
     ViewFrame,
@@ -7,18 +7,14 @@ use solor::{
     platform::{GpuMemoryPolicy, WindowBackground},
     raster::{DeviceSize, RasterScale},
 };
-use solor_render_gpu::{GpuRenderHooks, GpuRequirements, Renderer, WindowGpuContext};
+use solor_render_gpu::{
+    GpuRenderHooks, GpuRequirements, PresentedFrame, Renderer, WindowGpuContext,
+};
 use std::rc::Rc;
 use wgpu::{
     CurrentSurfaceTexture as Acquisition,
     rwh::{AndroidDisplayHandle, AndroidNdkWindowHandle},
 };
-
-pub(crate) enum DrawOutcome {
-    Presented,
-    Retry,
-    Skipped,
-}
 
 struct ActiveSurface {
     // SAFETY: `surface` must drop before `native` so `wgpu` destroys the `VkSurfaceKHR`
@@ -27,6 +23,23 @@ struct ActiveSurface {
     native: surface::Surface,
     config: wgpu::SurfaceConfiguration,
     configured: bool,
+    presented: PresentedFrame,
+}
+
+impl ActiveSurface {
+    fn new(
+        surface: wgpu::Surface<'static>,
+        native: surface::Surface,
+        config: wgpu::SurfaceConfiguration,
+    ) -> Self {
+        Self {
+            surface,
+            native,
+            config,
+            configured: false,
+            presented: PresentedFrame::default(),
+        }
+    }
 }
 
 #[allow(unsafe_code)]
@@ -403,12 +416,7 @@ impl GpuPresenter {
             memory_policy,
             requirements,
             hooks,
-            active: Some(ActiveSurface {
-                surface,
-                native,
-                config,
-                configured: false,
-            }),
+            active: Some(ActiveSurface::new(surface, native, config)),
             instance,
             adapter,
             device,
@@ -484,12 +492,7 @@ impl GpuPresenter {
             self.prefer_transparent,
         )?;
         self.clear = clear;
-        self.active = Some(ActiveSurface {
-            surface,
-            native,
-            config,
-            configured: false,
-        });
+        self.active = Some(ActiveSurface::new(surface, native, config));
         Ok(())
     }
 
@@ -504,6 +507,21 @@ impl GpuPresenter {
         self.active.is_some()
     }
 
+    pub(crate) fn trim_idle(&mut self) {
+        if let Ok(mut renderer) = self.fills.try_borrow_mut() {
+            renderer.trim_idle_targets();
+        }
+    }
+
+    pub(crate) fn trim_hidden(&mut self) {
+        if let Some(active) = &mut self.active {
+            active.presented.invalidate();
+        }
+        if let Ok(mut renderer) = self.fills.try_borrow_mut() {
+            renderer.trim_cache();
+        }
+    }
+
     #[cfg(feature = "video")]
     pub(crate) fn supports_underlay_cutout(&self) -> bool {
         self.active
@@ -513,40 +531,56 @@ impl GpuPresenter {
 
     pub(crate) fn render(
         &mut self,
-        frame: &ViewFrame,
+        frame: ViewFrame,
         size: Size,
         scale: RasterScale,
-    ) -> Result<DrawOutcome> {
+        reset: bool,
+    ) -> Result<AndroidFrame> {
         if self.watch.is_lost() {
-            return Ok(DrawOutcome::Retry);
+            return Ok(AndroidFrame::Retry);
         }
+        let animate = frame.requests_animation_frame();
         let Some(active_ref) = &self.active else {
-            return Ok(DrawOutcome::Skipped);
+            return Ok(AndroidFrame::Skipped { animate });
         };
         let (effective_scale, physical) =
             budgeted_gpu_target(size, scale, self.device.limits().max_texture_dimension_2d)?;
         let needs_configure = !active_ref.configured
             || (active_ref.config.width, active_ref.config.height)
                 != (physical.width, physical.height);
-        if needs_configure && active_ref.configured {
+        if !needs_configure {
+            let renderer = self.fills.try_borrow()?;
+            if active_ref.presented.is_unchanged(
+                &frame,
+                physical,
+                effective_scale,
+                self.clear,
+                reset,
+                &self.hooks,
+                &renderer,
+            ) {
+                return Ok(AndroidFrame::Ready { animate });
+            }
+        } else if active_ref.configured {
             // Wait for queued frames against the old swapchain before reconfiguring on Android.
             self.wait_idle();
         }
         let active = self.active.as_mut().expect("checked active surface");
         if needs_configure {
+            active.presented.invalidate();
             active.config.width = physical.width;
             active.config.height = physical.height;
             active.surface.configure(&self.device, &active.config);
             active.configured = true;
         }
         let texture = match active.surface.get_current_texture() {
-            _ if self.watch.is_lost() => return Ok(DrawOutcome::Retry),
+            _ if self.watch.is_lost() => return Ok(AndroidFrame::Retry),
             // Android frequently reports `Suboptimal` on rotated surfaces when SurfaceFlinger
             // performs composition transform; presenting directly avoids per-frame swapchain churn.
             Acquisition::Success(t) | Acquisition::Suboptimal(t) => t,
             Acquisition::Outdated => {
                 active.configured = false;
-                return Ok(DrawOutcome::Retry);
+                return Ok(AndroidFrame::Retry);
             }
             Acquisition::Lost => {
                 // Drop `VkSurfaceKHR` while idle before creating a replacement for the same `ANativeWindow`.
@@ -565,33 +599,31 @@ impl GpuPresenter {
                     self.prefer_transparent,
                 )?;
                 self.clear = clear;
-                self.active = Some(ActiveSurface {
-                    surface,
-                    native,
-                    config,
-                    configured: false,
-                });
-                return Ok(DrawOutcome::Retry);
+                self.active = Some(ActiveSurface::new(surface, native, config));
+                return Ok(AndroidFrame::Retry);
             }
-            Acquisition::Timeout => return Ok(DrawOutcome::Retry),
-            Acquisition::Occluded => return Ok(DrawOutcome::Skipped),
+            Acquisition::Timeout => return Ok(AndroidFrame::Retry),
+            Acquisition::Occluded => return Ok(AndroidFrame::Skipped { animate }),
             Acquisition::Validation => bail!("Android GPU surface acquisition failed validation"),
         };
         let view = texture.texture.create_view(&Default::default());
         let drawn = self.hooks.draw(
             &mut *self.fills.try_borrow_mut()?,
-            frame,
+            &frame,
             &view,
             physical,
             effective_scale,
             self.clear,
         );
         if self.watch.is_lost() {
-            return Ok(DrawOutcome::Retry);
+            return Ok(AndroidFrame::Retry);
         }
         drawn?;
         self.queue.present(texture);
-        Ok(DrawOutcome::Presented)
+        active
+            .presented
+            .record(frame, physical, effective_scale, self.clear, &self.hooks);
+        Ok(AndroidFrame::Ready { animate })
     }
 }
 

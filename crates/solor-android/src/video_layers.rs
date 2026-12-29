@@ -10,6 +10,7 @@ use solor::{
 use solor_media_core::AndroidVideoFrame;
 use std::{
     collections::{BTreeMap, BTreeSet},
+    rc::Rc,
     sync::Arc,
 };
 
@@ -65,7 +66,11 @@ impl VideoLayerSync {
     ) -> Result<()> {
         let viewport = Clip::canvas(scale.buffer_size(size)?);
         let mut sessions = BTreeMap::new();
-        collect_sessions(frame.draws(), &mut sessions);
+        let mut has_empty_images = false;
+        visit_videos(frame.draws(), &mut |frame| {
+            *sessions.entry(frame.session).or_default() += 1;
+            has_empty_images |= frame.rgba.is_none();
+        });
         if self.has_video || !sessions.is_empty() {
             let allow_underlay = match mode {
                 CutoutMode::CpuUnderlay => true,
@@ -106,10 +111,9 @@ impl VideoLayerSync {
                 }
             };
             self.has_video = !sessions.is_empty();
-            let draws = frame.draws_mut();
             for entry in candidates {
                 if entry.live && ready.contains(&entry.session) {
-                    draws[entry.index] = match mode {
+                    frame.draws_mut()[entry.index] = match mode {
                         CutoutMode::CpuUnderlay => cutout(entry.rect, scale),
                         #[cfg(feature = "gpu")]
                         CutoutMode::GpuDestinationOut => gpu_cutout(entry.rect, scale),
@@ -118,7 +122,9 @@ impl VideoLayerSync {
                     };
                 }
             }
-            remove_empty_images(draws);
+            if has_empty_images {
+                remove_empty_images(frame.draws_mut());
+            }
         }
         Ok(())
     }
@@ -134,24 +140,25 @@ fn video(fill: &Fill) -> Option<&AndroidVideoFrame> {
     surface.backing()?.downcast_ref()
 }
 
-fn collect_sessions(draws: &[Draw], sessions: &mut BTreeMap<i64, usize>) {
+fn visit_videos(draws: &[Draw], visit: &mut impl FnMut(&AndroidVideoFrame)) {
     for draw in draws {
         match draw {
-            Draw::Masked { mask, content, .. }
-            | Draw::LayerPair {
-                inputs: [mask, content],
-                ..
-            } => {
-                collect_sessions(mask, sessions);
-                collect_sessions(content, sessions);
+            Draw::Masked { mask, content, .. } => {
+                visit_videos(mask, visit);
+                visit_videos(content, visit);
+            }
+            Draw::LayerPair { inputs, .. } => {
+                for input in inputs {
+                    visit_videos(input, visit);
+                }
             }
             Draw::ProgressiveBlur { content: draws, .. }
             | Draw::Pixelate { content: draws, .. }
             | Draw::Bloom { content: draws, .. }
-            | Draw::Group { draws, .. } => collect_sessions(draws, sessions),
+            | Draw::Group { draws, .. } => visit_videos(draws, visit),
             Draw::Fill { fill, .. } | Draw::Polygon { fill, .. } => {
                 if let Some(frame) = video(fill) {
-                    *sessions.entry(frame.session).or_default() += 1;
+                    visit(frame);
                 }
             }
             _ => {}
@@ -296,13 +303,18 @@ fn reads_backdrop(draw: &Draw) -> bool {
 fn remove_empty_images(draws: &mut [Draw]) {
     for draw in draws {
         match draw {
-            Draw::Masked { mask, content, .. }
-            | Draw::LayerPair {
-                inputs: [mask, content],
-                ..
-            } => {
+            Draw::Masked { mask, content, .. } => {
                 remove_empty_images(mask);
                 remove_empty_images(content);
+            }
+            Draw::LayerPair { inputs, .. } => {
+                for input in inputs {
+                    let mut empty = false;
+                    visit_videos(input, &mut |frame| empty |= frame.rgba.is_none());
+                    if empty {
+                        remove_empty_images(Rc::make_mut(input).as_mut_slice());
+                    }
+                }
             }
             Draw::ProgressiveBlur { content: draws, .. }
             | Draw::Pixelate { content: draws, .. }

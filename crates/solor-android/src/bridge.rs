@@ -18,8 +18,8 @@ use solor::{
     keyboard::{Key, KeyEvent, KeyState, Modifiers, NamedKey},
     layout::Origin,
     platform::{
-        AppLifecycle, HapticFeedback, ScreenOrientation, SystemBarAppearance, SystemBarStyle,
-        WindowEvent, WindowHandler, WindowInsets, evdev::physical_key,
+        AppLifecycle, HapticFeedback, MemoryTrimLevel, ScreenOrientation, SystemBarAppearance,
+        SystemBarStyle, WindowEvent, WindowHandler, WindowInsets, evdev::physical_key,
     },
     pointer::{PointerButton, PointerId, PointerInput, PointerKind, PointerSample, ScrollDelta},
     raster::RasterScale,
@@ -303,6 +303,7 @@ pub fn initialize(vm: JavaVM, entry: fn() -> ExitCode) -> Result<()> {
             "(Z)V",
             app_foreground_changed as *mut c_void,
         ),
+        method("trimIdle", "()V", trim_idle as *mut c_void),
         method("trimMemory", "(I)V", trim_memory as *mut c_void),
         method(
             "thermalStatusChanged",
@@ -556,7 +557,11 @@ extern "system" fn app_foreground_changed(
         // Activity callbacks run even when the host has stopped scheduling frames.
         // Keep session borrows out of listeners that call back into window services.
         if let Ok(life) = services::current_window() {
-            life.lifecycle.update(lifecycle_phase(foreground));
+            let phase = lifecycle_phase(foreground);
+            life.lifecycle.update(phase);
+            if phase == AppLifecycle::Background {
+                trim_caches(true);
+            }
         }
         Ok(())
     });
@@ -601,10 +606,36 @@ extern "system" fn accent_color_changed(mut env: JNIEnv<'_>, _: JClass<'_>, argb
     });
 }
 
+fn trim_caches(release_retained: bool) {
+    SESSION.with_borrow_mut(|session| {
+        if let Some(ui) = session.as_mut().and_then(|session| session.ui.as_mut()) {
+            if release_retained {
+                ui.trim_hidden();
+            } else {
+                ui.trim_idle();
+            }
+        }
+    });
+}
+
+extern "system" fn trim_idle(mut env: JNIEnv<'_>, _: JClass<'_>) {
+    call(&mut env, |_| {
+        trim_caches(false);
+        Ok(())
+    });
+}
+
 extern "system" fn trim_memory(mut env: JNIEnv<'_>, _: JClass<'_>, level: jint) {
     call(&mut env, |_| {
-        if let Ok(life) = services::current_window() {
-            life.resources.trim_memory(level);
+        if let Ok(life) = services::current_window()
+            && let Some(level) = life.resources.trim_memory(level)
+        {
+            match level {
+                // onStop owns the hidden transition. A posted UI_HIDDEN can arrive after resume.
+                MemoryTrimLevel::UiHidden => {}
+                MemoryTrimLevel::Moderate => trim_caches(false),
+                MemoryTrimLevel::Background | MemoryTrimLevel::Critical => trim_caches(true),
+            }
         }
         Ok(())
     });
@@ -837,7 +868,7 @@ extern "system" fn draw(mut env: JNIEnv<'_>, _: JClass<'_>, timestamp: jlong) ->
                 ui.handles_back()? || session.life.close_guard.borrow().is_some(),
             )?;
             let animate = match frame {
-                super::AndroidFrame::Presented { animate } => {
+                super::AndroidFrame::Ready { animate } => {
                     ui.frame_submitted()?;
                     animate
                 }
