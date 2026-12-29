@@ -46,8 +46,8 @@ use solor::{
     Render, Ui, ViewFrame,
     layout::Size,
     platform::{
-        GpuMemoryPolicy, HapticFeedback, InsetHandling, PlatformWindow, Presentation, Renderer,
-        ScreenOrientation, SystemBarAppearance, ViewRenderer, WindowHandle, WindowInsets,
+        FrameStats, GpuMemoryPolicy, HapticFeedback, InsetHandling, PlatformWindow, Presentation,
+        Renderer, ScreenOrientation, SystemBarAppearance, ViewRenderer, WindowHandle, WindowInsets,
         WindowOptions, WindowState, WindowSubscription,
     },
     raster::RasterScale,
@@ -104,7 +104,7 @@ thread_local! {
 pub(crate) struct AndroidPresentation;
 
 pub(crate) enum AndroidFrame {
-    Ready { animate: bool },
+    Ready { animate: bool, submitted: bool },
     Retry,
     Skipped { animate: bool },
 }
@@ -208,11 +208,12 @@ impl ViewRenderer for AndroidRenderer {
                 let Some(surface) = surface.as_ref() else {
                     return Ok(AndroidFrame::Skipped { animate });
                 };
-                if (*needs_present || !raster.damage.is_empty()) && !surface.submit(&raster)? {
+                let submitted = *needs_present || !raster.damage.is_empty();
+                if submitted && !surface.submit(&raster)? {
                     return Ok(AndroidFrame::Retry);
                 }
                 *needs_present = false;
-                Ok(AndroidFrame::Ready { animate })
+                Ok(AndroidFrame::Ready { animate, submitted })
             }
             #[cfg(feature = "gpu")]
             Backend::Gpu(gpu) => gpu.render(frame, size, scale, reset),
@@ -297,6 +298,8 @@ impl Session {
 
 struct WindowLife {
     pub(crate) schedule: solor::platform::FrameSchedule,
+    rendered: Cell<u64>,
+    submitted: Cell<u64>,
     text_shaper: std::cell::OnceCell<solor::TextShaper>,
     #[cfg(feature = "gpu")]
     gpu_hooks: std::cell::OnceCell<std::rc::Weak<solor_render_gpu::GpuRenderHooks>>,
@@ -350,6 +353,15 @@ impl WindowLife {
 impl PlatformWindow for WindowLife {
     fn frame_schedule(&self) -> Option<&solor::platform::FrameSchedule> {
         Some(&self.schedule)
+    }
+
+    fn frame_stats(&self) -> Option<FrameStats> {
+        Some(FrameStats {
+            sampled_at: solor::Instant::now(),
+            rendered: self.rendered.get(),
+            submitted: self.submitted.get(),
+            presented: None,
+        })
     }
 
     fn request_redraw(&self) {

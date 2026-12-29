@@ -559,7 +559,10 @@ impl GpuPresenter {
                 &self.hooks,
                 &renderer,
             ) {
-                return Ok(AndroidFrame::Ready { animate });
+                return Ok(AndroidFrame::Ready {
+                    animate,
+                    submitted: false,
+                });
             }
         } else if active_ref.configured {
             // Wait for queued frames against the old swapchain before reconfiguring on Android.
@@ -623,7 +626,10 @@ impl GpuPresenter {
         active
             .presented
             .record(frame, physical, effective_scale, self.clear, &self.hooks);
-        Ok(AndroidFrame::Ready { animate })
+        Ok(AndroidFrame::Ready {
+            animate,
+            submitted: true,
+        })
     }
 }
 

@@ -461,6 +461,8 @@ extern "system" fn attach(
                     ui: None,
                     life: Rc::new(WindowLife {
                         schedule: Default::default(),
+                        rendered: Cell::new(0),
+                        submitted: Cell::new(0),
                         text_shaper: Default::default(),
                         #[cfg(feature = "gpu")]
                         gpu_hooks: Default::default(),
@@ -868,7 +870,12 @@ extern "system" fn draw(mut env: JNIEnv<'_>, _: JClass<'_>, timestamp: jlong) ->
                 ui.handles_back()? || session.life.close_guard.borrow().is_some(),
             )?;
             let animate = match frame {
-                super::AndroidFrame::Ready { animate } => {
+                super::AndroidFrame::Ready { animate, submitted } => {
+                    let life = &session.life;
+                    life.rendered.set(life.rendered.get() + 1);
+                    if submitted {
+                        life.submitted.set(life.submitted.get() + 1);
+                    }
                     ui.frame_submitted()?;
                     animate
                 }
