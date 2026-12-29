@@ -48,7 +48,7 @@ pub use lifecycle::{app_lifecycle, observe_app_lifecycle};
 #[cfg(feature = "tray")]
 pub use native::StatusNotifier;
 pub use native::system_ui_font;
-use native::{Event, NativeWindow};
+use native::{Event, NativeWindow, Repaint};
 #[cfg(feature = "notifications")]
 pub use notifications::{NotificationCenter, WindowsNotificationRegistration};
 use ownership::Ownership;
@@ -643,7 +643,7 @@ trait Target: Presentation {
         window: &Window,
         frame: Self::Frame<'_>,
         size: DeviceSize,
-        repaint: bool,
+        repaint: Option<Repaint>,
     ) -> Result<Submission>;
 }
 
@@ -654,7 +654,7 @@ impl Target for Rgba8 {
         window: &Window,
         frame: Self::Frame<'_>,
         size: DeviceSize,
-        repaint: bool,
+        repaint: Option<Repaint>,
     ) -> Result<Submission> {
         let callback = frame.request_callback;
         let submitted = window.native.present(frame, size, repaint)?;
@@ -861,18 +861,20 @@ impl<T: Target> Mounted for View<T> {
             w.surface_limit.set(None);
             w.dirty.set(true);
         }
-        let repaint = w.native.repaint();
+        let repaint = w.native.take_repaint();
         let deadline = self.handler.next_redraw();
         // A dirty view can return Instant::now() on every query.
         let now = Instant::now();
-        let redraw = repaint || w.dirty.get() || deadline.is_some_and(|next| next <= now);
+        let redraw = repaint.is_some() || w.dirty.get() || deadline.is_some_and(|next| next <= now);
         if !redraw && let Some(provider) = w.native.accessibility() {
             self.semantics.sync(provider, self.handler.as_mut(), None)?;
         }
         if !redraw && !self.callback_pending {
             return Ok(deadline);
         }
-        if !repaint && let Some(last) = self.last_frame {
+        if repaint.is_none()
+            && let Some(last) = self.last_frame
+        {
             let earliest = last + w.interval();
             if now < earliest {
                 return Ok(Some(earliest));

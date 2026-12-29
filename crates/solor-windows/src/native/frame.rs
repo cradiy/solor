@@ -167,7 +167,7 @@ impl NativeWindow {
             self.restore_frame()?;
         }
         self.sync_corners();
-        self.messages.repaint.set(true);
+        self.messages.repaint.set(Some(Repaint::Full));
         self.sync_menu_bar()
     }
 

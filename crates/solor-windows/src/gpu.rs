@@ -19,7 +19,7 @@ use solor_render_gpu::{
 };
 use wgpu::{CurrentSurfaceTexture as Acquisition, rwh::WindowsDisplayHandle};
 
-use super::{Submission, SurfaceLimit, Target, Window, WindowsApplication};
+use super::{Repaint, Submission, SurfaceLimit, Target, Window, WindowsApplication};
 
 impl WindowsApplication {
     /// Configures the device shared by GPU windows. CPU-only sessions do not open a device.
@@ -162,7 +162,7 @@ impl Presentation for Presenter {
 impl Target for Presenter {
     const DIRECT_COMPOSITION: bool = true;
 
-    fn submit(_: &Window, frame: Frame, _: DeviceSize, _: bool) -> Result<Submission> {
+    fn submit(_: &Window, frame: Frame, _: DeviceSize, _: Option<Repaint>) -> Result<Submission> {
         Ok(match frame {
             Frame::Ready(queue, texture, animate) => {
                 queue.present(texture);

@@ -233,7 +233,7 @@ impl NativeWindow {
             }
         }
         self.messages.refit.set(true);
-        self.messages.repaint.set(true);
+        self.messages.repaint.set(Some(Repaint::Full));
         Ok(())
     }
 

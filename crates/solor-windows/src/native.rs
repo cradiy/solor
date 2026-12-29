@@ -236,6 +236,12 @@ enum Mapping {
     Hidden,
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum Repaint {
+    Full,
+    Region(Clip),
+}
+
 struct Messages {
     accessibility: Option<crate::accessibility::Provider>,
     mapping: Cell<Mapping>,
@@ -250,7 +256,7 @@ struct Messages {
     custom_frame: Cell<bool>,
     moving: Cell<bool>,
     queue: RefCell<VecDeque<Event>>,
-    repaint: Cell<bool>,
+    repaint: Cell<Option<Repaint>>,
     appearance_dirty: Cell<bool>,
     restore: Cell<Option<frame::Restore>>,
     pending_fullscreen: Cell<Option<bool>>,
@@ -466,7 +472,7 @@ impl NativeWindow {
                 custom_frame: Cell::new(custom),
                 moving: Cell::new(false),
                 queue: RefCell::default(),
-                repaint: Cell::new(true),
+                repaint: Cell::new(Some(Repaint::Full)),
                 appearance_dirty: Cell::new(true),
                 restore: Cell::default(),
                 pending_fullscreen: Cell::default(),
@@ -575,7 +581,8 @@ impl NativeWindow {
     pub(super) fn pending(&self) -> bool {
         !self.messages.queue.borrow().is_empty()
             || self.messages.appearance_dirty.get()
-            || ((self.messages.repaint.get() || self.messages.pending_fullscreen.get().is_some())
+            || ((self.messages.repaint.get().is_some()
+                || self.messages.pending_fullscreen.get().is_some())
                 && self.can_present())
     }
 
@@ -591,8 +598,8 @@ impl NativeWindow {
         self.messages.queue.borrow_mut().pop_front()
     }
 
-    pub(super) fn repaint(&self) -> bool {
-        self.messages.repaint.replace(false)
+    pub(super) fn take_repaint(&self) -> Option<Repaint> {
+        self.messages.repaint.take()
     }
 
     pub(super) fn cursor(&self, cursor: Cursor) {
@@ -916,16 +923,19 @@ impl NativeWindow {
 
     pub(super) fn present(
         &self,
-        frame: RasterFrame<'_>,
+        mut frame: RasterFrame<'_>,
         expected: DeviceSize,
-        repaint: bool,
+        repaint: Option<Repaint>,
     ) -> Result<bool> {
         frame.validate(expected)?;
         let canvas = Clip::canvas(expected);
-        let rects = if repaint {
-            std::slice::from_ref(&canvas)
-        } else {
-            frame.damage.rects()
+        let rects = match repaint {
+            Some(Repaint::Full) => std::slice::from_ref(&canvas),
+            Some(Repaint::Region(region)) => {
+                frame.damage.include(region.intersect(canvas));
+                frame.damage.rects()
+            }
+            None => frame.damage.rects(),
         };
         if rects.is_empty() || canvas.empty() {
             return Ok(false);
@@ -1225,25 +1235,38 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                     return 0;
                 }
                 WM_PAINT => {
-                    ValidateRect(hwnd, null());
-                    m.repaint.set(true);
+                    let mut rect = RECT::default();
+                    if GetUpdateRect(hwnd, &mut rect, 0) != 0 {
+                        ValidateRect(hwnd, &rect);
+                        let region = Clip {
+                            left: rect.left.into(),
+                            top: rect.top.into(),
+                            right: rect.right.into(),
+                            bottom: rect.bottom.into(),
+                        };
+                        m.repaint.set(Some(match m.repaint.get() {
+                            Some(Repaint::Full) => Repaint::Full,
+                            Some(Repaint::Region(old)) => Repaint::Region(old.union(region)),
+                            None => Repaint::Region(region),
+                        }));
+                    }
                     m.redraw_during_move();
                     return 0;
                 }
-                WM_SIZE => m.repaint.set(true),
+                WM_SIZE => m.repaint.set(Some(Repaint::Full)),
                 WM_SHOWWINDOW if wp != 0 => {
                     // DefWindowProc would reopen a dialog hidden by the app
                     // while its owner was minimized.
                     if lp == SW_PARENTOPENING as isize && m.mapping.get() != Mapping::Mapped {
                         return 0;
                     }
-                    m.repaint.set(true);
+                    m.repaint.set(Some(Repaint::Full));
                 }
                 WM_ENTERSIZEMOVE => m.moving.set(true),
                 WM_EXITSIZEMOVE => {
                     m.moving.set(false);
                     m.refit.set(true);
-                    m.repaint.set(true);
+                    m.repaint.set(Some(Repaint::Full));
                 }
                 WM_SETTINGCHANGE
                 | WM_THEMECHANGED
@@ -1258,7 +1281,7 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                     if m.pending_fullscreen.get().is_none() {
                         m.pending_fullscreen.set(Some(true));
                     }
-                    m.repaint.set(true);
+                    m.repaint.set(Some(Repaint::Full));
                     return 0;
                 }
                 WM_DISPLAYCHANGE => m.refit.set(true),
@@ -1274,7 +1297,7 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                         rect.bottom - rect.top,
                         SWP_NOZORDER | SWP_NOACTIVATE,
                     );
-                    m.repaint.set(true);
+                    m.repaint.set(Some(Repaint::Full));
                     return 0;
                 }
                 WM_GETMINMAXINFO if lp != 0 && m.restore.get().is_none() => {
