@@ -8,6 +8,8 @@ pub enum AppMenuPresentation {
     /// The application presents its own menu locally.
     #[default]
     Local,
+    /// The host presents a native menu bar inside this window's frame.
+    Window,
     /// The compositor or desktop shell presents the exported menu globally.
     Global,
 }

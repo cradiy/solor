@@ -1,18 +1,15 @@
 #[cfg(feature = "network")]
 mod buffer;
 mod decode;
-#[cfg(feature = "network")]
-use crate::network::HttpReader;
 use anyhow::{Context, Result, ensure};
 use decode::DecodedAudio;
 use rodio::{DeviceSinkBuilder, MixerDeviceSink, Player, Source, source::EmptyCallback};
 use solor_media_core::{
-    AudioBackend, AudioSession, MediaSource, PlaybackObserver, PlaybackState, PlaybackTimeline,
-    TrackMetadata,
+    AudioBackend, AudioSession, MediaOpenCancellation, MediaSource, PlaybackObserver,
+    PlaybackState, PlaybackTimeline, TrackMetadata,
 };
 use std::{
     fs::File,
-    path::Path,
     sync::{
         Arc, Mutex,
         atomic::{AtomicU64, Ordering},
@@ -36,8 +33,18 @@ impl AudioBackend for SystemAudioBackend {
         source: &MediaSource,
         notify: PlaybackObserver,
     ) -> Result<Box<dyn AudioSession>> {
+        self.open_cancellable(source, notify, Arc::default())
+    }
+
+    fn open_cancellable(
+        &mut self,
+        source: &MediaSource,
+        notify: PlaybackObserver,
+        cancel: Arc<MediaOpenCancellation>,
+    ) -> Result<Box<dyn AudioSession>> {
         let mut metadata = TrackMetadata::default();
-        let audio = prepare(source, Duration::ZERO, Some(&mut metadata))?;
+        let audio = prepare(source, Duration::ZERO, Some(&mut metadata), &cancel)?;
+        ensure!(!cancel.is_cancelled(), "audio open cancelled");
         let notify: Arc<dyn Fn(PlaybackState) + Send + Sync> = notify.into();
         let errors = notify.clone();
         let mut device = DeviceSinkBuilder::from_default_device()
@@ -58,10 +65,20 @@ impl AudioBackend for SystemAudioBackend {
             audio.seekable,
             audio.clock.clone(),
         );
-        let player = queue(&device, audio, &transport, 0, &notify);
+        let player = queue(
+            &device,
+            audio.samples,
+            audio.failure,
+            &transport,
+            0,
+            &notify,
+        );
         notify(PlaybackState::Paused);
         Ok(Box::new(Session {
             source: source.clone(),
+            #[cfg(feature = "network")]
+            stream: audio.stream,
+            cancel,
             metadata: Arc::new(metadata),
             seekable,
             clock,
@@ -78,7 +95,7 @@ impl AudioBackend for SystemAudioBackend {
 type Notify = Arc<dyn Fn(PlaybackState) + Send + Sync>;
 
 #[cfg(feature = "network")]
-impl Input for HttpReader {
+impl Input for crate::network::HttpReader {
     fn is_seekable(&self) -> bool {
         self.is_seekable()
     }
@@ -101,6 +118,8 @@ impl AudioClock {
 }
 
 struct Audio {
+    #[cfg(feature = "network")]
+    stream: Option<buffer::Stream>,
     samples: Box<dyn Source + Send>,
     seekable: bool,
     clock: AudioClock,
@@ -111,52 +130,36 @@ fn prepare(
     source: &MediaSource,
     position: Duration,
     metadata: Option<&mut TrackMetadata>,
+    cancel: &Arc<MediaOpenCancellation>,
 ) -> Result<Audio> {
-    let open_file = |path: &Path| -> Result<(Box<dyn Input>, _)> {
-        Ok((
-            Box::new(File::open(path).with_context(|| format!("open {}", path.display()))?),
-            Arc::<Mutex<Option<String>>>::default(),
-        ))
-    };
-    let (input, failure) = match source {
-        MediaSource::File(path) => open_file(path)?,
-        MediaSource::Handle(file) => {
-            open_file(file.path().context("audio file has no native path")?)?
-        }
+    ensure!(!cancel.is_cancelled(), "audio open cancelled");
+    let path = match source {
+        MediaSource::File(path) => path.as_path(),
+        MediaSource::Handle(file) => file.path().context("audio file has no native path")?,
         #[cfg(feature = "network")]
         MediaSource::Url(request) => {
-            let reader = HttpReader::open_request(request).context("open network audio")?;
-            let failure = reader.failure.clone();
-            (Box::new(reader) as Box<dyn Input>, failure)
+            return buffer::open(request.clone(), position, metadata, cancel);
         }
         #[cfg(not(feature = "network"))]
         MediaSource::Url(_) => {
             anyhow::bail!("HTTP(S) playback requires the solor-media-backend network feature")
         }
     };
+    let input = File::open(path).with_context(|| format!("open {}", path.display()))?;
+    let failure = Arc::<Mutex<Option<String>>>::default();
     let seekable = input.is_seekable();
-    let decoded = DecodedAudio::open(
-        input,
-        position,
-        failure.clone(),
-        metadata,
-        !matches!(source, MediaSource::Url(_)),
-    )
-    .context("decode audio")?;
+    let decoded = DecodedAudio::open(Box::new(input), position, failure.clone(), metadata, true)
+        .context("decode audio")?;
     let clock = AudioClock::default();
-    let samples: Box<dyn Source + Send> = match source {
-        #[cfg(feature = "network")]
-        MediaSource::Url(_) => Box::new(buffer::BufferedAudio::new(decoded, clock.clone())?),
-        _ => {
-            let clock = clock.clone();
-            Box::new(
-                decoded.periodic_access(Duration::from_millis(5), move |source| {
-                    clock.publish(source.position_seconds());
-                }),
-            )
-        }
-    };
+    let published = clock.clone();
+    let samples = Box::new(
+        decoded.periodic_access(Duration::from_millis(5), move |source| {
+            published.publish(source.position_seconds());
+        }),
+    );
     Ok(Audio {
+        #[cfg(feature = "network")]
+        stream: None,
         samples,
         clock,
         seekable,
@@ -170,8 +173,11 @@ struct Transport {
 }
 
 struct Session {
+    #[cfg(feature = "network")]
+    stream: Option<buffer::Stream>,
     metadata: Arc<TrackMetadata>,
     source: MediaSource,
+    cancel: Arc<MediaOpenCancellation>,
     seekable: bool,
     clock: AudioClock,
     player: Player,
@@ -184,15 +190,15 @@ struct Session {
 
 fn queue(
     device: &MixerDeviceSink,
-    audio: Audio,
+    samples: Box<dyn Source + Send>,
+    failure: Arc<Mutex<Option<String>>>,
     transport: &Arc<Mutex<Transport>>,
     revision: u64,
     notify: &Notify,
 ) -> Player {
     let player = Player::connect_new(device.mixer());
     player.pause();
-    player.append(audio.samples);
-    let failure = audio.failure;
+    player.append(samples);
     let transport = transport.clone();
     let notify = notify.clone();
     player.append(EmptyCallback::new(Box::new(move || {
@@ -276,21 +282,13 @@ impl AudioSession for Session {
     }
 
     fn stop(&mut self) -> Result<()> {
-        let mut transport = self.transport.lock().unwrap();
-        transport.revision += 1;
-        self.player.stop();
-        transport.state = PlaybackState::Stopped;
-        (self.notify)(PlaybackState::Stopped);
+        self.stop_at(PlaybackState::Stopped);
         Ok(())
     }
 
     fn seek(&mut self, position: Duration) -> Result<()> {
         if !position.is_zero() && self.duration.is_some_and(|end| position >= end) {
-            let mut transport = self.transport.lock().unwrap();
-            transport.revision += 1;
-            self.player.stop();
-            transport.state = PlaybackState::Ended;
-            (self.notify)(PlaybackState::Ended);
+            self.stop_at(PlaybackState::Ended);
             return Ok(());
         }
         self.reset(position)
@@ -298,8 +296,20 @@ impl AudioSession for Session {
 }
 
 impl Session {
+    fn stop_at(&mut self, state: PlaybackState) {
+        {
+            let mut transport = self.transport.lock().unwrap();
+            transport.revision += 1;
+            self.player.stop();
+            transport.state = state.clone();
+            (self.notify)(state);
+        }
+        #[cfg(feature = "network")]
+        self.stream.take();
+    }
+
     fn reset(&mut self, position: Duration) -> Result<()> {
-        let audio = prepare(&self.source, position, None)?;
+        let audio = prepare(&self.source, position, None, &self.cancel)?;
         let duration = audio.samples.total_duration();
         let (revision, playing) = {
             let mut transport = self.transport.lock().unwrap();
@@ -321,7 +331,18 @@ impl Session {
         let speed = self.player.speed();
         self.offset = position;
         self.player.stop();
-        self.player = queue(&self.device, audio, &self.transport, revision, &self.notify);
+        #[cfg(feature = "network")]
+        {
+            self.stream = audio.stream;
+        }
+        self.player = queue(
+            &self.device,
+            audio.samples,
+            audio.failure,
+            &self.transport,
+            revision,
+            &self.notify,
+        );
         self.player.set_volume(volume);
         self.player.set_speed(speed);
         if playing {

@@ -12,6 +12,8 @@ mod linux;
 mod macos;
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 mod web;
+#[cfg(target_os = "windows")]
+mod windows;
 
 type Clock = Box<dyn Fn() -> LocalBoxFuture<'static, Result<Option<PlaybackTimeline>>>>;
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
@@ -118,6 +120,10 @@ impl MediaSession {
         {
             macos::publish(self, updates, on_command, is_current).await
         }
+        #[cfg(target_os = "windows")]
+        {
+            windows::publish(self, updates, on_command, is_current).await
+        }
         #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
         {
             web::publish(self, updates, on_command, is_current).await
@@ -126,6 +132,7 @@ impl MediaSession {
             target_os = "linux",
             target_os = "android",
             target_os = "macos",
+            target_os = "windows",
             all(target_arch = "wasm32", target_os = "unknown")
         )))]
         {

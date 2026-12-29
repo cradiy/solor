@@ -21,8 +21,8 @@ use solor::{
         AppMenu, AppMenuPresentation, BackdropCapabilities, BackdropRegion, ColorScheme,
         FrameStats, PlatformWindow, SurfaceRect, SystemDragEnd, SystemDragEvent, SystemDragId,
         SystemDragOptions, SystemDragResponse, SystemDragSession, TitleBarControls,
-        WindowBackground, WindowEvent, WindowHandle, WindowHandler, WindowListeners, WindowOptions,
-        WindowState, WindowSubscription,
+        WindowBackground, WindowControl, WindowEvent, WindowHandle, WindowHandler, WindowListeners,
+        WindowOptions, WindowState, WindowSubscription,
     },
     raster::Rgba8,
 };
@@ -364,6 +364,7 @@ pub(super) struct WindowLife {
     pub(super) extensions: std::cell::OnceCell<Extensions>,
     toplevel: std::cell::OnceCell<XdgToplevel>,
     text_shaper: std::cell::OnceCell<solor::TextShaper>,
+    resizable: Cell<bool>,
     #[cfg(feature = "gpu")]
     gpu_hooks: std::cell::OnceCell<Weak<GpuRenderHooks>>,
     pub(super) redraw_requested: Cell<bool>,
@@ -427,6 +428,7 @@ impl WindowLife {
             extensions: Default::default(),
             toplevel: Default::default(),
             text_shaper: Default::default(),
+            resizable: Cell::default(),
             #[cfg(feature = "gpu")]
             gpu_hooks: Default::default(),
             schedule: Default::default(),
@@ -810,12 +812,39 @@ impl PlatformWindow for WindowLife {
         }
     }
 
+    fn window_control_enabled(&self, control: WindowControl) -> bool {
+        match control {
+            WindowControl::Resize(_) | WindowControl::ToggleMaximize => self.resizable.get(),
+            WindowControl::Minimize => self.toplevel.get().is_some(),
+            _ => true,
+        }
+    }
+
     fn set_title(&self, title: &str) -> io::Result<()> {
         let toplevel = self.toplevel.get().ok_or(io::ErrorKind::Unsupported)?;
         toplevel.set_title(title.to_owned());
         *self.title.borrow_mut() = title.to_owned();
         self.title_update.replace(Some(title.to_owned()));
         self.revisit.set(true);
+        Ok(())
+    }
+
+    fn minimize(&self) -> io::Result<()> {
+        let top = self.toplevel.get().ok_or(io::ErrorKind::Unsupported)?;
+        top.set_minimized();
+        Ok(())
+    }
+
+    fn set_maximized(&self, maximized: bool) -> io::Result<()> {
+        let top = self.toplevel.get().ok_or(io::ErrorKind::Unsupported)?;
+        if !self.resizable.get() {
+            return Err(io::ErrorKind::Unsupported.into());
+        }
+        if maximized {
+            top.set_maximized();
+        } else {
+            top.unset_maximized();
+        }
         Ok(())
     }
 
@@ -1393,8 +1422,9 @@ impl WindowFactory {
             })?;
         }
         let registration = match &role {
-            Role::Toplevel { top, .. } => {
+            Role::Toplevel { top, resizable, .. } => {
                 life.toplevel.get_or_init(|| top.clone());
+                life.resizable.set(*resizable);
                 Some(self.toplevels.register(handle.clone(), &life, top, parent))
             }
             Role::Layer(..) | Role::Popup { .. } | Role::Menu(_) | Role::Lock { .. } => None,
@@ -1428,13 +1458,7 @@ impl WindowFactory {
         if let Some(hub) = &self.clipboard {
             view.set_clipboard(hub.window(surface.id()));
         }
-        view.set_window_resizable(matches!(
-            &role,
-            Role::Toplevel {
-                resizable: true,
-                ..
-            }
-        ))?;
+        view.set_window_resizable(life.resizable.get())?;
         let viewport = self
             .viewporter
             .as_ref()

@@ -1,12 +1,83 @@
-//! Send, replace and withdraw a system notification from the same window.
+//! Send, update and withdraw a system notification from the same window.
 use solor::{SharedString, Styled, Ui, component, div, px, rgb, text};
 use solor_platform::{
     Notification, NotificationCenter, NotificationEvent, NotificationOptions,
-    NotificationPermission, WindowOptions, run_window_with,
+    NotificationPermission, NotificationSelection, WindowOptions, run_window_with,
 };
 
 const APP_ID: &str = "org.solor.Notifications";
 const APP_NAME: &str = "Solor";
+const INITIAL_PROGRESS: u8 = 25;
+
+#[derive(Clone, Copy)]
+enum Action {
+    Send(u8),
+    Withdraw,
+    #[cfg(target_os = "windows")]
+    Schedule,
+    #[cfg(target_os = "windows")]
+    Cancel,
+    #[cfg(target_os = "windows")]
+    Status,
+}
+
+impl Action {
+    async fn run(self, center: &NotificationCenter) -> anyhow::Result<String> {
+        match self {
+            Self::Send(percent) => send(center, percent).await,
+            Self::Withdraw => {
+                center.remove("export").await?;
+                Ok("Withdrawn".into())
+            }
+            #[cfg(target_os = "windows")]
+            Self::Schedule => {
+                use solor_platform::NotificationScenario;
+
+                let at = jiff::Timestamp::now().checked_add(std::time::Duration::from_secs(10))?;
+                let note =
+                    Notification::new("reminder", "Photos ready", "Your export is complete.")
+                        .scenario(NotificationScenario::Reminder)
+                        .selection(
+                            NotificationSelection::new(
+                                "delay",
+                                [("1", "1 minute"), ("5", "5 minutes"), ("15", "15 minutes")],
+                            )
+                            .selected("5"),
+                        )
+                        .snooze(Some("delay"))
+                        .dismiss_button();
+                center.schedule(note, at).await?;
+                Ok("Scheduled in 10 seconds".into())
+            }
+            #[cfg(target_os = "windows")]
+            Self::Cancel => {
+                let canceled = center.cancel_scheduled("reminder").await?;
+                Ok(if canceled {
+                    "Schedule canceled"
+                } else {
+                    "No pending reminder"
+                }
+                .into())
+            }
+            #[cfg(target_os = "windows")]
+            Self::Status => {
+                let export = if center.is_in_history("export").await? {
+                    "in history"
+                } else {
+                    "absent"
+                };
+                let reminder = match center.scheduled_at("reminder").await? {
+                    Some(at) => format!(
+                        "due in {}s",
+                        (at.as_second() - jiff::Timestamp::now().as_second()).max(0)
+                    ),
+                    None => "not scheduled".into(),
+                };
+                Ok(format!("Export · {export}    Reminder · {reminder}"))
+            }
+        }
+    }
+}
 
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 const WEB_ICON: &str = concat!(
@@ -20,6 +91,8 @@ const WEB_ICON: &str = concat!(
 
 fn notification_options() -> NotificationOptions {
     let options = NotificationOptions::new(APP_ID, APP_NAME).android_channel("exports", "Exports");
+    #[cfg(target_os = "windows")]
+    let options = options.windows_cold_start();
     #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
     let options = options
         .app_icon(WEB_ICON)
@@ -27,11 +100,52 @@ fn notification_options() -> NotificationOptions {
     options
 }
 
+async fn send(center: &NotificationCenter, percent: u8) -> anyhow::Result<String> {
+    let status = format!("{percent}% complete");
+    let updating = percent != INITIAL_PROGRESS;
+    #[cfg(target_os = "windows")]
+    if updating {
+        let found = center.update_progress("export", percent, &status).await?;
+        return Ok(if found {
+            format!("Updated · {percent}%")
+        } else {
+            "Send a notification first".into()
+        });
+    }
+    let mut note = Notification::new("export", "Exporting photos", status).silent(updating);
+    let capabilities = center.capabilities();
+    if capabilities.progress {
+        note = note.progress(percent);
+    }
+    if capabilities.selection {
+        note = note.selection(
+            NotificationSelection::new(
+                "album",
+                [("library", "Library"), ("favorites", "Favorites")],
+            )
+            .selected("library"),
+        );
+    }
+    if capabilities.inline_reply {
+        note = note.reply("comment", "Comment", "Add a comment");
+    }
+    if capabilities.actions {
+        note = note.action("view", "View export");
+    }
+    center.show(note).await?;
+    Ok(format!("Sent · {percent}%"))
+}
+
 #[solor_platform::main]
 fn main() -> anyhow::Result<()> {
+    let height = if cfg!(target_os = "windows") {
+        228.0
+    } else {
+        188.0
+    };
     let options = WindowOptions::new("Solor · Notifications")
         .app_id(APP_ID)
-        .size(px(460.0), px(188.0));
+        .size(px(460.0), px(height));
     run_window_with(options, Ui::new(), |window| {
         component(move |cx| {
             let status = cx.signal(SharedString::from("Connecting…"));
@@ -44,11 +158,14 @@ fn main() -> anyhow::Result<()> {
                 cx.update_in_place(service, |slot| *slot = Some(center.clone()))?;
                 cx.set(status, "Ready to send".into())?;
                 while let Some(event) = center.next_event().await {
-                    let message = match event {
-                        NotificationEvent::Replied { text, .. } => format!("Reply · {text}"),
+                    let (mut message, inputs) = match event {
+                        NotificationEvent::Replied { text, inputs, .. } => {
+                            (format!("Reply · {text}"), inputs)
+                        }
                         NotificationEvent::Activated {
                             action,
                             activation_token,
+                            inputs,
                             ..
                         } => {
                             #[cfg(target_os = "linux")]
@@ -63,39 +180,48 @@ fn main() -> anyhow::Result<()> {
                                 let _ = activation_token;
                                 window.activate();
                             }
-                            format!("Activated · {}", action.as_deref().unwrap_or("default"))
+                            (
+                                format!("Activated · {}", action.as_deref().unwrap_or("default")),
+                                inputs,
+                            )
                         }
-                        NotificationEvent::Failed { message, .. } => message,
-                        NotificationEvent::Closed { reason, .. } => format!("Closed · {reason:?}"),
+                        NotificationEvent::Failed { message, .. } => (message, Default::default()),
+                        NotificationEvent::Closed { reason, .. } => {
+                            (format!("Closed · {reason:?}"), Default::default())
+                        }
                     };
+                    if let Some(album) = inputs.get("album") {
+                        message.push_str(" · ");
+                        message.push_str(album);
+                    }
                     cx.set(status, message.into())?;
                 }
                 cx.update_in_place(service, |slot| *slot = None)?;
                 cx.set(status, "Notification service disconnected".into())
             });
 
-            let button = move |label: &'static str, progress: Option<u8>| {
+            let button = move |label: &'static str, action: Action| {
+                let posting = match action {
+                    Action::Send(_) => true,
+                    Action::Withdraw => false,
+                    #[cfg(target_os = "windows")]
+                    Action::Schedule => true,
+                    #[cfg(target_os = "windows")]
+                    Action::Cancel | Action::Status => false,
+                };
                 div()
                     .cursor_pointer()
                     .rounded_full()
                     .px(px(12.0))
                     .py(px(9.0))
-                    .bg(rgb(if progress.is_some() {
-                        0x155d54
-                    } else {
-                        0xdce7e4
-                    }))
-                    .text_color(rgb(if progress.is_some() {
-                        0xffffff
-                    } else {
-                        0x153e39
-                    }))
+                    .bg(rgb(if posting { 0x155d54 } else { 0xdce7e4 }))
+                    .text_color(rgb(if posting { 0xffffff } else { 0x153e39 }))
                     .child(label)
                     .on_click(move |cx| {
                         let Some(center) = cx.read(service)?.clone() else {
                             return Ok(());
                         };
-                        let request = progress.map(|_| center.request_permission());
+                        let request = posting.then(|| center.request_permission());
                         cx.spawn(move |cx| async move {
                             if let Some(request) = request {
                                 match request.await {
@@ -108,32 +234,7 @@ fn main() -> anyhow::Result<()> {
                                     }
                                 }
                             }
-                            let result = if let Some(percent) = progress {
-                                let mut note = Notification::new(
-                                    "export",
-                                    "Exporting photos",
-                                    format!("{percent}% complete"),
-                                )
-                                .silent(percent > 25);
-                                if center.capabilities().progress {
-                                    note = note.progress(percent);
-                                }
-                                if center.capabilities().inline_reply {
-                                    note = note.reply("comment", "Comment", "Add a comment");
-                                }
-                                if center.capabilities().actions {
-                                    note = note.action("view", "View export");
-                                }
-                                center
-                                    .show(note)
-                                    .await
-                                    .map(|()| format!("Sent · {percent}%"))
-                            } else {
-                                center
-                                    .remove("export")
-                                    .await
-                                    .map(|()| "Withdrawn".to_owned())
-                            };
+                            let result = action.run(&center).await;
                             cx.set(
                                 status,
                                 result.unwrap_or_else(|error| format!("{error:#}")).into(),
@@ -142,6 +243,23 @@ fn main() -> anyhow::Result<()> {
                         Ok(())
                     })
             };
+            let controls = div()
+                .flex_row()
+                .flex_wrap()
+                .gap(px(10.0))
+                .child(button("Send", Action::Send(INITIAL_PROGRESS)))
+                .child(button("Update", Action::Send(75)))
+                .child(button("Withdraw", Action::Withdraw));
+            #[cfg(target_os = "windows")]
+            let controls = div().gap(px(10.0)).child(controls).child(
+                div()
+                    .flex_row()
+                    .flex_wrap()
+                    .gap(px(10.0))
+                    .child(button("Remind in 10s", Action::Schedule))
+                    .child(button("Cancel reminder", Action::Cancel))
+                    .child(button("Status", Action::Status)),
+            );
             div()
                 .w_full()
                 .h_full()
@@ -151,15 +269,7 @@ fn main() -> anyhow::Result<()> {
                 .text_color(rgb(0x153e39))
                 .child(text("System notifications").text_size(px(22.0)))
                 .child(text(status).text_size(px(14.0)))
-                .child(
-                    div()
-                        .flex_row()
-                        .flex_wrap()
-                        .gap(px(10.0))
-                        .child(button("Send", Some(25)))
-                        .child(button("Update", Some(75)))
-                        .child(button("Withdraw", None)),
-                )
+                .child(controls)
         })
     })
 }

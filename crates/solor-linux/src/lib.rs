@@ -14,7 +14,8 @@ mod surface_control;
 mod wayland;
 pub use desktop_font::system_ui_font;
 pub use portal::{
-    open_file_with_system, open_url, select_directories, select_files, select_save_path,
+    open_file_with_system, open_url, reveal_path, select_directories, select_files,
+    select_save_path,
 };
 #[cfg(feature = "gpu")]
 pub use solor_render_gpu::{

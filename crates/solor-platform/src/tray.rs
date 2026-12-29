@@ -2,6 +2,10 @@ use super::Application;
 use anyhow::Result;
 pub use solor::platform::{TrayEvent, TrayOptions};
 #[cfg(target_os = "linux")]
+use solor_linux::StatusNotifier;
+#[cfg(target_os = "windows")]
+use solor_windows::StatusNotifier;
+#[cfg(any(target_os = "linux", target_os = "windows"))]
 use std::{
     cell::RefCell,
     rc::{Rc, Weak},
@@ -10,23 +14,23 @@ use std::{
 /// A UI-thread handle to an application-owned tray item. Clones refer to the same item.
 #[derive(Clone)]
 pub struct TrayHandle {
-    #[cfg(target_os = "linux")]
-    item: Weak<RefCell<Option<solor_linux::StatusNotifier>>>,
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
+    item: Weak<RefCell<Option<StatusNotifier>>>,
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
     unavailable: std::convert::Infallible,
 }
 
 impl Application {
     /// Publishes a system tray item and dispatches its events on the UI thread.
     /// The application keeps running without windows until the item is removed.
-    /// On Linux a desktop with StatusNotifierItem support displays the item.
+    /// Linux uses StatusNotifierItem and Windows uses the taskbar notification area.
     /// Other hosts return an unsupported-operation error.
     pub fn create_tray(
         &self,
         options: TrayOptions,
         receive: impl FnMut(&Application, &TrayHandle, TrayEvent) + 'static,
     ) -> Result<TrayHandle> {
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "windows"))]
         {
             let item = Rc::new(RefCell::new(None));
             let handle = TrayHandle {
@@ -43,10 +47,10 @@ impl Application {
                     }
                 }
             })?;
-            item.replace(Some(solor_linux::StatusNotifier::new(options, events)?));
+            item.replace(Some(StatusNotifier::new(options, events)?));
             Ok(handle)
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(any(target_os = "linux", target_os = "windows")))]
         {
             let _ = (options, receive);
             Err(std::io::Error::new(
@@ -61,7 +65,7 @@ impl Application {
 impl TrayHandle {
     /// Replaces the icon, tooltip and menu while retaining the event handler.
     pub fn update(&self, options: TrayOptions) -> Result<()> {
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "windows"))]
         {
             if let Some(item) = self.item.upgrade()
                 && let Some(tray) = item.borrow().as_ref()
@@ -70,7 +74,7 @@ impl TrayHandle {
             }
             anyhow::bail!("tray item has been removed")
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(any(target_os = "linux", target_os = "windows")))]
         {
             let _ = options;
             match self.unavailable {}
@@ -79,11 +83,11 @@ impl TrayHandle {
 
     /// Removes this item and stops delivery of pending events. Safe to call repeatedly.
     pub fn remove(&self) {
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "windows"))]
         if let Some(item) = self.item.upgrade() {
             item.take();
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(any(target_os = "linux", target_os = "windows")))]
         match self.unavailable {}
     }
 }

@@ -20,6 +20,7 @@ type StateListener = Box<dyn FnMut(WindowState)>;
 
 struct MockWindowState {
     client_decorations: bool,
+    resizable: bool,
     state: WindowState,
     decoration_listeners: Vec<Option<BoolListener>>,
     state_listeners: Vec<Option<StateListener>>,
@@ -29,6 +30,7 @@ impl MockWindowState {
     fn new(client_decorations: bool) -> Rc<RefCell<Self>> {
         Rc::new(RefCell::new(Self {
             client_decorations,
+            resizable: true,
             state: WindowState {
                 active: true,
                 maximized: false,
@@ -86,6 +88,13 @@ impl MockWindowState {
 struct MockPlatformWindow(Rc<RefCell<MockWindowState>>);
 
 impl PlatformWindow for MockPlatformWindow {
+    fn window_control_enabled(&self, control: WindowControl) -> bool {
+        match control {
+            WindowControl::ToggleMaximize | WindowControl::Resize(_) => self.0.borrow().resizable,
+            _ => true,
+        }
+    }
+
     fn title_bar_controls(&self) -> solor::platform::TitleBarControls {
         solor::platform::TitleBarControls::NativeLeading { inset: px(88.0) }
     }
@@ -233,8 +242,9 @@ fn title_bar_adapts_controls_and_mac_inset_to_window_state_and_csd() -> Result<(
     accept(&mut ui, view, 640.0, 200.0)?;
     assert!(button_nodes(&mut ui, view)?.is_empty());
 
-    // 2. Windows CSD renders flush full-height 46px caption controls.
+    // 2. Fixed Windows frames keep Minimize directly next to Close.
     let mock_win = MockWindowState::new(true);
+    mock_win.borrow_mut().resizable = false;
     let platform_win: Rc<dyn PlatformWindow> = Rc::new(MockPlatformWindow(mock_win.clone()));
     let handle_win = WindowHandle::new(Rc::downgrade(&platform_win));
     let mut win_ui = Ui::new();
@@ -242,15 +252,29 @@ fn title_bar_adapts_controls_and_mac_inset_to_window_state_and_csd() -> Result<(
         TitleBar::new()
             .window(handle_win.clone())
             .platform(TitleBarPlatform::Windows)
+            .top_resize_edge(true)
             .title("Windows App")
     }))?;
-    accept(&mut win_ui, win_view, 600.0, 200.0)?;
+    accept(&mut win_ui, win_view, 600.0, 40.0)?;
 
     let close_bounds = find_button_bounds(&mut win_ui, win_view, "Close window")?
         .expect("Windows close button bounds");
     assert_eq!(close_bounds.size.width, px(46.0));
     assert!(close_bounds.origin.x + close_bounds.size.width >= px(599.0));
     assert!(close_bounds.size.height >= px(38.0));
+    assert_eq!(
+        click_at(
+            &mut win_ui,
+            win_view,
+            close_bounds.origin.x.get() - 23.0,
+            20.0
+        )?,
+        Some(WindowControl::Minimize)
+    );
+    assert_eq!(
+        click_at(&mut win_ui, win_view, 300.0, 1.0)?,
+        Some(WindowControl::Drag)
+    );
 
     // 3. macOS CSD reserves traffic-light inset on the left; collapses on fullscreen & SSD.
     let mock_mac = MockWindowState::new(true);

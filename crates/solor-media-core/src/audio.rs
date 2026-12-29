@@ -1,4 +1,4 @@
-use crate::{MediaSource, PlaybackState, PlaybackTimeline, TrackMetadata};
+use crate::{MediaOpenCancellation, MediaSource, PlaybackState, PlaybackTimeline, TrackMetadata};
 use anyhow::Result;
 use std::{sync::Arc, time::Duration};
 
@@ -11,6 +11,16 @@ pub trait AudioBackend {
     /// Applications can use this before opening a source to expose URL controls.
     fn supports_url_sources(&self) -> bool {
         false
+    }
+
+    /// Prepares a source that may be superseded while the backend waits for input.
+    fn open_cancellable(
+        &mut self,
+        source: &MediaSource,
+        notify: PlaybackObserver,
+        _cancel: Arc<MediaOpenCancellation>,
+    ) -> Result<Box<dyn AudioSession>> {
+        self.open(source, notify)
     }
 
     /// Prepares a paused session and reports its state through `notify`.

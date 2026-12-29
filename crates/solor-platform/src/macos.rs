@@ -122,3 +122,8 @@ pub(super) fn start_system_drag<R: Render>(
 pub(super) async fn open_url(url: &str) -> Result<()> {
     solor_macos::open_url(url)
 }
+
+pub(super) async fn reveal_path(path: &std::path::Path) -> Result<()> {
+    let path = std::path::absolute(path)?;
+    solor_io::run_blocking(move || solor_macos::reveal_path(&path)).await?
+}

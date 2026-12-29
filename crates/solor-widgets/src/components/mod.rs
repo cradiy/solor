@@ -153,7 +153,9 @@ pub use tags_input::{
     TagsInputState,
 };
 pub use text_view::{SelectionArea, TextView};
-pub use title_bar::{TitleAlignment, TitleBar, TitleBarPlatform, TitleBarWindowControls};
+pub use title_bar::{
+    TitleAlignment, TitleBar, TitleBarPlatform, TitleBarWindowControls, window_frame_signals,
+};
 pub use toast::{Toast, ToastHandle, ToastHost, ToastId, ToastKind, ToastPlacement};
 pub use tooltip::{Tooltip, TooltipHandle, TooltipSide};
 pub use tree_view::{

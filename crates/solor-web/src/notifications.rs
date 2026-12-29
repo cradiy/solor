@@ -85,11 +85,14 @@ impl NotificationCenter {
         let callback = Closure::new(move |kind: String, id: String, value: String| {
             let event = match kind.as_str() {
                 "activated" => NotificationEvent::Activated {
+                    group: None,
                     id,
                     action: (!value.is_empty()).then_some(value),
                     activation_token: None,
+                    inputs: Default::default(),
                 },
                 "closed" => NotificationEvent::Closed {
+                    group: None,
                     id,
                     reason: if value == "dismissed" {
                         NotificationCloseReason::Dismissed
@@ -97,7 +100,11 @@ impl NotificationCenter {
                         NotificationCloseReason::Unknown
                     },
                 },
-                "failed" => NotificationEvent::Failed { id, message: value },
+                "failed" => NotificationEvent::Failed {
+                    group: None,
+                    id,
+                    message: value,
+                },
                 _ => return,
             };
             if tx.try_send(event).is_err() {
@@ -120,6 +127,9 @@ impl NotificationCenter {
         NotificationCapabilities {
             actions: self.0.max_actions > 0,
             inline_reply: false,
+            selection: false,
+            reminder_actions: false,
+            expiration: false,
             body: true,
             persistence: self.0.worker,
             progress: false,

@@ -27,6 +27,7 @@ cargo solor build web -p solor-gallery --example web_canvas --out-dir dist
 | --- | --- | --- |
 | Terminal | `cargo run -p <package> --bin <binary>` in an interactive terminal. Pass application arguments after `--`. | Build the binary with Cargo. See [terminal host modes](tui.md). |
 | Linux Wayland or macOS | `solor run desktop` or `cargo run` | Use the application's native packaging workflow. |
+| Windows 11 | `solor run desktop` or `cargo run` with CPU windows by default. Use `WindowOptions::transparent()` for per-pixel alpha on CPU or GPU. For DX12, enable `solor-platform/gpu` and choose `Renderer::Gpu` per application or window. CPU and GPU windows can coexist. Use `.parent(&owner)` for an auxiliary window that can outlive its owner or `.modal_for(&owner)` for a dialog that blocks its owner. | Build the application with Cargo. |
 | Web | `solor doctor web`, then `solor run web` | `solor build web --out-dir dist` emits a static site. |
 | Android | `solor doctor android`, then `solor run android --log` | `solor build android` emits an APK. Use `--release --format aab` for an App Bundle and configure signing for your distribution workflow. |
 
@@ -71,6 +72,7 @@ Success means the request was submitted. For a checked menu item or custom title
 | Linux Wayland | Use an XDG toplevel. The compositor selects the output and confirms fullscreen through configure events. Panels, lock surfaces and popups have separate roles. |
 | Web | Call directly in a click or key handler before awaiting or spawning work. The page enters fullscreen together with the canvas, text input and video layers. Browser policy or missing user activation can prevent entry. A rejected request leaves the confirmed state unchanged. |
 | macOS | A regular window transitions through native fullscreen. Wait for the state change before updating title bar layout. |
+| Windows | The window fills its current monitor. Exit restores the previous frame and window placement, including maximization. Requests made while minimized take effect on restore. |
 | Android | The Activity hides system bars and restores their prior visibility on exit. Observe insets separately when positioning controls. |
 
 [Window handle](https://github.com/cradiy/solor/blob/main/crates/solor/src/platform.rs) · [Wayland requests](https://github.com/cradiy/solor/blob/main/crates/solor-linux/src/wayland/application.rs) · [Browser state](https://github.com/cradiy/solor/blob/main/crates/solor-web/src/window_state.rs)
@@ -149,7 +151,7 @@ cargo solor run android -p solor-gallery --example orbit --device "$SERIAL" --re
 | --- | --- |
 | System notifications and tray | See [notification permissions, replacement IDs and tray lifetime](system-services.md). The tray keeps the desktop loop alive after the last window closes. |
 | Monotonic timestamps | Use `solor::Instant` instead of `std::time::Instant` so timing code runs on Web (`wasm32-unknown-unknown`) as well as desktop and Android. |
-| App foreground or background state | Read `app_lifecycle()` and subscribe with `observe_app_lifecycle` on Android or Web. It follows Activity or page visibility. Desktop hosts without lifecycle support return an unsupported error. |
+| App foreground or background state | On the UI thread, read `app_lifecycle()` and keep the subscription from `observe_app_lifecycle`. Windows counts visible, non-minimized application windows even when covered. macOS uses activation and occlusion, Android uses Activity visibility, and Web uses document visibility. |
 | Light or dark appearance | Read `WindowHandle::color_scheme()` and subscribe with `observe_color_scheme`. Apply the app's palette and use its default while the host reports `None`. |
 | System accent color | Read `WindowHandle::accent_color()` and subscribe with `observe_accent_color`. Supported on Android 12+ (Material You dynamic color), Linux (XDG Desktop Portal `org.freedesktop.appearance` `accent-color`) and macOS (`NSColor.controlAccentColor` / `NSSystemColorsDidChangeNotification`); other hosts report `None`. |
 | Safe-area and IME insets | Read `WindowHandle::insets()` and subscribe with `observe_insets`, then expose the live `Signal<WindowInsets>` to a widget subtree with `solor_widgets::provide_window_insets`. |

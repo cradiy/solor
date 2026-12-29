@@ -825,9 +825,20 @@ fn window_state_is_published_once_per_confirmed_change() -> anyhow::Result<()> {
     );
     let size = events.desktop.windows[&id].size;
     assert_eq!((size.width, size.height), (px(80.), px(60.)));
+    // The second request cancels an unconfirmed maximize, even though
+    // the compositor still reports normal bounds.
+    let confirmed = handle.state();
+    handle.set_maximized(true)?;
+    handle.set_maximized(false)?;
+    handle.minimize()?;
+    assert_eq!(handle.state(), confirmed);
+    assert_eq!(updates.borrow().len(), 4);
     events.connection.flush()?;
     host.peer.set_nonblocking(true)?;
-    use xdg_toplevel::{REQ_SET_FULLSCREEN_OPCODE, REQ_UNSET_FULLSCREEN_OPCODE};
+    use xdg_toplevel::{
+        REQ_SET_FULLSCREEN_OPCODE, REQ_SET_MAXIMIZED_OPCODE, REQ_SET_MINIMIZED_OPCODE,
+        REQ_UNSET_FULLSCREEN_OPCODE, REQ_UNSET_MAXIMIZED_OPCODE,
+    };
     let requests: Vec<_> = host
         .drain_wire_packets()
         .into_iter()
@@ -835,7 +846,11 @@ fn window_state_is_published_once_per_confirmed_change() -> anyhow::Result<()> {
             *object == top.id().protocol_id()
                 && matches!(
                     *opcode,
-                    REQ_SET_FULLSCREEN_OPCODE | REQ_UNSET_FULLSCREEN_OPCODE
+                    REQ_SET_FULLSCREEN_OPCODE
+                        | REQ_UNSET_FULLSCREEN_OPCODE
+                        | REQ_SET_MAXIMIZED_OPCODE
+                        | REQ_UNSET_MAXIMIZED_OPCODE
+                        | REQ_SET_MINIMIZED_OPCODE
                 )
         })
         .map(|(_, opcode, payload)| (opcode, payload))
@@ -845,6 +860,9 @@ fn window_state_is_published_once_per_confirmed_change() -> anyhow::Result<()> {
         [
             (REQ_SET_FULLSCREEN_OPCODE, 0u32.to_ne_bytes().to_vec()),
             (REQ_UNSET_FULLSCREEN_OPCODE, Vec::new()),
+            (REQ_SET_MAXIMIZED_OPCODE, Vec::new()),
+            (REQ_UNSET_MAXIMIZED_OPCODE, Vec::new()),
+            (REQ_SET_MINIMIZED_OPCODE, Vec::new()),
         ]
     );
     Ok(())

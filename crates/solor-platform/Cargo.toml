@@ -13,13 +13,13 @@ application-id = "dev.solor.platform.examples"
 workspace = true
 
 [features]
-notifications = ["solor-linux/notifications", "solor-android/notifications", "solor-web/notifications"]
-tray = ["solor-linux/tray"]
+notifications = ["solor-linux/notifications", "solor-android/notifications", "solor-web/notifications", "solor-windows/notifications"]
+tray = ["solor-linux/tray", "solor-windows/tray"]
 tui = ["dep:solor-tui"]
 system-clipboard = ["solor-linux/wayland-clipboard"]
 audio-routing = ["solor-android/audio-routing"]
 bluetooth-le = ["solor-android/bluetooth-le"]
-gpu = ["dep:solor-render-gpu", "solor-linux/gpu", "solor-macos/gpu", "solor-web/gpu", "solor-android/gpu"]
+gpu = ["dep:solor-render-gpu", "solor-linux/gpu", "solor-macos/gpu", "solor-windows/gpu", "solor-web/gpu", "solor-android/gpu"]
 shader = ["solor-tui?/shader", "solor/shader", "solor-render-cpu/shader", "solor-web/shader"]
 sharing = ["solor-android/sharing"]
 usb-host = ["solor-android/usb-host"]
@@ -42,6 +42,13 @@ solor-android.workspace = true
 [target.'cfg(target_os = "linux")'.dependencies]
 solor-linux.workspace = true
 solor-render-cpu.workspace = true
+
+[target.'cfg(target_os = "windows")'.dependencies]
+solor-windows.workspace = true
+solor-render-cpu.workspace = true
+
+[target.'cfg(target_os = "windows")'.dev-dependencies]
+jiff.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
 solor-macos.workspace = true

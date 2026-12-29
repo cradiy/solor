@@ -1666,9 +1666,13 @@ impl Renderer {
         if let Some(filter) = &mut self.backdrop {
             filter.prepare(&self.device, &passes, size);
         }
-        let image_groups = self
-            .images
-            .prepare(frame_images, matches!(recording, Recording::External(_)));
+        let image_groups = self.images.prepare(
+            frame_images,
+            match &recording {
+                Recording::External(encoder) => Some(encoder),
+                _ => None,
+            },
+        );
         if image_groups.iter().any(Option::is_none) {
             let has_missing_image: Vec<bool> = passes
                 .iter()

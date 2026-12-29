@@ -4,6 +4,7 @@ use std::{path::PathBuf, sync::Arc, time::Duration};
 
 fn sample_playback() -> Playback {
     Playback {
+        kind: solor_media_core::MediaKind::Audio,
         capabilities: TransportCapabilities {
             play: true,
             pause: true,

@@ -1,16 +1,16 @@
 use super::timeline;
 use anyhow::Result;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 use clap::{Arg, ArgAction, Command, value_parser};
 use solor::{
     Context, Div, Fill, IntoElement, Rgba, SharedString, Styled, Ui, component, div, px, rgb, svg,
     text,
 };
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 use solor_media::Url;
 use solor_media::{MediaSource, PlaybackState, SeekMode, VideoPlayer, video_container};
 use solor_media_backend::SystemVideoBackend;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 use solor_platform::current_platform;
 #[cfg(any(
     target_os = "android",
@@ -18,7 +18,7 @@ use solor_platform::current_platform;
 ))]
 use solor_platform::run_window;
 use solor_platform::{FilePickerOptions, WindowOptions, pick_file};
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 use std::path::PathBuf;
 
 pub(super) const ACCENT: Rgba = rgb(0xa6efc7);
@@ -45,7 +45,7 @@ fn surface(cx: &mut Context<'_>, base: Rgba, hover: Rgba) -> Div {
         .on_hover(move |inside, cx| cx.set(color, if inside { hover } else { base }.into()))
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 fn source(input: PathBuf) -> Result<MediaSource> {
     if let Some(text) = input.to_str()
         && let Some((scheme, _)) = text.split_once("://")
@@ -56,12 +56,21 @@ fn source(input: PathBuf) -> Result<MediaSource> {
     Ok(input.into())
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 pub(super) fn run() -> Result<()> {
-    let mut args = Command::new("video")
+    let urls = cfg!(any(
+        target_os = "macos",
+        feature = "network",
+        feature = "media"
+    ));
+    let args = Command::new("video")
         .arg(
             Arg::new("source")
-                .help("Video file or HTTP(S) URL")
+                .help(if urls {
+                    "Video file or HTTP(S) URL"
+                } else {
+                    "Video file"
+                })
                 .value_parser(value_parser!(PathBuf)),
         )
         .arg(
@@ -70,14 +79,14 @@ pub(super) fn run() -> Result<()> {
                 .action(ArgAction::SetTrue)
                 .requires("source")
                 .help("Play in a draggable, undecorated window (Space to pause, Escape to close)"),
-        )
-        .arg(
-            Arg::new("text-subtitles")
-                .long("text-subtitles")
-                .action(ArgAction::SetTrue)
-                .help("Draw embedded text subtitles with Solor"),
-        )
-        .get_matches();
+        );
+    let args = args.arg(
+        Arg::new("text-subtitles")
+            .long("text-subtitles")
+            .action(ArgAction::SetTrue)
+            .help("Draw embedded text subtitles with Solor"),
+    );
+    let mut args = args.get_matches();
     let text_subtitles = args.get_flag("text-subtitles");
     let backend = if text_subtitles {
         SystemVideoBackend::with_subtitle_cues()

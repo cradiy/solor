@@ -97,7 +97,7 @@ When scrubbing, capture the current source at the start of the drag so a delayed
 - Audio uses `let snapshot = player.playback();` followed by `player.seek_if_current(&snapshot, position)?;` on release.
 - Video uses `player.playback().source_id`. If it was `Some(id)` at drag start, call `player.seek_if_current(id, position, SeekMode::Accurate)?;` on release.
 
-Use `SystemVideoBackend::with_subtitle_cues()` on Linux or macOS for application-rendered subtitles.
+Use `SystemVideoBackend::with_subtitle_cues()` on Linux, macOS or Windows for application-rendered subtitles. Windows selects the first text track exposed by Media Foundation. Use `player.subtitle_tracks().await?` and `player.select_subtitle_track(Some(&track)).await?` to switch, or pass `None` to hide subtitles.
 
 For desktop integration enable `solor-media/system-controls` with `audio` or `video`. Keep the publication task in the player owner's scope. This Linux audio example takes an existing player and the window to raise.
 

@@ -19,6 +19,7 @@ impl Status {
 
     fn controls(&self) -> Playback {
         Playback {
+            kind: solor_media_core::MediaKind::Video,
             capabilities: TransportCapabilities::for_player(
                 &self.playback.state,
                 self.playback.seekable,

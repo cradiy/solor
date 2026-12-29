@@ -464,6 +464,10 @@ impl<R: ViewRenderer> WindowHandler<R::Target> for UiWindow<R> {
         self.ui.set_clipboard(clipboard);
     }
 
+    fn window_control_at(&self, position: crate::layout::Origin) -> Option<crate::WindowControl> {
+        self.ui.window_control_at(self.view, position)
+    }
+
     fn file_drop_target(&self, position: crate::layout::Origin) -> Option<crate::NodeId> {
         self.ui.file_drop_target(self.view, position)
     }

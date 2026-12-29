@@ -32,13 +32,15 @@ mod browser_video;
 mod macos_video;
 #[cfg(all(feature = "video", target_os = "linux"))]
 mod video;
+#[cfg(all(feature = "video", target_os = "windows"))]
+mod windows_video;
 #[cfg(all(feature = "video", target_os = "android"))]
 pub use solor_android::SystemVideoBackend;
-/// Video playback through GStreamer on Linux, AVFoundation on macOS, or the browser's media element on Web.
+/// Video playback through GStreamer on Linux, AVFoundation on macOS, Media Foundation on Windows, or the browser's media element on Web.
 #[cfg(all(feature = "video", not(target_os = "android")))]
 #[derive(Default)]
 pub struct SystemVideoBackend {
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
     subtitle_cues: bool,
 }
 
@@ -48,11 +50,11 @@ pub struct SystemVideoBackend {
     not(target_os = "android")
 ))]
 impl SystemVideoBackend {
-    /// Delivers embedded text as timed cues for application rendering. The default
-    /// backend composites subtitles directly into its video frames.
+    /// Delivers embedded text as timed cues for application rendering.
+    /// On Windows this selects the first available text track on open.
     pub fn with_subtitle_cues() -> Self {
         Self {
-            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
             subtitle_cues: true,
         }
     }
@@ -61,7 +63,12 @@ impl SystemVideoBackend {
 #[cfg(all(
     feature = "video",
     not(target_family = "wasm"),
-    not(any(target_os = "linux", target_os = "android", target_os = "macos"))
+    not(any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "macos",
+        target_os = "windows"
+    ))
 ))]
 impl solor_media_core::VideoBackend for SystemVideoBackend {
     fn open(

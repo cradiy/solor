@@ -173,6 +173,28 @@ fn text_input_typing_max_length_submit_and_clear_button() -> Result<()> {
     ui.dispatch_key(view, &key_down(Key::Named(NamedKey::Enter)))?;
     assert_eq!(ui.context().read(submitted)?.as_slice(), ["hello"]);
 
+    ui.dispatch_key(view, &shortcut('a', false))?;
+    let before = ui.context().read(changes)?.len();
+    ui.dispatch_text_input(
+        view,
+        TextInputEvent::Preedit(Preedit {
+            text: "zhongwen".into(),
+            selection: None,
+        }),
+    )?;
+    ui.dispatch_text_input(view, TextInputEvent::Commit("中文1234".into()))?;
+    assert_eq!(&ui.context().read(changes)?[before..], ["中文123"]);
+    ui.dispatch_text_input(
+        view,
+        TextInputEvent::Preedit(Preedit {
+            text: "ni".into(),
+            selection: None,
+        }),
+    )?;
+    ui.dispatch_text_input(view, TextInputEvent::Commit("你".into()))?;
+    assert!(ui.context().read(state)?.preedit().is_none());
+    assert_eq!(ui.context().read(changes)?.len(), before + 1);
+
     accept(&mut ui, view, 400.0, 120.0)?;
     let buttons = find_nodes(&ui, view, Role::Button)?;
     let (clear_node, _) = buttons

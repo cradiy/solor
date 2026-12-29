@@ -5,15 +5,18 @@ mod backdrop;
 pub mod channel;
 pub use channel::ApplicationSender;
 mod drag;
-#[cfg(any(target_os = "linux", target_os = "android"))]
+#[cfg(any(target_os = "linux", target_os = "android", target_os = "windows"))]
 #[doc(hidden)]
 pub mod evdev;
 mod file_picker;
+mod jump_list;
 mod listeners;
 mod mounted;
 mod navigation;
 mod notifications;
 mod popup;
+#[doc(hidden)]
+pub mod popup_geometry;
 mod timing;
 pub use timing::{FrameTiming, SubmissionTimer, SubmissionTiming};
 mod tray;
@@ -25,16 +28,18 @@ pub use backdrop::{
     BackdropCapabilities, BackdropFallback, BackdropMaterial, BackdropRegion, BevelProfile,
 };
 pub use drag::{
-    DragSourceWindowPolicy, PlatformDragSession, SystemDragEnd, SystemDragEvent, SystemDragId,
-    SystemDragOptions, SystemDragResponse, SystemDragSession,
+    DragSourceWindowPolicy, FileDrag, PlatformDragSession, SystemDragEnd, SystemDragEvent,
+    SystemDragId, SystemDragOptions, SystemDragResponse, SystemDragSession,
 };
 pub use file_picker::{FileFilter, FilePickerOptions, PickerOptions};
+pub use jump_list::{JumpList, JumpListTask};
 #[doc(hidden)]
 pub use listeners::WindowListeners;
 pub use mounted::{FrameToken, UiWindow, ViewRenderer};
 pub use notifications::{
     Notification, NotificationAction, NotificationCapabilities, NotificationCloseReason,
-    NotificationEvent, NotificationOptions, NotificationPermission,
+    NotificationEvent, NotificationOptions, NotificationPermission, NotificationScenario,
+    NotificationSelection, NotificationSnooze,
 };
 pub use popup::{PopupAdjustment, PopupAnchor, PopupOptions};
 pub use tray::{TrayEvent, TrayOptions};
@@ -87,6 +92,40 @@ impl SurfaceRect {
         let y = p.y - self.origin.y;
         x.is_extent() && y.is_extent() && x < self.size.width && y < self.size.height
     }
+}
+
+/// A desktop display. Bounds use signed physical pixels in the virtual desktop.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DisplayInfo {
+    /// Host-supplied identifier. Recheck it after a display is disconnected.
+    pub id: String,
+    /// Display label for selectors. Different displays can share a label.
+    pub name: String,
+    /// Whether this is the primary desktop display.
+    pub primary: bool,
+    /// Full display rectangle, including reserved space.
+    pub bounds: crate::raster::Clip,
+    /// Desktop area excluding reserved space such as the taskbar.
+    pub work_area: crate::raster::Clip,
+    /// Physical pixels per logical pixel.
+    pub scale_factor: f64,
+    /// Nominal refresh rate when available.
+    pub refresh_rate_hz: Option<u32>,
+}
+
+/// Restorable top-level layout. Maximizing or entering fullscreen preserves normal bounds.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WindowPlacement {
+    /// Target display identifier from [DisplayInfo].
+    pub display_id: String,
+    /// Outer frame origin in logical pixels relative to the display's work area.
+    pub position: Origin,
+    /// Client area in logical pixels, excluding system decorations.
+    pub size: Size,
+    /// Whether to maximize the window outside fullscreen.
+    pub maximized: bool,
+    /// Whether the window should cover the entire display.
+    pub fullscreen: bool,
 }
 
 /// Presentation state confirmed by the host for a top-level window.
@@ -334,6 +373,20 @@ pub trait VideoOutput: Send + Sync {
     ) -> anyhow::Result<crate::DisplayImage>;
 }
 
+/// Called on the UI thread when a window replaces its Direct3D device.
+#[cfg(target_os = "windows")]
+pub type VideoOutputListener = dyn Fn(std::sync::Arc<dyn VideoOutput>) + Send + Sync;
+
+/// Imports frames submitted to the window's Direct3D command queue.
+#[cfg(target_os = "windows")]
+pub trait VideoOutput: solor_media_core::frame::Dx12VideoDevice {
+    /// Retains the frame's texture independently of the decoder.
+    fn import(
+        &self,
+        frame: &dyn solor_media_core::frame::Dx12VideoFrame,
+    ) -> anyhow::Result<crate::DisplayImage>;
+}
+
 /// How a window presents its controls when the application draws the title bar.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum TitleBarControls {
@@ -367,18 +420,82 @@ pub trait PlatformWindow: std::any::Any {
     /// Returns true while the window accepts input and frame requests, including during startup.
     fn is_open(&self) -> bool;
     /// Native video output for this window's rendering device.
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
     fn video_output(&self) -> Option<std::sync::Arc<dyn VideoOutput>> {
         None
     }
+    /// Tracks replacement video outputs for as long as the listener is alive.
+    #[cfg(target_os = "windows")]
+    fn observe_video_output(&self, _listener: std::sync::Weak<VideoOutputListener>) {}
+
     /// Asks the host to activate this window if supported.
     fn activate(&self) {}
+    /// Shows or hides the native window while keeping its view mounted.
+    fn set_visible(&self, _visible: bool) -> std::io::Result<()> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+    /// Returns the requested [taskbar or Dock policy](WindowOptions::skip_taskbar()), if supported.
+    fn skips_taskbar(&self) -> Option<bool> {
+        None
+    }
+    /// Applies the [taskbar or Dock policy](WindowOptions::skip_taskbar()) without hiding the window.
+    fn set_skip_taskbar(&self, _skip: bool) -> std::io::Result<()> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+    /// Updates the progress indicator on this window's taskbar button.
+    fn set_taskbar_progress(&self, _progress: TaskbarProgress) -> std::io::Result<()> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+    /// Sets or removes the status icon on this window's taskbar button.
+    fn set_taskbar_overlay(&self, _overlay: Option<TaskbarOverlay>) -> std::io::Result<()> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+    /// Replaces the actions in this window's taskbar preview.
+    fn set_thumbnail_buttons(&self, _buttons: Vec<ThumbnailButton>) -> std::io::Result<()> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+    /// Observes action IDs from this window's thumbnail toolbar.
+    fn observe_thumbnail_actions(&self, _listener: Box<dyn FnMut(String)>) -> WindowSubscription {
+        WindowSubscription::default()
+    }
+    /// Returns the display currently hosting this window.
+    fn display(&self) -> std::io::Result<DisplayInfo> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+    /// Returns the restorable top-level layout.
+    fn placement(&self) -> std::io::Result<WindowPlacement> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+    /// Applies a normal window rectangle and presentation state.
+    fn set_placement(&self, _placement: &WindowPlacement) -> std::io::Result<()> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
     /// Requests a title update on the host.
     fn set_title(&self, _title: &str) -> std::io::Result<()> {
         Err(std::io::ErrorKind::Unsupported.into())
     }
+    /// Replaces the window icon or restores the host default.
+    fn set_icon(&self, _icon: Option<&crate::ImageAsset>) -> std::io::Result<()> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+    /// Asks the host to minimize the window.
+    fn minimize(&self) -> std::io::Result<()> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+    /// Requests a maximized or normal window without toggling fullscreen.
+    fn set_maximized(&self, _maximized: bool) -> std::io::Result<()> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
     /// Requests fullscreen presentation on the host.
     fn set_fullscreen(&self, _fullscreen: bool) -> std::io::Result<()> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+    /// Returns the host's current always-on-top state, if available.
+    fn is_always_on_top(&self) -> Option<bool> {
+        None
+    }
+    /// Changes whether this window stays above ordinary windows.
+    fn set_always_on_top(&self, _enabled: bool) -> std::io::Result<()> {
         Err(std::io::ErrorKind::Unsupported.into())
     }
     /// Sets the foreground appearance of the host's system bars.
@@ -430,6 +547,10 @@ pub trait PlatformWindow: std::any::Any {
     /// Reports the control layout for a custom title bar, independently of decoration visibility.
     fn title_bar_controls(&self) -> TitleBarControls {
         TitleBarControls::None
+    }
+    /// Filters custom frame controls according to the window's configuration.
+    fn window_control_enabled(&self, _control: WindowControl) -> bool {
+        true
     }
     /// Returns whether the window should draw client-side decorations.
     fn client_decorations(&self) -> bool {
@@ -504,9 +625,15 @@ pub trait PlatformWindow: std::any::Any {
     ) -> WindowSubscription {
         WindowSubscription::default()
     }
-    /// Observes action IDs activated from a globally presented application menu on the UI thread.
+    /// Observes action IDs activated from a host-presented menu on the UI thread.
     fn observe_app_menu_actions(&self, _listener: Box<dyn FnMut(String)>) -> WindowSubscription {
         WindowSubscription::default()
+    }
+    /// Offers absolute local paths to a native copy target.
+    fn drag_files(&self, _paths: Vec<std::path::PathBuf>) -> FileDrag {
+        Box::pin(std::future::ready(Err(
+            std::io::ErrorKind::Unsupported.into()
+        )))
     }
     /// Registers a UI-thread handler for in-process native cross-window drag events targeting this window.
     fn set_system_drag_handler(
@@ -533,6 +660,13 @@ pub trait PlatformWindow: std::any::Any {
 pub struct WindowHandle(Weak<dyn PlatformWindow>);
 
 impl WindowHandle {
+    fn live_window(&self) -> std::io::Result<Rc<dyn PlatformWindow>> {
+        self.0
+            .upgrade()
+            .filter(|window| window.is_open())
+            .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::BrokenPipe, "window closed"))
+    }
+
     /// Requests a frame without changing UI state. Repeated requests before a
     /// frame coalesce. Request again during drawing to animate the next frame.
     pub fn request_redraw(&self) {
@@ -595,13 +729,21 @@ impl WindowHandle {
     }
 
     /// Returns a worker-thread importer when this open window supports native video.
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
     pub fn video_output(&self) -> Option<std::sync::Arc<dyn VideoOutput>> {
         self.0
             .upgrade()
             .filter(|w| w.is_open())
             .and_then(|w| w.video_output())
     }
+    /// Tracks replacement video outputs without retaining the player.
+    #[cfg(target_os = "windows")]
+    pub fn observe_video_output(&self, listener: &std::sync::Arc<VideoOutputListener>) {
+        if let Some(window) = self.0.upgrade().filter(|w| w.is_open()) {
+            window.observe_video_output(std::sync::Arc::downgrade(listener));
+        }
+    }
+
     /// Asks the window system to bring this window to the user's attention.
     /// If a modal dialog blocks this window, activation targets the dialog that accepts input.
     /// The window system decides whether to raise it or transfer keyboard focus.
@@ -612,15 +754,80 @@ impl WindowHandle {
         }
     }
 
+    /// Hides or shows the window without closing it. Hidden windows keep the application alive.
+    /// On Windows, hiding removes the taskbar entry and hides owned windows. Call
+    /// [`Self::activate`] after showing to request focus or restore a minimized window.
+    pub fn set_visible(&self, visible: bool) -> std::io::Result<()> {
+        self.live_window()?.set_visible(visible)
+    }
+
+    /// Returns the requested [taskbar or Dock policy](WindowOptions::skip_taskbar()).
+    /// Windows may omit the button for hidden or owned windows even when this returns
+    /// `Some(false)`. Returns `None` for closed windows and unsupported platforms.
+    pub fn skips_taskbar(&self) -> Option<bool> {
+        self.live_window().ok()?.skips_taskbar()
+    }
+
+    /// On Windows, hides this window's taskbar button without hiding the window or tray icon.
+    /// Pass `false` to restore the default behavior.
+    ///
+    /// Controlling the application's Dock icon on macOS is currently unsupported.
+    /// Both macOS and Linux return `Unsupported`.
+    pub fn set_skip_taskbar(&self, skip: bool) -> std::io::Result<()> {
+        self.live_window()?.set_skip_taskbar(skip)
+    }
+
+    /// Sets Windows taskbar progress. The latest value is retained while the button
+    /// is hidden. Use [TaskbarProgress::None] to clear it, even after reaching 100%.
+    /// Other platforms return `Unsupported`.
+    pub fn set_taskbar_progress(&self, progress: TaskbarProgress) -> std::io::Result<()> {
+        let window = self.live_window()?;
+        if let TaskbarProgress::Normal(percent)
+        | TaskbarProgress::Paused(percent)
+        | TaskbarProgress::Error(percent) = progress
+            && percent > 100
+        {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "taskbar progress exceeds 100",
+            ));
+        }
+        window.set_taskbar_progress(progress)
+    }
+
+    /// Sets a Windows taskbar overlay independently of progress. Pass `None` to
+    /// clear this window's overlay. Windows may show another window's overlay
+    /// on a grouped button. Other platforms return `Unsupported`.
+    pub fn set_taskbar_overlay(&self, overlay: Option<TaskbarOverlay>) -> std::io::Result<()> {
+        self.live_window()?.set_taskbar_overlay(overlay)
+    }
+
+    /// Replaces the buttons below this window's taskbar preview in display order.
+    /// Pass `[]` to hide all buttons. Windows accepts up to seven unique, nonempty
+    /// action IDs. Other platforms return `Unsupported`.
+    pub fn set_thumbnail_buttons(
+        &self,
+        buttons: impl Into<Vec<ThumbnailButton>>,
+    ) -> std::io::Result<()> {
+        self.live_window()?.set_thumbnail_buttons(buttons.into())
+    }
+
+    /// Receives [thumbnail button](ThumbnailButton) action IDs on the UI thread.
+    /// Keep the subscription alive while handling clicks.
+    pub fn observe_thumbnail_actions(
+        &self,
+        listener: impl FnMut(String) + 'static,
+    ) -> WindowSubscription {
+        self.live_window()
+            .map(|window| window.observe_thumbnail_actions(Box::new(listener)))
+            .unwrap_or_default()
+    }
+
     /// Updates the native window title or the browser tab title.
     /// Returns `InvalidInput` for a title containing a null byte and `BrokenPipe`
     /// if the window has closed.
     pub fn set_title(&self, title: &str) -> std::io::Result<()> {
-        let window = self
-            .0
-            .upgrade()
-            .filter(|window| window.is_open())
-            .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::BrokenPipe, "window closed"))?;
+        let window = self.live_window()?;
         if title.contains('\0') {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
@@ -630,14 +837,81 @@ impl WindowHandle {
         window.set_title(title)
     }
 
+    /// Changes this window's Windows title bar and task switcher icon.
+    /// Pass `None` to restore the executable's default icon. Other hosts return `Unsupported`.
+    pub fn set_icon(&self, icon: Option<&crate::ImageAsset>) -> std::io::Result<()> {
+        self.live_window()?.set_icon(icon)
+    }
+
+    /// Returns the current display, including its work area and scale.
+    pub fn display(&self) -> std::io::Result<DisplayInfo> {
+        self.live_window()?.display()
+    }
+
+    /// Reads normal bounds and the maximized and fullscreen states for later restoration.
+    pub fn placement(&self) -> std::io::Result<WindowPlacement> {
+        self.live_window()?.placement()
+    }
+
+    /// Restores a window layout. Returns `NotFound` for a disconnected display and
+    /// `Unsupported` on hosts without desktop placement.
+    pub fn set_placement(&self, placement: &WindowPlacement) -> std::io::Result<()> {
+        self.live_window()?.set_placement(placement)
+    }
+
+    /// Changes the normal client size in logical pixels.
+    pub fn resize(&self, size: Size) -> std::io::Result<()> {
+        self.set_placement(&WindowPlacement {
+            size,
+            ..self.placement()?
+        })
+    }
+
+    /// Positions the normal frame relative to the current work area in logical pixels.
+    pub fn set_position(&self, position: Origin) -> std::io::Result<()> {
+        self.set_placement(&WindowPlacement {
+            position,
+            ..self.placement()?
+        })
+    }
+
+    /// Moves to a display while retaining the logical client size.
+    pub fn move_to_display(&self, display: &DisplayInfo) -> std::io::Result<()> {
+        self.set_placement(&WindowPlacement {
+            display_id: display.id.clone(),
+            ..self.placement()?
+        })
+    }
+
+    /// Requests minimization. The window system decides whether to honor it.
+    pub fn minimize(&self) -> std::io::Result<()> {
+        self.live_window()?.minimize()
+    }
+
+    /// Requests maximized or normal bounds. Observe [`WindowState::maximized`] for confirmation.
+    /// On Windows the request takes effect after leaving fullscreen or restoring from minimization.
+    pub fn set_maximized(&self, maximized: bool) -> std::io::Result<()> {
+        self.live_window()?.set_maximized(maximized)
+    }
+
     /// Requests fullscreen presentation. Read or observe [`WindowState`] for the confirmed state.
     /// Returns `BrokenPipe` for a closed window or `Unsupported` when the host cannot handle the request.
     pub fn set_fullscreen(&self, fullscreen: bool) -> std::io::Result<()> {
+        self.live_window()?.set_fullscreen(fullscreen)
+    }
+
+    /// Returns `None` if the window is closed or the host cannot report its stacking level.
+    pub fn is_always_on_top(&self) -> Option<bool> {
         self.0
             .upgrade()
-            .filter(|window| window.is_open())
-            .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::BrokenPipe, "window closed"))?
-            .set_fullscreen(fullscreen)
+            .filter(|window| window.is_open())?
+            .is_always_on_top()
+    }
+
+    /// Changes the stacking level requested by [`WindowOptions::always_on_top`].
+    /// Returns `BrokenPipe` for a closed window or `Unsupported` if the host cannot change it.
+    pub fn set_always_on_top(&self, enabled: bool) -> std::io::Result<()> {
+        self.live_window()?.set_always_on_top(enabled)
     }
 
     /// Sets the foreground appearance of the status and navigation bars independently.
@@ -646,21 +920,13 @@ impl WindowHandle {
         &self,
         appearance: SystemBarAppearance,
     ) -> std::io::Result<()> {
-        self.0
-            .upgrade()
-            .filter(|window| window.is_open())
-            .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::BrokenPipe, "window closed"))?
-            .set_system_bar_appearance(appearance)
+        self.live_window()?.set_system_bar_appearance(appearance)
     }
 
     /// Requests a screen orientation. A successful result means the host accepted the request.
     /// Returns `BrokenPipe` for a closed window or `Unsupported` when the host cannot handle the request.
     pub fn set_screen_orientation(&self, orientation: ScreenOrientation) -> std::io::Result<()> {
-        self.0
-            .upgrade()
-            .filter(|window| window.is_open())
-            .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::BrokenPipe, "window closed"))?
-            .set_screen_orientation(orientation)
+        self.live_window()?.set_screen_orientation(orientation)
     }
 
     /// Requests system touch feedback for an interaction in this window.
@@ -705,21 +971,13 @@ impl WindowHandle {
     /// Replaces the surface backdrop, including any previous ordinary blur request.
     /// An empty slice clears it. Unsupported optical parameters are ignored.
     pub fn set_backdrop_regions(&self, regions: &[BackdropRegion]) -> std::io::Result<()> {
-        self.0
-            .upgrade()
-            .filter(|w| w.is_open())
-            .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::BrokenPipe, "window closed"))?
-            .set_backdrop_regions(regions)
+        self.live_window()?.set_backdrop_regions(regions)
     }
 
     /// Requests compositor blur behind these window-local rectangles. An empty slice clears it.
     /// The effect is visible through transparent content on hosts that support background blur.
     pub fn set_background_blur_region(&self, rects: &[SurfaceRect]) -> std::io::Result<()> {
-        let window = self
-            .0
-            .upgrade()
-            .filter(|window| window.is_open())
-            .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::BrokenPipe, "window closed"))?;
+        let window = self.live_window()?;
         window.set_background_blur_region(rects)
     }
 
@@ -729,6 +987,14 @@ impl WindowHandle {
             .upgrade()
             .filter(|w| w.is_open())
             .map_or(TitleBarControls::None, |w| w.title_bar_controls())
+    }
+
+    /// Whether the window configuration allows this custom frame control.
+    /// Visibility and transient states such as fullscreen are handled separately.
+    pub fn window_control_enabled(&self, control: WindowControl) -> bool {
+        self.0
+            .upgrade()
+            .is_some_and(|w| w.is_open() && w.window_control_enabled(control))
     }
 
     /// Returns whether this window should render client-side decorations.
@@ -858,21 +1124,19 @@ impl WindowHandle {
 
     /// Publishes or clears this top-level window's exported application menu.
     ///
+    /// Windows displays a menu bar with native decorations. In fullscreen or
+    /// with a custom frame, presentation returns to [`AppMenuPresentation::Local`].
     /// Returns `BrokenPipe` if the window is closed or `InvalidInput` if the menu
     /// contains an empty action identifier or any NUL byte.
     pub fn set_app_menu(&self, menu: Option<AppMenu>) -> std::io::Result<()> {
-        let window = self
-            .0
-            .upgrade()
-            .filter(|window| window.is_open())
-            .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::BrokenPipe, "window closed"))?;
+        let window = self.live_window()?;
         if let Some(menu) = &menu {
             menu.validate()?;
         }
         window.set_app_menu(menu)
     }
 
-    /// Returns whether the host currently presents this window's application menu globally.
+    /// Returns where this window's application menu is presented.
     pub fn app_menu_presentation(&self) -> AppMenuPresentation {
         self.0
             .upgrade()
@@ -881,8 +1145,7 @@ impl WindowHandle {
             .unwrap_or(AppMenuPresentation::Local)
     }
 
-    /// Receives changes between [`AppMenuPresentation::Local`] and [`AppMenuPresentation::Global`]
-    /// on the UI thread.
+    /// Receives changes to the menu's presentation on the UI thread.
     pub fn observe_app_menu_presentation(
         &self,
         listener: impl FnMut(AppMenuPresentation) + 'static,
@@ -894,8 +1157,7 @@ impl WindowHandle {
             .unwrap_or_default()
     }
 
-    /// Receives action identifiers triggered from a globally presented application menu
-    /// on the UI thread.
+    /// Receives action identifiers from a host-presented application menu on the UI thread.
     pub fn observe_app_menu_actions(
         &self,
         listener: impl FnMut(String) + 'static,
@@ -988,6 +1250,81 @@ pub enum WindowControl {
     ToggleDecorations,
     /// Close this window on click.
     Close,
+}
+
+/// An application action available from a window's taskbar preview.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ThumbnailButton {
+    /// Stable identifier delivered to [WindowHandle::observe_thumbnail_actions].
+    pub id: String,
+    /// Artwork for the native button.
+    pub icon: crate::ImageAsset,
+    /// Hover hint, up to 259 UTF-16 code units on Windows.
+    pub tooltip: String,
+    /// Whether clicks can trigger this action.
+    pub enabled: bool,
+    /// Whether to close the preview immediately on activation.
+    pub dismiss_on_click: bool,
+}
+
+impl ThumbnailButton {
+    /// Creates an enabled button that keeps the preview open.
+    pub fn new(id: impl Into<String>, icon: crate::ImageAsset, tooltip: impl Into<String>) -> Self {
+        Self {
+            id: id.into(),
+            icon,
+            tooltip: tooltip.into(),
+            enabled: true,
+            dismiss_on_click: false,
+        }
+    }
+
+    /// Disables an unavailable action without moving its neighbors.
+    pub fn enabled(mut self, enabled: bool) -> Self {
+        self.enabled = enabled;
+        self
+    }
+
+    /// Chooses whether the preview closes when the action is triggered.
+    pub fn dismiss_on_click(mut self, dismiss: bool) -> Self {
+        self.dismiss_on_click = dismiss;
+        self
+    }
+}
+
+/// A status icon drawn over a window's taskbar button.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TaskbarOverlay {
+    /// Square artwork, typically 16 by 16 pixels at 96 DPI.
+    pub icon: crate::ImageAsset,
+    /// Accessible text describing the status conveyed by the icon.
+    pub description: String,
+}
+
+impl TaskbarOverlay {
+    /// Pairs an application-provided icon with its accessible description.
+    pub fn new(icon: crate::ImageAsset, description: impl Into<String>) -> Self {
+        Self {
+            icon,
+            description: description.into(),
+        }
+    }
+}
+
+/// Progress shown on a window's taskbar button. Values are percentages from 0 to 100.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TaskbarProgress {
+    /// Remove the progress indicator.
+    #[default]
+    None,
+    /// Show activity when the total is unknown.
+    Indeterminate,
+    /// Work is advancing.
+    Normal(u8),
+    /// Work is suspended at the given percentage.
+    Paused(u8),
+    /// Work stopped at the given percentage due to an error.
+    Error(u8),
 }
 
 /// How the window's pixels compose with the desktop.
@@ -1192,10 +1529,12 @@ pub struct WindowOptions<'a> {
     pub cpu_pixel_budget: Option<u64>,
     /// Optional parent for an auxiliary window in the same application.
     pub parent: Option<&'a WindowHandle>,
-    /// Blocks input to the parent while this window is open. Requires an open parent.
+    /// Blocks input to the parent while this dialog is shown. Requires an open parent.
     pub modal: bool,
     /// Whether to request stacking above other ordinary windows.
     pub always_on_top: bool,
+    /// Whether to skip the taskbar or Dock entry. See [platform support](Self::skip_taskbar()).
+    pub skip_taskbar: bool,
     /// Composition of the window background with the desktop.
     pub background: WindowBackground,
     /// Whether to request the native window frame and title bar. Defaults to true.
@@ -1204,6 +1543,8 @@ pub struct WindowOptions<'a> {
     pub inset_handling: InsetHandling,
     /// Human-readable window title.
     pub title: &'a str,
+    /// Optional window icon. See [platform support](Self::icon()).
+    pub icon: Option<&'a crate::ImageAsset>,
     /// Optional application identifier used by the window system to group windows.
     pub app_id: Option<&'a str>,
     /// Whether the user can resize this window. Defaults to true.
@@ -1230,10 +1571,12 @@ impl<'a> WindowOptions<'a> {
             parent: None,
             modal: false,
             always_on_top: false,
+            skip_taskbar: false,
             native_decorations: true,
             inset_handling: InsetHandling::Host,
             background: WindowBackground::Opaque,
             title,
+            icon: None,
             app_id: None,
             resizable: true,
             content_pixels: None,
@@ -1273,7 +1616,7 @@ impl<'a> WindowOptions<'a> {
         self
     }
 
-    /// Blocks input to the given parent until the dialog closes.
+    /// Blocks input to the given parent while the dialog is shown.
     /// Closing the parent also closes its modal dialogs.
     pub const fn modal_for(mut self, parent: &'a WindowHandle) -> Self {
         self.parent = Some(parent);
@@ -1285,6 +1628,16 @@ impl<'a> WindowOptions<'a> {
     /// Window systems without this capability open the window at its usual level.
     pub const fn always_on_top(mut self) -> Self {
         self.always_on_top = true;
+        self
+    }
+
+    /// Requests that the desktop omit the entry without hiding the window. Defaults to `false`.
+    ///
+    /// - On Windows, `true` hides this window's taskbar button.
+    /// - On macOS, the Dock icon belongs to the application. Solor currently ignores this option.
+    /// - Linux does not yet support this option and keeps the desktop's default behavior.
+    pub const fn skip_taskbar(mut self, skip: bool) -> Self {
+        self.skip_taskbar = skip;
         self
     }
 
@@ -1311,7 +1664,14 @@ impl<'a> WindowOptions<'a> {
         self
     }
 
-    /// Associates the window with an application identifier.
+    /// Overrides the executable icon for this window on Windows. Other hosts ignore it.
+    pub const fn icon(mut self, icon: &'a crate::ImageAsset) -> Self {
+        self.icon = Some(icon);
+        self
+    }
+
+    /// Associates the window with an application identifier. On Windows this sets the
+    /// per-window AppUserModelID for taskbar grouping (at most 128 UTF-16 units, no spaces).
     pub const fn app_id(mut self, id: &'a str) -> Self {
         self.app_id = Some(id);
         self
@@ -1426,6 +1786,11 @@ pub struct EventResponse {
 pub trait WindowHandler<T: Presentation> {
     /// Returns the UI's shared text shaper when this handler mounts a Solor [`crate::Ui`].
     fn text_shaper(&self) -> Option<crate::TextShaper> {
+        None
+    }
+
+    /// Hits a window control in the submitted frame without dispatching a pointer event.
+    fn window_control_at(&self, _position: crate::layout::Origin) -> Option<WindowControl> {
         None
     }
 

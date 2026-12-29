@@ -104,7 +104,9 @@ impl VideoPlayback {
 }
 
 struct Status {
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(target_os = "windows")]
+    output_listener: Option<Arc<solor::platform::VideoOutputListener>>,
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
     output: Option<Arc<dyn solor::platform::VideoOutput>>,
     source: Option<Arc<MediaSource>>,
     preparing: Option<Arc<VideoOpenCancellation>>,
@@ -314,12 +316,14 @@ impl Shared {
 struct Opening {
     cancel: Arc<VideoOpenCancellation>,
     source: Arc<MediaSource>,
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
     output: Option<Arc<dyn solor::platform::VideoOutput>>,
 }
 
 enum Command {
     Open(Opening),
+    #[cfg(target_os = "windows")]
+    ReplaceOutput(Arc<dyn solor::platform::VideoOutput>),
     Thumbnail,
     Rate(f64, Option<oneshot::Sender<Result<()>>>),
     AudioTracks(futures_channel::oneshot::Sender<Vec<StreamInfo>>),
@@ -333,6 +337,7 @@ enum Command {
     ApplyBuffering,
     Stop,
     Timeline(futures_channel::oneshot::Sender<Option<PlaybackTimeline>>),
+    BufferedRanges(oneshot::Sender<Option<Vec<std::ops::Range<Duration>>>>),
     NextFrame,
     Seek(Duration, SeekMode),
     Volume,
@@ -413,8 +418,10 @@ impl VideoPlayer {
     fn initial_state() -> Arc<Shared> {
         Arc::new(Shared {
             status: Mutex::new(Status {
-                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
                 output: None,
+                #[cfg(target_os = "windows")]
+                output_listener: None,
                 source: None,
                 preparing: None,
                 metadata: Default::default(),
@@ -454,7 +461,33 @@ impl VideoPlayer {
         {
             self.0.shared.status.lock().unwrap().output = window.video_output();
         }
-        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        #[cfg(target_os = "windows")]
+        {
+            let shared = Arc::downgrade(&self.0.shared);
+            let listener: Arc<solor::platform::VideoOutputListener> = Arc::new(move |next| {
+                let Some(shared) = shared.upgrade() else {
+                    return;
+                };
+                let mut status = shared.status.lock().unwrap();
+                status.output = Some(next.clone());
+                if let Some(id) = status.playback.source_id {
+                    status
+                        .commands
+                        .retain(|(_, cmd)| !matches!(cmd, Command::ReplaceOutput(_)));
+                    status
+                        .commands
+                        .push_back((id, Command::ReplaceOutput(next)));
+                    shared.ready.notify_one();
+                }
+            });
+            let output = window.video_output();
+            let mut status = self.0.shared.status.lock().unwrap();
+            status.output = output;
+            status.output_listener = Some(listener.clone());
+            drop(status);
+            window.observe_video_output(&listener);
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
         let _ = window;
     }
 
@@ -536,7 +569,7 @@ impl VideoPlayer {
         let opening = Opening {
             cancel: cancel.clone(),
             source: source.clone(),
-            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
             output: status.output.clone(),
         };
         self.send(&mut status, id, Command::Open(opening))?;
@@ -641,6 +674,13 @@ impl VideoPlayer {
             .playback
             .session_source(Some(source))?;
         Ok((source, result?))
+    }
+
+    /// Queries buffered intervals for the current opening. An empty list means
+    /// no media is buffered. `None` means the decoder cannot report coverage.
+    pub async fn buffered_ranges(&self) -> Result<Option<Vec<std::ops::Range<Duration>>>> {
+        let (_, ranges) = self.session_command(None, Command::BufferedRanges).await?;
+        Ok(ranges)
     }
 
     /// Sets linear volume from zero to one and unmutes the player.
@@ -781,6 +821,18 @@ impl VideoUpdates {
     }
 }
 
+#[cfg(target_os = "windows")]
+fn dx12_presenter(
+    target: Arc<Shared>,
+    id: VideoSourceId,
+    output: Arc<dyn solor::platform::VideoOutput>,
+) -> solor_media_core::frame::Dx12Presenter {
+    Arc::new(move |frame, timestamp| {
+        target.present(id, output.import(frame)?, timestamp);
+        Ok(())
+    })
+}
+
 fn open_session(
     backend: &mut dyn VideoBackend,
     opening: Opening,
@@ -820,6 +872,17 @@ fn open_session(
                 target.present(id, image, timestamp);
                 Ok(())
             }),
+        );
+    }
+    #[cfg(target_os = "windows")]
+    if let Some(output) = opening.output {
+        let target = shared.clone();
+        return backend.open_with_dx12(
+            &opening.source,
+            notify,
+            &opening.cancel,
+            output.clone(),
+            dx12_presenter(target, id, output),
         );
     }
     backend.open(&opening.source, notify, &opening.cancel)
@@ -927,7 +990,9 @@ impl Worker {
                     shared.update(id, Change::Controls, |status| {
                         status.metadata = metadata;
                         status.playback.rate_range = rates;
-                        if let Some(seekable) = seekable {
+                        if status.playback.seekable.is_none()
+                            && let Some(seekable) = seekable
+                        {
                             status.playback.duration = duration;
                             status.playback.seekable = Some(seekable);
                         }
@@ -935,6 +1000,10 @@ impl Worker {
                     });
                     self.session = Some(opened);
                 })
+            }
+            #[cfg(target_os = "windows")]
+            (Command::ReplaceOutput(output), Some(s)) => {
+                s.set_dx12_output(output.clone(), dx12_presenter(shared.clone(), id, output))
             }
             (Command::Rate(rate, reply), Some(s)) => {
                 let result = s.set_playback_rate(rate);
@@ -1001,6 +1070,10 @@ impl Worker {
                 }
             }
             (Command::Stop, Some(s)) => s.stop(),
+            (Command::BufferedRanges(reply), Some(s)) => {
+                let _ = reply.send(s.buffered_ranges());
+                return true;
+            }
             (Command::Timeline(reply), Some(s)) => {
                 let position = s.position();
                 let status = shared.status.lock().unwrap();

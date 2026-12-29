@@ -1,18 +1,18 @@
-use super::{PlatformWindow, WindowHandle};
+use super::WindowHandle;
 use crate::{AsyncContext, Context};
-use std::{io, rc::Rc};
+use std::io;
 
 impl WindowHandle {
     /// Reads the active page identifier from the host location.
     /// Returns `None` for a URL without a Solor route and on desktop hosts.
     pub fn current_route(&self) -> io::Result<Option<String>> {
-        self.route_host()?.current_route()
+        self.live_window()?.current_route()
     }
 
     /// Records a page identifier in the browser history without reloading the document.
     /// Desktop hosts leave page selection to the application.
     pub fn push_route(&self, route: &str) -> io::Result<()> {
-        self.route_host()?.push_route(route)
+        self.live_window()?.push_route(route)
     }
 
     /// Delivers host-initiated route changes, including browser Back and Forward.
@@ -24,7 +24,7 @@ impl WindowHandle {
         cx: &mut Context<'_>,
         mut changed: impl FnMut(&AsyncContext, Option<String>) -> anyhow::Result<()> + 'static,
     ) -> io::Result<()> {
-        let window = self.route_host()?;
+        let window = self.live_window()?;
         let (ready, changes) = async_channel::bounded(1);
         let subscription = window.observe_route(Box::new(move || {
             let _ = ready.try_send(());
@@ -43,12 +43,5 @@ impl WindowHandle {
             });
         }
         Ok(())
-    }
-
-    fn route_host(&self) -> io::Result<Rc<dyn PlatformWindow>> {
-        self.0
-            .upgrade()
-            .filter(|window| window.is_open())
-            .ok_or_else(|| io::Error::new(io::ErrorKind::BrokenPipe, "window closed"))
     }
 }

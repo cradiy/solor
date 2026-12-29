@@ -5,8 +5,8 @@ use futures_channel::oneshot;
 
 use solor::{AsyncContext, Context};
 use solor_media_core::{
-    AudioBackend, AudioSession, MediaArtwork, MediaCommand, MediaControls, MediaSource, Playback,
-    PlaybackState, PlaybackTimeline, TrackMetadata, TransportCapabilities,
+    AudioBackend, AudioSession, MediaArtwork, MediaCommand, MediaControls, MediaOpenCancellation,
+    MediaSource, Playback, PlaybackState, PlaybackTimeline, TrackMetadata, TransportCapabilities,
 };
 #[cfg(target_family = "wasm")]
 use std::{cell::RefCell, rc::Rc as PlayerRef};
@@ -18,6 +18,7 @@ use std::{
 };
 
 struct Status {
+    cancel: Option<Arc<MediaOpenCancellation>>,
     source: u64,
     revision: u64,
     playback: Playback,
@@ -104,7 +105,7 @@ impl Shared {
 }
 
 enum Command {
-    Open(Arc<MediaSource>),
+    Open(Arc<MediaSource>, Arc<MediaOpenCancellation>),
     Rate(f64, Option<oneshot::Sender<Result<()>>>),
     Volume,
     Play,
@@ -156,7 +157,11 @@ impl Drop for Controller {
         let mut status = self.shared.status.lock().unwrap();
         status.closed = true;
         let source = status.playback.source.take();
+        let cancel = status.cancel.take();
         drop(status);
+        if let Some(cancel) = cancel {
+            cancel.cancel();
+        }
         self.shared.changed.notify(usize::MAX);
         drop(source);
     }
@@ -213,6 +218,7 @@ impl AudioPlayer {
     fn initial_state() -> Arc<Shared> {
         Arc::new(Shared {
             status: Mutex::new(Status {
+                cancel: None,
                 source: 0,
                 revision: 0,
                 closed: false,
@@ -281,8 +287,14 @@ impl AudioPlayer {
         let media = Arc::new(media);
         let status = self.0.shared.status.lock().unwrap();
         let source = status.source + 1;
-        self.0
-            .submit(status, source, Command::Open(media.clone()), |status| {
+        let cancel = Arc::new(MediaOpenCancellation::default());
+        let mut previous = None;
+        self.0.submit(
+            status,
+            source,
+            Command::Open(media.clone(), cancel.clone()),
+            |status| {
+                previous = status.cancel.replace(cancel);
                 status.source = source;
                 status.playback = Playback {
                     capabilities: TransportCapabilities::for_player(&PlaybackState::Loading, None),
@@ -294,7 +306,12 @@ impl AudioPlayer {
                     ..Playback::default()
                 };
                 true
-            })
+            },
+        )?;
+        if let Some(previous) = previous {
+            previous.cancel();
+        }
+        Ok(())
     }
 
     /// Changes speed in the current opening. Returns when the backend accepts the change.
@@ -526,19 +543,20 @@ impl Worker {
                 status.playback.effective_volume(),
             )
         };
-        let opening = matches!(command, Command::Open(_));
+        let opening = matches!(command, Command::Open(..));
         let clock_reset = matches!(command, Command::Seek(_) | Command::Stop)
             || ended && matches!(command, Command::Play | Command::Toggle);
         let pausing =
             matches!(command, Command::Pause) || (playing && matches!(command, Command::Toggle));
         let result = match (command, self.session.as_mut()) {
-            (Command::Open(path), _) => {
+            (Command::Open(path, cancel), _) => {
                 drop(self.session.take());
                 let publisher = shared.clone();
                 self.backend
-                    .open(
+                    .open_cancellable(
                         &path,
                         Box::new(move |state| publisher.report(source, state)),
+                        cancel,
                     )
                     .map(|mut opened| {
                         opened.set_volume(volume);

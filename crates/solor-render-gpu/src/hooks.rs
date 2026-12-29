@@ -263,12 +263,20 @@ impl GpuRenderHooks {
         })
     }
 
-    fn current(&self) -> Option<WindowGpuContext> {
+    pub(crate) fn current(&self) -> Option<WindowGpuContext> {
         self.context
             .borrow()
             .as_ref()
             .filter(|(_, watch)| !watch.is_lost())
             .map(|(context, _)| context.clone())
+    }
+
+    #[cfg(target_os = "windows")]
+    pub(crate) fn device_watch(&self) -> Option<GpuDeviceWatch> {
+        self.context
+            .borrow()
+            .as_ref()
+            .map(|(_, watch)| watch.clone())
     }
 
     /// Connects a presenter-owned renderer to this window's cache controls.

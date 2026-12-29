@@ -209,4 +209,6 @@ pub(super) fn start_system_drag<R: Render>(
     app.start_system_drag(source, options, icon_handler, on_end)
 }
 
-pub(super) use solor_linux::{open_url, select_directories, select_files, select_save_path};
+pub(super) use solor_linux::{
+    open_url, reveal_path, select_directories, select_files, select_save_path,
+};

@@ -569,7 +569,11 @@ fn discover<'a>(
                 && dependencies.clone().any(|dependency| {
                     matches!(
                         dependency.name.as_str(),
-                        "solor" | "solor-platform" | "solor-linux" | "solor-macos"
+                        "solor"
+                            | "solor-platform"
+                            | "solor-linux"
+                            | "solor-macos"
+                            | "solor-windows"
                     )
                 });
             let android = (target.is_example() && package.name.as_str() == "solor-platform")
@@ -710,6 +714,6 @@ fn desktop_available() -> bool {
     }
     #[cfg(not(target_os = "linux"))]
     {
-        cfg!(target_os = "macos")
+        cfg!(any(target_os = "macos", target_os = "windows"))
     }
 }

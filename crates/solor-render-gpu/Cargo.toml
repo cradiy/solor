@@ -48,6 +48,7 @@ objc2-metal = { version = "0.3.2", default-features = false, features = ["std", 
 
 [target.'cfg(target_os = "windows")'.dependencies]
 wgpu = { workspace = true, features = ["dx12"] }
+windows = { version = "0.62", features = ["Win32_Graphics_Direct3D12"] }
 
 [dev-dependencies]
 solor-effects.workspace = true

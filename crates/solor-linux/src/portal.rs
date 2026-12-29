@@ -81,6 +81,36 @@ pub async fn open_url(url: &str) -> Result<()> {
     .await
 }
 
+/// Asks the session's FileManager1 service to select a file or directory.
+pub async fn reveal_path(path: &FsPath) -> Result<()> {
+    use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, percent_encode};
+
+    const PATH: &AsciiSet = &NON_ALPHANUMERIC
+        .remove(b'/')
+        .remove(b'-')
+        .remove(b'.')
+        .remove(b'_')
+        .remove(b'~');
+
+    let path = std::path::absolute(path)?;
+    on_portal_thread(move |conn, _| {
+        path.symlink_metadata()?;
+        let uri = format!(
+            "file://{}",
+            percent_encode(path.as_os_str().as_bytes(), PATH)
+        );
+        let manager = conn.with_proxy(
+            "org.freedesktop.FileManager1",
+            "/org/freedesktop/FileManager1",
+            CALL_TIMEOUT,
+        );
+        let _: () =
+            manager.method_call("org.freedesktop.FileManager1", "ShowItems", (vec![uri], ""))?;
+        Ok(())
+    })
+    .await
+}
+
 /// Opens a local file through the desktop portal without requesting write access.
 pub async fn open_file_with_system(path: &FsPath) -> Result<()> {
     use rustix::fs::{Mode, OFlags, open};

@@ -1,24 +1,24 @@
-//! Cross-window native Wayland drag-and-drop verification example.
+//! Cross-window native drag-and-drop verification example.
 //!
-//! Run on Wayland (`cargo run -p solor-platform --example system_drag`) to test:
+//! Run (`cargo run -p solor-platform --example system_drag`) to test:
 //! - Dragging a card across two windows with a live translucent drag-icon preview.
 //! - Releasing over another window to transfer the card into it.
 //! - Dragging the last card out of a window (`HideWhileNative`) and releasing on the desktop
 //!   (`SystemDragEnd::Unaccepted`) to open a new window.
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
 fn main() {
-    eprintln!("system_drag example currently targets Linux/Wayland.");
+    eprintln!("system_drag example requires Wayland, Windows or macOS.");
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
 fn main() -> anyhow::Result<()> {
-    linux::run()
+    desktop::run()
 }
 
-#[cfg(target_os = "linux")]
-mod linux {
+#[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+mod desktop {
     use std::{
-        cell::RefCell,
+        cell::{Cell, RefCell},
         collections::HashMap,
         rc::Rc,
         task::{Poll, Waker},
@@ -27,11 +27,12 @@ mod linux {
     use solor::{
         Fill, Rgba, SharedString, Signal, Styled, Ui, component, div,
         layout::{Origin, Size},
+        pointer::PointerId,
         px, rgb, text,
     };
     use solor_platform::{
         Application, DragSourceWindowPolicy, SystemDragEnd, SystemDragEvent, SystemDragOptions,
-        SystemDragResponse, WindowHandle, WindowOptions, current_platform,
+        SystemDragResponse, SystemDragSession, WindowHandle, WindowOptions, current_platform,
     };
 
     const CARD_WIDTH: f32 = 220.0;
@@ -79,13 +80,27 @@ mod linux {
         waker: Option<Waker>,
     }
 
+    #[derive(Clone, Copy)]
+    struct Press {
+        pointer: PointerId,
+        start: Origin,
+        hotspot: Origin,
+    }
+
     #[derive(Default)]
     struct DragHub {
+        session: Option<SystemDragSession>,
         next_window_num: u64,
         windows: HashMap<usize, WindowEntry>,
     }
 
     impl DragHub {
+        fn dragging(&self) -> bool {
+            self.session
+                .as_ref()
+                .is_some_and(SystemDragSession::is_active)
+        }
+
         fn notify(&mut self, key: usize) {
             if let Some(entry) = self.windows.get_mut(&key) {
                 entry.dirty = true;
@@ -165,8 +180,7 @@ mod linux {
                     })
                     .collect();
 
-                let press_state: Rc<RefCell<Option<(Card, Origin, Origin)>>> =
-                    Rc::new(RefCell::new(None));
+                let press_state = Rc::new(Cell::new(None::<Press>));
 
                 // Register drop target handler tied to this mounted view lifetime.
                 {
@@ -270,20 +284,6 @@ mod linux {
                     .bg(bg_signal)
                     .border(px(2.0))
                     .border_color(border_color_signal)
-                    .on_pointer_up({
-                        let press_state = press_state.clone();
-                        move |_, _| {
-                            *press_state.borrow_mut() = None;
-                            Ok(())
-                        }
-                    })
-                    .on_pointer_cancel({
-                        let press_state = press_state.clone();
-                        move |_, _| {
-                            *press_state.borrow_mut() = None;
-                            Ok(())
-                        }
-                    })
                     .child(
                         text(header_signal)
                             .text_size(px(15.0))
@@ -297,22 +297,19 @@ mod linux {
                     );
 
                 for (card, present_sig) in card_signals {
-                    let press_card = card.clone();
-                    let press_state_down = press_state.clone();
-                    let press_state_move = press_state.clone();
-                    let press_state_up = press_state.clone();
-                    let press_state_cancel = press_state.clone();
+                    let press_state = press_state.clone();
                     let app_move = app_ui.clone();
                     let hub_move = hub_ui.clone();
                     let source_win = win_handle.clone();
 
                     root = root.child_when(present_sig, move || {
                         let card = card.clone();
-                        let press_card = press_card.clone();
-                        let press_state_down = press_state_down.clone();
-                        let press_state_move = press_state_move.clone();
-                        let press_state_up = press_state_up.clone();
-                        let press_state_cancel = press_state_cancel.clone();
+                        let drag_card = card.clone();
+                        let press_state_down = press_state.clone();
+                        let press_state_move = press_state.clone();
+                        let press_state_up = press_state.clone();
+                        let press_state_cancel = press_state.clone();
+                        let hub_down = hub_move.clone();
                         let app_move = app_move.clone();
                         let hub_move = hub_move.clone();
                         let source_win = source_win.clone();
@@ -331,28 +328,40 @@ mod linux {
                             .gap(px(10.0))
                             .cursor_grab()
                             .on_pointer_down(move |event, cx| {
-                                if event.is_primary_action() {
+                                if event.is_primary_action()
+                                    && press_state_down.get().is_none()
+                                    && !hub_down.borrow().dragging()
+                                {
                                     cx.capture_pointer();
-                                    *press_state_down.borrow_mut() = Some((
-                                        press_card.clone(),
-                                        event.sample.position,
-                                        event.local_position(),
-                                    ));
+                                    press_state_down.set(Some(Press {
+                                        pointer: event.pointer_id(),
+                                        start: event.sample.position,
+                                        hotspot: event.local_position(),
+                                    }));
                                 }
                                 Ok(())
                             })
                             .on_pointer_move(move |event, _| {
-                                let Some((drag_card, start, hotspot)) =
-                                    press_state_move.borrow().clone()
+                                let Some(Press {
+                                    pointer,
+                                    start,
+                                    hotspot,
+                                }) = press_state_move.get()
                                 else {
                                     return Ok(());
                                 };
+                                if event.pointer_id() != pointer {
+                                    return Ok(());
+                                }
                                 let dx = (event.sample.position.x - start.x).get();
                                 let dy = (event.sample.position.y - start.y).get();
                                 if dx.hypot(dy) < DRAG_THRESHOLD_PX {
                                     return Ok(());
                                 }
-                                *press_state_move.borrow_mut() = None;
+                                press_state_move.take();
+                                if hub_move.borrow().dragging() {
+                                    return Ok(());
+                                }
 
                                 let only_card = hub_move
                                     .borrow()
@@ -411,7 +420,7 @@ mod linux {
                                     })
                                     .icon_hotspot(clamped_hotspot);
 
-                                app_move.start_system_drag(
+                                let session = app_move.start_system_drag(
                                     &source_win,
                                     options,
                                     Some((icon_ui, icon_view)),
@@ -462,14 +471,23 @@ mod linux {
                                         }
                                     },
                                 )?;
+                                hub_move.borrow_mut().session = Some(session);
                                 Ok(())
                             })
-                            .on_pointer_up(move |_, _| {
-                                *press_state_up.borrow_mut() = None;
+                            .on_pointer_up(move |event, _| {
+                                if event.is_primary_action()
+                                    && press_state_up
+                                        .get()
+                                        .is_some_and(|p| p.pointer == event.pointer_id())
+                                {
+                                    press_state_up.take();
+                                }
                                 Ok(())
                             })
-                            .on_pointer_cancel(move |_, _| {
-                                *press_state_cancel.borrow_mut() = None;
+                            .on_pointer_cancel(move |id, _| {
+                                if press_state_cancel.get().is_some_and(|p| p.pointer == id) {
+                                    press_state_cancel.take();
+                                }
                                 Ok(())
                             })
                             .child(

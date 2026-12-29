@@ -175,3 +175,8 @@ impl Nv12Converter {
 mod window;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub use window::WindowVideoOutput;
+
+#[cfg(target_os = "windows")]
+mod dx12;
+#[cfg(target_os = "windows")]
+pub use dx12::WindowVideoOutput;

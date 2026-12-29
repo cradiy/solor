@@ -12,9 +12,14 @@ mod notifications;
 pub use notifications::{
     Notification, NotificationAction, NotificationCapabilities, NotificationCenter,
     NotificationCloseReason, NotificationEvent, NotificationOptions, NotificationPermission,
+    NotificationScenario, NotificationSelection, NotificationSnooze,
 };
 mod resources;
 mod sharing;
+#[cfg(all(feature = "notifications", target_os = "windows"))]
+pub use solor_windows::WindowsNotificationRegistration;
+#[cfg(target_os = "windows")]
+pub use solor_windows::{WindowsBackdrop, WindowsWindowExt};
 #[cfg(feature = "tray")]
 mod tray;
 #[cfg(feature = "tray")]
@@ -85,8 +90,9 @@ pub mod android {
 
 #[cfg_attr(target_os = "linux", path = "linux.rs")]
 #[cfg_attr(target_os = "macos", path = "macos.rs")]
+#[cfg_attr(target_os = "windows", path = "windows.rs")]
 #[cfg_attr(
-    not(any(target_os = "linux", target_os = "macos")),
+    not(any(target_os = "linux", target_os = "macos", target_os = "windows")),
     path = "unsupported.rs"
 )]
 mod system;
@@ -95,14 +101,15 @@ pub use solor::platform::{
     AppLifecycle, AppMenu, AppMenuAction, AppMenuItem, AppMenuPresentation, AppMenuRole,
     AppMenuSubmenu, AppMenuToggle, ApplicationSender, AudioOutput, AudioOutputKind,
     AudioOutputState, BackdropCapabilities, BackdropFallback, BackdropMaterial, BackdropRegion,
-    BevelProfile, ColorScheme, DragSourceWindowPolicy, FileFilter, FilePickerOptions, FramePacing,
-    FrameRates, FrameStats, FrameTiming, GpuMemoryPolicy, HapticFeedback, InsetHandling,
-    MemoryTrimLevel, PendingContentSize, PickerOptions, PopupAdjustment, PopupAnchor, PopupOptions,
-    Renderer, ResizeEdge, ScreenOrientation, SubmissionTiming, SurfaceRect, SystemBarAppearance,
-    SystemBarStyle, SystemDragEnd, SystemDragEvent, SystemDragId, SystemDragOptions,
-    SystemDragResponse, SystemDragSession, ThermalState, TitleBarControls, WindowBackground,
-    WindowContentSize, WindowControl, WindowHandle, WindowInsets, WindowOptions, WindowState,
-    WindowSubscription,
+    BevelProfile, ColorScheme, DisplayInfo, DragSourceWindowPolicy, FileFilter, FilePickerOptions,
+    FramePacing, FrameRates, FrameStats, FrameTiming, GpuMemoryPolicy, HapticFeedback,
+    InsetHandling, JumpList, JumpListTask, MemoryTrimLevel, PendingContentSize, PickerOptions,
+    PopupAdjustment, PopupAnchor, PopupOptions, Renderer, ResizeEdge, ScreenOrientation,
+    SubmissionTiming, SurfaceRect, SystemBarAppearance, SystemBarStyle, SystemDragEnd,
+    SystemDragEvent, SystemDragId, SystemDragOptions, SystemDragResponse, SystemDragSession,
+    TaskbarOverlay, TaskbarProgress, ThermalState, ThumbnailButton, TitleBarControls,
+    WindowBackground, WindowContentSize, WindowControl, WindowHandle, WindowInsets, WindowOptions,
+    WindowPlacement, WindowState, WindowSubscription,
 };
 #[cfg(target_os = "linux")]
 pub use solor_linux::{
@@ -151,7 +158,12 @@ pub async fn system_font_families() -> Result<Vec<solor::SharedString>> {
     {
         solor_web::query_local_font_families().await
     }
-    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "android"))]
+    #[cfg(any(
+        target_os = "linux",
+        target_os = "macos",
+        target_os = "windows",
+        target_os = "android"
+    ))]
     {
         Ok(solor::text::Fonts::system()
             .families()
@@ -162,6 +174,7 @@ pub async fn system_font_families() -> Result<Vec<solor::SharedString>> {
     #[cfg(not(any(
         target_os = "linux",
         target_os = "macos",
+        target_os = "windows",
         target_os = "android",
         all(target_arch = "wasm32", target_os = "unknown")
     )))]
@@ -239,10 +252,15 @@ pub fn run_window_with<R: Render>(
 
 /// Reads the application's current foreground or background state on the UI thread.
 ///
-/// Android reports Activity visibility, macOS reports application activation and
-/// occlusion state, and Web reports document visibility. Keyboard focus is
-/// independent. Hosts without lifecycle support return an unsupported error.
+/// Windows counts visible, non-minimized application windows on this UI thread,
+/// even when covered. Android reports Activity visibility, macOS reports application
+/// activation and occlusion, and Web reports document visibility. Keyboard focus
+/// is independent. Hosts without lifecycle support return an unsupported error.
 pub fn app_lifecycle() -> Result<AppLifecycle> {
+    #[cfg(target_os = "windows")]
+    {
+        solor_windows::app_lifecycle()
+    }
     #[cfg(target_os = "android")]
     {
         solor_android::app_lifecycle()
@@ -256,6 +274,7 @@ pub fn app_lifecycle() -> Result<AppLifecycle> {
         solor_web::app_lifecycle()
     }
     #[cfg(not(any(
+        target_os = "windows",
         target_os = "android",
         target_os = "macos",
         all(target_arch = "wasm32", target_os = "unknown")
@@ -273,6 +292,10 @@ pub fn app_lifecycle() -> Result<AppLifecycle> {
 pub fn observe_app_lifecycle(
     listener: impl FnMut(AppLifecycle) + 'static,
 ) -> Result<WindowSubscription> {
+    #[cfg(target_os = "windows")]
+    {
+        solor_windows::observe_app_lifecycle(listener)
+    }
     #[cfg(target_os = "android")]
     {
         solor_android::observe_app_lifecycle(listener)
@@ -286,6 +309,7 @@ pub fn observe_app_lifecycle(
         solor_web::observe_app_lifecycle(listener)
     }
     #[cfg(not(any(
+        target_os = "windows",
         target_os = "android",
         target_os = "macos",
         all(target_arch = "wasm32", target_os = "unknown")
@@ -296,8 +320,43 @@ pub fn observe_app_lifecycle(
     }
 }
 
-/// Opens an absolute HTTP or HTTPS URL with the system handler on desktop and
-/// Android, or in a new tab on Web. On Web, first poll during user activation.
+/// Replaces the application's Windows Jump List. Other platforms return Unsupported.
+/// Tasks persist after exit and launch a new process with the supplied arguments.
+pub async fn set_jump_list(list: JumpList) -> Result<()> {
+    #[cfg(target_os = "windows")]
+    {
+        solor_windows::set_jump_list(list).await
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        drop(list);
+        Err(std::io::Error::from(std::io::ErrorKind::Unsupported).into())
+    }
+}
+
+/// Reports an opened file to Windows Recent Documents. Other platforms return Unsupported.
+/// Visibility depends on file associations and the user's history settings.
+pub async fn add_recent_document(path: impl AsRef<std::path::Path>) -> Result<()> {
+    #[cfg(target_os = "windows")]
+    {
+        solor_windows::add_recent_document(path.as_ref()).await
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        drop(path);
+        Err(std::io::Error::from(std::io::ErrorKind::Unsupported).into())
+    }
+}
+
+/// Asks the desktop file manager to select a local file or directory in its parent.
+/// Success means the request was dispatched. Linux requires a FileManager1 service.
+/// Hosts other than Windows, Linux and macOS return `Unsupported`.
+pub async fn reveal_path(path: impl AsRef<std::path::Path>) -> Result<()> {
+    system::reveal_path(path.as_ref()).await
+}
+
+/// Opens an absolute HTTP or HTTPS URL with the system handler on Linux, macOS,
+/// Windows and Android, or in a new tab on Web. On Web, first poll during user activation.
 /// Returns an error if the platform rejects the request.
 pub async fn open_url(url: &str) -> Result<()> {
     use std::io::{Error, ErrorKind};
@@ -407,7 +466,7 @@ pub struct Application {
     assets: Option<Assets>,
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
 fn unsupported_popup<T>() -> Result<T> {
     Err(std::io::Error::new(
         std::io::ErrorKind::Unsupported,
@@ -417,6 +476,36 @@ fn unsupported_popup<T>() -> Result<T> {
 }
 
 impl Application {
+    /// Lists desktop displays on Windows. Other hosts return `Unsupported`.
+    pub fn displays(&self) -> Result<Vec<DisplayInfo>> {
+        #[cfg(target_os = "windows")]
+        return self.windows.displays();
+        #[cfg(not(target_os = "windows"))]
+        Err(std::io::Error::from(std::io::ErrorKind::Unsupported).into())
+    }
+
+    /// Returns the primary display in the current desktop configuration.
+    pub fn primary_display(&self) -> Result<DisplayInfo> {
+        self.displays()?
+            .into_iter()
+            .find(|d| d.primary)
+            .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::NotFound).into())
+    }
+
+    /// Delivers changed display snapshots on the UI thread. Use `displays()` for the initial state.
+    pub fn observe_displays(
+        &self,
+        listener: impl FnMut(Vec<DisplayInfo>) + 'static,
+    ) -> Result<WindowSubscription> {
+        #[cfg(target_os = "windows")]
+        return self.windows.observe_displays(listener);
+        #[cfg(not(target_os = "windows"))]
+        {
+            let _ = listener;
+            Err(std::io::Error::from(std::io::ErrorKind::Unsupported).into())
+        }
+    }
+
     /// Sets the callback invoked when an individual window closes due to an error.
     /// The event loop also returns its first window error when it exits normally.
     pub fn on_window_error(
@@ -432,14 +521,14 @@ impl Application {
         capacity: usize,
         receive: impl FnMut(&Application, T) + 'static,
     ) -> Result<ApplicationSender<T>> {
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
         {
             let app = self.clone();
             let mut receive = receive;
             self.windows
                 .channel(capacity, move |_, msg| receive(&app, msg))
         }
-        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
         {
             let _ = (capacity, receive);
             match self.windows {}
@@ -502,12 +591,12 @@ impl Application {
         ui: Ui,
         root: impl FnOnce(WindowHandle) -> R,
     ) -> Result<WindowHandle> {
-        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
         {
             let _ = (options, ui, root);
             unsupported_popup()
         }
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
         system::open_popup(
             self.renderer,
             &self.windows,
@@ -520,12 +609,12 @@ impl Application {
     /// Requests a new logical size for a mapped popup, keeping its anchor and edge adjustments.
     /// The host determines the final placement and size.
     pub fn resize_popup(&self, popup: &WindowHandle, size: solor::layout::Size) -> Result<()> {
-        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
         {
             let _ = (popup, size);
             unsupported_popup()
         }
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
         self.windows.resize_popup(popup, size)
     }
 
@@ -536,12 +625,12 @@ impl Application {
         popup: &WindowHandle,
         rects: Option<&[SurfaceRect]>,
     ) -> Result<()> {
-        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
         {
             let _ = (popup, rects);
             unsupported_popup()
         }
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
         self.windows.set_popup_input_region(popup, rects)
     }
 
@@ -555,7 +644,7 @@ impl Application {
         icon: Option<(Ui, R)>,
         on_end: impl FnOnce(SystemDragEnd) + 'static,
     ) -> Result<SystemDragSession> {
-        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
         {
             let _ = (source, options, icon, on_end);
             Err(std::io::Error::new(
@@ -564,7 +653,7 @@ impl Application {
             )
             .into())
         }
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
         system::start_system_drag(
             &self.windows,
             source,

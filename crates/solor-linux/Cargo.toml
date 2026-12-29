@@ -28,6 +28,7 @@ xkbcommon = { version = "0.9", default-features = false }
 dbus = { version = "0.9", features = ["stdfd"] }
 accesskit.workspace = true
 accesskit_unix.workspace = true
+solor-accesskit.workspace = true
 solor = { workspace = true, features = ["rich-clipboard"] }
 bitflags = "2"
 bytes.workspace = true

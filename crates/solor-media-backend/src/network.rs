@@ -1,6 +1,6 @@
 //! HTTP(S) byte streams for native media backends.
 use anyhow::{Result, ensure};
-use solor_media_core::{MediaRequest, Url};
+use solor_media_core::{MediaOpenCancellation, MediaRequest, Url};
 use std::{
     io::{self, Read, Seek, SeekFrom},
     sync::{Arc, Mutex},
@@ -17,6 +17,7 @@ pub struct HttpReader {
     end: Option<u64>,
     length: Option<u64>,
     seekable: bool,
+    pub(crate) cancel: Option<Arc<MediaOpenCancellation>>,
     pub(crate) failure: Arc<Mutex<Option<String>>>,
 }
 
@@ -28,18 +29,25 @@ impl HttpReader {
 
     /// Opens a media request, reusing its headers for subsequent byte ranges.
     pub fn open_request(source: &MediaRequest) -> Result<Self> {
-        ensure!(
-            matches!(source.url().scheme(), "http" | "https"),
-            "expected an HTTP(S) URL"
-        );
+        Self::open_with_agent(source, Self::agent())
+    }
+
+    pub(crate) fn agent() -> ureq::Agent {
         let timeout = Some(Duration::from_secs(10));
-        let agent: ureq::Agent = ureq::Agent::config_builder()
+        ureq::Agent::config_builder()
             .timeout_connect(timeout)
             .timeout_resolve(timeout)
             .timeout_recv_response(timeout)
             .timeout_per_read(timeout)
             .build()
-            .into();
+            .into()
+    }
+
+    pub(crate) fn open_with_agent(source: &MediaRequest, agent: ureq::Agent) -> Result<Self> {
+        ensure!(
+            matches!(source.url().scheme(), "http" | "https"),
+            "expected an HTTP(S) URL"
+        );
         let response = get_range(&agent, source, 0, None)?;
         let (end, length, seekable) = match response.status().as_u16() {
             200 => {
@@ -72,6 +80,7 @@ impl HttpReader {
             end,
             length,
             seekable,
+            cancel: None,
             failure: Default::default(),
         })
     }
@@ -86,7 +95,19 @@ impl HttpReader {
         self.length
     }
 
+    fn check_cancelled(&self) -> io::Result<()> {
+        if self
+            .cancel
+            .as_ref()
+            .is_some_and(|token| token.is_cancelled())
+        {
+            return Err(io::Error::other("media request cancelled"));
+        }
+        Ok(())
+    }
+
     fn reopen(&mut self, position: u64) -> Result<()> {
+        self.check_cancelled()?;
         let response = get_range(
             &self.agent,
             &self.source,
@@ -195,6 +216,7 @@ fn range(response: &ureq::http::Response<ureq::Body>, position: u64) -> Result<(
 
 impl Read for HttpReader {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.check_cancelled()?;
         let result = self.read_body(buf);
         if let Err(error) = &result {
             *self.failure.lock().unwrap() = Some(error.to_string());

@@ -60,6 +60,7 @@ pub(super) extern "system" fn event(
         let id = env.get_string(&id)?.into();
         let event = if dismissed != 0 {
             NotificationEvent::Closed {
+                group: None,
                 id,
                 reason: NotificationCloseReason::Dismissed,
             }
@@ -70,9 +71,11 @@ pub(super) extern "system" fn event(
                 Some(env.get_string(&action)?.into())
             };
             NotificationEvent::Activated {
+                group: None,
                 id,
                 action,
                 activation_token: None,
+                inputs: Default::default(),
             }
         };
         window
@@ -100,9 +103,11 @@ pub(super) extern "system" fn reply(
             return Ok(0);
         };
         let event = NotificationEvent::Replied {
+            group: None,
             id: env.get_string(&id)?.into(),
             action: env.get_string(&action)?.into(),
             text: env.get_string(&text)?.into(),
+            inputs: Default::default(),
         };
         Ok(listener.try_send(event).is_ok().into())
     })
@@ -199,6 +204,9 @@ impl NotificationCenter {
         NotificationCapabilities {
             actions: true,
             inline_reply: true,
+            selection: false,
+            reminder_actions: false,
+            expiration: false,
             body: true,
             persistence: true,
             progress: true,

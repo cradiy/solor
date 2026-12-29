@@ -32,6 +32,8 @@ system-controls = [
     "dep:tempfile",
     "dep:wasm-bindgen",
     "dep:wasm-bindgen-futures",
+    "dep:windows",
+    "dep:windows-future",
 ]
 
 [dependencies]
@@ -52,6 +54,10 @@ tempfile = { version = "3", optional = true }
 
 [target.'cfg(target_os = "android")'.dependencies]
 solor-android = { workspace = true, features = ["system-controls"], optional = true }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows = { version = "0.61", optional = true, features = ["Media_Playback", "Storage_Streams"] }
+windows-future = { version = "0.2.1", optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = { version = "0.6.2", optional = true }

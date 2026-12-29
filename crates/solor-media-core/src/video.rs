@@ -1,9 +1,6 @@
-use crate::{MediaSource, PlaybackState, PlaybackTimeline, TrackMetadata};
+use crate::{MediaSource, PlaybackState, PlaybackTimeline, TrackMetadata, VideoOpenCancellation};
 use anyhow::Result;
-use std::{
-    sync::{Arc, Mutex},
-    time::Duration,
-};
+use std::{sync::Arc, time::Duration};
 
 /// A decoded frame in presentation order, with tightly packed straight-alpha RGBA8 pixels.
 pub struct VideoFrame {
@@ -83,41 +80,6 @@ pub enum VideoEvent {
 /// Delivers events from the backend's streaming threads.
 pub type VideoObserver = Arc<dyn Fn(VideoEvent) + Send + Sync>;
 
-/// Interrupts backend preparation when a video opening is superseded or its player closes.
-#[derive(Default)]
-pub struct VideoOpenCancellation(Mutex<OpenState>);
-
-#[derive(Default)]
-struct OpenState {
-    cancelled: bool,
-    wake: Option<Box<dyn FnOnce() + Send>>,
-}
-
-impl VideoOpenCancellation {
-    /// Replaces the wake-up for the current wait, or runs it immediately if already cancelled.
-    /// Use a nonblocking callback so cancellation can be requested from the UI thread.
-    pub fn on_cancel(&self, wake: impl FnOnce() + Send + 'static) {
-        let mut state = self.0.lock().unwrap();
-        if state.cancelled {
-            drop(state);
-            wake();
-        } else {
-            state.wake = Some(Box::new(wake));
-        }
-    }
-
-    /// Wakes the pending open and marks future waits as cancelled.
-    pub fn cancel(&self) {
-        let mut state = self.0.lock().unwrap();
-        state.cancelled = true;
-        let wake = state.wake.take();
-        drop(state);
-        if let Some(wake) = wake {
-            wake();
-        }
-    }
-}
-
 /// An independent decoder for preview frames. Requests on a decoder are serialized.
 pub trait VideoFrameExtractor: Send {
     /// Reads RGBA pixels at the requested time, yielding while the backend decodes.
@@ -169,6 +131,19 @@ pub trait VideoBackend {
         self.open(source, notify, cancel)
     }
 
+    /// Offers a Direct3D device and queue for playback into GPU textures.
+    #[cfg(target_os = "windows")]
+    fn open_with_dx12(
+        &mut self,
+        source: &MediaSource,
+        notify: VideoObserver,
+        cancel: &VideoOpenCancellation,
+        _device: Arc<dyn crate::frame::Dx12VideoDevice>,
+        _present: crate::frame::Dx12Presenter,
+    ) -> Result<Box<dyn VideoSession>> {
+        self.open(source, notify, cancel)
+    }
+
     /// Prepares the source and delivers its first displayable frame while paused.
     fn open(
         &mut self,
@@ -202,6 +177,16 @@ pub struct StreamInfo {
 
 /// Controls one video source and its accompanying audio on a common clock.
 pub trait VideoSession {
+    /// Replaces a lost Direct3D output while preserving the playback timeline.
+    #[cfg(target_os = "windows")]
+    fn set_dx12_output(
+        &mut self,
+        _device: Arc<dyn crate::frame::Dx12VideoDevice>,
+        _present: crate::frame::Dx12Presenter,
+    ) -> Result<()> {
+        Ok(())
+    }
+
     /// Whether the session can report its initial timeline immediately.
     fn timeline_ready(&self) -> bool {
         true
@@ -219,6 +204,11 @@ pub trait VideoSession {
 
     /// Reads the current presentation clock, when supplied by the backend.
     fn position(&self) -> Option<Duration> {
+        None
+    }
+
+    /// Buffered intervals on the media timeline, or none when the decoder cannot report them.
+    fn buffered_ranges(&self) -> Option<Vec<std::ops::Range<Duration>>> {
         None
     }
 

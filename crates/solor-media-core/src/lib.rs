@@ -8,7 +8,7 @@ mod artwork;
 ))]
 mod browser;
 pub mod frame;
-#[cfg(all(feature = "symphonia-metadata", not(target_os = "android")))]
+#[cfg(all(feature = "mp4-metadata", not(target_os = "android")))]
 pub mod metadata;
 #[cfg(feature = "controls")]
 pub use artwork::MediaArtwork;
@@ -24,11 +24,13 @@ mod controls;
 mod source;
 #[cfg(feature = "controls")]
 pub use controls::{
-    MediaCommand, MediaControls, Playback, PlaybackState, PlaybackTimeline, TrackMetadata,
-    TransportCapabilities,
+    MediaCommand, MediaControls, MediaKind, Playback, PlaybackState, PlaybackTimeline,
+    TrackMetadata, TransportCapabilities,
 };
+#[cfg(feature = "video")]
+pub use source::MediaOpenCancellation as VideoOpenCancellation;
 #[cfg(feature = "controls")]
-pub use source::{MediaRequest, MediaSource};
+pub use source::{MediaOpenCancellation, MediaRequest, MediaSource};
 #[cfg(feature = "controls")]
 pub use url::Url;
 #[cfg(feature = "audio")]
@@ -43,5 +45,5 @@ pub use video::AndroidVideoFrame;
 #[cfg(feature = "video")]
 pub use video::{
     SeekMode, StreamInfo, SubtitleCue, VideoBackend, VideoEvent, VideoFrame, VideoFrameExtractor,
-    VideoObserver, VideoOpenCancellation, VideoSession,
+    VideoObserver, VideoSession,
 };

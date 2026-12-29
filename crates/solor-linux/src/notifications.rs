@@ -51,6 +51,9 @@ impl NotificationCenter {
         let capabilities = NotificationCapabilities {
             actions: has("actions"),
             inline_reply: false,
+            selection: false,
+            reminder_actions: false,
+            expiration: false,
             body: has("body"),
             persistence: has("persistence"),
             progress: true,
@@ -136,6 +139,7 @@ impl NotificationCenter {
             actions,
             silent,
             progress,
+            ..
         } = notification;
         let mut buttons = Vec::new();
         if service.capabilities.actions {
@@ -234,9 +238,11 @@ fn handle_signal(items: &mut Items, message: Message) -> Option<NotificationEven
             let (native, action) = body.deserialize::<(u32, String)>().ok()?;
             let (id, item) = items.iter_mut().find(|(_, item)| item.native == native)?;
             Some(NotificationEvent::Activated {
+                group: None,
                 id: id.clone(),
                 action: (action != "default").then_some(action),
                 activation_token: item.token.take(),
+                inputs: Default::default(),
             })
         }
         "NotificationClosed" => {
@@ -248,6 +254,7 @@ fn handle_signal(items: &mut Items, message: Message) -> Option<NotificationEven
                 .clone();
             items.remove(&id);
             Some(NotificationEvent::Closed {
+                group: None,
                 id,
                 reason: match reason {
                     1 => NotificationCloseReason::Expired,

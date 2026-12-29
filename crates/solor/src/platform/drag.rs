@@ -1,12 +1,39 @@
-//! In-process native cross-window drag session types and window hooks.
+//! Native drag sessions and window hooks.
 use std::{
     fmt,
     io::{Error, ErrorKind, Result as IoResult},
+    path::PathBuf,
+    pin::Pin,
     rc::Weak,
 };
 
 use super::WindowHandle;
 use crate::layout::{Origin, Size};
+
+/// Resolves to whether a drop target accepted a file copy.
+pub type FileDrag = Pin<Box<dyn Future<Output = IoResult<bool>>>>;
+
+impl WindowHandle {
+    /// Offers local files and directories for copying during a pointer drag.
+    /// Call after crossing the drag threshold with the primary button held.
+    /// Await the result to distinguish acceptance from cancellation or rejection.
+    pub fn drag_files(&self, paths: Vec<PathBuf>) -> FileDrag {
+        let Some(window) = self.0.upgrade().filter(|w| w.is_open()) else {
+            return Box::pin(std::future::ready(Err(ErrorKind::BrokenPipe.into())));
+        };
+        if paths.is_empty()
+            || paths
+                .iter()
+                .any(|path| !path.is_absolute() || path.as_os_str().as_encoded_bytes().contains(&0))
+        {
+            return Box::pin(std::future::ready(Err(Error::new(
+                ErrorKind::InvalidInput,
+                "file drag requires absolute paths",
+            ))));
+        }
+        window.drag_files(paths)
+    }
+}
 
 /// Unique identifier for one in-process native drag session.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
