@@ -2951,15 +2951,22 @@ impl Ui {
     /// A host rechecks this after input and after accepting a frame.
     pub fn next_redraw(&self, view: ViewId) -> Option<Instant> {
         let instance = self.instances.get(&view)?;
+        let layout_pending = instance.scene.is_pending();
         if self.has_pending_bindings()
             || !instance.repaints.borrow().dirty.is_empty()
-            || instance
-                .tracked_scroll
-                .values()
-                .any(super::TrackedScroll::has_request)
+            || instance.tracked_scroll.iter().any(|(&node, tracked)| {
+                tracked.has_request() && (layout_pending || instance.scroll_metrics(node).is_some())
+            })
             || instance.pointer.scroll_pending
             || instance.pointer.has_active_fling()
-            || instance.lists.values().any(|list| list.dirty.get())
+            || instance.lists.iter().any(|(path, list)| {
+                list.dirty.get()
+                    && (layout_pending
+                        || instance
+                            .nodes
+                            .get(path)
+                            .is_some_and(|&node| instance.scene.geometry(node).is_some()))
+            })
         {
             return Some(Instant::now());
         }

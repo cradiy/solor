@@ -590,7 +590,7 @@ impl Instance {
         Ok(had_scrollable)
     }
 
-    fn scroll_metrics(&self, node: NodeId) -> Option<ScrollMetrics> {
+    pub(super) fn scroll_metrics(&self, node: NodeId) -> Option<ScrollMetrics> {
         let body = self.bodies.get(&node)?;
         if self.scene.is_pending() || !body.visible || body.scroll_axes == ScrollAxes::default() {
             return None;

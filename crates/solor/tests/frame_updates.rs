@@ -167,3 +167,126 @@ fn hidden_frame_listener_does_not_request_animation_frame() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn hidden_keyed_children_stops_redrawing_and_syncs_when_shown() -> Result<()> {
+    use solor::{
+        Draw, Fill, rgb,
+        style::{Display, Property},
+    };
+
+    let mut ui = Ui::new();
+    let display = ui.context().signal(Display::None);
+    let count = ui.context().signal(1usize);
+    let view = ui.mount(component(move |_| {
+        div()
+            .display(Property::from_signal(display, |&d| d))
+            .child(div().keyed_children(count, |i| div().h(px(10.0)).bg(rgb(0x112230 + i as u32))))
+    }))?;
+    let size = Size {
+        width: px(80.0),
+        height: px(80.0),
+    };
+
+    for _ in 0..4 {
+        ui.flush()?;
+        ui.layout(view, size)?;
+        let frame = ui.record_frame(view)?;
+        assert!(frame.draws().is_empty());
+        assert!(!frame.requests_animation_frame());
+        ui.accept_pointer_frame(frame.into_pointer_frame())?;
+        assert!(
+            ui.next_redraw(view).is_none(),
+            "hidden keyed_children must not schedule continuous redraws"
+        );
+    }
+
+    // Updates arriving while hidden stay deferred without spinning idle redraws.
+    ui.context().set(count, 3usize)?;
+    ui.flush()?;
+    ui.layout(view, size)?;
+    let still_hidden = ui.record_frame(view)?;
+    assert!(still_hidden.draws().is_empty());
+    ui.accept_pointer_frame(still_hidden.into_pointer_frame())?;
+    assert!(ui.next_redraw(view).is_none());
+
+    // Re-showing reconciles the deferred keyed children immediately and settles to idle.
+    ui.context().set(display, Display::Block)?;
+    assert!(ui.next_redraw(view).is_some());
+    ui.flush()?;
+    ui.layout(view, size)?;
+    let shown = ui.record_frame(view)?;
+    let row_fills = shown
+        .draws()
+        .iter()
+        .filter(|draw| {
+            matches!(
+                draw,
+                Draw::Fill {
+                    fill: Fill::Solid(_),
+                    ..
+                }
+            )
+        })
+        .count();
+    assert_eq!(row_fills, 3);
+    assert!(!shown.requests_animation_frame());
+    ui.accept_pointer_frame(shown.into_pointer_frame())?;
+    assert!(ui.next_redraw(view).is_none());
+    Ok(())
+}
+
+#[test]
+fn hidden_tracked_scroll_defers_pending_request_without_idle_redraw() -> Result<()> {
+    use solor::{
+        ScrollHandle,
+        layout::Origin,
+        style::{Display, Property},
+    };
+
+    let mut ui = Ui::new();
+    let display = ui.context().signal(Display::None);
+    let handle = ScrollHandle::new();
+    let tracked = handle.clone();
+    let view = ui.mount(component(move |_| {
+        div().display(Property::from_signal(display, |&d| d)).child(
+            div()
+                .w(px(60.0))
+                .h(px(40.0))
+                .overflow_y_scroll()
+                .track_scroll(&tracked)
+                .child(div().h(px(200.0))),
+        )
+    }))?;
+    let size = Size {
+        width: px(80.0),
+        height: px(80.0),
+    };
+
+    handle.scroll_to_offset(Origin {
+        x: px(0.0),
+        y: px(50.0),
+    })?;
+    ui.flush()?;
+    ui.layout(view, size)?;
+    let hidden = ui.record_frame(view)?;
+    ui.accept_pointer_frame(hidden.into_pointer_frame())?;
+    assert!(handle.metrics().is_none());
+    assert!(
+        ui.next_redraw(view).is_none(),
+        "hidden scroll container must not spin next_redraw"
+    );
+
+    ui.context().set(display, Display::Block)?;
+    ui.flush()?;
+    ui.layout(view, size)?;
+    let shown = ui.record_frame(view)?;
+    ui.accept_pointer_frame(shown.into_pointer_frame())?;
+    assert_eq!(
+        handle.metrics().map(|m| m.offset.y),
+        Some(px(50.0)),
+        "pending scroll request should apply once shown"
+    );
+    assert!(ui.next_redraw(view).is_none());
+    Ok(())
+}

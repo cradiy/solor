@@ -1748,10 +1748,20 @@ impl WindowRecord {
                         if !window.life.schedule.accept_tick(Instant::now()) {
                             return;
                         }
-                        window.dirty |= window.redraw_on_tick;
+                        window.dirty |= std::mem::take(&mut window.redraw_on_tick);
                         window.start.elapsed()
                     };
                     WindowRecord::dispatch_event(&rec, WindowEvent::FrameReady(elapsed));
+                    {
+                        let mut window = rec.borrow_mut();
+                        if !window.dirty && !window.life.redraw_requested.get() {
+                            window.wants_animation = false;
+                            let _ = window.sync_display_link();
+                            if window.idle_trim_deadline.is_none() && !window.hidden_trimmed {
+                                window.idle_trim_deadline = Some(Instant::now() + IDLE_TRIM_DELAY);
+                            }
+                        }
+                    }
                     invoke_main_tick();
                 }
             }),
