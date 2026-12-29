@@ -24,6 +24,7 @@ mod java_resource;
 #[cfg(feature = "system-controls")]
 mod media_notification;
 mod mouse;
+mod native_view;
 #[cfg(feature = "notifications")]
 mod notifications;
 #[cfg(feature = "notifications")]
@@ -77,6 +78,7 @@ pub use documents::{pick_directory, pick_file_for_edit, pick_files, pick_save_fi
 pub use incoming_share::{IncomingShares, ReceivedShare, incoming_shares};
 #[cfg(feature = "system-controls")]
 pub use media_notification::MediaNotification;
+pub use native_view::{NativeView, native_view};
 pub use permissions::{PermissionStatus, permission_status, request_permissions};
 pub use saved_state::{on_save_state, take_saved_state};
 pub use services::{
@@ -314,6 +316,7 @@ struct WindowLife {
     lifecycle: LifecycleState,
     resources: resource_state::ResourceState,
     saved_state: saved_state::Providers,
+    native_views: native_view::Slots,
     #[cfg(feature = "audio-routing")]
     audio_output_listeners: solor::platform::WindowListeners<()>,
     #[cfg(feature = "bluetooth-le")]
@@ -342,6 +345,7 @@ impl WindowLife {
         self.state.clear();
         self.lifecycle.clear();
         self.resources.clear();
+        self.native_views.borrow_mut().clear();
         #[cfg(feature = "audio-routing")]
         self.audio_output_listeners.clear();
         #[cfg(feature = "bluetooth-le")]

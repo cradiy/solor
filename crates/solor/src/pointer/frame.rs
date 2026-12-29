@@ -1114,10 +1114,7 @@ impl PointerFrame {
         if let Some(target) = self.geometry.interactive.get(&node) {
             return self.geometry.entries.get(target.entry)?.recipients.cursor;
         }
-        self.geometry
-            .row_targets
-            .iter()
-            .find_map(|rows| rows.cursor(node))
+        self.batched_target(node)?.0.recipients.cursor
     }
 
     pub(super) fn scroll_viewport(&self, owner: NodeId) -> Option<ScrollViewport> {
@@ -1348,6 +1345,48 @@ impl PointerFrame {
         })
     }
 
+    pub(crate) fn anchor_bounds(&self, node: NodeId) -> Option<crate::platform::AnchorBounds> {
+        let (entry, bounds) = if let Some(target) = self.geometry.interactive.get(&node) {
+            let entry = &self.geometry.entries[target.entry];
+            (entry, self.entry_view_bounds(entry))
+        } else {
+            self.batched_target(node)?
+        };
+        let (mut left, mut top) = (bounds.origin.x, bounds.origin.y);
+        let mut right = left + bounds.size.width;
+        let mut bottom = top + bounds.size.height;
+        let mut clip = self.clips(entry).inherited.as_deref();
+        let mut index = entry.transform;
+        loop {
+            let transform = &self.geometry.transforms[index];
+            let m = transform.world;
+            if m.b != 0.0 || m.c != 0.0 || m.a <= 0.0 || m.d <= 0.0 {
+                return None;
+            }
+            if let Some(x) = clip.and_then(|c| c.x.as_ref()) {
+                left = left.max(x.start * m.a + px(m.tx));
+                right = right.min(x.end * m.a + px(m.tx));
+            }
+            if let Some(y) = clip.and_then(|c| c.y.as_ref()) {
+                top = top.max(y.start * m.d + px(m.ty));
+                bottom = bottom.min(y.end * m.d + px(m.ty));
+            }
+            if index == 0 {
+                break;
+            }
+            clip = transform
+                .clip
+                .resolve(&self.geometry.clips, &self.reflow_clips)
+                .content
+                .as_deref();
+            index = transform.parent;
+        }
+        (left < right && top < bottom).then(|| crate::platform::AnchorBounds {
+            bounds,
+            visible: SurfaceRect::new(left, top, right - left, bottom - top),
+        })
+    }
+
     pub(crate) fn bounds(&self, node: NodeId) -> Option<SurfaceRect> {
         let geometry = &self.geometry;
         if let Some(target) = geometry.interactive.get(&node) {
@@ -1373,6 +1412,14 @@ impl PointerFrame {
             ));
         }
         self.row_target(node)
+    }
+
+    fn batched_target(&self, node: NodeId) -> Option<(&Entry, SurfaceRect)> {
+        self.geometry.row_targets.iter().find_map(|rows| {
+            let entry = &self.geometry.entries[rows.batch_entry?];
+            let (bounds, _) = rows.get(node, &self.reflow_boxes)?;
+            Some((entry, bounds))
+        })
     }
 
     fn row_target(&self, node: NodeId) -> Option<(SurfaceRect, Option<ContentInsets>)> {
@@ -2227,12 +2274,10 @@ impl HitGeometry {
                         origin: child_origin,
                         size: area.size,
                     });
-                    if let Some(targets) =
-                        rows.targets_at(child_origin, Some(root), recipients.cursor)
-                    {
+                    let index = frame.entries.len();
+                    if let Some(targets) = rows.targets_at(child_origin, Some(root), Some(index)) {
                         frame.row_targets.push(targets);
                     }
-                    let index = frame.entries.len();
                     frame.hit_ranges.push(index..index + 1);
                     frame.entries.push(Entry {
                         node: id,

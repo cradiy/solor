@@ -63,6 +63,15 @@ pub struct SurfaceRect {
     pub size: Size,
 }
 
+/// Logical geometry for placing a rectangular host view over a mounted anchor.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AnchorBounds {
+    /// Full border box, including the part outside a scrolling ancestor.
+    pub bounds: SurfaceRect,
+    /// Intersection with rectangular ancestor clips, before window clipping.
+    pub visible: SurfaceRect,
+}
+
 /// The visible portion of a focused editor and its scrollable edges.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TextInputScrollBounds {

@@ -315,6 +315,7 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
         activity.syncVideoLayers(rectangles, fallback)
 
     private val handler = Handler(Looper.getMainLooper())
+    private var nativeViews: NativeViews? = null
     private val choreographer = Choreographer.getInstance()
     private enum class Wake { TASKS, REDRAW }
     private val wakeQueued = AtomicReference<Wake?>()
@@ -379,6 +380,7 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
             if (continuous) queueFrame(FrameRequest.RESERVED)
             selectionHandles.beforeFrame(timestamp)
             val requested = Bridge.draw(timestamp)
+            nativeViews?.applyPlacements()
             val delay = if (requested < -1L) {
                 // Register between display ticks so timer jitter doesn't skip the target vsync.
                 val interval = display?.refreshRate?.takeIf { it > 0f }?.let { 1000.0 / it }
@@ -585,6 +587,14 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
     }
 
     fun hostActivity(): SolorActivity = activity
+
+    @Suppress("unused") // Called from Rust.
+    fun placeNativeView(child: View, bounds: IntArray?) {
+        if (disposed) return
+        val layers = nativeViews ?: NativeViews(this).also { nativeViews = it }
+        layers.place(child, bounds)
+    }
+
     fun systemNotifications(): SystemNotifications = activity.systemNotifications
 
     fun permissionStatus(name: String): Int = activity.runtimePermissions.status(name)
@@ -747,10 +757,20 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
 
     override fun onFocusChanged(focused: Boolean, direction: Int, previous: Rect?) {
         super.onFocusChanged(focused, direction, previous)
-        if (hasSession) {
+        if (!hasSession) return
+        if (nativeViews == null) {
             syncIme()
-            requestFrame()
+        } else {
+            // A native child can request focus from inside a Rust callback.
+            post {
+                if (!hasSession || disposed || focused != isFocused) return@post
+                syncIme()
+                if (canAcceptIme() && imeSession == 0L) {
+                    windowToken?.let { inputManager().hideSoftInputFromWindow(it, 0) }
+                }
+            }
         }
+        requestFrame()
     }
 
     override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
@@ -782,6 +802,7 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
 
     fun dispose() {
         disposed = true
+        nativeViews = null
         accessibility.dispose()
         resourceMonitor.close()
         audioRoutes?.close()
@@ -925,7 +946,9 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
             closeTextEditing()
             editorSession = if (next == 0L) null else EditorSession(next)
             inputManager().restartInput(this)
-            if (next == 0L) windowToken?.let { inputManager().hideSoftInputFromWindow(it, 0) }
+            if (next == 0L && (isFocused || nativeViews == null)) {
+                windowToken?.let { inputManager().hideSoftInputFromWindow(it, 0) }
+            }
         }
         val nextReadonly = if (active && next == 0L) Bridge.textSelectionSession() else 0L
         if (readonlySelectionSession != nextReadonly) {

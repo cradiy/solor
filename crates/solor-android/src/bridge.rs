@@ -507,6 +507,7 @@ extern "system" fn attach(
                         lifecycle: super::LifecycleState::new(lifecycle_phase(foreground)),
                         resources: Default::default(),
                         saved_state: Default::default(),
+                        native_views: Default::default(),
                         #[cfg(feature = "audio-routing")]
                         audio_output_listeners: Default::default(),
                         #[cfg(feature = "bluetooth-le")]
@@ -951,6 +952,7 @@ extern "system" fn draw(mut env: JNIEnv<'_>, _: JClass<'_>, timestamp: jlong) ->
                         life.submitted.set(life.submitted.get() + 1);
                     }
                     ui.frame_submitted()?;
+                    super::native_view::sync(life, ui, viewport, session.scale);
                     animate
                 }
                 super::AndroidFrame::Retry => return Ok(0),

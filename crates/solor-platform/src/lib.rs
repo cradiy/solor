@@ -84,8 +84,8 @@ pub use solor_android::usb;
 #[cfg(target_os = "android")]
 pub mod android {
     pub use solor_android::{
-        PermissionStatus, jni, on_save_state, permission_status, request_permissions,
-        take_saved_state, with_activity,
+        NativeView, PermissionStatus, jni, native_view, on_save_state, permission_status,
+        request_permissions, take_saved_state, with_activity,
     };
 }
 
@@ -99,8 +99,8 @@ pub mod android {
 mod system;
 
 pub use solor::platform::{
-    AppLifecycle, AppMenu, AppMenuAction, AppMenuItem, AppMenuPresentation, AppMenuRole,
-    AppMenuSubmenu, AppMenuToggle, ApplicationSender, AudioOutput, AudioOutputKind,
+    AnchorBounds, AppLifecycle, AppMenu, AppMenuAction, AppMenuItem, AppMenuPresentation,
+    AppMenuRole, AppMenuSubmenu, AppMenuToggle, ApplicationSender, AudioOutput, AudioOutputKind,
     AudioOutputState, BackdropCapabilities, BackdropFallback, BackdropMaterial, BackdropRegion,
     BevelProfile, ColorScheme, DisplayInfo, DragSourceWindowPolicy, FileFilter, FilePickerOptions,
     FramePacing, FrameRates, FrameStats, FrameTiming, GpuMemoryPolicy, HapticFeedback,
