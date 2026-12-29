@@ -1,7 +1,7 @@
 use super::*;
 use solor::platform::{
     AppMenu, AppMenuItem, AppMenuPresentation, PlatformWindow, SystemDragEvent, SystemDragId,
-    SystemDragResponse, TitleBarControls, WindowState,
+    SystemDragResponse, TitleBarControls, WindowControl, WindowPlacement, WindowState,
 };
 
 fn make_life(revisit: Rc<Cell<bool>>, parent: Weak<WindowLife>) -> Rc<WindowLife> {
@@ -253,6 +253,83 @@ fn popup_life_reports_none_titlebar_and_rejects_toplevel_operations() {
         handle.set_app_menu(None).unwrap_err().kind(),
         std::io::ErrorKind::Unsupported
     );
+    assert_eq!(
+        handle.minimize().unwrap_err().kind(),
+        std::io::ErrorKind::Unsupported
+    );
+    assert_eq!(
+        handle.set_maximized(true).unwrap_err().kind(),
+        std::io::ErrorKind::Unsupported
+    );
+    assert_eq!(
+        handle.set_always_on_top(true).unwrap_err().kind(),
+        std::io::ErrorKind::Unsupported
+    );
+    assert_eq!(handle.is_always_on_top(), None);
+    assert!(!handle.window_control_enabled(WindowControl::Minimize));
+    assert!(!handle.window_control_enabled(WindowControl::ToggleMaximize));
+    assert!(!handle.window_control_enabled(WindowControl::ToggleDecorations));
+}
+
+#[test]
+fn p0_window_life_controls_placement_and_frame_stats() {
+    let revisit = Rc::new(Cell::new(false));
+    let life = make_life(revisit.clone(), Weak::new());
+    let handle = life.handle();
+
+    assert_eq!(handle.is_always_on_top(), Some(false));
+    handle.set_always_on_top(true).unwrap();
+    assert_eq!(handle.is_always_on_top(), Some(true));
+    assert_eq!(life.take_always_on_top_request(), Some(true));
+
+    assert!(life.visible_requested());
+    handle.set_visible(false).unwrap();
+    assert!(!life.visible_requested());
+    assert_eq!(life.take_visibility_request(), Some(false));
+
+    handle.minimize().unwrap();
+    assert!(life.take_minimize_request());
+    assert!(!life.take_minimize_request());
+
+    assert!(handle.window_control_enabled(WindowControl::ToggleMaximize));
+    assert!(handle.window_control_enabled(WindowControl::Minimize));
+    life.set_resizable(false);
+    assert!(!handle.window_control_enabled(WindowControl::ToggleMaximize));
+    assert!(handle.window_control_enabled(WindowControl::Minimize));
+    assert_eq!(
+        handle.set_maximized(true).unwrap_err().kind(),
+        std::io::ErrorKind::Unsupported
+    );
+
+    life.set_resizable(true);
+    let initial = WindowPlacement {
+        display_id: "1".into(),
+        position: solor::layout::Origin {
+            x: solor::px(40.0),
+            y: solor::px(60.0),
+        },
+        size: solor::layout::Size {
+            width: solor::px(900.0),
+            height: solor::px(600.0),
+        },
+        maximized: false,
+        fullscreen: false,
+    };
+    handle.set_placement(&initial).unwrap();
+    handle.set_maximized(true).unwrap();
+    handle.set_fullscreen(true).unwrap();
+    let updated = handle.placement().unwrap();
+    assert!(updated.maximized);
+    assert!(updated.fullscreen);
+    assert_eq!(updated.size, initial.size);
+
+    assert_eq!(handle.frame_stats().unwrap().rendered, 0);
+    life.record_rendered(false);
+    life.record_rendered(true);
+    let stats = handle.frame_stats().unwrap();
+    assert_eq!(stats.rendered, 2);
+    assert_eq!(stats.submitted, 1);
+    assert_eq!(stats.presented, None);
 }
 
 #[test]

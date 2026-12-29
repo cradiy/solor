@@ -423,8 +423,8 @@ impl AppState {
                 if !WindowRecord::ready_to_show(record, &waker, mtm) {
                     continue;
                 }
+                WindowRecord::apply_window_requests(record);
                 WindowRecord::handle_activation(record);
-                WindowRecord::apply_fullscreen_request(record);
                 WindowRecord::present_if_dirty(record);
                 WindowRecord::trim_if_due(record);
                 WindowRecord::sync_accessibility(record, mtm);

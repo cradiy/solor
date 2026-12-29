@@ -5,7 +5,7 @@ use objc2_quartz_core::CAMetalLayer;
 use solor::{
     ViewFrame,
     layout::Size,
-    platform::{GpuMemoryPolicy, Presentation, ViewRenderer, WindowBackground},
+    platform::{FramePacing, GpuMemoryPolicy, Presentation, ViewRenderer, WindowBackground},
     raster::{DeviceSize, RasterScale},
 };
 use solor_render_gpu::{
@@ -68,6 +68,8 @@ pub(crate) struct Presenter {
     metal_layer: Retained<CAMetalLayer>,
     config: wgpu::SurfaceConfiguration,
     configured: bool,
+    mailbox: bool,
+    immediate: bool,
     device: wgpu::Device,
     queue: wgpu::Queue,
     hooks: Rc<GpuRenderHooks>,
@@ -91,6 +93,20 @@ fn native_surface(
     Ok(unsafe {
         instance.create_surface_unsafe(wgpu::SurfaceTargetUnsafe::CoreAnimationLayer(raw_layer))?
     })
+}
+
+fn select_present_mode(mailbox: bool, immediate: bool, pacing: FramePacing) -> wgpu::PresentMode {
+    if pacing.interval().is_some() {
+        if mailbox {
+            wgpu::PresentMode::Mailbox
+        } else if immediate {
+            wgpu::PresentMode::Immediate
+        } else {
+            wgpu::PresentMode::Fifo
+        }
+    } else {
+        wgpu::PresentMode::Fifo
+    }
 }
 
 fn select_surface_format(formats: &[wgpu::TextureFormat]) -> Option<wgpu::TextureFormat> {
@@ -169,13 +185,28 @@ impl Presenter {
             self.watch.clone(),
         );
     }
+    pub(crate) fn set_pacing(&mut self, pacing: FramePacing) {
+        let mode = select_present_mode(self.mailbox, self.immediate, pacing);
+        if self.config.present_mode != mode {
+            self.config.present_mode = mode;
+            self.configured = false;
+            self.presented.invalidate();
+        }
+    }
+
     pub(crate) fn recover(&mut self) -> Result<()> {
         self.hooks.detach_lost();
+        let pacing = if self.config.present_mode == wgpu::PresentMode::Fifo {
+            FramePacing::Vsync
+        } else {
+            FramePacing::Uncapped
+        };
         *self = Self::new(
             self.hooks.clone(),
             &self.shared,
             self.metal_layer.clone(),
             self.background,
+            pacing,
             self.trace,
         )?;
         Ok(())
@@ -201,6 +232,7 @@ impl Presenter {
         shared: &Rc<std::cell::RefCell<GpuContext>>,
         metal_layer: Retained<CAMetalLayer>,
         background: WindowBackground,
+        pacing: FramePacing,
         trace: bool,
     ) -> Result<Self> {
         let mut context = shared.borrow_mut();
@@ -251,6 +283,9 @@ impl Presenter {
             .context("surface requires an unsupported color format")?;
         let (alpha_mode, clear) = select_alpha_mode(background, &caps.alpha_modes)?;
         config.alpha_mode = alpha_mode;
+        let mailbox = caps.present_modes.contains(&wgpu::PresentMode::Mailbox);
+        let immediate = caps.present_modes.contains(&wgpu::PresentMode::Immediate);
+        config.present_mode = select_present_mode(mailbox, immediate, pacing);
         let pipelines = match context.pipelines.get(&config.format) {
             Some(existing) => existing.clone(),
             None => {
@@ -272,6 +307,8 @@ impl Presenter {
             metal_layer,
             config,
             configured: false,
+            mailbox,
+            immediate,
             device,
             queue,
             fills,

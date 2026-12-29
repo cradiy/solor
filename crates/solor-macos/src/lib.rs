@@ -22,6 +22,7 @@ mod ime;
 mod life;
 mod menu;
 mod motion;
+mod placement;
 mod popup;
 mod resources;
 mod sharing;

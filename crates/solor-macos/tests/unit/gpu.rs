@@ -1,6 +1,11 @@
-use super::{budgeted_gpu_target, select_alpha_mode, select_surface_format};
-use solor::{layout::Size, platform::WindowBackground, px, raster::RasterScale};
-use wgpu::{Color, CompositeAlphaMode, TextureFormat};
+use super::{budgeted_gpu_target, select_alpha_mode, select_present_mode, select_surface_format};
+use solor::{
+    layout::Size,
+    platform::{FramePacing, WindowBackground},
+    px,
+    raster::RasterScale,
+};
+use wgpu::{Color, CompositeAlphaMode, PresentMode, TextureFormat};
 
 #[test]
 fn surface_format_prefers_unorm_targets() {
@@ -67,4 +72,28 @@ fn gpu_target_preserves_6k_retina_and_clamps_huge_extents() {
     assert!(clamped_scale.0 > 0.0 && clamped_scale.0 < 2.0);
     assert!(clamped_size.width <= 16384);
     assert!(clamped_size.height <= 16384);
+}
+
+#[test]
+fn present_mode_tracks_frame_pacing_and_capabilities() {
+    assert_eq!(
+        select_present_mode(true, true, FramePacing::Vsync),
+        PresentMode::Fifo
+    );
+    assert_eq!(
+        select_present_mode(true, true, FramePacing::Limit(0)),
+        PresentMode::Fifo
+    );
+    assert_eq!(
+        select_present_mode(true, true, FramePacing::Uncapped),
+        PresentMode::Mailbox
+    );
+    assert_eq!(
+        select_present_mode(false, true, FramePacing::Limit(120)),
+        PresentMode::Immediate
+    );
+    assert_eq!(
+        select_present_mode(false, false, FramePacing::Uncapped),
+        PresentMode::Fifo
+    );
 }

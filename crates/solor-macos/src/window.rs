@@ -13,6 +13,7 @@ use crate::{
     },
     ime::Document,
     life::WindowLife,
+    placement,
     popup::{InputRegion, compute_popup_frame, validate_popup_size},
     wake::{MacWake, invoke_main_tick},
 };
@@ -255,6 +256,7 @@ pub(crate) struct PopupState {
 
 pub(crate) struct WindowRecord {
     pending_presentation: Option<PendingPresentation>,
+    pending_fullscreen_restore: Option<(NSRect, bool)>,
     popup: Option<PopupState>,
     popup_child: Option<Weak<RefCell<WindowRecord>>>,
     host: AppHostHooks,
@@ -363,6 +365,7 @@ define_class!(
             };
             let state = {
                 let mut rec = record.borrow_mut();
+                rec.life.sync_normal_frame_from_window();
                 rec.sync_traffic_lights();
                 rec.sync_geometry_from_appkit();
                 rec.sync_window_state()
@@ -371,6 +374,17 @@ define_class!(
                 WindowRecord::dispatch_event(&record, WindowEvent::StateChanged(state));
             }
             WindowRecord::present_if_dirty(&record);
+        }
+
+        #[unsafe(method(windowDidMove:))]
+        fn window_did_move(&self, _notification: &NSNotification) {
+            let Some(record) = self.ivars().record.borrow().upgrade() else {
+                return;
+            };
+            let mut rec = record.borrow_mut();
+            rec.life.sync_normal_frame_from_window();
+            rec.sync_geometry_from_appkit();
+            let _ = rec.sync_display_link();
         }
 
         #[unsafe(method(windowDidBecomeKey:))]
@@ -455,8 +469,25 @@ define_class!(
             let Some(record) = self.ivars().record.borrow().upgrade() else {
                 return;
             };
+            let (restore, ns_window, resizable, life) = {
+                let mut rec = record.borrow_mut();
+                (
+                    rec.pending_fullscreen_restore.take(),
+                    rec.ns_window.clone(),
+                    rec.resizable,
+                    rec.life.clone(),
+                )
+            };
+            if let Some((frame, maximized)) = restore {
+                life.set_normal_frame(frame);
+                ns_window.setFrame_display(frame, true);
+                if maximized && resizable && !ns_window.isZoomed() {
+                    ns_window.zoom(None);
+                }
+            }
             let state = {
                 let mut rec = record.borrow_mut();
+                rec.life.sync_normal_frame_from_window();
                 rec.sync_traffic_lights();
                 rec.sync_geometry_from_appkit();
                 rec.sync_window_state()
@@ -1482,6 +1513,7 @@ impl WindowRecord {
             gpu,
             metal_layer,
             options.background,
+            options.frame_pacing,
             trace_submissions,
         )?;
         life.set_video_output(Some(presenter.video_output()));
@@ -1616,6 +1648,7 @@ impl WindowRecord {
             gpu,
             metal_layer,
             options.background,
+            solor::platform::FramePacing::Vsync,
             trace_submissions,
         )?;
         life.set_video_output(Some(presenter.video_output()));
@@ -1687,6 +1720,7 @@ impl WindowRecord {
 
         let record = Rc::new(RefCell::new(Self {
             pending_presentation,
+            pending_fullscreen_restore: None,
             popup,
             popup_child: None,
             host,
@@ -1732,6 +1766,15 @@ impl WindowRecord {
             wake,
         }));
 
+        let initial_always_on_top = ns_window.level() >= NSFloatingWindowLevel;
+        let base_window: &NSWindow = &ns_window;
+        life.attach_native(
+            base_window.retain(),
+            resizable,
+            initial_always_on_top,
+            min_size,
+            max_size,
+        );
         *ns_window.ivars().record.borrow_mut() = Rc::downgrade(&record);
         *ns_view.ivars().record.borrow_mut() = Rc::downgrade(&record);
         life.update_color_scheme(&ns_view.effectiveAppearance());
@@ -1800,9 +1843,11 @@ impl WindowRecord {
 
         // Present the first frame before showing the window to avoid an unrendered flash.
         WindowRecord::present_if_dirty(record);
-        match popup_grab {
-            Some(grab) if !grab || input_transparent => ns_window.orderFront(None),
-            _ => ns_window.makeKeyAndOrderFront(None),
+        if record.borrow().life.visible_requested() {
+            match popup_grab {
+                Some(grab) if !grab || input_transparent => ns_window.orderFront(None),
+                _ => ns_window.makeKeyAndOrderFront(None),
+            }
         }
         let initial_state = {
             let mut rec = record.borrow_mut();
@@ -1922,8 +1967,168 @@ impl WindowRecord {
         ns_window.setTitle(&title);
     }
 
-    pub(crate) fn apply_fullscreen_request(record: &Rc<RefCell<Self>>) {
+    pub(crate) fn apply_window_requests(record: &Rc<RefCell<Self>>) {
+        Self::apply_visibility_request(record);
+        Self::apply_always_on_top_request(record);
+        Self::apply_minimize_request(record);
+        Self::apply_placement_request(record);
+        Self::apply_maximized_request(record);
+        Self::apply_fullscreen_request(record);
+    }
+
+    fn apply_visibility_request(record: &Rc<RefCell<Self>>) {
+        let (ns_window, visible) = {
+            let rec = record.borrow();
+            let Some(visible) = rec.life.take_visibility_request() else {
+                return;
+            };
+            if !rec.life.is_open() {
+                return;
+            }
+            (rec.ns_window.clone(), visible)
+        };
+        if visible {
+            ns_window.orderFront(None);
+        } else {
+            ns_window.orderOut(None);
+        }
+        let mut rec = record.borrow_mut();
+        if visible && rec.hidden_trimmed {
+            rec.hidden_trimmed = false;
+            rec.dirty = true;
+            rec.full_damage = true;
+        }
+        let _ = rec.sync_display_link();
+    }
+
+    fn apply_always_on_top_request(record: &Rc<RefCell<Self>>) {
+        let (ns_window, enabled) = {
+            let rec = record.borrow();
+            let Some(enabled) = rec.life.take_always_on_top_request() else {
+                return;
+            };
+            if !rec.life.is_open() || rec.life.is_popup() {
+                return;
+            }
+            (rec.ns_window.clone(), enabled)
+        };
+        ns_window.setLevel(if enabled {
+            NSFloatingWindowLevel
+        } else {
+            NSNormalWindowLevel
+        });
+    }
+
+    fn apply_minimize_request(record: &Rc<RefCell<Self>>) {
         let ns_window = {
+            let rec = record.borrow();
+            if !rec.life.take_minimize_request() || !rec.life.is_open() || rec.life.is_popup() {
+                return;
+            }
+            if rec.ns_window.isMiniaturized() {
+                return;
+            }
+            rec.ns_window.clone()
+        };
+        ns_window.miniaturize(None);
+    }
+
+    fn apply_placement_request(record: &Rc<RefCell<Self>>) {
+        let (ns_window, next, min_size, max_size, resizable, is_fullscreen, life) = {
+            let rec = record.borrow();
+            let Some(next) = rec.life.take_placement_request() else {
+                return;
+            };
+            if !rec.life.is_open() || rec.life.is_popup() {
+                return;
+            }
+            (
+                rec.ns_window.clone(),
+                next,
+                rec.min_size,
+                rec.max_size,
+                rec.resizable,
+                rec.is_fullscreen(),
+                rec.life.clone(),
+            )
+        };
+
+        let mtm = MainThreadMarker::from(&*ns_window);
+        let Some(screen) = placement::find_screen_by_id(&next.display_id, mtm) else {
+            return;
+        };
+        let current_id = placement::display_for_window(&ns_window)
+            .ok()
+            .map(|(info, _)| info.id);
+        let moving = current_id.as_deref() != Some(next.display_id.as_str());
+
+        let Ok(clamped_size) = placement::clamp_content_size(next.size, min_size, max_size) else {
+            return;
+        };
+        let outer_size = ns_window
+            .frameRectForContentRect(NSRect::new(
+                NSPoint::ZERO,
+                NSSize::new(
+                    f64::from(clamped_size.width),
+                    f64::from(clamped_size.height),
+                ),
+            ))
+            .size;
+        let Ok(target_frame) = placement::target_appkit_frame(
+            screen.visibleFrame(),
+            next.position,
+            outer_size,
+            moving,
+        ) else {
+            return;
+        };
+
+        life.set_normal_frame(target_frame);
+        if is_fullscreen {
+            if !next.fullscreen {
+                record.borrow_mut().pending_fullscreen_restore =
+                    Some((target_frame, next.maximized && resizable));
+                ns_window.toggleFullScreen(None);
+            }
+            return;
+        }
+
+        if ns_window.isZoomed() && !next.maximized {
+            ns_window.zoom(None);
+        }
+        ns_window.setFrame_display(target_frame, true);
+        if next.maximized && resizable && !next.fullscreen && !ns_window.isZoomed() {
+            ns_window.zoom(None);
+        }
+        if next.fullscreen {
+            ns_window.toggleFullScreen(None);
+        }
+    }
+
+    fn apply_maximized_request(record: &Rc<RefCell<Self>>) {
+        let (ns_window, maximized, life) = {
+            let rec = record.borrow();
+            let Some(maximized) = rec.life.take_maximized_request() else {
+                return;
+            };
+            if !rec.life.is_open()
+                || rec.life.is_popup()
+                || !rec.resizable
+                || rec.is_fullscreen()
+                || rec.ns_window.isZoomed() == maximized
+            {
+                return;
+            }
+            (rec.ns_window.clone(), maximized, rec.life.clone())
+        };
+        if maximized {
+            life.sync_normal_frame_from_window();
+        }
+        ns_window.zoom(None);
+    }
+
+    pub(crate) fn apply_fullscreen_request(record: &Rc<RefCell<Self>>) {
+        let (ns_window, requested, life) = {
             let rec = record.borrow();
             let Some(requested) = rec.life.take_fullscreen_request() else {
                 return;
@@ -1931,8 +2136,11 @@ impl WindowRecord {
             if !rec.life.is_open() || rec.is_fullscreen() == requested {
                 return;
             }
-            rec.ns_window.clone()
+            (rec.ns_window.clone(), requested, rec.life.clone())
         };
+        if requested {
+            life.sync_normal_frame_from_window();
+        }
         ns_window.toggleFullScreen(None);
     }
 
@@ -2359,6 +2567,7 @@ impl WindowRecord {
                 let uploaded = force_upload || !frame.damage.is_empty();
                 drop(rec);
                 h.frame_submitted()?;
+                record.borrow().life.record_rendered(uploaded);
                 Ok(PresentOutcome::Presented { animate, uploaded })
             }
             #[cfg(feature = "gpu")]
@@ -2368,6 +2577,8 @@ impl WindowRecord {
             } => {
                 let (effective_scale, _physical) =
                     crate::gpu::budgeted_gpu_target(size, scale, *max_dimension)?;
+                let pacing = record.borrow().life.schedule.get();
+                handler.renderer_mut().set_pacing(pacing);
                 if full_damage || !record.borrow().presented_once {
                     handler.renderer_mut().invalidate_presented();
                 }
@@ -2379,6 +2590,7 @@ impl WindowRecord {
                     }) => {
                         queue.present(texture);
                         handler.frame_submitted()?;
+                        record.borrow().life.record_rendered(true);
                         Ok(PresentOutcome::Presented {
                             animate: request_callback,
                             uploaded: true,
@@ -2386,6 +2598,7 @@ impl WindowRecord {
                     }
                     crate::gpu::GpuOutput::Skipped { request_callback } => {
                         handler.frame_submitted()?;
+                        record.borrow().life.record_rendered(false);
                         Ok(PresentOutcome::Presented {
                             animate: request_callback,
                             uploaded: false,
@@ -2603,6 +2816,7 @@ impl WindowRecord {
                 let app = NSApplication::sharedApplication(mtm);
                 if let Some(event) = app.currentEvent() {
                     if event.clickCount() == 2 && resizable {
+                        life.sync_normal_frame_from_window();
                         ns_window.zoom(None);
                     } else {
                         ns_window.performWindowDragWithEvent(&event);
@@ -2626,6 +2840,7 @@ impl WindowRecord {
                 ns_window.miniaturize(None);
             }
             WindowControl::ToggleMaximize => {
+                life.sync_normal_frame_from_window();
                 ns_window.zoom(None);
             }
             WindowControl::ToggleDecorations => {
