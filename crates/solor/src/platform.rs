@@ -1452,8 +1452,18 @@ impl FrameSchedule {
         if self.pacing.replace(pacing) == pacing {
             return false;
         }
-        self.next.set(None);
+        self.reset_deadline();
         true
+    }
+
+    /// Allows the first tick on a replacement surface without changing the rate limit.
+    pub fn reset_deadline(&self) {
+        self.next.set(None);
+    }
+
+    /// Earliest eligible display tick while a rate limit is active.
+    pub fn next_tick(&self) -> Option<Instant> {
+        self.next.get()
     }
 
     /// Filters native display ticks while keeping fractional frame intervals.

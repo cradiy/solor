@@ -284,6 +284,7 @@ impl Session {
         } else {
             self.pending_surface = Some(surface);
         }
+        self.life.schedule.reset_deadline();
         Ok(())
     }
 

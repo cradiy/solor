@@ -351,7 +351,14 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
             // Submitting a buffer can block past the next vsync request deadline.
             if (continuous) queueFrame(FrameRequest.RESERVED)
             selectionHandles.beforeFrame(timestamp)
-            val delay = Bridge.draw(timestamp)
+            val requested = Bridge.draw(timestamp)
+            val delay = if (requested < -1L) {
+                // Register between display ticks so timer jitter doesn't skip the target vsync.
+                val interval = display?.refreshRate?.takeIf { it > 0f }?.let { 1000.0 / it }
+                if (interval != null && -requested > interval) {
+                    (-requested - interval / 2).toLong()
+                } else 0L
+            } else requested
             val updateSelection = imeSelectionDirty
             imeSelectionDirty = false
             syncIme(updateSelection = updateSelection)

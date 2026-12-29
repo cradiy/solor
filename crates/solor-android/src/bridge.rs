@@ -840,6 +840,17 @@ extern "system" fn poll(mut env: JNIEnv<'_>, _: JClass<'_>) -> jboolean {
     })
 }
 
+fn animation_delay(schedule: &solor::platform::FrameSchedule) -> jlong {
+    let Some(next) = schedule.next_tick() else {
+        return 0;
+    };
+    let wait = next
+        .saturating_duration_since(solor::Instant::now())
+        .as_millis() as jlong;
+    // Positive delays are UI timers, -1 is idle. Rate limits need a lead time for vsync.
+    if wait > 1 { -wait } else { 0 }
+}
+
 extern "system" fn draw(mut env: JNIEnv<'_>, _: JClass<'_>, timestamp: jlong) -> jlong {
     call(&mut env, |env| {
         SESSION.with_borrow_mut(|session| {
@@ -855,8 +866,15 @@ extern "system" fn draw(mut env: JNIEnv<'_>, _: JClass<'_>, timestamp: jlong) ->
             if !session.life.open.get() {
                 return Ok(-1);
             }
-            if !session.life.schedule.accept_tick(solor::Instant::now()) {
-                return Ok(0);
+            let schedule = &session.life.schedule;
+            let now = solor::Instant::now();
+            // A sub-millisecond wakeup difference must not cost an entire refresh.
+            let tick = match schedule.next_tick() {
+                Some(next) if next > now && (next - now).as_millis() == 0 => next,
+                _ => now,
+            };
+            if !schedule.accept_tick(tick) {
+                return Ok(animation_delay(schedule));
             }
             session.ime_geometry_ready = false;
             ui.event(WindowEvent::FrameReady(elapsed(
@@ -906,7 +924,7 @@ extern "system" fn draw(mut env: JNIEnv<'_>, _: JClass<'_>, timestamp: jlong) ->
             }
             session.ime_geometry_ready = true;
             if animate {
-                return Ok(0);
+                return Ok(animation_delay(schedule));
             }
             Ok(ui.next_redraw().map_or(-1, |deadline| {
                 let delay = deadline.saturating_duration_since(solor::Instant::now());
