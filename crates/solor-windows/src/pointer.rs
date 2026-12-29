@@ -1,7 +1,14 @@
 use super::*;
 
-/// Raw mouse input for Win32 windows.
+/// Native interop and raw mouse input for Win32 windows.
 pub trait WindowsWindowExt {
+    /// Borrows the Win32 handle on the UI thread. Returns None for closed or
+    /// non-Win32 windows. Callers must not destroy the HWND or retain it after the callback.
+    fn with_window_handle<R>(
+        &self,
+        f: impl FnOnce(raw_window_handle::WindowHandle<'_>) -> R,
+    ) -> Option<R>;
+
     /// Confines and hides the cursor while focused. Fails if another raw mouse registration is active.
     fn set_pointer_lock(&self, locked: bool) -> Result<()>;
     /// Whether this window currently holds the cursor lock.
@@ -16,6 +23,13 @@ pub trait WindowsWindowExt {
 }
 
 impl WindowsWindowExt for WindowHandle {
+    fn with_window_handle<R>(
+        &self,
+        f: impl FnOnce(raw_window_handle::WindowHandle<'_>) -> R,
+    ) -> Option<R> {
+        self.with_platform_window::<Window, _>(|w| w.native.window_handle().map(f))?
+    }
+
     fn set_pointer_lock(&self, locked: bool) -> Result<()> {
         self.with_platform_window::<Window, _>(|w| {
             w.native.request_lock(locked)?;

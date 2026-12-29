@@ -151,7 +151,7 @@ cargo solor run android -p solor-gallery --example orbit --device "$SERIAL" --re
 | --- | --- |
 | System notifications and tray | See [notification permissions, replacement IDs and tray lifetime](system-services.md). The tray keeps the desktop loop alive after the last window closes. |
 | Monotonic timestamps | Use `solor::Instant` instead of `std::time::Instant` so timing code runs on Web (`wasm32-unknown-unknown`) as well as desktop and Android. |
-| App foreground or background state | Read `app_lifecycle()` and subscribe with `observe_app_lifecycle` on Android or Web. It follows Activity or page visibility. Desktop hosts without lifecycle support return an unsupported error. |
+| App foreground or background state | On the UI thread, read `app_lifecycle()` and keep the subscription from `observe_app_lifecycle`. Windows counts visible, non-minimized application windows even when covered. macOS uses activation and occlusion, Android uses Activity visibility, and Web uses document visibility. |
 | Light or dark appearance | Read `WindowHandle::color_scheme()` and subscribe with `observe_color_scheme`. Apply the app's palette and use its default while the host reports `None`. |
 | System accent color | Read `WindowHandle::accent_color()` and subscribe with `observe_accent_color`. Supported on Android 12+ (Material You dynamic color), Linux (XDG Desktop Portal `org.freedesktop.appearance` `accent-color`) and macOS (`NSColor.controlAccentColor` / `NSSystemColorsDidChangeNotification`); other hosts report `None`. |
 | Safe-area and IME insets | Read `WindowHandle::insets()` and subscribe with `observe_insets`, then expose the live `Signal<WindowInsets>` to a widget subtree with `solor_widgets::provide_window_insets`. |

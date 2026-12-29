@@ -13,6 +13,7 @@ mod ime;
 mod input;
 mod jump_list;
 mod keyboard;
+mod lifecycle;
 mod native;
 #[cfg(feature = "notifications")]
 mod notifications;
@@ -43,6 +44,7 @@ use solor::{
 
 pub use file_picker::{select_directories, select_files, select_save_path};
 pub use jump_list::{add_recent_document, set_jump_list};
+pub use lifecycle::{app_lifecycle, observe_app_lifecycle};
 #[cfg(feature = "tray")]
 pub use native::StatusNotifier;
 pub use native::system_ui_font;
@@ -61,6 +63,7 @@ enum Role {
 }
 
 struct Runtime {
+    lifecycle: Rc<lifecycle::Lifecycle>,
     drags: drag::Drags,
     #[cfg(feature = "gpu")]
     gpu: Rc<gpu::Shared>,
@@ -92,6 +95,7 @@ impl WindowsApplication {
         let pump = native::Pump::new()?;
         let _ole = file_drop::Ole::initialize()?;
         let runtime = Rc::new(Runtime {
+            lifecycle: lifecycle::Lifecycle::start()?,
             drags: Default::default(),
             #[cfg(feature = "gpu")]
             gpu: Rc::new(gpu),
@@ -152,6 +156,7 @@ impl WindowsApplication {
             }
             runtime.drags.update(&windows);
             windows.retain(|w| w.mounted.borrow().window().is_open());
+            runtime.lifecycle.dispatch();
             if !runtime.windows.borrow().is_empty() || !runtime.inboxes.borrow().is_empty() {
                 continue;
             }
@@ -212,6 +217,7 @@ impl WindowsApplication {
     ) -> Result<WindowHandle> {
         let runtime = self.0.upgrade().context("application has exited")?;
         let icon = matches!(role, Role::DragIcon);
+        let app_window = matches!(role, Role::Window);
         let window = Rc::new(Window {
             text_shaper: OnceCell::new(),
             #[cfg(feature = "gpu")]
@@ -279,6 +285,9 @@ impl WindowsApplication {
                 .attach_view(Rc::downgrade(&registered.mounted));
             window.attach_owner()?;
             window.try_show()?;
+            if app_window {
+                runtime.lifecycle.register(&window);
+            }
             runtime.windows.borrow_mut().push(registered);
         }
         Ok(handle)

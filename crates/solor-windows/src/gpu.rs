@@ -1,6 +1,5 @@
 use std::{
     cell::{OnceCell, RefCell},
-    num::NonZeroIsize,
     rc::Rc,
     task::Waker,
 };
@@ -18,10 +17,7 @@ use solor::{
 use solor_render_gpu::{
     GpuDeviceWatch, GpuRenderHooks, GpuRequirements, Renderer, WindowGpuContext,
 };
-use wgpu::{
-    CurrentSurfaceTexture as Acquisition,
-    rwh::{Win32WindowHandle, WindowsDisplayHandle},
-};
+use wgpu::{CurrentSurfaceTexture as Acquisition, rwh::WindowsDisplayHandle};
 
 use super::{Submission, Target, Window, WindowsApplication};
 
@@ -184,8 +180,10 @@ impl Target for Presenter {
 impl Presenter {
     #[allow(unsafe_code)]
     fn surface(shared: &Shared, window: &Window) -> Result<wgpu::Surface<'static>> {
-        let hwnd =
-            NonZeroIsize::new(window.native.hwnd as isize).context("invalid Win32 window")?;
+        let handle = window
+            .native
+            .window_handle()
+            .context("invalid Win32 window")?;
         // SAFETY: This HWND belongs to the UI thread. Presenter retains its Window
         // and drops the surface before the last reference can destroy the HWND.
         Ok(unsafe {
@@ -193,7 +191,7 @@ impl Presenter {
                 .instance()
                 .create_surface_unsafe(wgpu::SurfaceTargetUnsafe::RawHandle {
                     raw_display_handle: Some(WindowsDisplayHandle::new().into()),
-                    raw_window_handle: Win32WindowHandle::new(hwnd).into(),
+                    raw_window_handle: handle.as_raw(),
                 })?
         })
     }

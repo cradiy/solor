@@ -31,6 +31,7 @@ jiff = { workspace = true, optional = true }
 uuid = { version = "1", features = ["v5"], optional = true }
 windows-registry = { version = "0.5", optional = true }
 pollster = { workspace = true, optional = true }
+raw-window-handle = "0.6"
 solor-render-gpu = { workspace = true, optional = true }
 wgpu = { workspace = true, optional = true }
 futures-channel = "0.3"

@@ -4176,6 +4176,7 @@ dependencies = [
  "jiff",
  "log",
  "pollster",
+ "raw-window-handle",
  "solor",
  "solor-accesskit",
  "solor-render-gpu",

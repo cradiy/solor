@@ -186,6 +186,7 @@ impl Window {
         if !self.open.replace(false) {
             return false;
         }
+        super::lifecycle::visibility_changed();
         let mut restore_focus = self.ownership.modal && self.native.foreground();
         // Win32 destroys owned HWNDs with their owner. Solor owns each HWND
         // until its own drop target is revoked and its window is torn down.

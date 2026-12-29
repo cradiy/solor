@@ -251,10 +251,15 @@ pub fn run_window_with<R: Render>(
 
 /// Reads the application's current foreground or background state on the UI thread.
 ///
-/// Android reports Activity visibility, macOS reports application activation and
-/// occlusion state, and Web reports document visibility. Keyboard focus is
-/// independent. Hosts without lifecycle support return an unsupported error.
+/// Windows counts visible, non-minimized application windows on this UI thread,
+/// even when covered. Android reports Activity visibility, macOS reports application
+/// activation and occlusion, and Web reports document visibility. Keyboard focus
+/// is independent. Hosts without lifecycle support return an unsupported error.
 pub fn app_lifecycle() -> Result<AppLifecycle> {
+    #[cfg(target_os = "windows")]
+    {
+        solor_windows::app_lifecycle()
+    }
     #[cfg(target_os = "android")]
     {
         solor_android::app_lifecycle()
@@ -268,6 +273,7 @@ pub fn app_lifecycle() -> Result<AppLifecycle> {
         solor_web::app_lifecycle()
     }
     #[cfg(not(any(
+        target_os = "windows",
         target_os = "android",
         target_os = "macos",
         all(target_arch = "wasm32", target_os = "unknown")
@@ -285,6 +291,10 @@ pub fn app_lifecycle() -> Result<AppLifecycle> {
 pub fn observe_app_lifecycle(
     listener: impl FnMut(AppLifecycle) + 'static,
 ) -> Result<WindowSubscription> {
+    #[cfg(target_os = "windows")]
+    {
+        solor_windows::observe_app_lifecycle(listener)
+    }
     #[cfg(target_os = "android")]
     {
         solor_android::observe_app_lifecycle(listener)
@@ -298,6 +308,7 @@ pub fn observe_app_lifecycle(
         solor_web::observe_app_lifecycle(listener)
     }
     #[cfg(not(any(
+        target_os = "windows",
         target_os = "android",
         target_os = "macos",
         all(target_arch = "wasm32", target_os = "unknown")

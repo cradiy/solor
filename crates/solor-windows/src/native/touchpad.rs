@@ -117,7 +117,7 @@ impl NativeWindow {
     pub(crate) fn update_touchpad(&self) -> Option<Instant> {
         let pad = self.messages.touchpad.get()?;
         pad.handler.gesture.get()?;
-        let next = Instant::now() + self.refresh;
+        let next = Instant::now() + self.refresh_interval();
         // SAFETY: Poll on the HWND thread before dispatching the resulting input.
         if let Err(error) = unsafe { pad.updates.Update(None) } {
             log::warn!("Could not update touchpad: {error}");

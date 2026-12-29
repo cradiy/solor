@@ -18,6 +18,7 @@ use solor::{
     Instant, ResizeEdge,
     layout::Size,
     platform::{WindowBackground, WindowControl, WindowEvent, WindowOptions, WindowState},
+    pointer::{PinchPhase, PointerInput},
     px,
     raster::{Clip, DeviceSize, RasterFrame, RasterScale},
     style::Cursor,
@@ -245,6 +246,7 @@ struct Messages {
     popup_region: RefCell<Option<solor::platform::popup_geometry::InputRegion>>,
     no_activate: bool,
     geometry_changed: Cell<bool>,
+    refresh: Cell<Option<(HMONITOR, Duration)>>,
     custom_frame: Cell<bool>,
     moving: Cell<bool>,
     queue: RefCell<VecDeque<Event>>,
@@ -305,7 +307,6 @@ pub(super) struct NativeWindow {
     content: Option<Box<content::ContentFit>>,
     start_minimized: Cell<bool>,
     pending_maximized: Cell<Option<bool>>,
-    refresh: Duration,
 }
 
 fn initial_size(options: &WindowOptions<'_>) -> Result<Size> {
@@ -461,6 +462,7 @@ impl NativeWindow {
                 })),
                 no_activate,
                 geometry_changed: Cell::default(),
+                refresh: Cell::default(),
                 custom_frame: Cell::new(custom),
                 moving: Cell::new(false),
                 queue: RefCell::default(),
@@ -484,15 +486,6 @@ impl NativeWindow {
                     Err(error) => log::warn!("Could not enable touchpad gestures: {error}"),
                 }
             }
-            let dc = GetDC(hwnd);
-            let hz = if dc.is_null() {
-                0
-            } else {
-                let hz = GetDeviceCaps(dc, VREFRESH as i32);
-                ReleaseDC(hwnd, dc);
-                hz
-            };
-            let refresh = Duration::from_secs_f64(1. / if hz > 1 { f64::from(hz) } else { 60. });
             let window = Self {
                 hwnd,
                 icon: Cell::default(),
@@ -504,7 +497,6 @@ impl NativeWindow {
                 content,
                 start_minimized: Cell::new(false),
                 pending_maximized: Cell::new(None),
-                refresh,
             };
             if options.icon.is_some() {
                 window.set_icon(options.icon)?;
@@ -542,8 +534,42 @@ impl NativeWindow {
         let _ = self.messages.view.set(view);
     }
 
+    pub(super) fn window_handle(&self) -> Option<raw_window_handle::WindowHandle<'_>> {
+        let hwnd = std::num::NonZeroIsize::new(self.hwnd as isize)?;
+        let raw = raw_window_handle::Win32WindowHandle::new(hwnd);
+        // SAFETY: NativeWindow owns the HWND on this thread until Drop. The
+        // borrowed handle cannot outlive this reference, even on logical close.
+        Some(unsafe { raw_window_handle::WindowHandle::borrow_raw(raw.into()) })
+    }
+
     pub(super) fn refresh_interval(&self) -> Duration {
-        self.refresh
+        if let Some((_, interval)) = self.messages.refresh.get() {
+            return interval;
+        }
+        let mut info = MONITORINFOEXW::default();
+        info.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
+        let mut mode = DEVMODEW {
+            dmSize: size_of::<DEVMODEW>() as u16,
+            ..Default::default()
+        };
+        // SAFETY: Both buffers include their sizes. GetMonitorInfoW supplies
+        // the terminated display name for the current monitor.
+        let (monitor, hz) = unsafe {
+            let monitor = MonitorFromWindow(self.hwnd, MONITOR_DEFAULTTONEAREST);
+            let hz = if GetMonitorInfoW(monitor, &mut info.monitorInfo) != 0
+                && EnumDisplaySettingsW(info.szDevice.as_ptr(), ENUM_CURRENT_SETTINGS, &mut mode)
+                    != 0
+                && mode.dmDisplayFrequency > 1
+            {
+                mode.dmDisplayFrequency
+            } else {
+                60
+            };
+            (monitor, hz)
+        };
+        let interval = Duration::from_secs_f64(1. / f64::from(hz));
+        self.messages.refresh.set(Some((monitor, interval)));
+        interval
     }
 
     pub(super) fn pending(&self) -> bool {
@@ -700,18 +726,35 @@ impl NativeWindow {
         // No event queue or child list borrow is held across the call.
         unsafe { EnableWindow(self.hwnd, enabled.into()) };
         if !enabled {
-            self.messages.queue.borrow_mut().retain(|event| {
-                matches!(
-                    event,
-                    Event::Input(
-                        WindowEvent::KeyboardFocus(false)
-                            | WindowEvent::FileDropHover { hovered: false, .. }
-                    )
-                )
+            self.messages.cancel_touchpad();
+            // Discard undispatched gestures as a unit, but finish a pinch
+            // whose Start already reached the view.
+            let mut pending_start = false;
+            let mut queue = self.messages.queue.borrow_mut();
+            queue.retain(|event| match event {
+                Event::Input(WindowEvent::Pointer(PointerInput::Pinch { phase, .. })) => {
+                    match phase {
+                        PinchPhase::Start => {
+                            pending_start = true;
+                            false
+                        }
+                        PinchPhase::Update => false,
+                        PinchPhase::End | PinchPhase::Cancel => !std::mem::take(&mut pending_start),
+                    }
+                }
+                Event::Input(WindowEvent::Pointer(PointerInput::Cancel(id))) => {
+                    *id != crate::input::MOUSE
+                }
+                Event::PointerLock(false)
+                | Event::Input(
+                    WindowEvent::KeyboardFocus(false)
+                    | WindowEvent::FileDropHover { hovered: false, .. },
+                ) => true,
+                _ => false,
             });
-            self.enqueue(Event::Input(WindowEvent::Pointer(
-                solor::pointer::PointerInput::Cancel(crate::input::MOUSE),
-            )));
+            queue.push_back(Event::Input(WindowEvent::Pointer(PointerInput::Cancel(
+                crate::input::MOUSE,
+            ))));
         }
     }
 
@@ -1001,11 +1044,20 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
     // arguments. Pointer-valued parameters are used only during this call.
     unsafe {
         if let Some(m) = messages {
+            if matches!(msg, WM_SHOWWINDOW | WM_SIZE | WM_WINDOWPOSCHANGED) {
+                crate::lifecycle::visibility_changed();
+            }
             if matches!(
                 msg,
                 WM_MOVE | WM_SIZE | WM_DPICHANGED | WM_DISPLAYCHANGE | WM_SETTINGCHANGE
             ) {
                 m.geometry_changed.set(true);
+                if let Some((monitor, _)) = m.refresh.get()
+                    && (matches!(msg, WM_DISPLAYCHANGE | WM_SETTINGCHANGE)
+                        || MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) != monitor)
+                {
+                    m.refresh.set(None);
+                }
             }
             if matches!(msg, WM_SIZE | WM_DPICHANGED | WM_SETTINGCHANGE) {
                 m.input.invalidate_wheel_step();
