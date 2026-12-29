@@ -1592,7 +1592,7 @@ impl Ui {
 impl super::PointerRouter {
     pub(crate) fn clear_fixed_draws(&mut self) {
         if let Some(cache) = self.geometry.get_mut() {
-            cache.fixed_draws = Default::default();
+            cache.fixed_draws.clear_commands();
         }
     }
 

@@ -19,6 +19,12 @@ pub trait ViewRenderer {
         scale: RasterScale,
         reset: bool,
     ) -> Result<<Self::Target as Presentation>::Frame<'_>>;
+
+    /// Releases transient offscreen caches after a visible window has been idle.
+    fn trim_idle(&mut self) {}
+
+    /// Releases retained rendering caches while the window is hidden or minimized.
+    fn trim_hidden(&mut self) {}
 }
 
 /// A mounted view whose input geometry advances when its rendered frame is submitted.
@@ -629,5 +635,13 @@ impl<R: ViewRenderer> WindowHandler<R::Target> for UiWindow<R> {
             self.accept_frame(token)?;
         }
         Ok(())
+    }
+
+    fn trim_idle(&mut self) {
+        self.renderer.trim_idle();
+    }
+
+    fn trim_hidden(&mut self) {
+        self.renderer.trim_hidden();
     }
 }

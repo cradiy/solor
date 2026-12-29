@@ -215,4 +215,52 @@ fn reusable_input_accepts_backdrop_effects_and_rejects_host_primitives() {
     };
     assert!(!reusable_input(&host_draw));
     assert!(!reusable_input(&impure_group));
+
+    // A revisioned `cached_gpu_canvas` Draw::Host IS reusable across frames, whereas an uncached
+    // `gpu_canvas` Draw::Host is NOT reusable.
+    let mut ui_cached = Ui::new();
+    let cached_view = ui_cached
+        .mount(component(|_| {
+            crate::cached_gpu_canvas(1_u64, |_| Ok(())).size(px(64.0))
+        }))
+        .expect("mount cached canvas");
+    ui_cached
+        .layout(
+            cached_view,
+            Size {
+                width: px(64.0),
+                height: px(64.0),
+            },
+        )
+        .expect("layout cached canvas");
+    let cached_frame = ui_cached
+        .record_frame(cached_view)
+        .expect("record cached canvas");
+    let cached_host = cached_frame
+        .draws()
+        .iter()
+        .find(|d| matches!(d, Draw::Host { .. }))
+        .expect("recorded cached Draw::Host");
+    assert!(reusable_input(cached_host));
+
+    let mut ui_live = Ui::new();
+    let live_view = ui_live
+        .mount(component(|_| crate::gpu_canvas(|_| Ok(())).size(px(64.0))))
+        .expect("mount live canvas");
+    ui_live
+        .layout(
+            live_view,
+            Size {
+                width: px(64.0),
+                height: px(64.0),
+            },
+        )
+        .expect("layout live canvas");
+    let live_frame = ui_live.record_frame(live_view).expect("record live canvas");
+    let live_host = live_frame
+        .draws()
+        .iter()
+        .find(|d| matches!(d, Draw::Host { .. }))
+        .expect("recorded live Draw::Host");
+    assert!(!reusable_input(live_host));
 }

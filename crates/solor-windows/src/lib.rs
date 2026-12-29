@@ -309,6 +309,8 @@ impl WindowsApplication {
                     last_frame: None,
                     semantics: Default::default(),
                     callback_pending: false,
+                    idle_trim_at: None,
+                    hidden_trimmed: false,
                 },
                 !icon,
             )?;
@@ -720,6 +722,8 @@ struct View<T: Target> {
     last_frame: Option<Instant>,
     semantics: accessibility::Tree,
     callback_pending: bool,
+    idle_trim_at: Option<Instant>,
+    hidden_trimmed: bool,
 }
 
 impl<T: Target> View<T> {
@@ -887,6 +891,11 @@ impl<T: Target> Mounted for View<T> {
             return Ok(None);
         }
         if !w.native.can_present() {
+            if !self.hidden_trimmed {
+                self.handler.trim_hidden();
+                self.hidden_trimmed = true;
+                self.idle_trim_at = None;
+            }
             return Ok(None);
         }
         if let Some(previous) = w.native.ime_session(self.ime_session())
@@ -911,6 +920,14 @@ impl<T: Target> Mounted for View<T> {
             self.semantics.sync(provider, self.handler.as_mut(), None)?;
         }
         if !redraw && !self.callback_pending {
+            if let Some(trim_at) = self.idle_trim_at {
+                if now >= trim_at {
+                    self.idle_trim_at = None;
+                    self.handler.trim_idle();
+                } else {
+                    return Ok(Some(deadline.map_or(trim_at, |d| d.min(trim_at))));
+                }
+            }
             return Ok(deadline);
         }
         if repaint.is_none()
@@ -960,6 +977,10 @@ impl<T: Target> Mounted for View<T> {
                 w.native.cursor(self.handler.pointer_cursor(input::MOUSE));
                 self.last_frame = Some(now);
                 self.callback_pending = callback;
+                self.hidden_trimmed = false;
+                if submitted {
+                    self.idle_trim_at = Some(now + std::time::Duration::from_secs(3));
+                }
             }
             #[cfg(feature = "gpu")]
             Submission::Retry => {
@@ -972,6 +993,10 @@ impl<T: Target> Mounted for View<T> {
         if w.dirty.get() || self.callback_pending {
             return Ok(Some(now + w.interval()));
         }
-        Ok(self.handler.next_redraw())
+        let next = self.handler.next_redraw();
+        Ok(match (next, self.idle_trim_at) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        })
     }
 }

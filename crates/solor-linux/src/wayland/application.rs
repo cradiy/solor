@@ -1510,6 +1510,7 @@ impl WindowFactory {
             input_region,
             backdrop: None,
             dirty: true,
+            idle_trim_at: None,
             #[cfg(feature = "gpu")]
             acquire_retry: None,
             waiting: None,
@@ -1945,11 +1946,26 @@ impl Window {
             }
         }
         let Some(next) = self.pacer.deadline(redraw) else {
+            if let Some(trim_at) = self.idle_trim_at {
+                if Instant::now() >= trim_at {
+                    self.idle_trim_at = None;
+                    self.view.trim_idle();
+                    if self.slots[self.next_slot]
+                        .as_ref()
+                        .is_some_and(|slot| !slot.busy)
+                    {
+                        self.slots[self.next_slot] = None;
+                    }
+                } else {
+                    return Ok(Some(trim_at));
+                }
+            }
             return Ok(None);
         };
         let now = Instant::now();
         if next > now && !self.configure_pending {
-            return Ok(Some(next));
+            let earliest = self.idle_trim_at.map_or(next, |t| t.min(next));
+            return Ok(Some(earliest));
         }
         let Some(index) = [self.next_slot, 1 - self.next_slot]
             .into_iter()
@@ -1986,7 +2002,11 @@ impl Window {
             } else {
                 self.view.next_redraw()
             };
-            Ok(self.pacer.deadline(next))
+            let redraw_deadline = self.pacer.deadline(next);
+            Ok(match (redraw_deadline, self.idle_trim_at) {
+                (Some(a), Some(b)) => Some(a.min(b)),
+                (a, b) => a.or(b),
+            })
         } else {
             Ok(None)
         }

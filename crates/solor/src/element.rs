@@ -641,7 +641,7 @@ pub enum Draw {
         /// Optional stable identity for caching the frozen first input across frames.
         snapshot_key: Option<u64>,
         /// Independent inputs in sampling order.
-        inputs: [Vec<Draw>; 2],
+        inputs: [Rc<Vec<Draw>>; 2],
     },
     /// Filters previously painted pixels in the current render target.
     BackdropEffect {
@@ -1293,7 +1293,7 @@ impl<'paint> PaintContext<'paint> {
                 params,
                 cpu,
                 snapshot_key: None,
-                inputs: [first, second],
+                inputs: [Rc::new(first), Rc::new(second)],
             });
             Ok(())
         })

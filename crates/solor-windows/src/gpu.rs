@@ -344,4 +344,16 @@ impl ViewRenderer for Presenter {
             frame.requests_animation_frame(),
         ))
     }
+
+    fn trim_idle(&mut self) {
+        if let Ok(mut renderer) = self.renderer.try_borrow_mut() {
+            renderer.trim_idle_targets();
+        }
+    }
+
+    fn trim_hidden(&mut self) {
+        if let Ok(mut renderer) = self.renderer.try_borrow_mut() {
+            renderer.trim_cache();
+        }
+    }
 }

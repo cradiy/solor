@@ -397,25 +397,30 @@ impl Images {
         &mut self,
         frame: FrameImages,
         encoder: Option<&wgpu::CommandEncoder>,
+        preserve_unused: bool,
     ) -> Vec<Option<wgpu::BindGroup>> {
         let external = encoder.is_some();
         let device = &self.sampler.device;
         let queue = &self.sampler.queue;
         // Queue writes run before all commands in a submission. An external
         // encoder may still reference every resident texture from the last draw.
+        // When a cached layer skipped recording its subtree, keep resident textures
+        // warm so ending the transition does not force full image re-uploads.
         let mut reusable = HashMap::<(u32, u32, wgpu::TextureUsages), Vec<Texture>>::new();
-        for (asset, texture) in self
-            .resident
-            .extract_if(|asset, _| !frame.indices.contains_key(asset))
-        {
-            if texture.external {
-                continue;
+        if !preserve_unused {
+            for (asset, texture) in self
+                .resident
+                .extract_if(|asset, _| !frame.indices.contains_key(asset))
+            {
+                if texture.external {
+                    continue;
+                }
+                let size = asset.dimensions();
+                reusable
+                    .entry((size.width, size.height, texture.pixels.usage()))
+                    .or_default()
+                    .push(texture);
             }
-            let size = asset.dimensions();
-            reusable
-                .entry((size.width, size.height, texture.pixels.usage()))
-                .or_default()
-                .push(texture);
         }
         let mut groups = Vec::with_capacity(frame.assets.len());
         for asset in frame.assets {

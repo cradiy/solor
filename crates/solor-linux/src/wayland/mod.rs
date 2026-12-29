@@ -130,6 +130,7 @@ struct Window {
     pub(super) input_region: input_region::SurfaceInputRegion,
     backdrop: Option<Box<background_effect::SurfaceBackdrop>>,
     dirty: bool,
+    idle_trim_at: Option<Instant>,
     #[cfg(feature = "gpu")]
     acquire_retry: Option<Instant>,
     waiting: Option<wl_callback::WlCallback>,
@@ -472,6 +473,13 @@ impl Window {
                 }
                 self.waiting = None;
                 self.configure_pending = false;
+                self.idle_trim_at = None;
+                self.view.trim_hidden();
+                for slot in &mut self.slots {
+                    if slot.as_ref().is_some_and(|buf| !buf.busy) {
+                        *slot = None;
+                    }
+                }
                 self.frame_clock.clear_refresh();
                 self.pacer.reset();
                 self.full_damage = true;
@@ -654,6 +662,9 @@ impl Window {
         }
         self.dirty = false;
         self.configure_pending = false;
+        if submitted {
+            self.idle_trim_at = Some(start + std::time::Duration::from_secs(3));
+        }
         self.pacer.submitted(start, animate);
         self.life.record_frame(self.commits);
         self.view.frame_submitted()
@@ -789,7 +800,9 @@ impl Dispatch<wl_buffer::WlBuffer, (ObjectId, usize)> for Desktop {
             if let wl_buffer::Event::Release = event
                 && let Some(slot) = &mut state.slots[*index]
             {
-                if state.buffer_size.is_some_and(|size| size != slot.size) {
+                if !matches!(state.mapping, Mapping::Mapped | Mapping::Ready)
+                    || state.buffer_size.is_some_and(|size| size != slot.size)
+                {
                     state.slots[*index] = None;
                 } else {
                     slot.busy = false;

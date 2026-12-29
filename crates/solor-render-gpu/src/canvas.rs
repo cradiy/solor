@@ -219,6 +219,12 @@ fn record(cx: &mut PaintContext<'_>, render: Callback, revision: Option<u64>) ->
     )
 }
 
+pub(super) fn is_reusable(primitive: &solor::HostPrimitive) -> bool {
+    primitive
+        .downcast_ref::<Canvas>()
+        .is_some_and(|canvas| canvas.revision.is_some())
+}
+
 pub(super) struct Request {
     render: Callback,
     revision: Option<u64>,
@@ -271,6 +277,7 @@ impl Renderer {
         scale: RasterScale,
         passes: &[layers::Pass],
         requests: &mut [Request],
+        preserve_unused: bool,
     ) {
         let mut used = 0;
         if !requests.is_empty() {
@@ -337,6 +344,8 @@ impl Renderer {
                 }
             }
         }
-        self.canvas_targets.truncate(used);
+        if !preserve_unused {
+            self.canvas_targets.truncate(used);
+        }
     }
 }

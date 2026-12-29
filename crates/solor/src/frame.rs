@@ -24,6 +24,12 @@ pub(super) struct FixedDraws {
     commands: OnceCell<FixedCommands>,
 }
 
+impl FixedDraws {
+    pub(crate) fn clear_commands(&mut self) {
+        self.commands.take();
+    }
+}
+
 #[derive(Default)]
 struct FixedCommands {
     runs: Vec<PaintRun>,
@@ -315,8 +321,27 @@ impl ViewFrame {
     }
 }
 
+#[derive(Clone, Copy)]
+enum SnapshotSecondReuse {
+    None,
+    Only(crate::NodeId),
+    Any,
+}
+
+impl SnapshotSecondReuse {
+    fn allows(self, owner: crate::NodeId) -> bool {
+        match self {
+            Self::None => false,
+            Self::Only(id) => id == owner,
+            Self::Any => true,
+        }
+    }
+}
+
 struct OpenGroup {
     pair_inputs: Option<(usize, Option<usize>)>,
+    reused_second: Option<Rc<Vec<Draw>>>,
+    child_requested_frame: bool,
     start: usize,
     owner: crate::NodeId,
     clip: Option<Arc<ContentClip>>,
@@ -329,12 +354,33 @@ struct PaintGroups<'a> {
     stack: Vec<OpenGroup>,
     peak: usize,
     warm_layer_shaders: Vec<crate::LayerShader>,
+    layout_epoch: u64,
+    snapshot_reuse: SnapshotSecondReuse,
 }
 
 impl PaintGroups<'_> {
+    fn mark_child_frame_request(&mut self) {
+        for group in &mut self.stack {
+            if group.pair_inputs.is_some() {
+                group.child_requested_frame = true;
+            }
+        }
+    }
+
     // A replay run cannot cross a layer boundary, even when neither side paints a layer owner.
     fn advance(&mut self, index: usize, instance: &Instance, draws: &mut Vec<Draw>) -> bool {
         let pending = self.events.len();
+        self.advance_with_skip(index, instance, draws, false);
+        self.events.len() != pending
+    }
+
+    fn advance_with_skip(
+        &mut self,
+        index: usize,
+        instance: &Instance,
+        draws: &mut Vec<Draw>,
+        allow_skip: bool,
+    ) -> Option<usize> {
         while let Some(((at, event), rest)) = self.events.split_first() {
             if *at > index {
                 break;
@@ -355,6 +401,8 @@ impl PaintGroups<'_> {
                     }
                     self.stack.push(OpenGroup {
                         pair_inputs: None,
+                        reused_second: None,
+                        child_requested_frame: false,
                         start: draws.len(),
                         owner: *node,
                         clip: clip.clone(),
@@ -362,8 +410,41 @@ impl PaintGroups<'_> {
                     });
                 }
                 GroupEvent::PairInputs => {
-                    self.stack.last_mut().expect("open layer pair").pair_inputs =
-                        Some((draws.len(), None));
+                    let group = self.stack.last_mut().expect("open layer pair");
+                    group.pair_inputs = Some((draws.len(), None));
+                    if allow_skip
+                        && self.snapshot_reuse.allows(group.owner)
+                        && let Some(Draw::LayerPair {
+                            snapshot_key: Some(key),
+                            ..
+                        }) = draws[group.start..].last()
+                        && let Some(host) = instance
+                            .bodies
+                            .get(&group.owner)
+                            .and_then(|body| body.snapshot_host.as_ref())
+                        && let Some(cached_second) = host.cached_second_for(*key, self.layout_epoch)
+                    {
+                        let mut depth = 0usize;
+                        let mut close_pos = None;
+                        for (pos, (ev_at, ev)) in self.events.iter().enumerate() {
+                            match ev {
+                                GroupEvent::Open { .. } => depth += 1,
+                                GroupEvent::Close if depth == 0 => {
+                                    close_pos = Some((pos, *ev_at));
+                                    break;
+                                }
+                                GroupEvent::Close => depth -= 1,
+                                _ => {}
+                            }
+                        }
+                        if let Some((pos, close_at)) = close_pos {
+                            group.reused_second = Some(cached_second);
+                            self.events = &self.events[pos..];
+                            if close_at > index {
+                                return Some(close_at);
+                            }
+                        }
+                    }
                 }
                 GroupEvent::SecondInput => {
                     if let Some((_, split)) =
@@ -393,15 +474,28 @@ impl PaintGroups<'_> {
                                 ..
                             }) => {
                                 if let Some(key) = *snapshot_key
-                                    && let Some(old_draws) = instance
+                                    && let Some(host) = instance
                                         .bodies
                                         .get(&group.owner)
                                         .and_then(|body| body.snapshot_host.as_ref())
-                                        .and_then(|host| host.old_draws_for(key))
+                                    && let Some(old_draws) = host.old_draws_for(key)
                                 {
-                                    *inputs = [old_draws, first];
+                                    let second_rc = match group.reused_second {
+                                        Some(reused) => reused,
+                                        None => {
+                                            let second_rc = Rc::new(first);
+                                            host.store_second_for(
+                                                key,
+                                                self.layout_epoch,
+                                                (!group.child_requested_frame)
+                                                    .then(|| Rc::clone(&second_rc)),
+                                            );
+                                            second_rc
+                                        }
+                                    };
+                                    *inputs = [old_draws, second_rc];
                                 } else {
-                                    *inputs = [first, second];
+                                    *inputs = [Rc::new(first), Rc::new(second)];
                                 }
                             }
                             Some(Draw::Masked { mask, content, .. }) => {
@@ -424,7 +518,7 @@ impl PaintGroups<'_> {
                 }
             }
         }
-        self.events.len() != pending
+        None
     }
 }
 
@@ -475,7 +569,7 @@ fn translate_draws(draws: &mut [Draw], offset: Origin) -> Result<()> {
             }
             Draw::LayerPair { origin, inputs, .. } => {
                 for input in inputs {
-                    translate_draws(input, offset)?;
+                    translate_draws(Rc::make_mut(input).as_mut_slice(), offset)?;
                 }
                 origin
             }
@@ -566,6 +660,40 @@ pub fn same_draw(a: &Draw, b: &Draw) -> bool {
                 && cell_style == other_style
                 && Rc::ptr_eq(paragraph, shaped)
         }
+        (
+            Draw::LayerPair {
+                clip,
+                origin,
+                size,
+                shader,
+                params,
+                cpu,
+                snapshot_key,
+                inputs,
+            },
+            Draw::LayerPair {
+                clip: other_clip,
+                origin: other_origin,
+                size: other_size,
+                shader: other_shader,
+                params: other_params,
+                cpu: other_cpu,
+                snapshot_key: other_key,
+                inputs: other_inputs,
+            },
+        ) => {
+            clip == other_clip
+                && origin == other_origin
+                && size == other_size
+                && shader == other_shader
+                && params == other_params
+                && cpu == other_cpu
+                && snapshot_key == other_key
+                && inputs
+                    .iter()
+                    .zip(other_inputs)
+                    .all(|(lhs, rhs)| Rc::ptr_eq(lhs, rhs) || lhs == rhs)
+        }
         _ => a == b,
     }
 }
@@ -613,7 +741,7 @@ pub fn shift_draws(draws: &mut [Draw], offset: Origin) -> Result<()> {
                     .checked_add(*origin)
                     .context("invalid layer origin")?;
                 for input in inputs {
-                    shift_draws(input, offset)?;
+                    shift_draws(Rc::make_mut(input).as_mut_slice(), offset)?;
                 }
             }
             Draw::Masked {
@@ -1114,12 +1242,52 @@ impl Ui {
         let mut caret = pointer.focused_caret(instance, &state);
         let mut next_frame =
             instance.transitions.is_active() || instance.pointer.has_active_fling();
-        for id in pointer.frame_listeners() {
-            if instance.frame_handlers[id].is_enabled(&state, instance.keyboard_active)? {
+        let mut active_listener: Option<crate::NodeId> = None;
+        let mut multiple_listeners = false;
+        for &id in pointer.frame_listeners() {
+            if instance.bodies.get(&id).is_some_and(|body| body.visible)
+                && instance.frame_handlers[&id].is_enabled(&state, instance.keyboard_active)?
+            {
                 next_frame = true;
-                break;
+                match active_listener {
+                    None => active_listener = Some(id),
+                    Some(existing) if existing != id => multiple_listeners = true,
+                    _ => {}
+                }
             }
         }
+        let (layout_epoch, snapshot_reuse) = {
+            let repaints = instance.repaints.borrow();
+            let image_idle = {
+                #[cfg(any(feature = "gif", feature = "webp"))]
+                {
+                    repaints.image_deadlines.is_empty()
+                }
+                #[cfg(not(any(feature = "gif", feature = "webp")))]
+                {
+                    true
+                }
+            };
+            let reuse = if !instance.transitions.is_active()
+                && !instance.pointer.has_active_fling()
+                && caret.is_none()
+                && image_idle
+                && !multiple_listeners
+                && repaints.dirty.len() <= 1
+            {
+                let dirty_only = repaints.dirty.iter().next().copied();
+                match (dirty_only, active_listener) {
+                    (Some(d), Some(l)) if d == l => SnapshotSecondReuse::Only(d),
+                    (Some(d), None) => SnapshotSecondReuse::Only(d),
+                    (None, Some(l)) => SnapshotSecondReuse::Only(l),
+                    (None, None) => SnapshotSecondReuse::Any,
+                    _ => SnapshotSecondReuse::None,
+                }
+            } else {
+                SnapshotSecondReuse::None
+            };
+            (repaints.layout_epoch, reuse)
+        };
         let previous_peak = cache.previous_peak.get();
         let mut draws = Vec::with_capacity(previous_peak.unwrap_or_default());
         let mut groups = PaintGroups {
@@ -1127,19 +1295,52 @@ impl Ui {
             stack: Vec::new(),
             peak: 0,
             warm_layer_shaders: Vec::new(),
+            layout_epoch,
+            snapshot_reuse,
         };
         if let Some(commands) = cache.commands.get() {
             let mut index = 0;
             let mut live = commands.live.borrow_mut();
-            let epoch = instance.repaints.borrow().layout_epoch;
-            if live.epoch != epoch {
+            if live.epoch != layout_epoch {
                 // Even unchanged bounds can require revalidating custom layout output.
                 live.slots.fill(ReplaySlot::default());
-                live.epoch = epoch;
+                live.epoch = layout_epoch;
             }
             let mut slots = live.slots.iter_mut();
+            let mut skip_to: Option<usize> = None;
             for run in &commands.runs {
-                groups.advance(index, instance, &mut draws);
+                let run_len = match run {
+                    PaintRun::Fixed(r) | PaintRun::Colors(r) | PaintRun::Live(r) => r.len(),
+                };
+                if let Some(target) = skip_to {
+                    if index < target {
+                        if let PaintRun::Live(_) = run {
+                            for _ in 0..run_len {
+                                let _ = slots.next();
+                            }
+                        }
+                        index += run_len;
+                        if index >= target {
+                            skip_to = None;
+                        }
+                        continue;
+                    }
+                    skip_to = None;
+                }
+                if let Some(target) = groups.advance_with_skip(index, instance, &mut draws, true)
+                    && index < target
+                {
+                    if let PaintRun::Live(_) = run {
+                        for _ in 0..run_len {
+                            let _ = slots.next();
+                        }
+                    }
+                    index += run_len;
+                    if index < target {
+                        skip_to = Some(target);
+                    }
+                    continue;
+                }
                 match run {
                     PaintRun::Fixed(range) => {
                         draws.extend(
@@ -1167,13 +1368,11 @@ impl Ui {
                     PaintRun::Live(range) => {
                         for (entry, slot) in pointer.paint_range(range.clone()).zip(&mut slots) {
                             let start = draws.len();
-                            if !slot.replay(&mut draws) {
-                                next_frame |= instance.paint_at(
-                                    &entry,
-                                    &mut state,
-                                    &mut draws,
-                                    Some(slot),
-                                )?;
+                            if !slot.replay(&mut draws)
+                                && instance.paint_at(&entry, &mut state, &mut draws, Some(slot))?
+                            {
+                                next_frame = true;
+                                groups.mark_child_frame_request();
                             }
                             if let Some(caret) = &mut caret {
                                 caret.record(entry.node(), &mut draws, start);
@@ -1185,7 +1384,7 @@ impl Ui {
             }
         } else if previous_peak.is_some() {
             let mut fixed = FixedCommands::default();
-            fixed.live.get_mut().epoch = instance.repaints.borrow().layout_epoch;
+            fixed.live.get_mut().epoch = layout_epoch;
             let mut prefix = None;
             let mut suffix = 0;
             for (index, (slot, entry)) in pointer.paint_slots().enumerate() {
@@ -1193,8 +1392,10 @@ impl Ui {
                 let start = draws.len();
                 let body = &instance.bodies[&entry.node()];
                 let mut replay = ReplaySlot::default();
-                next_frame |=
-                    instance.paint_at(&entry, &mut state, &mut draws, Some(&mut replay))?;
+                if instance.paint_at(&entry, &mut state, &mut draws, Some(&mut replay))? {
+                    next_frame = true;
+                    groups.mark_child_frame_request();
+                }
                 let stable = !body.reflow_box && !entry.has_dynamic_clip();
                 if stable
                     && body.frame_paint.is_fixed_draw()
@@ -1346,6 +1547,8 @@ impl Ui {
             stack: Vec::new(),
             peak: 0,
             warm_layer_shaders: Vec::new(),
+            layout_epoch: 0,
+            snapshot_reuse: SnapshotSecondReuse::None,
         };
         for (index, entry) in pointer
             .paint_order()

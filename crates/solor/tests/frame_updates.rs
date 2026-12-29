@@ -136,3 +136,34 @@ fn frame_gate_wakes_an_idle_view_and_preserves_the_callback_across_pauses() -> R
     assert!(!ui.has_pending_bindings());
     Ok(())
 }
+
+#[test]
+fn hidden_frame_listener_does_not_request_animation_frame() -> Result<()> {
+    let mut ui = Ui::new();
+    let visible = ui.context().signal(true);
+    let running = ui.context().signal(true);
+    let view = ui.mount(component(move |_| {
+        div()
+            .visible_when(visible)
+            .on_frame_when(running, |_, _| Ok(()))
+    }))?;
+    let size = Size {
+        width: px(40.0),
+        height: px(40.0),
+    };
+    ui.flush()?;
+    ui.layout(view, size)?;
+    let active = ui.record_frame(view)?;
+    assert!(active.requests_animation_frame());
+    ui.accept_pointer_frame(active.into_pointer_frame())?;
+
+    ui.context().set(visible, false)?;
+    ui.flush()?;
+    ui.layout(view, size)?;
+    let hidden = ui.record_frame(view)?;
+    assert!(
+        !hidden.requests_animation_frame(),
+        "hidden node must not keep requesting animation frames"
+    );
+    Ok(())
+}

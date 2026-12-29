@@ -1,10 +1,35 @@
 use super::*;
-use std::sync::Arc;
+use std::{rc::Rc, sync::Arc};
 
-#[derive(PartialEq)]
 pub(super) enum CaptureSource {
-    Draws(Arc<[Draw]>),
+    Shared(Rc<Vec<Draw>>),
+    Draws(Rc<[Draw]>),
     Snapshot(u64),
+}
+
+impl PartialEq for CaptureSource {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Shared(a), Self::Shared(b)) => Rc::ptr_eq(a, b) || **a == **b,
+            (Self::Draws(a), Self::Draws(b)) => Rc::ptr_eq(a, b) || a == b,
+            (Self::Snapshot(a), Self::Snapshot(b)) => a == b,
+            _ => false,
+        }
+    }
+}
+
+enum LayerInput<'a> {
+    Shared(&'a Rc<Vec<Draw>>),
+    Borrowed(&'a [Draw]),
+}
+
+impl<'a> LayerInput<'a> {
+    fn as_slice(&self) -> &'a [Draw] {
+        match self {
+            Self::Shared(draws) => draws.as_slice(),
+            Self::Borrowed(draws) => draws,
+        }
+    }
 }
 
 #[derive(PartialEq)]
@@ -70,7 +95,7 @@ fn reusable_input(draw: &Draw) -> bool {
         Draw::LayerPair { inputs, .. } => {
             inputs[0].iter().all(reusable_input) && inputs[1].iter().all(reusable_input)
         }
-        Draw::Host { .. } => false,
+        Draw::Host { primitive, .. } => super::canvas::is_reusable(primitive),
     }
 }
 
@@ -214,7 +239,10 @@ impl Renderer {
                         settings.edge as u8 as f32,
                         0.,
                     ],
-                    Some([content.as_slice(), &[][..]]),
+                    Some([
+                        LayerInput::Borrowed(content.as_slice()),
+                        LayerInput::Borrowed(&[][..]),
+                    ]),
                     None,
                 )
             }
@@ -234,7 +262,10 @@ impl Renderer {
                     size,
                     shader,
                     [settings.cell_size.get(), settings.strength, 0., 0.],
-                    Some([content.as_slice(), &[][..]]),
+                    Some([
+                        LayerInput::Borrowed(content.as_slice()),
+                        LayerInput::Borrowed(&[][..]),
+                    ]),
                     None,
                 )
             }
@@ -255,7 +286,10 @@ impl Renderer {
                     settings.softness.clamp(0., 1.),
                     settings.radius.get(),
                 ],
-                Some([content.as_slice(), &[][..]]),
+                Some([
+                    LayerInput::Borrowed(content.as_slice()),
+                    LayerInput::Borrowed(&[][..]),
+                ]),
                 None,
             ),
             Draw::LayerPair {
@@ -273,7 +307,10 @@ impl Renderer {
                 size,
                 shader,
                 *params,
-                Some([inputs[0].as_slice(), inputs[1].as_slice()]),
+                Some([
+                    LayerInput::Shared(&inputs[0]),
+                    LayerInput::Shared(&inputs[1]),
+                ]),
                 *snapshot_key,
             ),
             Draw::BackdropEffect {
@@ -301,7 +338,8 @@ impl Renderer {
         let first_pipeline = pipelines.next().expect("a layer shader has a first pass")?;
         let following = pipelines.collect::<Result<Vec<_>>>()?;
         let mut regions = [[0.; 4]; 2];
-        for (i, input) in inputs.into_iter().flatten().enumerate() {
+        for (i, input_ref) in inputs.as_ref().into_iter().flatten().enumerate() {
+            let input = input_ref.as_slice();
             if i == 1 && input.is_empty() {
                 continue;
             }
@@ -315,16 +353,22 @@ impl Renderer {
                 && cached.scale == scale
                 && cached.domain == domain
             {
-                let reused_source = match (&cached.source, i == 0, snapshot_key) {
-                    (CaptureSource::Snapshot(cached_key), true, Some(key))
+                let reused_source = match (&cached.source, i == 0, snapshot_key, input_ref) {
+                    (CaptureSource::Snapshot(cached_key), true, Some(key), _)
                         if *cached_key == key =>
                     {
                         Some(CaptureSource::Snapshot(key))
                     }
-                    (CaptureSource::Draws(cached_draws), _, _)
+                    (CaptureSource::Shared(cached_draws), _, _, LayerInput::Shared(input_rc))
+                        if Rc::ptr_eq(cached_draws, input_rc)
+                            || cached_draws.as_slice() == input =>
+                    {
+                        Some(CaptureSource::Shared(Rc::clone(cached_draws)))
+                    }
+                    (CaptureSource::Draws(cached_draws), _, _, _)
                         if cached_draws.as_ref() == input =>
                     {
-                        Some(CaptureSource::Draws(Arc::clone(cached_draws)))
+                        Some(CaptureSource::Draws(Rc::clone(cached_draws)))
                     }
                     _ => None,
                 };
@@ -367,7 +411,10 @@ impl Renderer {
                         {
                             Some(CaptureSource::Snapshot(key))
                         } else if input.iter().all(reusable_input) {
-                            Some(CaptureSource::Draws(Arc::from(input)))
+                            Some(match input_ref {
+                                LayerInput::Shared(rc) => CaptureSource::Shared(Rc::clone(rc)),
+                                LayerInput::Borrowed(_) => CaptureSource::Draws(Rc::from(input)),
+                            })
                         } else {
                             None
                         };
@@ -411,8 +458,8 @@ impl Renderer {
         let mut first = true;
         let scratch = depth + if inputs.is_some() { 2 } else { 1 };
         // The zero sampling region makes an absent second input transparent.
-        let mut second_depth = match inputs {
-            Some([_, []]) => depth + 1,
+        let mut second_depth = match &inputs {
+            Some([_, second]) if second.as_slice().is_empty() => depth + 1,
             Some(_) => scratch,
             None => scratch + 1,
         };

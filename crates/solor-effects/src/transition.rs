@@ -335,6 +335,25 @@ fn cpu_directional_wipe(
     }
 }
 
+#[inline]
+fn blend_crossfade_chunk(
+    first: &[[u8; 4]],
+    second: &[[u8; 4]],
+    out: &mut [[u8; 4]],
+    wa: u32,
+    wb: u32,
+) {
+    for ((&a, &b), dst) in first.iter().zip(second.iter()).zip(out.iter_mut()) {
+        // SWAR 2x16-bit packed blend for (R, B) and (G, A) channels simultaneously.
+        let pa = u32::from_ne_bytes(a);
+        let pb = u32::from_ne_bytes(b);
+        let rb = ((pa & 0x00ff_00ff) * wa + (pb & 0x00ff_00ff) * wb + 0x0080_0080) >> 8;
+        let ga = (((pa >> 8) & 0x00ff_00ff) * wa + ((pb >> 8) & 0x00ff_00ff) * wb + 0x0080_0080)
+            & 0xff00_ff00;
+        *dst = ((rb & 0x00ff_00ff) | ga).to_ne_bytes();
+    }
+}
+
 fn cpu_crossfade(
     first: &[[u8; 4]],
     second: &[[u8; 4]],
@@ -351,16 +370,29 @@ fn cpu_crossfade(
         out.copy_from_slice(second);
         return;
     }
-    let wb = (t * 256.0 + 0.5) as u16;
+    let wb = (t * 256.0 + 0.5) as u32;
     let wa = 256 - wb;
-    for ((&a, &b), dst) in first.iter().zip(second.iter()).zip(out.iter_mut()) {
-        *dst = [
-            ((u16::from(a[0]) * wa + u16::from(b[0]) * wb + 128) >> 8) as u8,
-            ((u16::from(a[1]) * wa + u16::from(b[1]) * wb + 128) >> 8) as u8,
-            ((u16::from(a[2]) * wa + u16::from(b[2]) * wb + 128) >> 8) as u8,
-            ((u16::from(a[3]) * wa + u16::from(b[3]) * wb + 128) >> 8) as u8,
-        ];
+    const PARALLEL_THRESHOLD: usize = 262_144;
+    let len = out.len();
+    if len >= PARALLEL_THRESHOLD {
+        let workers = std::thread::available_parallelism()
+            .map_or(1, usize::from)
+            .min(8);
+        if workers > 1 {
+            let chunk = len.div_ceil(workers);
+            std::thread::scope(|scope| {
+                for ((f, s), o) in first
+                    .chunks(chunk)
+                    .zip(second.chunks(chunk))
+                    .zip(out.chunks_mut(chunk))
+                {
+                    scope.spawn(move || blend_crossfade_chunk(f, s, o, wa, wb));
+                }
+            });
+            return;
+        }
     }
+    blend_crossfade_chunk(first, second, out, wa, wb);
 }
 
 #[inline]

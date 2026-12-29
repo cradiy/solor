@@ -180,9 +180,17 @@ pub(crate) enum TransitionPlayback {
     Interactive,
 }
 
+pub(crate) type SharedDraws = Rc<Vec<Draw>>;
+
+pub(crate) struct CachedSecondDraws {
+    pub layout_epoch: u64,
+    pub draws: SharedDraws,
+}
+
 pub(crate) struct ActiveSnapshot {
     pub key: u64,
-    pub old_draws: Vec<Draw>,
+    pub old_draws: SharedDraws,
+    pub cached_second: Option<CachedSecondDraws>,
     pub interrupted: Option<Box<Interrupted>>,
     pub spec: SnapshotTransitionSpec,
     pub playback: TransitionPlayback,
@@ -205,7 +213,7 @@ impl ActiveSnapshot {
             inputs: [source, _],
             snapshot_key: Some(key),
             ..
-        } = self.old_draws.pop()?
+        } = self.old_draws.last()?
         else {
             return None;
         };
@@ -217,8 +225,9 @@ impl ActiveSnapshot {
             return None;
         }
         Some(Self {
-            key,
-            old_draws: source,
+            key: *key,
+            old_draws: Rc::clone(source),
+            cached_second: None,
             interrupted: None,
             playback: TransitionPlayback::Timed {
                 from: previous.eased,
@@ -251,7 +260,7 @@ impl SnapshotInner {
     pub(crate) fn capture(
         &self,
         record: impl FnOnce(bool) -> Result<Vec<Draw>>,
-    ) -> Result<(Vec<Draw>, Option<Box<Interrupted>>)> {
+    ) -> Result<(SharedDraws, Option<Box<Interrupted>>)> {
         // Keep only one interrupted composition. Repeated retargets at progress
         // zero share the same source instead of building a recursive layer tree.
         let mut guard = self.active.borrow_mut();
@@ -259,10 +268,7 @@ impl SnapshotInner {
             && let Some(active) = guard.as_mut()
         {
             if active.interrupted.is_some() && active.linear == 0. && active.eased == 0. {
-                return Ok((
-                    std::mem::take(&mut active.old_draws),
-                    active.interrupted.take(),
-                ));
+                return Ok((Rc::clone(&active.old_draws), active.interrupted.take()));
             }
             if active.interrupted.is_none() {
                 let previous = Box::new(Interrupted {
@@ -271,11 +277,11 @@ impl SnapshotInner {
                     eased: active.eased,
                 });
                 drop(guard);
-                return Ok((record(true)?, Some(previous)));
+                return Ok((Rc::new(record(true)?), Some(previous)));
             }
         }
         drop(guard);
-        Ok((record(false)?, None))
+        Ok((Rc::new(record(false)?), None))
     }
 
     fn rollback(
@@ -557,10 +563,33 @@ pub(crate) struct SnapshotHost {
 }
 
 impl SnapshotHost {
-    pub(crate) fn old_draws_for(&self, key: u64) -> Option<Vec<Draw>> {
+    pub(crate) fn old_draws_for(&self, key: u64) -> Option<SharedDraws> {
         let active = self.inner.active.borrow();
         let active = active.as_ref()?;
-        (active.key == key).then(|| active.old_draws.clone())
+        (active.key == key).then(|| Rc::clone(&active.old_draws))
+    }
+
+    pub(crate) fn cached_second_for(&self, key: u64, layout_epoch: u64) -> Option<SharedDraws> {
+        let active = self.inner.active.borrow();
+        let active = active.as_ref()?;
+        if active.key != key {
+            return None;
+        }
+        active
+            .cached_second
+            .as_ref()
+            .filter(|cached| cached.layout_epoch == layout_epoch)
+            .map(|cached| Rc::clone(&cached.draws))
+    }
+
+    pub(crate) fn store_second_for(&self, key: u64, layout_epoch: u64, draws: Option<SharedDraws>) {
+        let mut active = self.inner.active.borrow_mut();
+        if let Some(active) = active.as_mut().filter(|active| active.key == key) {
+            active.cached_second = draws.map(|draws| CachedSecondDraws {
+                layout_epoch,
+                draws,
+            });
+        }
     }
 
     pub(crate) fn append_warm_shaders(&self, out: &mut Vec<LayerShader>) {

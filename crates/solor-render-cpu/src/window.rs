@@ -95,6 +95,25 @@ impl CpuRenderer {
         self.caches.rasterizer = self.caches.rasterizer.with_half_pixel_text();
         self
     }
+
+    /// Drops transient snapshot, prefix, and backdrop caches while keeping the retained surface
+    /// for incremental damage repair on the next repaint.
+    pub fn trim_idle_caches(&mut self) {
+        if let Some(retained) = &mut self.retained {
+            retained.prefix_cache = None;
+        }
+        self.prefix_spare = None;
+        self.caches.clear_backdrop_cache();
+        self.caches.clear_snapshot_cache();
+    }
+
+    /// Drops the retained framebuffer and all transient caches while a window is hidden.
+    pub fn trim_hidden_caches(&mut self) {
+        self.retained = None;
+        self.prefix_spare = None;
+        self.caches.clear_backdrop_cache();
+        self.caches.clear_snapshot_cache();
+    }
 }
 impl ViewRenderer for CpuRenderer {
     type Target = Rgba8;
@@ -327,5 +346,13 @@ impl ViewRenderer for CpuRenderer {
             request_callback: animate || !damage.is_empty(),
             damage,
         })
+    }
+
+    fn trim_idle(&mut self) {
+        self.trim_idle_caches();
+    }
+
+    fn trim_hidden(&mut self) {
+        self.trim_hidden_caches();
     }
 }

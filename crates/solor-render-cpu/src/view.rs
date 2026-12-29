@@ -20,7 +20,7 @@ struct SnapshotSurfaceCache {
     scale: RasterScale,
     surface: Surface,
     first_opaque: bool,
-    second_draws: Vec<Draw>,
+    second_draws: std::rc::Rc<Vec<Draw>>,
     second_surface: Option<Surface>,
     second_opaque: bool,
     scratch: Vec<[u8; 4]>,
@@ -282,7 +282,7 @@ impl ViewCaches {
             scale,
             surface,
             first_opaque,
-            second_draws: Vec::new(),
+            second_draws: std::rc::Rc::new(Vec::new()),
             second_surface: None,
             second_opaque: false,
             scratch: Vec::new(),
@@ -295,6 +295,10 @@ impl ViewCaches {
             self.snapshot = None;
         }
         self.backdrop_cache.end_frame();
+    }
+
+    pub(super) fn clear_snapshot_cache(&mut self) {
+        self.snapshot = None;
     }
 }
 
@@ -695,7 +699,7 @@ impl Surface {
                                 scale,
                                 surface: captured_first,
                                 first_opaque,
-                                second_draws: inputs[1].clone(),
+                                second_draws: std::rc::Rc::clone(&inputs[1]),
                                 second_surface: Some(captured_second),
                                 second_opaque,
                                 scratch: Vec::new(),
@@ -703,7 +707,9 @@ impl Surface {
                             });
                         } else {
                             let second_hit = replay.snapshot.as_ref().is_some_and(|c| {
-                                c.second_surface.is_some() && c.second_draws == inputs[1]
+                                c.second_surface.is_some()
+                                    && (std::rc::Rc::ptr_eq(&c.second_draws, &inputs[1])
+                                        || c.second_draws == inputs[1])
                             });
                             if !second_hit {
                                 let captured_second =
@@ -712,7 +718,7 @@ impl Surface {
                                 if let Some(cached) = replay.snapshot.as_mut().filter(|c| {
                                     c.key == key && c.domain == domain && c.scale == scale
                                 }) {
-                                    cached.second_draws = inputs[1].clone();
+                                    cached.second_draws = std::rc::Rc::clone(&inputs[1]);
                                     cached.second_surface = Some(captured_second);
                                     cached.second_opaque = second_opaque;
                                 }

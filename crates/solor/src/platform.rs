@@ -1922,4 +1922,10 @@ pub trait WindowHandler<T: Presentation> {
     fn frame_submitted(&mut self) -> Result<()> {
         Ok(())
     }
+
+    /// Releases transient offscreen caches after a visible window has been idle.
+    fn trim_idle(&mut self) {}
+
+    /// Releases retained rendering caches while the window is hidden or minimized.
+    fn trim_hidden(&mut self) {}
 }

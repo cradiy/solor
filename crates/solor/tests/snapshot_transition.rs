@@ -514,3 +514,107 @@ fn snapshot_transition_prewarm_deduplicates_and_publishes_on_mounted_frame() -> 
     assert!(unmounted.warm_layer_shaders().is_empty());
     Ok(())
 }
+
+#[test]
+fn snapshot_transition_reuses_old_and_new_draw_arcs_and_invalidates_on_child_edit() -> Result<()> {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    let mut ui = Ui::new();
+    let bg = ui.context().signal(rgb(0x112233));
+    let child_paint_count = Rc::new(Cell::new(0usize));
+    let child_paints = Rc::clone(&child_paint_count);
+    let ctrl = SnapshotTransition::new(&mut ui.context());
+    let ctrl_for_view = ctrl.clone();
+
+    let view = ui.mount(component(move |_| {
+        let paints = Rc::clone(&child_paints);
+        snapshot_transition(
+            ctrl_for_view.clone(),
+            div().w_full().h_full().paint(move |cx| {
+                let color = *cx.read(bg)?;
+                paints.set(paints.get() + 1);
+                cx.fill_rect(solor::layout::Origin::default(), cx.size, color)?;
+                Ok(())
+            }),
+        )
+    }))?;
+
+    let size = Size {
+        width: px(160.0),
+        height: px(120.0),
+    };
+    ui.flush()?;
+    ui.layout(view, size)?;
+    let initial = ui.record_frame(view)?;
+    ui.accept_pointer_frame(initial.into_pointer_frame())?;
+    assert_eq!(child_paint_count.get(), 1);
+
+    {
+        let mut cx = ui.context();
+        ctrl.start(
+            &mut cx,
+            SnapshotTransitionSpec::new(LayerShader::new(DUMMY_WGSL), Duration::from_millis(600))
+                .easing(|t| t),
+            move |cx| cx.set(bg, rgb(0x445566)),
+        )?;
+    }
+    ui.flush()?;
+    ui.layout(view, size)?;
+    // Frame 1 captures old_draws and records + caches new_draws.
+    let f1 = ui.record_frame(view)?;
+    let (old1, new1) = match f1.draws() {
+        [Draw::LayerPair { inputs, .. }] => (Rc::clone(&inputs[0]), Rc::clone(&inputs[1])),
+        other => panic!("expected Draw::LayerPair on f1, got {other:?}"),
+    };
+    ui.accept_pointer_frame(f1.into_pointer_frame())?;
+    let paints_after_f1 = child_paint_count.get();
+
+    // Advance two timed animation frames without modifying any child signal:
+    // both old and new Arcs must reuse the exact same allocation, and child paint must be skipped.
+    for ms in [100, 200] {
+        ui.dispatch_frame(view, Duration::from_millis(ms))?;
+        ui.flush()?;
+        ui.layout(view, size)?;
+        let f = ui.record_frame(view)?;
+        match f.draws() {
+            [Draw::LayerPair { inputs, .. }] => {
+                assert!(
+                    Rc::ptr_eq(&old1, &inputs[0]),
+                    "old_draws must be shared by Rc without per-frame cloning"
+                );
+                assert!(
+                    Rc::ptr_eq(&new1, &inputs[1]),
+                    "unchanged new subtree draws must be reused by Rc across transition frames"
+                );
+            }
+            other => panic!("expected Draw::LayerPair on animation frame, got {other:?}"),
+        }
+        assert_eq!(
+            child_paint_count.get(),
+            paints_after_f1,
+            "unchanged child subtree must not repaint while only transition progress ticks"
+        );
+        ui.accept_pointer_frame(f.into_pointer_frame())?;
+    }
+
+    // Mutating a signal inside the wrapped subtree mid-transition must invalidate and re-record new_draws
+    // while still sharing old_draws by Arc.
+    {
+        let mut cx = ui.context();
+        cx.set(bg, rgb(0x778899))?;
+    }
+    ui.dispatch_frame(view, Duration::from_millis(300))?;
+    ui.flush()?;
+    ui.layout(view, size)?;
+    let f_dirty = ui.record_frame(view)?;
+    match f_dirty.draws() {
+        [Draw::LayerPair { inputs, .. }] => {
+            assert!(Rc::ptr_eq(&old1, &inputs[0]));
+            assert!(!Rc::ptr_eq(&new1, &inputs[1]));
+        }
+        other => panic!("expected Draw::LayerPair after child mutation, got {other:?}"),
+    }
+    assert_eq!(child_paint_count.get(), paints_after_f1 + 1);
+    Ok(())
+}

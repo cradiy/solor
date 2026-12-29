@@ -73,6 +73,8 @@ impl WindowView {
         fn set_clipboard([&mut] self,clipboard:Rc<dyn solor::clipboard::PlatformClipboard>)->();
         fn set_window_resizable([&mut] self,resizable:bool)->Result<()>;
         fn frame_submitted([&mut] self)->Result<()>;
+        fn trim_idle([&mut] self)->();
+        fn trim_hidden([&mut] self)->();
         fn set_semantics_enabled([&mut] self, enabled: bool) -> Result<()>;
         fn semantic_tree([&mut] self) -> Result<Option<solor::SemanticTree>>;
         fn take_semantic_updates([&mut] self) -> Result<Option<solor::SemanticUpdate>>;

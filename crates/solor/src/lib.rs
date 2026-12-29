@@ -2569,6 +2569,7 @@ impl Ui {
                                     Some(snapshot_transition::ActiveSnapshot {
                                         key,
                                         old_draws,
+                                        cached_second: None,
                                         interrupted,
                                         spec,
                                         playback,

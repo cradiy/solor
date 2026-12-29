@@ -503,13 +503,16 @@ impl Renderer {
         }
         self.pair_frame = self.pair_frame.wrapping_add(1);
         let result = self.encode_frame(recording, frame, target, size, scale, load);
+        let reused_cached_layer = result.as_ref().copied().unwrap_or(false);
         if external || result.is_err() {
             self.clear_captures();
         }
         self.enforce_cache_budget();
         self.trim_pair_pipelines();
-        self.effects.retain_mut(|p| std::mem::take(&mut p.used));
-        result
+        if !reused_cached_layer {
+            self.effects.retain_mut(|p| std::mem::take(&mut p.used));
+        }
+        result.map(|_| ())
     }
 
     fn effect_pipeline(&mut self, shader: &EffectShader, target: effect::Target) -> Result<usize> {
@@ -1505,7 +1508,7 @@ impl Renderer {
         size: DeviceSize,
         scale: RasterScale,
         load: wgpu::LoadOp<wgpu::Color>,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         for shader in frame.warm_layer_shaders() {
             for (source, _, _) in shader.passes([0.0; 4]) {
                 if let Err(error) = self.composition_pipeline(source, false) {
@@ -1666,12 +1669,18 @@ impl Renderer {
         if let Some(filter) = &mut self.backdrop {
             filter.prepare(&self.device, &passes, size);
         }
+        let reused_cached_layer = passes.iter().enumerate().any(|(idx, pass)| {
+            pass.pair_input
+                .as_ref()
+                .is_some_and(|tag| tag.group_start == idx && pass.batches.is_empty())
+        });
         let image_groups = self.images.prepare(
             frame_images,
             match &recording {
                 Recording::External(encoder) => Some(encoder),
                 _ => None,
             },
+            reused_cached_layer,
         );
         if image_groups.iter().any(Option::is_none) {
             let has_missing_image: Vec<bool> = passes
@@ -1755,7 +1764,7 @@ impl Renderer {
                 | Recording::Window(encoder, _)
                 | Recording::External(encoder) => encoder,
             };
-            self.encode_canvases(encoder, scale, &passes, &mut canvases);
+            self.encode_canvases(encoder, scale, &passes, &mut canvases, reused_cached_layer);
         }
         let buffers = self.buffers.as_ref().unwrap();
         let encoder = match recording {
@@ -2048,7 +2057,7 @@ impl Renderer {
                 pass.draw(vertex..vertex + 6, batch.instances);
             }
         }
-        Ok(())
+        Ok(reused_cached_layer)
     }
 }
 
