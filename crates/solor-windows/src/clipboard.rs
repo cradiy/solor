@@ -1,8 +1,12 @@
 #![allow(unsafe_code)]
 
+mod bitmap;
+mod html;
+
 use std::{
     future::ready,
     io,
+    os::windows::ffi::OsStrExt,
     rc::{Rc, Weak},
 };
 
@@ -15,9 +19,15 @@ use solor::{
     platform::PlatformWindow,
     text::StyledText,
 };
+use url::Url;
+use windows::Win32::UI::Shell::{DROPFILES, HDROP};
 use windows_sys::Win32::{
     Foundation::{GlobalFree, HGLOBAL},
-    System::{DataExchange::*, Memory::*, Ole::CF_UNICODETEXT},
+    System::{
+        DataExchange::*,
+        Memory::*,
+        Ole::{CF_DIB, CF_HDROP, CF_UNICODETEXT},
+    },
 };
 
 use crate::Window;
@@ -25,18 +35,57 @@ use crate::Window;
 pub(super) struct WindowClipboard(pub(super) Weak<Window>);
 
 fn format_id(mime: &str) -> Result<u32> {
-    if mime == "text/plain" {
-        return Ok(CF_UNICODETEXT.into());
-    }
     ensure!(!mime.contains('\0'), "invalid clipboard format");
-    // GlobalSize includes allocator padding. Only our registered formats carry a length prefix.
-    let name: Vec<_> = format!("Solor.v1.{mime}\0").encode_utf16().collect();
+    let name = match mime {
+        "text/plain" => return Ok(CF_UNICODETEXT.into()),
+        "image/bmp" => return Ok(CF_DIB.into()),
+        "text/html" => "HTML Format",
+        "image/png" => "PNG",
+        "image/jpeg" => "JFIF",
+        "image/gif" => "GIF",
+        _ => &format!("Solor.v1.{mime}"),
+    };
+    let name: Vec<_> = name.encode_utf16().chain([0]).collect();
     // SAFETY: The terminated name lives through registration.
     let id = unsafe { RegisterClipboardFormatW(name.as_ptr()) };
     if id == 0 {
         return Err(io::Error::last_os_error().into());
     }
     Ok(id)
+}
+
+// A URI list can include comments and non-file URLs. Only advertise a Shell copy
+// when the entire selection can be represented as Windows paths.
+fn file_list(bytes: &[u8]) -> Option<Vec<u8>> {
+    let mut block = vec![0; size_of::<DROPFILES>()];
+    block[..4].copy_from_slice(&(size_of::<DROPFILES>() as u32).to_le_bytes());
+    block[std::mem::offset_of!(DROPFILES, fWide)] = 1;
+    for line in std::str::from_utf8(bytes).ok()?.lines() {
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let url = Url::parse(line).ok()?;
+        if url.scheme() != "file"
+            || url.query().is_some()
+            || url.fragment().is_some()
+            || (url.host().is_none() && !url.path().trim_start_matches('/').contains('/'))
+            || (url.host().is_some() && url.path().len() <= 1)
+        {
+            return None;
+        }
+        let path = url.to_file_path().ok()?;
+        if !path.is_absolute() || path.as_os_str().as_encoded_bytes().contains(&0) {
+            return None;
+        }
+        for unit in path.as_os_str().encode_wide().chain([0]) {
+            block.extend_from_slice(&unit.to_le_bytes());
+        }
+    }
+    if block.len() == size_of::<DROPFILES>() {
+        return None;
+    }
+    block.extend_from_slice(&[0, 0]);
+    Some(block)
 }
 
 struct Block(HGLOBAL);
@@ -52,22 +101,26 @@ impl Drop for Block {
 
 impl Block {
     fn prepare(data: &ClipboardData) -> Result<Self> {
-        if data.mime == "text/plain" {
-            let text = std::str::from_utf8(&data.bytes)?;
-            ensure!(!text.contains('\0'), "clipboard text contains NUL");
-            let mut bytes = Vec::with_capacity(2 * (text.len() + 1));
-            let mut cr = false;
-            for unit in text.encode_utf16() {
-                if unit == u16::from(b'\n') && !cr {
-                    bytes.extend_from_slice(&[b'\r', 0]);
+        match data.mime.as_str() {
+            "text/html" => Self::copy(&[], html::encode(&data.bytes)?.as_bytes()),
+            "image/bmp" => Self::copy(&[], bitmap::dib(&data.bytes)?),
+            "image/png" | "image/jpeg" | "image/gif" => Self::copy(&[], &data.bytes),
+            "text/plain" => {
+                let text = std::str::from_utf8(&data.bytes)?;
+                ensure!(!text.contains('\0'), "clipboard text contains NUL");
+                let mut bytes = Vec::with_capacity(2 * (text.len() + 1));
+                let mut cr = false;
+                for unit in text.encode_utf16() {
+                    if unit == u16::from(b'\n') && !cr {
+                        bytes.extend_from_slice(&[b'\r', 0]);
+                    }
+                    bytes.extend_from_slice(&unit.to_le_bytes());
+                    cr = unit == u16::from(b'\r');
                 }
-                bytes.extend_from_slice(&unit.to_le_bytes());
-                cr = unit == u16::from(b'\r');
+                bytes.extend_from_slice(&[0, 0]);
+                Self::copy(&[], &bytes)
             }
-            bytes.extend_from_slice(&[0, 0]);
-            Self::copy(&[], &bytes)
-        } else {
-            Self::copy(&(data.bytes.len() as u64).to_le_bytes(), &data.bytes)
+            _ => Self::copy(&(data.bytes.len() as u64).to_le_bytes(), &data.bytes),
         }
     }
 
@@ -133,6 +186,11 @@ impl WindowClipboard {
                 "duplicate Windows clipboard format"
             );
             blocks.push((id, Block::prepare(data)?));
+            if data.mime == "text/uri-list"
+                && let Some(files) = file_list(&data.bytes)
+            {
+                blocks.push((u32::from(CF_HDROP), Block::copy(&[], &files)?));
+            }
         }
         let _session = self.open()?;
         // SAFETY: The clipboard is open. Ownership transfers only on successful publication.
@@ -153,16 +211,36 @@ impl WindowClipboard {
     fn receive(&self, formats: &[&str], limit: Option<usize>) -> Result<Option<ClipboardData>> {
         let _session = self.open()?;
         for &mime in formats {
-            let id = format_id(mime)?;
+            let mut id = format_id(mime)?;
             // SAFETY: These formats are HGLOBALs. The clipboard stays open until
             // decoding has copied the requested data and released the lock.
             unsafe {
                 if IsClipboardFormatAvailable(id) == 0 {
-                    continue;
+                    if mime != "text/uri-list" || IsClipboardFormatAvailable(CF_HDROP.into()) == 0 {
+                        continue;
+                    }
+                    id = CF_HDROP.into();
                 }
                 let handle = GetClipboardData(id);
                 if handle.is_null() {
                     return Err(io::Error::last_os_error().into());
+                }
+                if id == u32::from(CF_HDROP) {
+                    let limit = limit.unwrap_or(usize::MAX);
+                    let mut list = String::new();
+                    crate::file_drop::visit_files(HDROP(handle), limit, |path| {
+                        let url = Url::from_file_path(path)
+                            .ok()
+                            .context("invalid clipboard file path")?;
+                        ensure!(
+                            url.as_str().len() + 2 <= limit - list.len(),
+                            "clipboard file list exceeds the byte limit"
+                        );
+                        list.push_str(url.as_str());
+                        list.push_str("\r\n");
+                        Ok(())
+                    })?;
+                    return Ok(Some(ClipboardData::new(mime, list)));
                 }
                 let len = GlobalSize(handle);
                 ensure!(len <= isize::MAX as usize, "clipboard block too large");
@@ -205,21 +283,39 @@ fn decode(mime: &str, bytes: &[u8], limit: Option<usize>) -> Result<ClipboardDat
         }
         anyhow::bail!("unterminated Windows clipboard text");
     }
-    let (header, payload) = bytes
-        .split_first_chunk()
-        .context("missing clipboard length")?;
-    let len = usize::try_from(u64::from_le_bytes(*header))?;
+    // GlobalSize includes allocator padding. Native formats delimit their own
+    // payloads, while application-defined representations carry a length prefix.
+    let payload = match mime {
+        "text/html" => html::fragment(bytes)?,
+        "image/bmp" => return Ok(ClipboardData::new(mime, bitmap::bmp(bytes, limit)?)),
+        "image/png" => image_bytes(bytes, b"\x89PNG\r\n\x1a\n", b"IEND\xae\x42\x60\x82")?,
+        "image/jpeg" => image_bytes(bytes, b"\xff\xd8", b"\xff\xd9")?,
+        "image/gif" => image_bytes(bytes, b"GIF8", b";")?,
+        _ => {
+            let (header, payload) = bytes
+                .split_first_chunk()
+                .context("missing clipboard length")?;
+            let len = usize::try_from(u64::from_le_bytes(*header))?;
+            payload.get(..len).context("truncated clipboard data")?
+        }
+    };
     ensure!(
-        len <= limit,
+        payload.len() <= limit,
         "clipboard representation exceeds the byte limit"
     );
-    Ok(ClipboardData::new(
-        mime,
-        payload
-            .get(..len)
-            .context("truncated clipboard data")?
-            .to_vec(),
-    ))
+    Ok(ClipboardData::new(mime, payload.to_vec()))
+}
+
+fn image_bytes<'a>(bytes: &'a [u8], signature: &[u8], marker: &[u8]) -> Result<&'a [u8]> {
+    ensure!(
+        bytes.starts_with(signature),
+        "incorrect clipboard image signature"
+    );
+    let index = bytes
+        .windows(marker.len())
+        .rposition(|part| part == marker)
+        .context("missing clipboard image terminator")?;
+    Ok(&bytes[..index + marker.len()])
 }
 
 impl PlatformClipboard for WindowClipboard {
@@ -271,3 +367,7 @@ impl PlatformClipboard for WindowClipboard {
         Ok(Box::pin(ready(Ok(text))))
     }
 }
+
+#[cfg(test)]
+#[path = "../tests/unit/clipboard.rs"]
+mod tests;

@@ -269,17 +269,41 @@ fn paths(data: &IDataObject) -> Option<Vec<PathBuf>> {
             return None;
         }
         let files = HDROP(medium.0.u.hGlobal.0);
+        let mut paths = Vec::new();
+        visit_files(files, usize::MAX, |path| {
+            paths.push(path);
+            Ok(())
+        })
+        .ok()?;
+        Some(paths)
+    }
+}
+
+/// # Safety
+/// The caller must keep the CF_HDROP medium alive for the entire visit.
+pub(super) unsafe fn visit_files(
+    files: HDROP,
+    max_units: usize,
+    mut visit: impl FnMut(PathBuf) -> anyhow::Result<()>,
+) -> anyhow::Result<()> {
+    // SAFETY: The caller retains the medium. The buffer includes the terminating NUL.
+    unsafe {
         let count = DragQueryFileW(files, u32::MAX, None);
-        let mut names = Vec::new();
+        anyhow::ensure!(count != 0, "empty file list");
         let mut buf = Vec::new();
         for index in 0..count {
             let len = DragQueryFileW(files, index, None);
-            buf.resize(len.checked_add(1)? as usize, 0);
-            if len == 0 || DragQueryFileW(files, index, Some(&mut buf)) != len {
-                return None;
-            }
-            names.push(PathBuf::from(OsString::from_wide(&buf[..len as usize])));
+            anyhow::ensure!(
+                len > 0 && len < u32::MAX && len as usize <= max_units,
+                "invalid file name length"
+            );
+            buf.resize(len as usize + 1, 0);
+            anyhow::ensure!(
+                DragQueryFileW(files, index, Some(&mut buf)) == len,
+                "unable to read file name"
+            );
+            visit(PathBuf::from(OsString::from_wide(&buf[..len as usize])))?;
         }
-        (!names.is_empty()).then_some(names)
+        Ok(())
     }
 }

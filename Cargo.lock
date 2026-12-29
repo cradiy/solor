@@ -4179,6 +4179,7 @@ dependencies = [
  "solor",
  "solor-accesskit",
  "solor-render-gpu",
+ "url",
  "uuid",
  "wgpu",
  "windows 0.61.3",
