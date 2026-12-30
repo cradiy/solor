@@ -975,27 +975,11 @@ impl Renderer {
                         ..
                     } = cmd
                     {
-                        let region = SvgRegion::select(
-                            asset,
-                            (*origin, *extent),
-                            scale,
-                            bounds,
-                            size,
-                            self.svg_cache_pixels(ink.is_some()),
-                            self.device.limits().max_texture_dimension_2d,
-                        )?;
                         let first = quads.len();
-                        if region.density != [1.; 2]
-                            && rounded_clip.is_none()
-                            && path::record_svg(
-                                asset,
-                                ink,
-                                solor::raster::svg::SvgRaster::viewport(viewport, *extent, scale),
-                                bounds,
-                                size,
-                                quads,
-                                stops,
-                            )
+                        if rounded_clip.is_none()
+                            && let Some(rect) =
+                                SvgRegion::preview_bounds(asset, (*origin, *extent), scale)
+                            && path::record_svg(asset, ink, rect, bounds, size, quads, stops)
                         {
                             if quads.len() > first {
                                 batch(
@@ -1007,6 +991,15 @@ impl Renderer {
                             }
                             return Ok(());
                         }
+                        let region = SvgRegion::select(
+                            asset,
+                            (*origin, *extent),
+                            scale,
+                            bounds,
+                            size,
+                            self.svg_cache_pixels(ink.is_some()),
+                            self.device.limits().max_texture_dimension_2d,
+                        )?;
                         let region_size = region.raster.size();
                         let width = region_size.width as f32;
                         let height = region_size.height as f32;

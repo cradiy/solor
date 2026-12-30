@@ -3700,7 +3700,7 @@ fn check_svg_path_preview(
         let view = ui.mount(component(move |_| {
             div().w_full().h_full().paint(move |cx| {
                 cx.with_clip(at(8., 8.), size(112., 48.), |cx| {
-                    let origin = at(-192., -224.);
+                    let origin = at(-191.8, -224.);
                     let extent = size(512., 512.);
                     match tint {
                         Some(c) => cx.paint_svg(origin, extent, &art, c),
@@ -3723,6 +3723,10 @@ fn check_svg_path_preview(
             assert_eq!(stats.masks.misses - before.masks.misses, u64::from(bg != 0));
         } else {
             assert_eq!(pixel(130), [0, 128, 0, 255]);
+            if stroke.is_empty() {
+                // The green edge starts at x = 120.25 device pixels.
+                assert!(pixel(120)[0].abs_diff(64) <= 1);
+            }
             // A late stroke forces raster fallback. The translucent red must be drawn only once.
             assert!(pixel(40)[1].abs_diff(127) <= 1);
             assert_eq!(

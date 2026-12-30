@@ -66,16 +66,9 @@ impl SvgRegion {
         cache_pixels: u64,
         max_dimension: u32,
     ) -> Result<Self> {
-        if asset.zoom_preview
-            && let Some(region) = Self::preview(
-                asset,
-                (origin, size),
-                scale,
-                visible,
-                target,
-                cache_pixels,
-                max_dimension,
-            )
+        if let Some(bounds) = Self::preview_bounds(asset, (origin, size), scale)
+            && let Some(region) =
+                Self::preview(asset, bounds, visible, target, cache_pixels, max_dimension)
         {
             return Ok(region);
         }
@@ -95,21 +88,37 @@ impl SvgRegion {
         })
     }
 
-    fn preview(
+    /// Returns unsnapped device-space `[x, y, width, height]` for eligible zoom previews.
+    pub fn preview_bounds(
         asset: &SvgAsset,
         (origin, size): (Origin, Size),
         scale: RasterScale,
-        visible: Clip,
-        target: DeviceSize,
-        cache_pixels: u64,
-        max_dimension: u32,
-    ) -> Option<Self> {
+    ) -> Option<[f64; 4]> {
+        if !asset.zoom_preview {
+            return None;
+        }
         let tree = asset.tree();
         let width = f64::from(size.width) * scale.0;
         let height = f64::from(size.height) * scale.0;
         if width.min(height) < 16. || !tree.filters().is_empty() || !tree.masks().is_empty() {
             return None;
         }
+        Some([
+            f64::from(origin.x) * scale.0,
+            f64::from(origin.y) * scale.0,
+            width,
+            height,
+        ])
+    }
+
+    fn preview(
+        asset: &SvgAsset,
+        [x, y, width, height]: [f64; 4],
+        visible: Clip,
+        target: DeviceSize,
+        cache_pixels: u64,
+        max_dimension: u32,
+    ) -> Option<Self> {
         // Two levels per octave. Keep the continuous mapping separate from the
         // integer cache key so a zoom around a fixed point stays anchored.
         let extent = width.max(height);
@@ -167,14 +176,8 @@ impl SvgRegion {
                 density,
             ))
         };
-        let (w, left, right, x, dx) = axis(
-            f64::from(origin.x) * scale.0,
-            width,
-            visible.left,
-            horizontal,
-        )?;
-        let (h, top, bottom, y, dy) =
-            axis(f64::from(origin.y) * scale.0, height, visible.top, vertical)?;
+        let (w, left, right, x, dx) = axis(x, width, visible.left, horizontal)?;
+        let (h, top, bottom, y, dy) = axis(y, height, visible.top, vertical)?;
         let viewport = Clip {
             left: 0,
             top: 0,

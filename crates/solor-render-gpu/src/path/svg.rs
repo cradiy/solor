@@ -12,7 +12,7 @@ use usvg::{Node, Transform, tiny_skia_path::PathSegment};
 pub(crate) fn record_svg(
     asset: &SvgAsset,
     ink: Option<&Ink>,
-    viewport: Clip,
+    [x, y, width, height]: [f64; 4],
     visible: Clip,
     size: DeviceSize,
     quads: &mut Vec<[[f32; 4]; 6]>,
@@ -29,12 +29,12 @@ pub(crate) fn record_svg(
         return false;
     }
     let transform = Transform::from_row(
-        viewport.left.abs_diff(viewport.right) as f32 / tree.size().width(),
+        (width / f64::from(tree.size().width())) as f32,
         0.,
         0.,
-        viewport.top.abs_diff(viewport.bottom) as f32 / tree.size().height(),
-        viewport.left as f32,
-        viewport.top as f32,
+        (height / f64::from(tree.size().height())) as f32,
+        x as f32,
+        y as f32,
     );
     let start = (quads.len(), edges.len());
     let mut preview = Preview {
