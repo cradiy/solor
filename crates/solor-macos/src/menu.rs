@@ -4,10 +4,12 @@ use objc2::{
     DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, rc::Retained, sel,
 };
 use objc2_app_kit::{
-    NSApplication, NSControlStateValueOff, NSControlStateValueOn, NSEventModifierFlags, NSMenu,
-    NSMenuItem,
+    NSApplication, NSControlStateValueOff, NSControlStateValueOn, NSEventModifierFlags, NSImage,
+    NSMenu, NSMenuItem,
 };
-use objc2_foundation::{NSObject, NSObjectProtocol, NSString};
+use objc2_foundation::{
+    NSObject, NSObjectProtocol, NSOperatingSystemVersion, NSProcessInfo, NSString,
+};
 use solor::{
     keyboard::{Key, NamedKey, Shortcut},
     platform::{AppMenu, AppMenuItem, AppMenuRole, AppMenuSubmenu, AppMenuToggle, PlatformWindow},
@@ -34,6 +36,7 @@ pub(crate) struct PlannedMenu {
 pub(crate) struct PlannedSubmenu {
     pub(crate) title: String,
     pub(crate) enabled: bool,
+    pub(crate) icon_name: Option<String>,
     pub(crate) items: Vec<PlannedItem>,
 }
 
@@ -45,6 +48,7 @@ pub(crate) enum PlannedItem {
         enabled: bool,
         checked: bool,
         shortcut: Option<KeyEquivalent>,
+        icon_name: Option<String>,
     },
     Submenu(PlannedSubmenu),
     Separator,
@@ -53,6 +57,7 @@ pub(crate) enum PlannedItem {
 pub(crate) struct PreparedMainMenu {
     pub(crate) menu_bar: Retained<NSMenu>,
     pub(crate) window_menu: Retained<NSMenu>,
+    pub(crate) services_menu: Option<Retained<NSMenu>>,
 }
 
 /// Strips freedesktop/GTK `_` mnemonic markers while unescaping `__` to a literal `_`.
@@ -169,6 +174,7 @@ pub(crate) fn plan_app_menu(menu: &AppMenu) -> PlannedMenu {
             PlannedSubmenu {
                 title: "Menu".to_owned(),
                 enabled: true,
+                icon_name: None,
                 items: loose_top_items,
             },
         );
@@ -213,6 +219,7 @@ fn plan_submenu(submenu: &AppMenuSubmenu, actions: &mut Vec<String>) -> PlannedS
     PlannedSubmenu {
         title: strip_mnemonic(&submenu.label),
         enabled: submenu.enabled,
+        icon_name: submenu.icon_name.clone(),
         items,
     }
 }
@@ -233,12 +240,13 @@ fn plan_action(action: &solor::platform::AppMenuAction, actions: &mut Vec<String
             .shortcut
             .as_ref()
             .and_then(shortcut_to_key_equivalent),
+        icon_name: action.icon_name.clone(),
     }
 }
 
 type MenuActionCallback = Rc<dyn Fn(isize)>;
 
-struct TargetIvars {
+pub(crate) struct TargetIvars {
     on_action: RefCell<Option<MenuActionCallback>>,
 }
 
@@ -246,7 +254,7 @@ define_class!(
     #[unsafe(super(NSObject))]
     #[thread_kind = MainThreadOnly]
     #[ivars = TargetIvars]
-    struct SolorMenuTarget;
+    pub(crate) struct SolorMenuTarget;
 
     unsafe impl NSObjectProtocol for SolorMenuTarget {}
 
@@ -266,7 +274,7 @@ define_class!(
 );
 
 impl SolorMenuTarget {
-    fn new(mtm: MainThreadMarker) -> Retained<Self> {
+    pub(crate) fn new(mtm: MainThreadMarker) -> Retained<Self> {
         let allocated = mtm.alloc::<Self>().set_ivars(TargetIvars {
             on_action: RefCell::new(None),
         });
@@ -276,6 +284,56 @@ impl SolorMenuTarget {
             msg_send![super(allocated), init]
         }
     }
+
+    pub(crate) fn set_handler(&self, handler: Rc<dyn Fn(isize)>) {
+        *self.ivars().on_action.borrow_mut() = Some(handler);
+    }
+
+    pub(crate) fn clear_handler(&self) {
+        *self.ivars().on_action.borrow_mut() = None;
+    }
+}
+
+#[cfg(feature = "tray")]
+pub(crate) fn build_popup_menu(
+    menu: &AppMenu,
+    target: &SolorMenuTarget,
+    mtm: MainThreadMarker,
+) -> (Retained<NSMenu>, Vec<String>) {
+    let mut actions = Vec::new();
+    let ns_menu = NSMenu::initWithTitle(NSMenu::alloc(mtm), &NSString::from_str(""));
+    ns_menu.setAutoenablesItems(false);
+    let mut pending_separator = false;
+
+    for item in &menu.items {
+        match item {
+            AppMenuItem::Action(action) if action.visible => {
+                if pending_separator && ns_menu.numberOfItems() > 0 {
+                    ns_menu.addItem(&NSMenuItem::separatorItem(mtm));
+                }
+                pending_separator = false;
+                let planned = plan_action(action, &mut actions);
+                add_planned_item(&ns_menu, &planned, target, mtm);
+            }
+            AppMenuItem::Submenu(sub) if sub.visible => {
+                if pending_separator && ns_menu.numberOfItems() > 0 {
+                    ns_menu.addItem(&NSMenuItem::separatorItem(mtm));
+                }
+                pending_separator = false;
+                let planned = plan_submenu(sub, &mut actions);
+                let (sub_item, _) = build_submenu_item(&planned, target, mtm);
+                ns_menu.addItem(&sub_item);
+            }
+            AppMenuItem::Separator => {
+                if ns_menu.numberOfItems() > 0 {
+                    pending_separator = true;
+                }
+            }
+            AppMenuItem::Action(_) | AppMenuItem::Submenu(_) => {}
+        }
+    }
+
+    (ns_menu, actions)
 }
 
 pub(crate) struct MenuController {
@@ -294,11 +352,11 @@ impl MenuController {
     }
 
     pub(crate) fn set_handler(&self, handler: Rc<dyn Fn(isize)>) {
-        *self.target.ivars().on_action.borrow_mut() = Some(handler);
+        self.target.set_handler(handler);
     }
 
     pub(crate) fn clear_handler(&self) {
-        *self.target.ivars().on_action.borrow_mut() = None;
+        self.target.clear_handler();
     }
 
     pub(crate) fn resolve_action(&self, tag: isize) -> Option<(Rc<WindowLife>, String)> {
@@ -366,6 +424,7 @@ impl MenuController {
 }
 
 pub(crate) fn install_prepared_menu_bar(app: &NSApplication, prepared: PreparedMainMenu) {
+    app.setServicesMenu(prepared.services_menu.as_deref());
     app.setWindowsMenu(Some(&prepared.window_menu));
     app.setMainMenu(Some(&prepared.menu_bar));
 }
@@ -377,12 +436,15 @@ fn build_app_menu_bar(
     mtm: MainThreadMarker,
 ) -> PreparedMainMenu {
     let menu_bar = NSMenu::new(mtm);
-    if let Some(app_submenu) = application {
+    let services_menu = if let Some(app_submenu) = application {
         let (app_item, _) = build_submenu_item(app_submenu, target, mtm);
         menu_bar.addItem(&app_item);
+        None
     } else {
-        menu_bar.addItem(&build_application_menu_item(mtm));
-    }
+        let (app_item, services) = build_application_menu_item(mtm);
+        menu_bar.addItem(&app_item);
+        Some(services)
+    };
 
     let mut custom_window_menu = None;
     for branch in top_level {
@@ -404,38 +466,91 @@ fn build_app_menu_bar(
     PreparedMainMenu {
         menu_bar,
         window_menu,
+        services_menu,
     }
 }
 
 fn build_default_menu_bar(mtm: MainThreadMarker) -> PreparedMainMenu {
     let menu_bar = NSMenu::new(mtm);
-    menu_bar.addItem(&build_application_menu_item(mtm));
+    let (app_item, services_menu) = build_application_menu_item(mtm);
+    menu_bar.addItem(&app_item);
     let (window_item, window_menu) = build_standard_window_menu(mtm);
     menu_bar.addItem(&window_item);
     PreparedMainMenu {
         menu_bar,
         window_menu,
+        services_menu: Some(services_menu),
     }
 }
 
-fn build_application_menu_item(mtm: MainThreadMarker) -> Retained<NSMenuItem> {
+fn default_app_menu_label(prefix: &str, app_name: &str) -> String {
+    let trimmed = app_name.trim();
+    if trimmed.is_empty() {
+        prefix.to_owned()
+    } else {
+        format!("{prefix} {trimmed}")
+    }
+}
+
+fn build_application_menu_item(mtm: MainThreadMarker) -> (Retained<NSMenuItem>, Retained<NSMenu>) {
+    let app_name = NSProcessInfo::processInfo().processName().to_string();
     let app_menu_item = NSMenuItem::new(mtm);
     let app_menu = NSMenu::new(mtm);
+    let services_menu = NSMenu::initWithTitle(NSMenu::alloc(mtm), &NSString::from_str("Services"));
 
     #[allow(unsafe_code)]
-    // SAFETY: Standard AppKit menu selectors (`hide:` and `terminate:`) on `NSApplication`.
+    // SAFETY: Standard AppKit `NSApplication` action selectors for the application menu.
     unsafe {
+        let about_item = NSMenuItem::initWithTitle_action_keyEquivalent(
+            NSMenuItem::alloc(mtm),
+            &NSString::from_str(&default_app_menu_label("About", &app_name)),
+            Some(sel!(orderFrontStandardAboutPanel:)),
+            &NSString::from_str(""),
+        );
+        app_menu.addItem(&about_item);
+        app_menu.addItem(&NSMenuItem::separatorItem(mtm));
+
+        let services_item = NSMenuItem::initWithTitle_action_keyEquivalent(
+            NSMenuItem::alloc(mtm),
+            &NSString::from_str("Services"),
+            None,
+            &NSString::from_str(""),
+        );
+        services_item.setSubmenu(Some(&services_menu));
+        app_menu.addItem(&services_item);
+        app_menu.addItem(&NSMenuItem::separatorItem(mtm));
+
         let hide_item = NSMenuItem::initWithTitle_action_keyEquivalent(
             NSMenuItem::alloc(mtm),
-            &NSString::from_str("Hide"),
+            &NSString::from_str(&default_app_menu_label("Hide", &app_name)),
             Some(sel!(hide:)),
             &NSString::from_str("h"),
         );
         app_menu.addItem(&hide_item);
 
+        let hide_others_item = NSMenuItem::initWithTitle_action_keyEquivalent(
+            NSMenuItem::alloc(mtm),
+            &NSString::from_str("Hide Others"),
+            Some(sel!(hideOtherApplications:)),
+            &NSString::from_str("h"),
+        );
+        hide_others_item.setKeyEquivalentModifierMask(
+            NSEventModifierFlags::Command | NSEventModifierFlags::Option,
+        );
+        app_menu.addItem(&hide_others_item);
+
+        let show_all_item = NSMenuItem::initWithTitle_action_keyEquivalent(
+            NSMenuItem::alloc(mtm),
+            &NSString::from_str("Show All"),
+            Some(sel!(unhideAllApplications:)),
+            &NSString::from_str(""),
+        );
+        app_menu.addItem(&show_all_item);
+        app_menu.addItem(&NSMenuItem::separatorItem(mtm));
+
         let quit_item = NSMenuItem::initWithTitle_action_keyEquivalent(
             NSMenuItem::alloc(mtm),
-            &NSString::from_str("Quit"),
+            &NSString::from_str(&default_app_menu_label("Quit", &app_name)),
             Some(sel!(terminate:)),
             &NSString::from_str("q"),
         );
@@ -443,7 +558,7 @@ fn build_application_menu_item(mtm: MainThreadMarker) -> Retained<NSMenuItem> {
     }
 
     app_menu_item.setSubmenu(Some(&app_menu));
-    app_menu_item
+    (app_menu_item, services_menu)
 }
 
 fn build_standard_window_menu(mtm: MainThreadMarker) -> (Retained<NSMenuItem>, Retained<NSMenu>) {
@@ -480,6 +595,50 @@ fn build_standard_window_menu(mtm: MainThreadMarker) -> (Retained<NSMenuItem>, R
     (window_menu_item, window_menu)
 }
 
+pub(crate) fn resolve_macos_menu_symbol(icon_name: &str) -> &str {
+    match icon_name {
+        "preferences-system" | "preferences-other" | "settings" | "configure" => "gearshape",
+        "document-new" => "doc.badge.plus",
+        "document-open" => "folder",
+        "document-save" | "document-save-as" => "square.and.arrow.down",
+        "document-print" => "printer",
+        "edit-copy" => "doc.on.doc",
+        "edit-cut" => "scissors",
+        "edit-paste" => "clipboard",
+        "edit-undo" => "arrow.uturn.backward",
+        "edit-redo" => "arrow.uturn.forward",
+        "edit-find" => "magnifyingglass",
+        "edit-delete" => "trash",
+        "application-exit" | "window-close" => "xmark.circle",
+        "help-about" => "info.circle",
+        "help-contents" => "questionmark.circle",
+        "view-refresh" => "arrow.clockwise",
+        "zoom-in" => "plus.magnifyingglass",
+        "zoom-out" => "minus.magnifyingglass",
+        "list-add" => "plus",
+        "list-remove" => "minus",
+        _ => icon_name,
+    }
+}
+
+fn menu_item_symbol_image(icon_name: Option<&str>) -> Option<Retained<NSImage>> {
+    let raw = icon_name?.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    let has_sf_symbols =
+        NSProcessInfo::processInfo().isOperatingSystemAtLeastVersion(NSOperatingSystemVersion {
+            majorVersion: 11,
+            minorVersion: 0,
+            patchVersion: 0,
+        });
+    if !has_sf_symbols {
+        return None;
+    }
+    let symbol = resolve_macos_menu_symbol(raw);
+    NSImage::imageWithSystemSymbolName_accessibilityDescription(&NSString::from_str(symbol), None)
+}
+
 fn build_submenu_item(
     planned: &PlannedSubmenu,
     target: &SolorMenuTarget,
@@ -490,54 +649,7 @@ fn build_submenu_item(
     submenu.setAutoenablesItems(false);
 
     for item in &planned.items {
-        match item {
-            PlannedItem::Action {
-                tag,
-                title,
-                enabled,
-                checked,
-                shortcut,
-            } => {
-                let key_eq = shortcut
-                    .as_ref()
-                    .map_or_else(|| NSString::from_str(""), |eq| NSString::from_str(&eq.key));
-                #[allow(unsafe_code)]
-                // SAFETY: `solorMenuAction:` matches `SolorMenuTarget::solor_menu_action` taking `Option<&NSMenuItem>`.
-                let menu_item = unsafe {
-                    NSMenuItem::initWithTitle_action_keyEquivalent(
-                        NSMenuItem::alloc(mtm),
-                        &NSString::from_str(title),
-                        Some(sel!(solorMenuAction:)),
-                        &key_eq,
-                    )
-                };
-                #[allow(unsafe_code)]
-                // SAFETY: `target` is a live main-thread `SolorMenuTarget` owned by `MenuController`
-                // on `AppState` for the lifetime of the menu bar.
-                unsafe {
-                    menu_item.setTarget(Some(target));
-                }
-                menu_item.setTag(*tag);
-                menu_item.setEnabled(*enabled);
-                let state = if *checked {
-                    NSControlStateValueOn
-                } else {
-                    NSControlStateValueOff
-                };
-                menu_item.setState(state);
-                if let Some(eq) = shortcut {
-                    menu_item.setKeyEquivalentModifierMask(eq.modifiers);
-                }
-                submenu.addItem(&menu_item);
-            }
-            PlannedItem::Submenu(child) => {
-                let (child_item, _) = build_submenu_item(child, target, mtm);
-                submenu.addItem(&child_item);
-            }
-            PlannedItem::Separator => {
-                submenu.addItem(&NSMenuItem::separatorItem(mtm));
-            }
-        }
+        add_planned_item(&submenu, item, target, mtm);
     }
 
     #[allow(unsafe_code)]
@@ -551,8 +663,70 @@ fn build_submenu_item(
         )
     };
     item.setEnabled(planned.enabled);
+    if let Some(image) = menu_item_symbol_image(planned.icon_name.as_deref()) {
+        item.setImage(Some(&image));
+    }
     item.setSubmenu(Some(&submenu));
     (item, submenu)
+}
+
+fn add_planned_item(
+    menu: &NSMenu,
+    item: &PlannedItem,
+    target: &SolorMenuTarget,
+    mtm: MainThreadMarker,
+) {
+    match item {
+        PlannedItem::Action {
+            tag,
+            title,
+            enabled,
+            checked,
+            shortcut,
+            icon_name,
+        } => {
+            let key_eq = shortcut
+                .as_ref()
+                .map_or_else(|| NSString::from_str(""), |eq| NSString::from_str(&eq.key));
+            #[allow(unsafe_code)]
+            // SAFETY: `solorMenuAction:` matches `SolorMenuTarget::solor_menu_action` taking `Option<&NSMenuItem>`.
+            let menu_item = unsafe {
+                NSMenuItem::initWithTitle_action_keyEquivalent(
+                    NSMenuItem::alloc(mtm),
+                    &NSString::from_str(title),
+                    Some(sel!(solorMenuAction:)),
+                    &key_eq,
+                )
+            };
+            #[allow(unsafe_code)]
+            // SAFETY: `target` is a live main-thread `SolorMenuTarget`.
+            unsafe {
+                menu_item.setTarget(Some(target));
+            }
+            menu_item.setTag(*tag);
+            menu_item.setEnabled(*enabled);
+            let state = if *checked {
+                NSControlStateValueOn
+            } else {
+                NSControlStateValueOff
+            };
+            menu_item.setState(state);
+            if let Some(eq) = shortcut {
+                menu_item.setKeyEquivalentModifierMask(eq.modifiers);
+            }
+            if let Some(image) = menu_item_symbol_image(icon_name.as_deref()) {
+                menu_item.setImage(Some(&image));
+            }
+            menu.addItem(&menu_item);
+        }
+        PlannedItem::Submenu(child) => {
+            let (child_item, _) = build_submenu_item(child, target, mtm);
+            menu.addItem(&child_item);
+        }
+        PlannedItem::Separator => {
+            menu.addItem(&NSMenuItem::separatorItem(mtm));
+        }
+    }
 }
 
 #[cfg(test)]

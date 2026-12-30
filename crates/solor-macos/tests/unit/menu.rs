@@ -113,6 +113,7 @@ fn plan_app_menu_filters_visibility_collapses_separators_and_tags_actions() {
                 AppMenuItem::separator(),
                 AppMenuItem::Action(
                     AppMenuAction::new("file.new", "_New")
+                        .icon_name("document-new")
                         .shortcut(Shortcut::from(Key::Character('n')).with(Modifier::Meta)),
                 ),
                 AppMenuItem::Action(AppMenuAction::new("file.hidden", "Hidden").visible(false)),
@@ -161,6 +162,7 @@ fn plan_app_menu_filters_visibility_collapses_separators_and_tags_actions() {
             enabled: true,
             checked: false,
             shortcut: None,
+            icon_name: None,
         }]
     );
 
@@ -179,6 +181,7 @@ fn plan_app_menu_filters_visibility_collapses_separators_and_tags_actions() {
                     key: "n".to_owned(),
                     modifiers: NSEventModifierFlags::Command,
                 }),
+                icon_name: Some("document-new".to_owned()),
             },
             PlannedItem::Separator,
             PlannedItem::Action {
@@ -187,6 +190,7 @@ fn plan_app_menu_filters_visibility_collapses_separators_and_tags_actions() {
                 enabled: true,
                 checked: true,
                 shortcut: None,
+                icon_name: None,
             },
             PlannedItem::Action {
                 tag: 3,
@@ -194,16 +198,19 @@ fn plan_app_menu_filters_visibility_collapses_separators_and_tags_actions() {
                 enabled: false,
                 checked: false,
                 shortcut: None,
+                icon_name: None,
             },
             PlannedItem::Submenu(PlannedSubmenu {
                 title: "Export".to_owned(),
                 enabled: true,
+                icon_name: None,
                 items: vec![PlannedItem::Action {
                     tag: 4,
                     title: "PDF".to_owned(),
                     enabled: true,
                     checked: true,
                     shortcut: None,
+                    icon_name: None,
                 }],
             }),
         ]
@@ -230,4 +237,19 @@ fn plan_app_menu_extracts_first_visible_application_submenu() {
     assert_eq!(plan.top_level.len(), 1);
     assert_eq!(plan.top_level[0].title, "File");
     assert_eq!(plan.actions, vec!["app.about", "app.quit", "file.new"]);
+}
+
+#[test]
+fn resolve_macos_menu_symbol_maps_common_and_passes_sf_symbols() {
+    assert_eq!(resolve_macos_menu_symbol("preferences-system"), "gearshape");
+    assert_eq!(resolve_macos_menu_symbol("document-new"), "doc.badge.plus");
+    assert_eq!(resolve_macos_menu_symbol("gearshape.2"), "gearshape.2");
+}
+
+#[test]
+fn default_app_menu_label_formats_nonempty_and_blank_app_names() {
+    assert_eq!(default_app_menu_label("About", "Solor"), "About Solor");
+    assert_eq!(default_app_menu_label("Hide", "  Solor "), "Hide Solor");
+    assert_eq!(default_app_menu_label("Quit", ""), "Quit");
+    assert_eq!(default_app_menu_label("Quit", "   "), "Quit");
 }

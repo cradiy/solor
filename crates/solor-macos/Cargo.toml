@@ -7,6 +7,8 @@ publish.workspace = true
 description = "macOS platform implementation for Solor"
 
 [features]
+notifications = ["dep:async-channel", "dep:objc2-user-notifications"]
+tray = []
 gpu = ["dep:solor-render-gpu", "dep:wgpu", "dep:pollster"]
 
 [lints]
@@ -14,6 +16,7 @@ workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
 anyhow.workspace = true
+async-channel = { version = "2", optional = true }
 block2 = "0.6.2"
 futures-channel = "0.3"
 futures-core = "0.3"
@@ -35,6 +38,7 @@ objc2-app-kit = { version = "0.3.2", default-features = false, features = [
     "NSControl",
     "NSCursor",
     "NSDirection",
+    "NSDocumentController",
     "NSDragging",
     "NSDraggingItem",
     "NSDraggingSession",
@@ -42,6 +46,7 @@ objc2-app-kit = { version = "0.3.2", default-features = false, features = [
     "NSFont",
     "NSGraphics",
     "NSGraphicsContext",
+    "NSHapticFeedback",
     "NSImage",
     "NSMenu",
     "NSMenuItem",
@@ -54,6 +59,9 @@ objc2-app-kit = { version = "0.3.2", default-features = false, features = [
     "NSResponder",
     "NSRunningApplication",
     "NSScreen",
+    "NSStatusBar",
+    "NSStatusBarButton",
+    "NSStatusItem",
     "NSTextInputClient",
     "NSTextInputContext",
     "NSTrackingArea",
@@ -98,15 +106,20 @@ objc2-core-graphics = { version = "0.3.2", default-features = false, features = 
     "std",
     "CGColorSpace",
     "CGDataProvider",
+    "CGError",
     "CGImage",
+    "CGRemoteOperation",
+    "libc",
 ] }
 objc2-foundation = { version = "0.3.2", default-features = false, features = [
     "std",
     "NSArray",
     "NSAttributedString",
+    "NSBundle",
     "NSData",
     "NSDate",
     "NSDictionary",
+    "NSError",
     "NSGeometry",
     "NSNotification",
     "NSObjCRuntime",
@@ -115,6 +128,7 @@ objc2-foundation = { version = "0.3.2", default-features = false, features = [
     "NSProcessInfo",
     "NSRange",
     "NSRunLoop",
+    "NSSet",
     "NSString",
     "NSThread",
     "NSTimer",
@@ -124,6 +138,20 @@ objc2-foundation = { version = "0.3.2", default-features = false, features = [
     "objc2-core-foundation",
 ] }
 objc2-uniform-type-identifiers = { version = "0.3.2", default-features = false, features = ["UTType"] }
+objc2-user-notifications = { version = "0.3.2", default-features = false, optional = true, features = [
+    "std",
+    "block2",
+    "UNNotification",
+    "UNNotificationAction",
+    "UNNotificationCategory",
+    "UNNotificationContent",
+    "UNNotificationRequest",
+    "UNNotificationResponse",
+    "UNNotificationSettings",
+    "UNNotificationSound",
+    "UNNotificationTrigger",
+    "UNUserNotificationCenter",
+] }
 objc2-quartz-core = { version = "0.3.2", default-features = false, features = [
     "std",
     "CADisplayLink",
@@ -133,6 +161,7 @@ objc2-quartz-core = { version = "0.3.2", default-features = false, features = [
     "objc2-core-foundation",
 ] }
 pollster = { workspace = true, optional = true }
+raw-window-handle = "0.6"
 solor = { workspace = true, features = ["rich-clipboard"] }
 solor-render-gpu = { workspace = true, optional = true }
 wgpu = { workspace = true, optional = true, features = ["metal"] }

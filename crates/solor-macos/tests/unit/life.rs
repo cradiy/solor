@@ -1,7 +1,7 @@
 use super::*;
 use solor::platform::{
     AppMenu, AppMenuItem, AppMenuPresentation, PlatformWindow, SystemDragEvent, SystemDragId,
-    SystemDragResponse, TitleBarControls, WindowState,
+    SystemDragResponse, TitleBarControls, WindowControl, WindowPlacement, WindowState,
 };
 
 fn make_life(revisit: Rc<Cell<bool>>, parent: Weak<WindowLife>) -> Rc<WindowLife> {
@@ -101,11 +101,81 @@ fn blur_region_updates_mark_revisit_and_drain_once() {
     );
     handle.set_background_blur_region(&[rect]).unwrap();
     assert!(revisit.get());
-    assert_eq!(life.take_blur_region(), Some(vec![rect]));
+    assert_eq!(
+        life.take_blur_region(),
+        Some(vec![BlurRegionEntry {
+            rect,
+            radii: Corners::default(),
+        }])
+    );
     assert_eq!(life.take_blur_region(), None);
 
     handle.set_background_blur_region(&[]).unwrap();
     assert_eq!(life.take_blur_region(), Some(Vec::new()));
+}
+
+#[test]
+fn backdrop_regions_advertise_standard_blur_validate_and_filter_fallback() {
+    use solor::platform::{BackdropFallback, BackdropMaterial, BackdropRegion};
+
+    let revisit = Rc::new(Cell::new(false));
+    let life = make_life(revisit.clone(), Weak::new());
+    let handle = life.handle();
+
+    assert!(handle.backdrop_capabilities().standard_blur);
+    assert!(!handle.backdrop_capabilities().refraction);
+
+    let blur_region = BackdropRegion::new(
+        SurfaceRect::new(
+            solor::px(10.0),
+            solor::px(20.0),
+            solor::px(100.0),
+            solor::px(50.0),
+        ),
+        BackdropMaterial::default(),
+    )
+    .rounded(solor::px(12.0));
+    let mut skipped_region = blur_region;
+    skipped_region.fallback = BackdropFallback::None;
+
+    handle
+        .set_backdrop_regions(&[blur_region, skipped_region])
+        .unwrap();
+    assert!(revisit.replace(false));
+    assert_eq!(
+        life.take_blur_region(),
+        Some(vec![BlurRegionEntry {
+            rect: blur_region.bounds,
+            radii: blur_region.radii,
+        }])
+    );
+
+    let mut invalid = blur_region;
+    invalid.bounds.size.width = solor::px(0.0);
+    assert_eq!(
+        handle.set_backdrop_regions(&[invalid]).unwrap_err().kind(),
+        std::io::ErrorKind::InvalidInput
+    );
+    assert_eq!(
+        handle
+            .set_backdrop_regions(&[blur_region; MAX_BACKDROP_REGIONS + 1])
+            .unwrap_err()
+            .kind(),
+        std::io::ErrorKind::InvalidInput
+    );
+
+    assert_eq!(
+        map_haptic_pattern(HapticFeedback::Selection),
+        NSHapticFeedbackPattern::Alignment
+    );
+    assert_eq!(
+        map_haptic_pattern(HapticFeedback::Confirm),
+        NSHapticFeedbackPattern::LevelChange
+    );
+    assert_eq!(
+        map_haptic_pattern(HapticFeedback::LongPress),
+        NSHapticFeedbackPattern::Generic
+    );
 }
 
 #[test]
@@ -253,6 +323,83 @@ fn popup_life_reports_none_titlebar_and_rejects_toplevel_operations() {
         handle.set_app_menu(None).unwrap_err().kind(),
         std::io::ErrorKind::Unsupported
     );
+    assert_eq!(
+        handle.minimize().unwrap_err().kind(),
+        std::io::ErrorKind::Unsupported
+    );
+    assert_eq!(
+        handle.set_maximized(true).unwrap_err().kind(),
+        std::io::ErrorKind::Unsupported
+    );
+    assert_eq!(
+        handle.set_always_on_top(true).unwrap_err().kind(),
+        std::io::ErrorKind::Unsupported
+    );
+    assert_eq!(handle.is_always_on_top(), None);
+    assert!(!handle.window_control_enabled(WindowControl::Minimize));
+    assert!(!handle.window_control_enabled(WindowControl::ToggleMaximize));
+    assert!(!handle.window_control_enabled(WindowControl::ToggleDecorations));
+}
+
+#[test]
+fn p0_window_life_controls_placement_and_frame_stats() {
+    let revisit = Rc::new(Cell::new(false));
+    let life = make_life(revisit.clone(), Weak::new());
+    let handle = life.handle();
+
+    assert_eq!(handle.is_always_on_top(), Some(false));
+    handle.set_always_on_top(true).unwrap();
+    assert_eq!(handle.is_always_on_top(), Some(true));
+    assert_eq!(life.take_always_on_top_request(), Some(true));
+
+    assert!(life.visible_requested());
+    handle.set_visible(false).unwrap();
+    assert!(!life.visible_requested());
+    assert_eq!(life.take_visibility_request(), Some(false));
+
+    handle.minimize().unwrap();
+    assert!(life.take_minimize_request());
+    assert!(!life.take_minimize_request());
+
+    assert!(handle.window_control_enabled(WindowControl::ToggleMaximize));
+    assert!(handle.window_control_enabled(WindowControl::Minimize));
+    life.set_resizable(false);
+    assert!(!handle.window_control_enabled(WindowControl::ToggleMaximize));
+    assert!(handle.window_control_enabled(WindowControl::Minimize));
+    assert_eq!(
+        handle.set_maximized(true).unwrap_err().kind(),
+        std::io::ErrorKind::Unsupported
+    );
+
+    life.set_resizable(true);
+    let initial = WindowPlacement {
+        display_id: "1".into(),
+        position: solor::layout::Origin {
+            x: solor::px(40.0),
+            y: solor::px(60.0),
+        },
+        size: solor::layout::Size {
+            width: solor::px(900.0),
+            height: solor::px(600.0),
+        },
+        maximized: false,
+        fullscreen: false,
+    };
+    handle.set_placement(&initial).unwrap();
+    handle.set_maximized(true).unwrap();
+    handle.set_fullscreen(true).unwrap();
+    let updated = handle.placement().unwrap();
+    assert!(updated.maximized);
+    assert!(updated.fullscreen);
+    assert_eq!(updated.size, initial.size);
+
+    assert_eq!(handle.frame_stats().unwrap().rendered, 0);
+    life.record_rendered(false);
+    life.record_rendered(true);
+    let stats = handle.frame_stats().unwrap();
+    assert_eq!(stats.rendered, 2);
+    assert_eq!(stats.submitted, 1);
+    assert_eq!(stats.presented, None);
 }
 
 #[test]

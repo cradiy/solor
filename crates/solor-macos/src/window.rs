@@ -5,14 +5,19 @@ use crate::{
     clipboard::MacClipboard,
     cursor::CursorState,
     display_link::DisplayLink,
-    drag::{INTERNAL_DRAG_PASTEBOARD_TYPE, read_internal_drag_from_pasteboard},
+    drag::{
+        INTERNAL_DRAG_PASTEBOARD_TYPE, SolorDragSource, build_file_drag_items,
+        read_internal_drag_from_pasteboard,
+    },
     events::{
         MOUSE_POINTER_ID, key_event_from_ns_event, modifier_key_transition,
         pointer_button_from_number, pointer_sample_from_event_in_view, scroll_delta_from_raw,
         view_point_to_solor,
     },
     ime::Document,
-    life::WindowLife,
+    life::{BlurRegionEntry, WindowLife},
+    placement,
+    pointer::PointerLockLease,
     popup::{InputRegion, compute_popup_frame, validate_popup_size},
     wake::{MacWake, invoke_main_tick},
 };
@@ -26,12 +31,13 @@ use objc2::{
 use objc2_app_kit::{
     NSAccessibilityGroupRole, NSAccessibilityRole, NSAppearanceCustomization, NSApplication,
     NSAutoresizingMaskOptions, NSBackingStoreType, NSButton, NSColor, NSDragOperation,
-    NSDraggingDestination, NSDraggingInfo, NSEvent, NSFloatingWindowLevel, NSNormalWindowLevel,
-    NSPasteboardReadingOptionKey, NSPasteboardTypeFileURL, NSPopUpMenuWindowLevel, NSScreen,
-    NSTextInputClient, NSTrackingArea, NSTrackingAreaOptions, NSView,
-    NSViewLayerContentsRedrawPolicy, NSVisualEffectBlendingMode, NSVisualEffectMaterial,
-    NSVisualEffectState, NSVisualEffectView, NSWindow, NSWindowButton, NSWindowDelegate,
-    NSWindowLevel, NSWindowOrderingMode, NSWindowStyleMask, NSWindowTitleVisibility,
+    NSDraggingDestination, NSDraggingInfo, NSDraggingSession, NSDraggingSource, NSEvent,
+    NSFloatingWindowLevel, NSImage, NSNormalWindowLevel, NSPasteboardReadingOptionKey,
+    NSPasteboardTypeFileURL, NSPopUpMenuWindowLevel, NSScreen, NSTextInputClient, NSTrackingArea,
+    NSTrackingAreaOptions, NSView, NSViewLayerContentsRedrawPolicy, NSVisualEffectBlendingMode,
+    NSVisualEffectMaterial, NSVisualEffectState, NSVisualEffectView, NSWindow, NSWindowButton,
+    NSWindowDelegate, NSWindowLevel, NSWindowOrderingMode, NSWindowStyleMask,
+    NSWindowTitleVisibility,
 };
 use objc2_foundation::{
     NSArray, NSAttributedString, NSAttributedStringKey, NSDictionary, NSNotFound, NSNotification,
@@ -253,8 +259,15 @@ pub(crate) struct PopupState {
     pub(crate) input_region: InputRegion,
 }
 
+struct ActiveFileDrag {
+    _session: Retained<NSDraggingSession>,
+    source: Retained<SolorDragSource>,
+    result: futures_channel::oneshot::Sender<std::io::Result<bool>>,
+}
+
 pub(crate) struct WindowRecord {
     pending_presentation: Option<PendingPresentation>,
+    pending_fullscreen_restore: Option<(NSRect, bool)>,
     popup: Option<PopupState>,
     popup_child: Option<Weak<RefCell<WindowRecord>>>,
     host: AppHostHooks,
@@ -289,11 +302,13 @@ pub(crate) struct WindowRecord {
     marked_input: Option<(u64, Preedit)>,
     resize_drag: Option<ResizeDrag>,
     traffic_light_frames: Option<TrafficLightFrames>,
-    blur_rects: Vec<SurfaceRect>,
+    blur_rects: Vec<BlurRegionEntry>,
     blur_dirty: bool,
     blur_views: Vec<Retained<NSVisualEffectView>>,
     file_drop_hover: Option<solor::NodeId>,
     internal_drag_hover: Option<SystemDragId>,
+    active_file_drag: Option<ActiveFileDrag>,
+    pointer_lock: Option<PointerLockLease>,
     pub(crate) accessibility: AccessibilityBridge,
     presented_once: bool,
     revisit: Rc<Cell<bool>>,
@@ -363,6 +378,7 @@ define_class!(
             };
             let state = {
                 let mut rec = record.borrow_mut();
+                rec.life.sync_normal_frame_from_window();
                 rec.sync_traffic_lights();
                 rec.sync_geometry_from_appkit();
                 rec.sync_window_state()
@@ -371,6 +387,17 @@ define_class!(
                 WindowRecord::dispatch_event(&record, WindowEvent::StateChanged(state));
             }
             WindowRecord::present_if_dirty(&record);
+        }
+
+        #[unsafe(method(windowDidMove:))]
+        fn window_did_move(&self, _notification: &NSNotification) {
+            let Some(record) = self.ivars().record.borrow().upgrade() else {
+                return;
+            };
+            let mut rec = record.borrow_mut();
+            rec.life.sync_normal_frame_from_window();
+            rec.sync_geometry_from_appkit();
+            let _ = rec.sync_display_link();
         }
 
         #[unsafe(method(windowDidBecomeKey:))]
@@ -391,6 +418,7 @@ define_class!(
                 WindowRecord::dispatch_event(&record, WindowEvent::StateChanged(state));
             }
             WindowRecord::dispatch_event(&record, WindowEvent::KeyboardFocus(true));
+            WindowRecord::sync_pointer_lock(&record);
             if let Some(dismiss) = dismiss {
                 dismiss(Some(&handle));
             }
@@ -402,6 +430,7 @@ define_class!(
             let Some(record) = self.ivars().record.borrow().upgrade() else {
                 return;
             };
+            WindowRecord::sync_pointer_lock(&record);
             let state = {
                 let mut rec = record.borrow_mut();
                 rec.resize_drag = None;
@@ -455,8 +484,25 @@ define_class!(
             let Some(record) = self.ivars().record.borrow().upgrade() else {
                 return;
             };
+            let (restore, ns_window, resizable, life) = {
+                let mut rec = record.borrow_mut();
+                (
+                    rec.pending_fullscreen_restore.take(),
+                    rec.ns_window.clone(),
+                    rec.resizable,
+                    rec.life.clone(),
+                )
+            };
+            if let Some((frame, maximized)) = restore {
+                life.set_normal_frame(frame);
+                ns_window.setFrame_display(frame, true);
+                if maximized && resizable && !ns_window.isZoomed() {
+                    ns_window.zoom(None);
+                }
+            }
             let state = {
                 let mut rec = record.borrow_mut();
+                rec.life.sync_normal_frame_from_window();
                 rec.sync_traffic_lights();
                 rec.sync_geometry_from_appkit();
                 rec.sync_window_state()
@@ -1080,6 +1126,19 @@ impl SolorView {
             apply_resize_drag(&record, drag);
             return;
         }
+        let locked_life = {
+            let rec = record.borrow();
+            rec.pointer_lock.is_some().then(|| rec.life.clone())
+        };
+        if let Some(life) = locked_life {
+            let dx = event.deltaX();
+            let dy = event.deltaY();
+            if (dx != 0.0 || dy != 0.0) && dx.is_finite() && dy.is_finite() {
+                life.notify_relative_pointer([dx, dy]);
+                invoke_main_tick();
+            }
+            return;
+        }
         let local_point = self.convertPoint_fromView(event.locationInWindow(), None);
         let sample = {
             let mut rec = record.borrow_mut();
@@ -1482,6 +1541,7 @@ impl WindowRecord {
             gpu,
             metal_layer,
             options.background,
+            options.frame_pacing,
             trace_submissions,
         )?;
         life.set_video_output(Some(presenter.video_output()));
@@ -1616,6 +1676,7 @@ impl WindowRecord {
             gpu,
             metal_layer,
             options.background,
+            solor::platform::FramePacing::Vsync,
             trace_submissions,
         )?;
         life.set_video_output(Some(presenter.video_output()));
@@ -1687,6 +1748,7 @@ impl WindowRecord {
 
         let record = Rc::new(RefCell::new(Self {
             pending_presentation,
+            pending_fullscreen_restore: None,
             popup,
             popup_child: None,
             host,
@@ -1726,12 +1788,25 @@ impl WindowRecord {
             blur_views: Vec::new(),
             file_drop_hover: None,
             internal_drag_hover: None,
+            active_file_drag: None,
+            pointer_lock: None,
             accessibility: AccessibilityBridge::default(),
             presented_once: false,
             revisit,
             wake,
         }));
 
+        let initial_always_on_top = ns_window.level() >= NSFloatingWindowLevel;
+        let base_window: &NSWindow = &ns_window;
+        let base_view: &NSView = &ns_view;
+        life.attach_native(
+            base_window.retain(),
+            base_view.retain(),
+            resizable,
+            initial_always_on_top,
+            min_size,
+            max_size,
+        );
         *ns_window.ivars().record.borrow_mut() = Rc::downgrade(&record);
         *ns_view.ivars().record.borrow_mut() = Rc::downgrade(&record);
         life.update_color_scheme(&ns_view.effectiveAppearance());
@@ -1800,9 +1875,11 @@ impl WindowRecord {
 
         // Present the first frame before showing the window to avoid an unrendered flash.
         WindowRecord::present_if_dirty(record);
-        match popup_grab {
-            Some(grab) if !grab || input_transparent => ns_window.orderFront(None),
-            _ => ns_window.makeKeyAndOrderFront(None),
+        if record.borrow().life.visible_requested() {
+            match popup_grab {
+                Some(grab) if !grab || input_transparent => ns_window.orderFront(None),
+                _ => ns_window.makeKeyAndOrderFront(None),
+            }
         }
         let initial_state = {
             let mut rec = record.borrow_mut();
@@ -1922,8 +1999,269 @@ impl WindowRecord {
         ns_window.setTitle(&title);
     }
 
-    pub(crate) fn apply_fullscreen_request(record: &Rc<RefCell<Self>>) {
+    pub(crate) fn apply_window_requests(record: &Rc<RefCell<Self>>) {
+        Self::apply_visibility_request(record);
+        Self::apply_always_on_top_request(record);
+        Self::apply_minimize_request(record);
+        Self::apply_placement_request(record);
+        Self::apply_maximized_request(record);
+        Self::apply_fullscreen_request(record);
+        Self::apply_file_drag_request(record);
+        Self::sync_pointer_lock(record);
+    }
+
+    pub(crate) fn sync_pointer_lock(record: &Rc<RefCell<Self>>) {
+        let (should_lock, currently_locked, life) = {
+            let rec = record.borrow();
+            let mtm = MainThreadMarker::from(&*rec.ns_window);
+            let active_app = NSApplication::sharedApplication(mtm).isActive();
+            let should_lock = rec.life.is_open()
+                && !rec.life.is_popup()
+                && !rec.life.blocked()
+                && rec.life.wants_pointer_lock()
+                && active_app
+                && rec.ns_window.isKeyWindow()
+                && rec.ns_window.isVisible()
+                && !rec.ns_window.isMiniaturized();
+            (should_lock, rec.pointer_lock.is_some(), rec.life.clone())
+        };
+        if should_lock == currently_locked {
+            return;
+        }
+        if should_lock {
+            match PointerLockLease::acquire(Rc::as_ptr(record) as usize) {
+                Ok(lease) => {
+                    record.borrow_mut().pointer_lock = Some(lease);
+                    life.confirm_pointer_locked(true);
+                }
+                Err(error) => {
+                    log::debug!("Pointer lock unavailable on macOS: {error}");
+                }
+            }
+        } else {
+            let lease = record.borrow_mut().pointer_lock.take();
+            drop(lease);
+            life.confirm_pointer_locked(false);
+        }
+    }
+
+    fn apply_file_drag_request(record: &Rc<RefCell<Self>>) {
+        let (pending, ns_view, life) = {
+            let rec = record.borrow();
+            let Some(pending) = rec.life.take_file_drag_request() else {
+                return;
+            };
+            (pending, rec.ns_view.clone(), rec.life.clone())
+        };
+
+        if !life.is_open()
+            || life.is_popup()
+            || life.blocked()
+            || pending.result.is_canceled()
+            || record.borrow().active_file_drag.is_some()
+        {
+            let _ = pending.result.send(Ok(false));
+            return;
+        }
+
+        let pointer_view =
+            ns_view.convertPoint_fromView(pending.trigger_event.locationInWindow(), None);
+        let items = match build_file_drag_items(&pending.paths, pointer_view) {
+            Ok(items) => items,
+            Err(error) => {
+                let _ = pending.result.send(Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    error,
+                )));
+                return;
+            }
+        };
+
+        let mtm = MainThreadMarker::from(&*ns_view);
+        let weak_record = Rc::downgrade(record);
+        let source = SolorDragSource::new_file_copy(
+            Rc::new(move |_, operation, ended_by_escape| {
+                if let Some(rec_ref) = weak_record.upgrade()
+                    && let Some(active) = rec_ref.borrow_mut().active_file_drag.take()
+                {
+                    rec_ref.borrow().life.set_file_drag_active(false);
+                    active.source.clear_handlers();
+                    let accepted = !ended_by_escape && operation.contains(NSDragOperation::Copy);
+                    let _ = active.result.send(Ok(accepted));
+                }
+                invoke_main_tick();
+            }),
+            mtm,
+        );
+        let source_proto: &ProtocolObject<dyn NSDraggingSource> =
+            ProtocolObject::from_ref(&*source);
+        let view_ref: &NSView = &ns_view;
+        let session = view_ref.beginDraggingSessionWithItems_event_source(
+            &items,
+            &pending.trigger_event,
+            source_proto,
+        );
+        life.set_file_drag_active(true);
+        record.borrow_mut().active_file_drag = Some(ActiveFileDrag {
+            _session: session,
+            source,
+            result: pending.result,
+        });
+    }
+
+    fn apply_visibility_request(record: &Rc<RefCell<Self>>) {
+        let (ns_window, visible) = {
+            let rec = record.borrow();
+            let Some(visible) = rec.life.take_visibility_request() else {
+                return;
+            };
+            if !rec.life.is_open() {
+                return;
+            }
+            (rec.ns_window.clone(), visible)
+        };
+        if visible {
+            ns_window.orderFront(None);
+        } else {
+            ns_window.orderOut(None);
+        }
+        let mut rec = record.borrow_mut();
+        if visible && rec.hidden_trimmed {
+            rec.hidden_trimmed = false;
+            rec.dirty = true;
+            rec.full_damage = true;
+        }
+        let _ = rec.sync_display_link();
+    }
+
+    fn apply_always_on_top_request(record: &Rc<RefCell<Self>>) {
+        let (ns_window, enabled) = {
+            let rec = record.borrow();
+            let Some(enabled) = rec.life.take_always_on_top_request() else {
+                return;
+            };
+            if !rec.life.is_open() || rec.life.is_popup() {
+                return;
+            }
+            (rec.ns_window.clone(), enabled)
+        };
+        ns_window.setLevel(if enabled {
+            NSFloatingWindowLevel
+        } else {
+            NSNormalWindowLevel
+        });
+    }
+
+    fn apply_minimize_request(record: &Rc<RefCell<Self>>) {
         let ns_window = {
+            let rec = record.borrow();
+            if !rec.life.take_minimize_request() || !rec.life.is_open() || rec.life.is_popup() {
+                return;
+            }
+            if rec.ns_window.isMiniaturized() {
+                return;
+            }
+            rec.ns_window.clone()
+        };
+        ns_window.miniaturize(None);
+    }
+
+    fn apply_placement_request(record: &Rc<RefCell<Self>>) {
+        let (ns_window, next, min_size, max_size, resizable, is_fullscreen, life) = {
+            let rec = record.borrow();
+            let Some(next) = rec.life.take_placement_request() else {
+                return;
+            };
+            if !rec.life.is_open() || rec.life.is_popup() {
+                return;
+            }
+            (
+                rec.ns_window.clone(),
+                next,
+                rec.min_size,
+                rec.max_size,
+                rec.resizable,
+                rec.is_fullscreen(),
+                rec.life.clone(),
+            )
+        };
+
+        let mtm = MainThreadMarker::from(&*ns_window);
+        let Some(screen) = placement::find_screen_by_id(&next.display_id, mtm) else {
+            return;
+        };
+        let current_id = placement::display_for_window(&ns_window)
+            .ok()
+            .map(|(info, _)| info.id);
+        let moving = current_id.as_deref() != Some(next.display_id.as_str());
+
+        let Ok(clamped_size) = placement::clamp_content_size(next.size, min_size, max_size) else {
+            return;
+        };
+        let outer_size = ns_window
+            .frameRectForContentRect(NSRect::new(
+                NSPoint::ZERO,
+                NSSize::new(
+                    f64::from(clamped_size.width),
+                    f64::from(clamped_size.height),
+                ),
+            ))
+            .size;
+        let Ok(target_frame) = placement::target_appkit_frame(
+            screen.visibleFrame(),
+            next.position,
+            outer_size,
+            moving,
+        ) else {
+            return;
+        };
+
+        life.set_normal_frame(target_frame);
+        if is_fullscreen {
+            if !next.fullscreen {
+                record.borrow_mut().pending_fullscreen_restore =
+                    Some((target_frame, next.maximized && resizable));
+                ns_window.toggleFullScreen(None);
+            }
+            return;
+        }
+
+        if ns_window.isZoomed() && !next.maximized {
+            ns_window.zoom(None);
+        }
+        ns_window.setFrame_display(target_frame, true);
+        if next.maximized && resizable && !next.fullscreen && !ns_window.isZoomed() {
+            ns_window.zoom(None);
+        }
+        if next.fullscreen {
+            ns_window.toggleFullScreen(None);
+        }
+    }
+
+    fn apply_maximized_request(record: &Rc<RefCell<Self>>) {
+        let (ns_window, maximized, life) = {
+            let rec = record.borrow();
+            let Some(maximized) = rec.life.take_maximized_request() else {
+                return;
+            };
+            if !rec.life.is_open()
+                || rec.life.is_popup()
+                || !rec.resizable
+                || rec.is_fullscreen()
+                || rec.ns_window.isZoomed() == maximized
+            {
+                return;
+            }
+            (rec.ns_window.clone(), maximized, rec.life.clone())
+        };
+        if maximized {
+            life.sync_normal_frame_from_window();
+        }
+        ns_window.zoom(None);
+    }
+
+    pub(crate) fn apply_fullscreen_request(record: &Rc<RefCell<Self>>) {
+        let (ns_window, requested, life) = {
             let rec = record.borrow();
             let Some(requested) = rec.life.take_fullscreen_request() else {
                 return;
@@ -1931,8 +2269,11 @@ impl WindowRecord {
             if !rec.life.is_open() || rec.is_fullscreen() == requested {
                 return;
             }
-            rec.ns_window.clone()
+            (rec.ns_window.clone(), requested, rec.life.clone())
         };
+        if requested {
+            life.sync_normal_frame_from_window();
+        }
         ns_window.toggleFullScreen(None);
     }
 
@@ -2359,6 +2700,7 @@ impl WindowRecord {
                 let uploaded = force_upload || !frame.damage.is_empty();
                 drop(rec);
                 h.frame_submitted()?;
+                record.borrow().life.record_rendered(uploaded);
                 Ok(PresentOutcome::Presented { animate, uploaded })
             }
             #[cfg(feature = "gpu")]
@@ -2368,6 +2710,8 @@ impl WindowRecord {
             } => {
                 let (effective_scale, _physical) =
                     crate::gpu::budgeted_gpu_target(size, scale, *max_dimension)?;
+                let pacing = record.borrow().life.schedule.get();
+                handler.renderer_mut().set_pacing(pacing);
                 if full_damage || !record.borrow().presented_once {
                     handler.renderer_mut().invalidate_presented();
                 }
@@ -2379,6 +2723,7 @@ impl WindowRecord {
                     }) => {
                         queue.present(texture);
                         handler.frame_submitted()?;
+                        record.borrow().life.record_rendered(true);
                         Ok(PresentOutcome::Presented {
                             animate: request_callback,
                             uploaded: true,
@@ -2386,6 +2731,7 @@ impl WindowRecord {
                     }
                     crate::gpu::GpuOutput::Skipped { request_callback } => {
                         handler.frame_submitted()?;
+                        record.borrow().life.record_rendered(false);
                         Ok(PresentOutcome::Presented {
                             animate: request_callback,
                             uploaded: false,
@@ -2455,8 +2801,8 @@ impl WindowRecord {
             return;
         };
         let view_height = f64::from(self.size.height);
-        for rect in &self.blur_rects {
-            let Some(frame) = blur_rect_to_view_frame(*rect, view_height) else {
+        for entry in &self.blur_rects {
+            let Some(frame) = blur_rect_to_view_frame(entry.rect, view_height) else {
                 continue;
             };
             let effect_view =
@@ -2464,6 +2810,9 @@ impl WindowRecord {
             effect_view.setMaterial(NSVisualEffectMaterial::UnderWindowBackground);
             effect_view.setBlendingMode(NSVisualEffectBlendingMode::BehindWindow);
             effect_view.setState(NSVisualEffectState::FollowsWindowActiveState);
+            if let Some(mask) = create_rounded_mask_image(frame.size, entry.radii, self.scale) {
+                effect_view.setMaskImage(Some(&mask));
+            }
             content_view.addSubview_positioned_relativeTo(
                 &effect_view,
                 NSWindowOrderingMode::Below,
@@ -2474,7 +2823,7 @@ impl WindowRecord {
     }
 
     pub(crate) fn sync_cursor(&mut self, mtm: MainThreadMarker) {
-        if !self.cursor_inside || !self.life.is_open() {
+        if !self.cursor_inside || !self.life.is_open() || self.pointer_lock.is_some() {
             return;
         }
         let cursor = if self.life.blocked() {
@@ -2496,7 +2845,17 @@ impl WindowRecord {
     }
 
     pub(crate) fn destroy(record: &Rc<RefCell<Self>>) {
-        let (ns_window, ns_view, view, display_link, blur_views, popup_child, popup_parent) = {
+        let (
+            ns_window,
+            ns_view,
+            view,
+            display_link,
+            blur_views,
+            popup_child,
+            popup_parent,
+            active_file_drag,
+            pointer_lock,
+        ) = {
             let mut rec = record.borrow_mut();
             rec.life.close();
             rec.accessibility.clear();
@@ -2508,8 +2867,15 @@ impl WindowRecord {
                 std::mem::take(&mut rec.blur_views),
                 rec.take_popup_child(),
                 rec.popup.as_ref().and_then(|p| p.parent.upgrade()),
+                rec.active_file_drag.take(),
+                rec.pointer_lock.take(),
             )
         };
+        drop(pointer_lock);
+        if let Some(active) = active_file_drag {
+            active.source.clear_handlers();
+            let _ = active.result.send(Ok(false));
+        }
         if let Some(child) = popup_child {
             Self::dismiss_popup_tree(&child);
         }
@@ -2603,6 +2969,7 @@ impl WindowRecord {
                 let app = NSApplication::sharedApplication(mtm);
                 if let Some(event) = app.currentEvent() {
                     if event.clickCount() == 2 && resizable {
+                        life.sync_normal_frame_from_window();
                         ns_window.zoom(None);
                     } else {
                         ns_window.performWindowDragWithEvent(&event);
@@ -2626,6 +2993,7 @@ impl WindowRecord {
                 ns_window.miniaturize(None);
             }
             WindowControl::ToggleMaximize => {
+                life.sync_normal_frame_from_window();
                 ns_window.zoom(None);
             }
             WindowControl::ToggleDecorations => {
@@ -2780,7 +3148,7 @@ impl WindowRecord {
         let new_size = view_size(&self.ns_view);
         let new_scale = window_scale(&self.ns_window);
         if new_size != self.size || new_scale != self.scale {
-            if new_size != self.size && !self.blur_rects.is_empty() {
+            if !self.blur_rects.is_empty() {
                 self.blur_dirty = true;
             }
             self.size = new_size;
@@ -3046,6 +3414,97 @@ fn blur_rect_to_view_frame(rect: SurfaceRect, view_height: f64) -> Option<NSRect
     let x = f64::from(rect.origin.x);
     let y = view_height - f64::from(rect.origin.y) - height;
     Some(NSRect::new(NSPoint::new(x, y), NSSize::new(width, height)))
+}
+
+fn has_rounded_corners(radii: solor::style::Corners<solor::Pixels>) -> bool {
+    radii.top_left.get() > 0.0
+        || radii.top_right.get() > 0.0
+        || radii.bottom_right.get() > 0.0
+        || radii.bottom_left.get() > 0.0
+}
+
+fn render_rounded_mask_rgba(
+    width_pt: f64,
+    height_pt: f64,
+    radii: solor::style::Corners<solor::Pixels>,
+    scale: RasterScale,
+) -> Option<(DeviceSize, Vec<u8>)> {
+    if !has_rounded_corners(radii) || width_pt <= 0.0 || height_pt <= 0.0 {
+        return None;
+    }
+    let scale_f = scale.0.clamp(1.0, 4.0);
+    let w = (width_pt * scale_f).round().clamp(1.0, 4096.0) as u32;
+    let h = (height_pt * scale_f).round().clamp(1.0, 4096.0) as u32;
+    let wf = width_pt as f32;
+    let hf = height_pt as f32;
+    let mut tl = radii.top_left.get().max(0.0);
+    let mut tr = radii.top_right.get().max(0.0);
+    let mut br = radii.bottom_right.get().max(0.0);
+    let mut bl = radii.bottom_left.get().max(0.0);
+    let factor = [
+        if tl + tr > 0.0 { wf / (tl + tr) } else { 1.0 },
+        if bl + br > 0.0 { wf / (bl + br) } else { 1.0 },
+        if tl + bl > 0.0 { hf / (tl + bl) } else { 1.0 },
+        if tr + br > 0.0 { hf / (tr + br) } else { 1.0 },
+    ]
+    .into_iter()
+    .fold(1.0_f32, f32::min);
+    tl *= factor;
+    tr *= factor;
+    br *= factor;
+    bl *= factor;
+
+    let half_w = wf * 0.5;
+    let half_h = hf * 0.5;
+    let inv_scale = 1.0 / (scale_f as f32);
+    let aa_scale = scale_f as f32;
+    let mut rgba = vec![0u8; (w as usize) * (h as usize) * 4];
+    for py in 0..h {
+        let ly = (py as f32 + 0.5) * inv_scale - half_h;
+        let row = (py as usize) * (w as usize) * 4;
+        for px_i in 0..w {
+            let lx = (px_i as f32 + 0.5) * inv_scale - half_w;
+            let r = match (lx >= 0.0, ly >= 0.0) {
+                (false, false) => tl,
+                (true, false) => tr,
+                (true, true) => br,
+                (false, true) => bl,
+            };
+            let qx = lx.abs() - (half_w - r);
+            let qy = ly.abs() - (half_h - r);
+            let outside = qx.max(0.0).hypot(qy.max(0.0));
+            let inside = qx.max(qy).min(0.0);
+            let sdf = outside + inside - r;
+            let alpha = ((0.5 - sdf * aa_scale).clamp(0.0, 1.0) * 255.0).round() as u8;
+            let idx = row + (px_i as usize) * 4;
+            rgba[idx] = alpha;
+            rgba[idx + 1] = alpha;
+            rgba[idx + 2] = alpha;
+            rgba[idx + 3] = alpha;
+        }
+    }
+    Some((
+        DeviceSize {
+            width: w,
+            height: h,
+        },
+        rgba,
+    ))
+}
+
+fn create_rounded_mask_image(
+    size: NSSize,
+    radii: solor::style::Corners<solor::Pixels>,
+    scale: RasterScale,
+) -> Option<Retained<NSImage>> {
+    let (physical, rgba) = render_rounded_mask_rgba(size.width, size.height, radii, scale)?;
+    let cg_image =
+        crate::buffer::create_cg_image(&rgba, physical, WindowBackground::Transparent).ok()?;
+    Some(NSImage::initWithCGImage_size(
+        NSImage::alloc(),
+        &cg_image,
+        size,
+    ))
 }
 
 fn style_mask_for(native_decorations: bool, resizable: bool) -> NSWindowStyleMask {

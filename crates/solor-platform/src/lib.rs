@@ -16,6 +16,8 @@ pub use notifications::{
 };
 mod resources;
 mod sharing;
+#[cfg(target_os = "macos")]
+pub use solor_macos::MacWindowExt;
 #[cfg(all(feature = "notifications", target_os = "windows"))]
 pub use solor_windows::WindowsNotificationRegistration;
 #[cfg(target_os = "windows")]
@@ -336,14 +338,18 @@ pub async fn set_jump_list(list: JumpList) -> Result<()> {
     }
 }
 
-/// Reports an opened file to Windows Recent Documents. Other platforms return Unsupported.
-/// Visibility depends on file associations and the user's history settings.
+/// Reports an opened file to Windows Recent Documents or macOS `NSDocumentController`.
+/// Other platforms return Unsupported. Visibility depends on file associations and user settings.
 pub async fn add_recent_document(path: impl AsRef<std::path::Path>) -> Result<()> {
     #[cfg(target_os = "windows")]
     {
         solor_windows::add_recent_document(path.as_ref()).await
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "macos")]
+    {
+        solor_macos::add_recent_document(path.as_ref())
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     {
         drop(path);
         Err(std::io::Error::from(std::io::ErrorKind::Unsupported).into())
@@ -478,11 +484,11 @@ fn unsupported_popup<T>() -> Result<T> {
 }
 
 impl Application {
-    /// Lists desktop displays on Windows. Other hosts return `Unsupported`.
+    /// Lists desktop displays on macOS and Windows. Other hosts return `Unsupported`.
     pub fn displays(&self) -> Result<Vec<DisplayInfo>> {
-        #[cfg(target_os = "windows")]
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
         return self.windows.displays();
-        #[cfg(not(target_os = "windows"))]
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
         Err(std::io::Error::from(std::io::ErrorKind::Unsupported).into())
     }
 
@@ -499,9 +505,9 @@ impl Application {
         &self,
         listener: impl FnMut(Vec<DisplayInfo>) + 'static,
     ) -> Result<WindowSubscription> {
-        #[cfg(target_os = "windows")]
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
         return self.windows.observe_displays(listener);
-        #[cfg(not(target_os = "windows"))]
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
         {
             let _ = listener;
             Err(std::io::Error::from(std::io::ErrorKind::Unsupported).into())

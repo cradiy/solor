@@ -211,3 +211,49 @@ fn system_drag_session_validates_inputs_and_clears_after_completion() {
             .is_err()
     );
 }
+
+#[test]
+fn file_drag_validates_paths_popup_and_closed_windows() {
+    use std::path::PathBuf;
+    use std::task::{Context, Poll, Waker};
+
+    fn poll_ready(mut fut: solor::platform::FileDrag) -> std::io::Result<bool> {
+        let waker = Waker::noop();
+        let mut cx = Context::from_waker(waker);
+        match fut.as_mut().poll(&mut cx) {
+            Poll::Ready(res) => res,
+            Poll::Pending => panic!("expected immediate result"),
+        }
+    }
+
+    let revisit = Rc::new(Cell::new(false));
+    let popup = crate::life::WindowLife::new_popup(revisit.clone(), Rc::new(|| {}));
+    let popup_handle = popup.handle();
+    let popup_res = poll_ready(popup_handle.drag_files(vec![PathBuf::from("/tmp/test")]));
+    assert_eq!(
+        popup_res.unwrap_err().kind(),
+        std::io::ErrorKind::Unsupported
+    );
+
+    let life = crate::life::WindowLife::new(revisit, Weak::new(), false, Rc::new(|| {}));
+    let handle = life.handle();
+
+    let empty_res = poll_ready(handle.drag_files(Vec::new()));
+    assert_eq!(
+        empty_res.unwrap_err().kind(),
+        std::io::ErrorKind::InvalidInput
+    );
+
+    let rel_res = poll_ready(handle.drag_files(vec![PathBuf::from("relative.txt")]));
+    assert_eq!(
+        rel_res.unwrap_err().kind(),
+        std::io::ErrorKind::InvalidInput
+    );
+
+    handle.close();
+    let closed_res = poll_ready(handle.drag_files(vec![PathBuf::from("/tmp/test")]));
+    assert_eq!(
+        closed_res.unwrap_err().kind(),
+        std::io::ErrorKind::BrokenPipe
+    );
+}

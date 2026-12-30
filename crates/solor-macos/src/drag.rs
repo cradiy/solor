@@ -10,10 +10,12 @@ use objc2::{
 use objc2_app_kit::{
     NSApplication, NSDragOperation, NSDraggingContext, NSDraggingInfo, NSDraggingItem,
     NSDraggingItemEnumerationOptions, NSDraggingSession, NSDraggingSource, NSEvent, NSEventType,
-    NSImage, NSPasteboardReadingOptionKey, NSView,
+    NSImage, NSPasteboardItem, NSPasteboardReadingOptionKey, NSPasteboardTypeFileURL, NSView,
+    NSWorkspace,
 };
 use objc2_foundation::{
-    NSArray, NSDictionary, NSInteger, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString,
+    NSArray, NSDictionary, NSInteger, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize,
+    NSString, NSURL,
 };
 use solor::{
     layout::{Origin, Size},
@@ -227,8 +229,15 @@ impl PlatformDragSession for MacDragSession {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DragOperationMode {
+    InternalWithinApplication,
+    ExternalFileCopy,
+}
+
 pub(crate) struct DragSourceIvars {
     drag_id: Cell<SystemDragId>,
+    mode: Cell<DragOperationMode>,
     on_moved: RefCell<Option<DragMovedCallback>>,
     on_ended: RefCell<Option<DragEndedCallback>>,
 }
@@ -248,10 +257,15 @@ define_class!(
             _session: &NSDraggingSession,
             context: NSDraggingContext,
         ) -> NSDragOperation {
-            if context == NSDraggingContext::WithinApplication {
-                NSDragOperation::Move
-            } else {
-                NSDragOperation::None
+            match self.ivars().mode.get() {
+                DragOperationMode::InternalWithinApplication => {
+                    if context == NSDraggingContext::WithinApplication {
+                        NSDragOperation::Move
+                    } else {
+                        NSDragOperation::None
+                    }
+                }
+                DragOperationMode::ExternalFileCopy => NSDragOperation::Copy,
             }
         }
 
@@ -296,8 +310,38 @@ impl SolorDragSource {
         on_ended: DragEndedCallback,
         mtm: MainThreadMarker,
     ) -> Retained<Self> {
+        Self::with_mode(
+            drag_id,
+            DragOperationMode::InternalWithinApplication,
+            on_moved,
+            on_ended,
+            mtm,
+        )
+    }
+
+    pub(crate) fn new_file_copy(
+        on_ended: DragEndedCallback,
+        mtm: MainThreadMarker,
+    ) -> Retained<Self> {
+        Self::with_mode(
+            SystemDragId::new(0),
+            DragOperationMode::ExternalFileCopy,
+            Rc::new(|| {}),
+            on_ended,
+            mtm,
+        )
+    }
+
+    fn with_mode(
+        drag_id: SystemDragId,
+        mode: DragOperationMode,
+        on_moved: DragMovedCallback,
+        on_ended: DragEndedCallback,
+        mtm: MainThreadMarker,
+    ) -> Retained<Self> {
         let allocated = mtm.alloc::<Self>().set_ivars(DragSourceIvars {
             drag_id: Cell::new(drag_id),
+            mode: Cell::new(mode),
             on_moved: RefCell::new(Some(on_moved)),
             on_ended: RefCell::new(Some(on_ended)),
         });
@@ -312,6 +356,71 @@ impl SolorDragSource {
         *self.ivars().on_moved.borrow_mut() = None;
         *self.ivars().on_ended.borrow_mut() = None;
     }
+}
+
+pub(crate) fn is_pointer_drag_event(event: &NSEvent) -> bool {
+    matches!(
+        event.r#type(),
+        NSEventType::LeftMouseDown
+            | NSEventType::LeftMouseDragged
+            | NSEventType::RightMouseDown
+            | NSEventType::RightMouseDragged
+            | NSEventType::OtherMouseDown
+            | NSEventType::OtherMouseDragged
+    )
+}
+
+pub(crate) fn build_file_drag_items(
+    paths: &[std::path::PathBuf],
+    pointer_view: NSPoint,
+) -> Result<Retained<NSArray<NSDraggingItem>>> {
+    let workspace = NSWorkspace::sharedWorkspace();
+    let mut items = Vec::with_capacity(paths.len());
+    for (index, path) in paths.iter().enumerate() {
+        let Some(path_str) = path.to_str() else {
+            anyhow::bail!("file path is not valid UTF-8");
+        };
+        let ns_path = NSString::from_str(path_str);
+        let file_url = NSURL::fileURLWithPath(&ns_path);
+        let url_string = file_url
+            .absoluteString()
+            .ok_or_else(|| anyhow::anyhow!("could not construct file URL"))?;
+
+        let pasteboard_item = NSPasteboardItem::new();
+        #[allow(unsafe_code)]
+        // SAFETY: `NSPasteboardTypeFileURL` is an immutable AppKit constant.
+        let ok = unsafe { pasteboard_item.setString_forType(&url_string, NSPasteboardTypeFileURL) };
+        ensure!(ok, "could not write file URL to drag pasteboard item");
+
+        let icon = workspace.iconForFile(&ns_path);
+        let icon_size = Size {
+            width: px(32.0),
+            height: px(32.0),
+        };
+        icon.setSize(NSSize::new(32.0, 32.0));
+        let offset = (index as f64) * 6.0;
+        let frame = drag_frame_in_view(
+            NSPoint::new(pointer_view.x + offset, pointer_view.y - offset),
+            icon_size,
+            Origin {
+                x: px(16.0),
+                y: px(16.0),
+            },
+        );
+        let dragging_item = NSDraggingItem::initWithPasteboardWriter(
+            NSDraggingItem::alloc(),
+            ProtocolObject::from_ref(&*pasteboard_item),
+        );
+        let contents: &AnyObject = &icon;
+        #[allow(unsafe_code)]
+        // SAFETY: `contents` is a retained `NSImage` valid for setting the dragging item image.
+        unsafe {
+            dragging_item.setDraggingFrame_contents(frame, Some(contents));
+        }
+        items.push(dragging_item);
+    }
+    let refs: Vec<&NSDraggingItem> = items.iter().map(|item| &**item).collect();
+    Ok(NSArray::from_slice(&refs))
 }
 
 pub(crate) struct PendingSystemDrag {
