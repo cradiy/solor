@@ -3537,8 +3537,8 @@ fn compare_scrolling_svg(
 ) -> Result<()> {
     let art = solor::SvgAsset::from_bytes(
         br#"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20">
-          <linearGradient id="band"><stop stop-color="blue"/><stop offset="1" stop-color="blue"/></linearGradient>
-          <path fill="red" d="M0 0h20v6H0z"/><path fill="url(#band)" d="M0 12h20v8H0z"/>
+          <path fill="red" d="M0 0h20v6H0z"/>
+          <path stroke="blue" stroke-width="8" d="M0 16H20"/>
         </svg>"#,
     )?;
     let mut ui = Ui::new();
@@ -3646,6 +3646,40 @@ fn check_svg_path_preview(
     let logical = size(128., 64.);
     let scale = RasterScale(1.25);
     let buffer = scale.buffer_size(logical)?;
+    let gradients = solor::SvgAsset::from_bytes(
+        br#"<svg xmlns="http://www.w3.org/2000/svg" width="64" height="32">
+          <linearGradient id="a" x1=".2" x2=".6" y2=".3" gradientTransform="skewX(28)" spreadMethod="reflect">
+            <stop stop-color="red"/><stop offset="1" stop-color="blue" stop-opacity=".2"/>
+          </linearGradient>
+          <radialGradient id="b" r=".3" spreadMethod="repeat">
+            <stop stop-color="blue"/><stop offset=".5" stop-color="lime"/><stop offset="1" stop-color="blue"/>
+          </radialGradient>
+          <g transform="scale(2 1)">
+            <rect width="16" height="32" fill="url(#a)"/>
+            <rect x="16" width="16" height="32" fill="url(#b)" fill-opacity=".7"/>
+          </g>
+        </svg>"#,
+    )?;
+    let mut ui = Ui::new();
+    let art = ui.context().signal(gradients.clone());
+    let view = ui.mount(component(move |_| {
+        solor::svg(art).w_full().h_full().preserve_colors()
+    }))?;
+    ui.layout(view, logical)?;
+    let reference = Surface::draw_view(&ui.record_frame(view)?, buffer, scale)?;
+    ui.context().set(art, gradients.with_zoom_preview(true))?;
+    ui.flush()?;
+    ui.layout(view, logical)?;
+    let before = renderer.cache_stats().images.misses;
+    let frame = ui.record_frame(view)?;
+    let gpu = pixels(device, queue, renderer, &frame, buffer, scale)?;
+    assert_eq!(renderer.cache_stats().images.misses, before);
+    assert!(
+        gpu.iter()
+            .zip(&reference.rgba)
+            .all(|(a, b)| a.abs_diff(*b) <= 2)
+    );
+
     for (stroke, tint) in [
         ("", None),
         (r#"stroke="blue" stroke-width="0.5""#, None),

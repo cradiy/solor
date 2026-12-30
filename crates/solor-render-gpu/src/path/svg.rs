@@ -25,11 +25,7 @@ pub(crate) fn record_svg(
         _ => return false,
     };
     let tree = asset.tree();
-    if !tree.linear_gradients().is_empty()
-        || !tree.radial_gradients().is_empty()
-        || !tree.patterns().is_empty()
-        || !tree.clip_paths().is_empty()
-    {
+    if !tree.patterns().is_empty() || !tree.clip_paths().is_empty() {
         return false;
     }
     let transform = Transform::from_row(
@@ -49,7 +45,7 @@ pub(crate) fn record_svg(
         quads,
         edges,
         // Bound subdivision memory separately from the area covered by overlapping paths.
-        remaining_vertices: 32 * 1024,
+        remaining_items: 32 * 1024,
         remaining_edge_samples: 32.
             * (visible.right - visible.left) as f64
             * (visible.bottom - visible.top) as f64,
@@ -70,7 +66,7 @@ struct Preview<'a> {
     size: DeviceSize,
     quads: &'a mut Vec<[[f32; 4]; 6]>,
     edges: &'a mut Vec<[[f32; 4]; 2]>,
-    remaining_vertices: usize,
+    remaining_items: usize,
     remaining_edge_samples: f64,
 }
 
@@ -99,9 +95,6 @@ impl Preview<'_> {
         let Some(fill) = path.fill() else {
             return Some(());
         };
-        let usvg::Paint::Color(color) = fill.paint() else {
-            return None;
-        };
         let b = path.abs_bounding_box().transform(self.transform)?;
         let clip = self.visible.intersect(Clip {
             left: b.left().floor() as i64,
@@ -113,14 +106,11 @@ impl Preview<'_> {
             return Some(());
         }
         let transform = self.transform.pre_concat(path.abs_transform());
-        let contours = contours(path, transform, clip, &mut self.remaining_vertices)?;
+        let contours = contours(path, transform, clip, &mut self.remaining_items)?;
         let first = self.quads.len();
-        let color = self
-            .tint
-            .unwrap_or(Rgba::new(color.red, color.green, color.blue, 255));
-        let paint = Rgba {
-            alpha: fill.opacity().to_u8(),
-            ..color
+        let paint = match fill.paint() {
+            usvg::Paint::Color(c) => Paint::Solid(self.color(*c, fill.opacity())),
+            _ => Paint::SvgGradient(self.gradient(fill, transform)?),
         };
         let rule = match fill.rule() {
             usvg::FillRule::NonZero => FillRule::NonZero,
@@ -130,7 +120,7 @@ impl Preview<'_> {
             origin: Origin::default(),
             contours: &contours,
             clip: None,
-            paint: Paint::Solid(paint),
+            paint,
             kind: Kind::Fill(rule),
         }
         .record_clipped(clip, self.size, RasterScale::ONE, self.quads, self.edges)
@@ -141,6 +131,64 @@ impl Preview<'_> {
         }
         (self.remaining_edge_samples >= 0.).then_some(())
     }
+
+    fn color(&self, c: usvg::Color, opacity: usvg::Opacity) -> Rgba {
+        Rgba {
+            alpha: opacity.to_u8(),
+            ..self.tint.unwrap_or(Rgba::new(c.red, c.green, c.blue, 255))
+        }
+    }
+
+    fn gradient(&mut self, fill: &usvg::Fill, path: Transform) -> Option<Gradient> {
+        // Map device pixels back through the SVG paint transform before projecting
+        // onto the gradient axis. Projecting the transformed endpoints loses skew.
+        let (base, projection, kind): (&usvg::BaseGradient, _, _) = match fill.paint() {
+            usvg::Paint::LinearGradient(g) => {
+                let (dx, dy) = (g.x2() - g.x1(), g.y2() - g.y1());
+                let len2 = dx * dx + dy * dy;
+                let axis = Transform::from_row(dx / len2, 0., dy / len2, 0., 0., 0.)
+                    .pre_translate(-g.x1(), -g.y1());
+                (g, axis, -1.)
+            }
+            usvg::Paint::RadialGradient(g)
+                if g.cx() == g.fx() && g.cy() == g.fy() && g.fr().get() == 0. =>
+            {
+                let scale = g.r().get().recip();
+                let circle = Transform::from_scale(scale, scale).pre_translate(-g.cx(), -g.cy());
+                (g, circle, -2.)
+            }
+            _ => return None,
+        };
+        let transform = projection.pre_concat(path.pre_concat(base.transform()).invert()?);
+        let stops = base.stops();
+        if !transform.is_finite() || stops.is_empty() {
+            return None;
+        }
+        self.remaining_items = self.remaining_items.checked_sub(stops.len())?;
+        let first = self.edges.len();
+        for stop in stops {
+            let color = self.color(stop.color(), stop.opacity() * fill.opacity());
+            self.edges
+                .push([crate::rgba(color), [stop.offset().get(), 1., 0., 0.]]);
+        }
+        let spread = match base.spread_method() {
+            usvg::SpreadMethod::Pad => 0.,
+            usvg::SpreadMethod::Repeat => 1.,
+            usvg::SpreadMethod::Reflect => 2.,
+        };
+        let index = self.edges.len();
+        self.edges.push([
+            [first as f32, stops.len() as f32, spread, 0.],
+            [1., kind, 0., 0.],
+        ]);
+        Some(Gradient { transform, index })
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Gradient {
+    pub transform: Transform,
+    pub index: usize,
 }
 
 fn contours(

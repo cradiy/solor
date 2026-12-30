@@ -20,6 +20,7 @@ enum Kind {
 enum Paint<'a> {
     Solid(Rgba),
     Brush(Brush<'a>),
+    SvgGradient(svg::Gradient),
     Image(&'a solor::ImageFill),
     Shader(&'a solor::ShaderFill),
 }
@@ -93,7 +94,7 @@ impl<'a> Path<'a> {
             Paint::Shader(fill) => {
                 Material::Effect(renderer.effect_pipeline(&fill.shader, effect::Target::Path)?)
             }
-            Paint::Solid(_) | Paint::Brush(_) => Material::Path,
+            Paint::Solid(_) | Paint::Brush(_) | Paint::SvgGradient(_) => Material::Path,
         })
     }
 
@@ -173,6 +174,7 @@ impl<'a> Path<'a> {
         }
         let paint_box = match self.paint {
             Paint::Solid(_) => [0.; 4],
+            Paint::SvgGradient(g) => [g.transform.tx, g.transform.ty, 0., 0.],
             _ => {
                 if !strips
                     .iter()
@@ -200,6 +202,10 @@ impl<'a> Path<'a> {
         };
         let (params, paint_arg) = match self.paint {
             Paint::Solid(c) => (super::rgba(c), 0.),
+            Paint::SvgGradient(g) => {
+                let t = g.transform;
+                ([t.sx, t.kx, t.ky, t.sy], g.index as f32)
+            }
             Paint::Brush(brush) => {
                 let extent = Size {
                     width: px(paint_box[2]),
