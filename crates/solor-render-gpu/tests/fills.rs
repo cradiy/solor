@@ -3556,7 +3556,7 @@ fn compare_scrolling_svg(
     let art = solor::SvgAsset::from_bytes(
         br#"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20">
           <path fill="red" d="M0 0h20v6H0z"/>
-          <path stroke="blue" stroke-width="8" d="M0 16H20"/>
+          <path stroke="blue" stroke-width="8" stroke-dasharray="12 2" d="M0 16H20"/>
         </svg>"#,
     )?;
     let mut ui = Ui::new();
@@ -3675,6 +3675,9 @@ fn check_svg_path_preview(
           <g transform="scale(2 1)">
             <rect width="16" height="32" fill="url(#a)"/>
             <rect x="16" width="16" height="32" fill="url(#b)" fill-opacity=".7"/>
+            <rect x="4" y="8" width="8" height="16" fill="lime"
+                  stroke="url(#b)" stroke-width="4" paint-order="stroke fill"/>
+            <path d="M20 8H28V24H20Z" fill="blue" stroke="red" stroke-opacity=".5" stroke-width="4"/>
           </g>
         </svg>"#,
     )?;
@@ -3700,7 +3703,10 @@ fn check_svg_path_preview(
 
     for (stroke, tint) in [
         ("", None),
-        (r#"stroke="blue" stroke-width="0.5""#, None),
+        (
+            r#"stroke="blue" stroke-width="0.5" stroke-dasharray="2 1""#,
+            None,
+        ),
         ("", Some(rgb(0x0000ff))),
         ("", Some(rgba(0x0000ff80))),
     ] {
@@ -3745,7 +3751,7 @@ fn check_svg_path_preview(
                 // The green edge starts at x = 120.25 device pixels.
                 assert!(pixel(120)[0].abs_diff(64) <= 1);
             }
-            // A late stroke forces raster fallback. The translucent red must be drawn only once.
+            // A dashed stroke forces raster fallback. The translucent red must be drawn only once.
             assert!(pixel(40)[1].abs_diff(127) <= 1);
             assert_eq!(
                 stats.images.misses - before.images.misses,

@@ -7,7 +7,10 @@ use solor::{
     raster::{Clip, DeviceSize, RasterScale},
 };
 use std::rc::Rc;
-use usvg::{Node, Transform, tiny_skia_path::PathSegment};
+use usvg::{
+    Node, PaintOrder, Transform,
+    tiny_skia_path::{self, PathSegment, PathStroker},
+};
 
 pub(crate) fn record_svg(
     asset: &SvgAsset,
@@ -46,6 +49,8 @@ pub(crate) fn record_svg(
         edges,
         // Bound subdivision memory separately from the area covered by overlapping paths.
         remaining_items: 32 * 1024,
+        // Outlining dense linework can cost more than reusing a raster preview.
+        remaining_stroke_segments: 96,
         remaining_edge_samples: 32.
             * (visible.right - visible.left) as f64
             * (visible.bottom - visible.top) as f64,
@@ -67,6 +72,7 @@ struct Preview<'a> {
     quads: &'a mut Vec<[[f32; 4]; 6]>,
     edges: &'a mut Vec<[[f32; 4]; 2]>,
     remaining_items: usize,
+    remaining_stroke_segments: usize,
     remaining_edge_samples: f64,
 }
 
@@ -79,10 +85,7 @@ impl Preview<'_> {
             match node {
                 Node::Group(child) => self.group(child)?,
                 Node::Path(path) if !path.is_visible() => continue,
-                Node::Path(path)
-                    if path.stroke().is_none()
-                        && path.rendering_mode().use_shape_antialiasing() =>
-                {
+                Node::Path(path) if path.rendering_mode().use_shape_antialiasing() => {
                     self.path(path)?
                 }
                 _ => return None,
@@ -92,10 +95,8 @@ impl Preview<'_> {
     }
 
     fn path(&mut self, path: &usvg::Path) -> Option<()> {
-        let Some(fill) = path.fill() else {
-            return Some(());
-        };
-        let b = path.abs_bounding_box().transform(self.transform)?;
+        let transform = self.transform.pre_concat(path.abs_transform());
+        let b = path.stroke_bounding_box().transform(transform)?;
         let clip = self.visible.intersect(Clip {
             left: b.left().floor() as i64,
             top: b.top().floor() as i64,
@@ -105,16 +106,67 @@ impl Preview<'_> {
         if clip.empty() {
             return Some(());
         }
-        let transform = self.transform.pre_concat(path.abs_transform());
+        if path.paint_order() == PaintOrder::StrokeAndFill {
+            self.stroke(path, transform, clip)?;
+        }
+        if let Some(fill) = path.fill() {
+            let rule = match fill.rule() {
+                usvg::FillRule::NonZero => FillRule::NonZero,
+                usvg::FillRule::EvenOdd => FillRule::EvenOdd,
+            };
+            self.paint(
+                path.data(),
+                transform,
+                clip,
+                fill.paint(),
+                fill.opacity(),
+                rule,
+            )?;
+        }
+        if path.paint_order() == PaintOrder::FillAndStroke {
+            self.stroke(path, transform, clip)?;
+        }
+        Some(())
+    }
+
+    fn stroke(&mut self, path: &usvg::Path, transform: Transform, clip: Clip) -> Option<()> {
+        let Some(stroke) = path.stroke() else {
+            return Some(());
+        };
+        if stroke.dasharray().is_some() {
+            return None;
+        }
+        self.remaining_stroke_segments = self
+            .remaining_stroke_segments
+            .checked_sub(path.data().len())?;
+        // Build the outline before applying the SVG transform so skew and nonuniform
+        // scaling also affect the pen, caps and joins.
+        let scale = PathStroker::compute_resolution_scale(&transform);
+        let outline = path.data().stroke(&stroke.to_tiny_skia(), scale)?;
+        self.paint(
+            &outline,
+            transform,
+            clip,
+            stroke.paint(),
+            stroke.opacity(),
+            FillRule::NonZero,
+        )
+    }
+
+    fn paint(
+        &mut self,
+        path: &tiny_skia_path::Path,
+        transform: Transform,
+        clip: Clip,
+        paint: &usvg::Paint,
+        opacity: usvg::Opacity,
+        rule: FillRule,
+    ) -> Option<()> {
         let contours = contours(path, transform, clip, &mut self.remaining_items)?;
         let first = self.quads.len();
-        let paint = match fill.paint() {
-            usvg::Paint::Color(c) => Paint::Solid(self.color(*c, fill.opacity())),
-            _ => Paint::SvgGradient(self.gradient(fill, transform)?),
-        };
-        let rule = match fill.rule() {
-            usvg::FillRule::NonZero => FillRule::NonZero,
-            usvg::FillRule::EvenOdd => FillRule::EvenOdd,
+        let paint = match paint {
+            usvg::Paint::Color(c) => Paint::Solid(self.color(*c, opacity)),
+            _ => Paint::SvgGradient(self.gradient(paint, opacity, transform)?),
         };
         Path {
             origin: Origin::default(),
@@ -139,10 +191,15 @@ impl Preview<'_> {
         }
     }
 
-    fn gradient(&mut self, fill: &usvg::Fill, path: Transform) -> Option<Gradient> {
+    fn gradient(
+        &mut self,
+        paint: &usvg::Paint,
+        opacity: usvg::Opacity,
+        path: Transform,
+    ) -> Option<Gradient> {
         // Map device pixels back through the SVG paint transform before projecting
         // onto the gradient axis. Projecting the transformed endpoints loses skew.
-        let (base, projection, kind): (&usvg::BaseGradient, _, _) = match fill.paint() {
+        let (base, projection, kind): (&usvg::BaseGradient, _, _) = match paint {
             usvg::Paint::LinearGradient(g) => {
                 let (dx, dy) = (g.x2() - g.x1(), g.y2() - g.y1());
                 let len2 = dx * dx + dy * dy;
@@ -167,7 +224,7 @@ impl Preview<'_> {
         self.remaining_items = self.remaining_items.checked_sub(stops.len())?;
         let first = self.edges.len();
         for stop in stops {
-            let color = self.color(stop.color(), stop.opacity() * fill.opacity());
+            let color = self.color(stop.color(), stop.opacity() * opacity);
             self.edges
                 .push([crate::rgba(color), [stop.offset().get(), 1., 0., 0.]]);
         }
@@ -192,13 +249,13 @@ pub(super) struct Gradient {
 }
 
 fn contours(
-    path: &usvg::Path,
+    path: &tiny_skia_path::Path,
     transform: Transform,
     clip: Clip,
     vertices: &mut usize,
 ) -> Option<Vec<Rc<[Origin]>>> {
     // Keep subpixel precision and bound the subdivision of each individual curve.
-    let b = path.data().bounds().transform(transform)?;
+    let b = path.bounds().transform(transform)?;
     if [b.left(), b.top(), b.right(), b.bottom()]
         .iter()
         .any(|v| v.abs() >= (1 << 20) as f32)
@@ -212,7 +269,7 @@ fn contours(
     let mut contours = Vec::new();
     let mut points = Vec::new();
     let mut from = Point::ZERO;
-    for segment in path.data().segments() {
+    for segment in path.segments() {
         let to = match segment {
             PathSegment::MoveTo(p) => {
                 if !points.is_empty() {
