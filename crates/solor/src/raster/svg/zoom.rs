@@ -87,17 +87,19 @@ impl Sampling<'_> {
     }
 }
 
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 impl Request {
-    fn rasterize(self) -> io::Result<Vec<u8>> {
-        if self.mask {
-            self.raster.mask()
-        } else {
-            self.raster.rgba()
-        }
+    async fn run(self) -> io::Result<Vec<u8>> {
+        solor_io::run_blocking_when_ready(move || self.raster.rasterize(self.mask)).await?
     }
 }
 
-type RasterTask = Pin<Box<dyn Future<Output = io::Result<Vec<u8>>>>>;
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+type RasterPixels = js_sys::Uint8Array;
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+type RasterPixels = Vec<u8>;
+
+type RasterTask = Pin<Box<dyn Future<Output = io::Result<RasterPixels>>>>;
 
 // Each window has at most one running raster and one replaceable destination.
 // Recheck the destination on both completion and presentation.
@@ -128,6 +130,8 @@ impl Zoom {
                     return;
                 };
                 if self.wanted.as_ref() == Some(request) {
+                    #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+                    let result = result.map(|pixels| pixels.to_vec());
                     self.ready = Some(result);
                 }
                 self.running = None;
@@ -136,9 +140,7 @@ impl Zoom {
             let Some(request) = self.wanted.clone() else {
                 break;
             };
-            let job = request.clone();
-            let task =
-                async move { solor_io::run_blocking_when_ready(move || job.rasterize()).await? };
+            let task = request.clone().run();
             self.running = Some((request, Box::pin(task)));
         }
     }
@@ -158,7 +160,7 @@ impl Zoom {
         bounds: [f64; 4],
         now: Instant,
     ) -> Option<Prediction> {
-        if previous.tree.0.as_ptr() != Arc::as_ptr(sampling.asset.tree()) {
+        if previous.tree.0.as_ptr() != Arc::as_ptr(&sampling.asset.document) {
             return None;
         }
         // Direct GPU paths never request a raster. Only speculate on a crop
@@ -225,7 +227,7 @@ impl Zoom {
                 let prev = self.previews.insert(
                     slot,
                     Preview {
-                        tree: Tree(Arc::downgrade(asset.tree())),
+                        tree: Tree(Arc::downgrade(&asset.document)),
                         bounds: rect,
                         sampled: now,
                     },
@@ -252,7 +254,7 @@ impl Zoom {
             let Some(prev) = self.previews.get(&slot) else {
                 continue;
             };
-            if waker.is_none() || prev.tree.0.as_ptr() != Arc::as_ptr(asset.tree()) {
+            if waker.is_none() || prev.tree.0.as_ptr() != Arc::as_ptr(&asset.document) {
                 self.previews.remove(&slot);
                 continue;
             }
@@ -307,6 +309,17 @@ impl Zoom {
             }
         }
         frame.zoom.set(prepared);
+        // Dropping a Web task stops its worker. Only interrupt it for an
+        // exact crop, not for every change in the predicted zoom direction.
+        #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+        if let Some(exact) = &next
+            && self
+                .running
+                .as_ref()
+                .is_some_and(|(running, _)| running != exact)
+        {
+            self.running = None;
+        }
         self.preloading = next.is_none() && preload.is_some();
         let next = next.or(preload);
         if next != self.wanted {

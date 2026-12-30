@@ -1,5 +1,5 @@
 //! Named resources supplied by applications and reusable component libraries.
-use crate::{SharedString, SvgAsset, Ui};
+use crate::{SharedString, SvgAsset, Ui, element::svg::SvgDocument};
 use anyhow::{Context as _, Result, ensure};
 use std::{
     borrow::Cow,
@@ -67,7 +67,7 @@ pub struct Assets(Option<Rc<Registry>>);
 
 struct Registry {
     source: Box<dyn AssetSource>,
-    trees: RefCell<HashMap<SharedString, Weak<usvg::Tree>>>,
+    trees: RefCell<HashMap<SharedString, Weak<SvgDocument>>>,
 }
 
 impl<T: AssetSource + 'static> From<T> for Assets {
@@ -86,7 +86,7 @@ impl Assets {
             .as_ref()
             .with_context(|| format!("unknown SVG {name}"))?;
         if let Some(tree) = registry.trees.borrow().get(name).and_then(Weak::upgrade) {
-            return Ok(SvgAsset::from_tree(tree));
+            return Ok(SvgAsset::from_document(tree));
         }
         let bytes = registry
             .source
@@ -98,7 +98,7 @@ impl Assets {
         if trees.len() == trees.capacity() {
             trees.retain(|_, t| t.strong_count() > 0);
         }
-        trees.insert(name.clone(), Arc::downgrade(asset.tree()));
+        trees.insert(name.clone(), Arc::downgrade(&asset.document));
         Ok(asset)
     }
 

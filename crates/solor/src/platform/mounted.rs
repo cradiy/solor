@@ -36,7 +36,7 @@ pub struct UiWindow<R> {
     rendered: u64,
     accepted: u64,
     animate: bool,
-    #[cfg(all(feature = "svg-raster", not(target_arch = "wasm32")))]
+    #[cfg(feature = "svg-raster")]
     zoom: Option<Box<crate::raster::svg::Zoom>>,
     text_selection: Option<(u64, crate::text::TextSelectionBounds)>,
 }
@@ -96,7 +96,7 @@ impl<R: ViewRenderer> UiWindow<R> {
             rendered: 0,
             accepted: 0,
             animate: false,
-            #[cfg(all(feature = "svg-raster", not(target_arch = "wasm32")))]
+            #[cfg(feature = "svg-raster")]
             zoom: None,
             text_selection: None,
         })
@@ -195,7 +195,7 @@ impl<R: ViewRenderer> UiWindow<R> {
         })
     }
 
-    #[cfg(all(feature = "svg-raster", not(target_arch = "wasm32")))]
+    #[cfg(feature = "svg-raster")]
     fn refine_zoom(
         &mut self,
         mut recorded: RecordedFrame,
@@ -205,6 +205,11 @@ impl<R: ViewRenderer> UiWindow<R> {
         if std::mem::take(&mut instance.repaints.borrow_mut().painted_zoom_preview)
             || self.zoom.is_some()
         {
+            #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+            if !crate::web_worker::svg_available() {
+                self.zoom = None;
+                return Ok(recorded);
+            }
             let zoom = self.zoom.get_or_insert_with(Default::default);
             zoom.prepare(
                 &mut recorded.frame,
@@ -560,7 +565,7 @@ impl<R: ViewRenderer> WindowHandler<R::Target> for UiWindow<R> {
     }
 
     fn poll_tasks(&mut self, waker: &std::task::Waker) -> Result<()> {
-        #[cfg(all(feature = "svg-raster", not(target_arch = "wasm32")))]
+        #[cfg(feature = "svg-raster")]
         if let Some(zoom) = &mut self.zoom {
             zoom.poll(waker);
         }
@@ -656,7 +661,7 @@ impl<R: ViewRenderer> WindowHandler<R::Target> for UiWindow<R> {
     }
 
     fn next_redraw(&self) -> Option<Instant> {
-        #[cfg(all(feature = "svg-raster", not(target_arch = "wasm32")))]
+        #[cfg(feature = "svg-raster")]
         if self.zoom.as_ref().is_some_and(|zoom| zoom.ready()) {
             return Some(Instant::now());
         }
@@ -669,7 +674,7 @@ impl<R: ViewRenderer> WindowHandler<R::Target> for UiWindow<R> {
         scale: RasterScale,
     ) -> Result<<R::Target as Presentation>::Frame<'_>> {
         let recorded = self.record(size)?;
-        #[cfg(all(feature = "svg-raster", not(target_arch = "wasm32")))]
+        #[cfg(feature = "svg-raster")]
         let recorded = self.refine_zoom(recorded, scale)?;
         let (output, token) = recorded.render(&mut self.renderer, scale, &self.ui)?;
         self.prepared = Some(token);
@@ -684,7 +689,7 @@ impl<R: ViewRenderer> WindowHandler<R::Target> for UiWindow<R> {
     }
 
     fn trim_idle(&mut self) {
-        #[cfg(all(feature = "svg-raster", not(target_arch = "wasm32")))]
+        #[cfg(feature = "svg-raster")]
         if let Some(zoom) = &mut self.zoom {
             zoom.trim_idle();
         }
@@ -693,7 +698,7 @@ impl<R: ViewRenderer> WindowHandler<R::Target> for UiWindow<R> {
     }
 
     fn trim_hidden(&mut self) {
-        #[cfg(all(feature = "svg-raster", not(target_arch = "wasm32")))]
+        #[cfg(feature = "svg-raster")]
         {
             self.zoom = None;
         }

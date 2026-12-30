@@ -1,13 +1,14 @@
 //! Rasterization of a visible region of a scaled SVG.
 mod region;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+pub(crate) mod web;
 mod zoom;
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) use zoom::Zoom;
 
 use super::{Clip, DeviceSize, RasterScale};
 use crate::{
     SvgAsset,
+    element::svg::SvgDocument,
     layout::{Origin, Size},
 };
 use resvg::tiny_skia::{Pixmap, Transform};
@@ -72,7 +73,7 @@ impl PreparedSvg {
     /// A frame may replay the same crop into several damage rectangles, even when
     /// the raster is too large for the persistent cache.
     pub fn resolve(&self, raster: &SvgRaster, mask: bool) -> Result<Rc<Vec<u8>>> {
-        let render = || if mask { raster.mask() } else { raster.rgba() }.map(Rc::new);
+        let render = || raster.rasterize(mask).map(Rc::new);
         let Some(feedback) = &self.feedback else {
             return render();
         };
@@ -107,7 +108,7 @@ impl crate::ViewFrame {
 }
 
 #[derive(Clone)]
-struct Tree(Weak<usvg::Tree>);
+struct Tree(Weak<SvgDocument>);
 
 impl PartialEq for Tree {
     fn eq(&self, other: &Self) -> bool {
@@ -438,7 +439,7 @@ impl SvgRaster {
         }
         let extent = |a: i64, b: i64| u32::try_from(a.abs_diff(b)).map_err(Error::other);
         Ok(Self {
-            tree: Tree(Arc::downgrade(asset.tree())),
+            tree: Tree(Arc::downgrade(&asset.document)),
             viewport: [
                 viewport.right.abs_diff(viewport.left),
                 viewport.bottom.abs_diff(viewport.top),
@@ -460,40 +461,55 @@ impl SvgRaster {
         }
     }
 
-    fn pixmap(&self) -> Result<Pixmap> {
-        let tree = self
+    fn rasterize(&self, mask: bool) -> Result<Vec<u8>> {
+        let document = self
             .tree
             .0
             .upgrade()
             .ok_or_else(|| Error::other("SVG source released"))?;
-        let mut pixmap = Pixmap::new(self.width, self.height)
-            .ok_or_else(|| Error::other("invalid SVG raster extent"))?;
-        let source = tree.size();
-        let transform = Transform::from_row(
-            self.viewport[0] as f32 / source.width(),
-            0.,
-            0.,
-            self.viewport[1] as f32 / source.height(),
-            -(self.offset[0] as f32),
-            -(self.offset[1] as f32),
-        );
-        // Filters and masks can depend on content beyond the cropped group.
-        let cropped = self.viewport != [u64::from(self.width), u64::from(self.height)];
-        if cropped && tree.filters().is_empty() && tree.masks().is_empty() {
-            region::render(&tree, transform, &mut pixmap);
-        } else {
-            resvg::render(&tree, transform, &mut pixmap.as_mut());
-        }
-        Ok(pixmap)
+        let asset = SvgAsset::from_document(document);
+        render_crop(asset.tree(), self.viewport, self.offset, self.size(), mask)
     }
 
     /// Rasterizes alpha coverage, one byte per device pixel.
     pub fn mask(&self) -> Result<Vec<u8>> {
-        Ok(self.pixmap()?.pixels().iter().map(|p| p.alpha()).collect())
+        self.rasterize(true)
     }
 
     /// Rasterizes source colors as premultiplied RGBA8.
     pub fn rgba(&self) -> Result<Vec<u8>> {
-        Ok(self.pixmap()?.take())
+        self.rasterize(false)
+    }
+}
+
+fn render_crop(
+    tree: &usvg::Tree,
+    viewport: [u64; 2],
+    offset: [u64; 2],
+    size: DeviceSize,
+    mask: bool,
+) -> Result<Vec<u8>> {
+    let mut pixmap = Pixmap::new(size.width, size.height)
+        .ok_or_else(|| Error::other("invalid SVG raster extent"))?;
+    let source = tree.size();
+    let transform = Transform::from_row(
+        viewport[0] as f32 / source.width(),
+        0.,
+        0.,
+        viewport[1] as f32 / source.height(),
+        -(offset[0] as f32),
+        -(offset[1] as f32),
+    );
+    // Filters and masks can depend on content beyond the cropped group.
+    let cropped = viewport != [u64::from(size.width), u64::from(size.height)];
+    if cropped && tree.filters().is_empty() && tree.masks().is_empty() {
+        region::render(tree, transform, &mut pixmap);
+    } else {
+        resvg::render(tree, transform, &mut pixmap.as_mut());
+    }
+    if mask {
+        Ok(pixmap.pixels().iter().map(|p| p.alpha()).collect())
+    } else {
+        Ok(pixmap.take())
     }
 }

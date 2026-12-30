@@ -1,4 +1,4 @@
-import init, { decode } from "./solor_image_decoder.js";
+import init, * as codec from "./__DECODER__.js";
 
 let loading;
 self.onmessage = async ({ data }) => {
@@ -10,8 +10,13 @@ self.onmessage = async ({ data }) => {
         return;
     }
     try {
-        const image = decode(data);
-        self.postMessage({ image }, image[3].map(frame => frame[1].buffer));
+        if (data instanceof Uint8Array) {
+            const image = codec.decode(data);
+            self.postMessage({ image }, image[3].map(frame => frame[1].buffer));
+        } else {
+            const image = codec.rasterize(data.source, data.crop, data.mask);
+            self.postMessage({ image }, [image.buffer]);
+        }
     } catch (error) {
         self.postMessage({ error: String(error) });
     }

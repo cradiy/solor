@@ -54,7 +54,7 @@ fn web_icon_metadata_packages_assets_and_injects_html_links() -> anyhow::Result<
     config.write_assets(&site)?;
     assert_eq!(fs::read(site.join("favicon.svg"))?, svg);
     assert_eq!(fs::read(site.join("apple-touch-icon.png"))?, png);
-    let html = page("demo", "solor_app.js", None, None, &config);
+    let html = page("demo", "solor_app.js", None, "", &config);
     assert!(html.contains(r#"<link rel="icon" type="image/svg+xml" href="./favicon.svg">"#));
     assert!(html.contains(r#"<link rel="apple-touch-icon" href="./apple-touch-icon.png">"#));
 
@@ -65,7 +65,7 @@ fn web_icon_metadata_packages_assets_and_injects_html_links() -> anyhow::Result<
     )?;
     ico_config.write_assets(&site)?;
     assert_eq!(fs::read(site.join("favicon.ico"))?, ico);
-    let ico_html = page("demo", "solor_app.js", None, None, &ico_config);
+    let ico_html = page("demo", "solor_app.js", None, "", &ico_config);
     assert!(ico_html.contains(r#"<link rel="icon" type="image/x-icon" href="./favicon.ico">"#));
     assert!(!ico_html.contains("apple-touch-icon"));
 
@@ -74,12 +74,12 @@ fn web_icon_metadata_packages_assets_and_injects_html_links() -> anyhow::Result<
         &root,
         &json!({ "solor": { "web": { "icon": "assets/touch.png" } } }),
     )?;
-    let png_html = page("demo", "solor_app.js", None, None, &png_config);
+    let png_html = page("demo", "solor_app.js", None, "", &png_config);
     assert!(png_html.contains(r#"<link rel="icon" type="image/png" href="./favicon.png">"#));
 
     // Unconfigured metadata leaves HTML without icon links
     let empty = WebConfig::read_from_metadata(&root, &json!({}))?;
-    let empty_html = page("demo", "solor_app.js", None, None, &empty);
+    let empty_html = page("demo", "solor_app.js", None, "", &empty);
     assert!(!empty_html.contains("rel=\"icon\""));
     Ok(())
 }

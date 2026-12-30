@@ -11,7 +11,7 @@ web-image-worker = true
 
 [features]
 rich-clipboard = ["dep:serde", "dep:serde_json", "smol_str/serde"]
-svg-raster = ["dep:resvg", "solor-io/wait-for-capacity"]
+svg-raster = ["dep:resvg", "solor-io/wait-for-capacity", "dep:js-sys", "dep:wasm-bindgen", "dep:wasm-bindgen-futures"]
 glyph-raster = ["dep:swash", "dep:zeno"]
 shader = ["dep:solor-shader"]
 default = ["png", "jpeg"]

@@ -13,10 +13,21 @@ use crate::{
 use anyhow::{Context as _, Result};
 use std::{io::Read as _, path::PathBuf, rc::Rc, sync::Arc};
 
+#[cfg(not(all(feature = "svg-raster", target_arch = "wasm32", target_os = "unknown")))]
+pub(crate) type SvgDocument = usvg::Tree;
+
+// The Web worker has a separate Wasm heap and needs the original document once.
+#[cfg(all(feature = "svg-raster", target_arch = "wasm32", target_os = "unknown"))]
+#[derive(Debug)]
+pub(crate) struct SvgDocument {
+    tree: Arc<usvg::Tree>,
+    pub(crate) source: Box<[u8]>,
+}
+
 /// A parsed SVG document shared by elements and recorded frames.
 #[derive(Clone, Debug)]
 pub struct SvgAsset {
-    tree: Arc<usvg::Tree>,
+    pub(crate) document: Arc<SvgDocument>,
     pub(crate) zoom_preview: bool,
 }
 
@@ -34,23 +45,31 @@ impl SvgAsset {
 
     /// Parses self-contained SVG bytes. External resources are not loaded.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
-        let mut options = usvg::Options::default();
-        options.image_href_resolver.resolve_string = Box::new(|_, _| None);
-        Ok(Self::from_tree(Arc::new(
-            usvg::Tree::from_data(bytes, &options).context("invalid SVG asset")?,
-        )))
+        let tree = Self::parse(bytes)?;
+        #[cfg(all(feature = "svg-raster", target_arch = "wasm32", target_os = "unknown"))]
+        let tree = SvgDocument {
+            tree: Arc::new(tree),
+            source: bytes.into(),
+        };
+        Ok(Self::from_document(Arc::new(tree)))
     }
 
-    pub(crate) fn from_tree(tree: Arc<usvg::Tree>) -> Self {
+    pub(crate) fn parse(bytes: &[u8]) -> Result<usvg::Tree> {
+        let mut options = usvg::Options::default();
+        options.image_href_resolver.resolve_string = Box::new(|_, _| None);
+        usvg::Tree::from_data(bytes, &options).context("invalid SVG asset")
+    }
+
+    pub(crate) fn from_document(document: Arc<SvgDocument>) -> Self {
         Self {
-            tree,
+            document,
             zoom_preview: false,
         }
     }
 
     /// Allows direct GPU paths or lower-resolution raster reuse during interactive zoom.
-    /// Disable this at gesture end. Native windows with a task waker can keep the
-    /// preview visible while the exact crop is rasterized in the background.
+    /// Disable this at gesture end. With a task waker and a background worker,
+    /// the window keeps the preview visible until the exact crop is ready.
     /// Explicit `rasterize` calls always use the requested dimensions.
     pub fn with_zoom_preview(mut self, enabled: bool) -> Self {
         self.zoom_preview = enabled;
@@ -59,12 +78,19 @@ impl SvgAsset {
 
     /// Shared vector tree used by rendering backends.
     pub fn tree(&self) -> &Arc<usvg::Tree> {
-        &self.tree
+        #[cfg(all(feature = "svg-raster", target_arch = "wasm32", target_os = "unknown"))]
+        {
+            &self.document.tree
+        }
+        #[cfg(not(all(feature = "svg-raster", target_arch = "wasm32", target_os = "unknown")))]
+        {
+            &self.document
+        }
     }
 
     /// Intrinsic viewport in logical pixels.
     pub fn size(&self) -> Size {
-        let size = self.tree.size();
+        let size = self.tree().size();
         Size {
             width: px(size.width()),
             height: px(size.height()),
@@ -95,7 +121,7 @@ impl SvgAsset {
 
 impl PartialEq for SvgAsset {
     fn eq(&self, other: &Self) -> bool {
-        self.zoom_preview == other.zoom_preview && Arc::ptr_eq(&self.tree, &other.tree)
+        self.zoom_preview == other.zoom_preview && Arc::ptr_eq(&self.document, &other.document)
     }
 }
 
@@ -142,7 +168,7 @@ impl PaintContext<'_> {
             .checked_add(offset)
             .context("invalid SVG position")?;
         if size.width > px(0.) && size.height > px(0.) {
-            #[cfg(all(feature = "svg-raster", not(target_arch = "wasm32")))]
+            #[cfg(feature = "svg-raster")]
             if asset.zoom_preview {
                 self.image_owner
                     .0
