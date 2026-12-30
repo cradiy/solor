@@ -60,6 +60,19 @@ impl CanvasRenderer {
 impl ViewRenderer for CanvasRenderer {
     type Target = Canvas;
 
+    fn has_svg_raster(&self, raster: &solor::raster::svg::SvgRaster, mask: bool) -> bool {
+        match self {
+            Self::Cpu(cpu) => cpu.renderer.has_svg_raster(raster, mask),
+            #[cfg(feature = "gpu")]
+            Self::Gpu(gpu) => gpu
+                .renderer
+                .try_borrow()
+                .is_ok_and(|r| r.has_svg_raster(raster, mask)),
+            #[cfg(feature = "gpu")]
+            Self::Starting => false,
+        }
+    }
+
     fn render(
         &mut self,
         frame: ViewFrame,

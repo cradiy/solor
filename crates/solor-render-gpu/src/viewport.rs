@@ -148,6 +148,14 @@ impl Presentation for GpuTextureSurface {
 impl ViewRenderer for Renderer {
     type Target = GpuTextureSurface;
 
+    fn has_svg_raster(&self, raster: &solor::raster::svg::SvgRaster, mask: bool) -> bool {
+        if mask {
+            self.masks.has_svg(raster)
+        } else {
+            self.images.has_svg(raster)
+        }
+    }
+
     fn render(
         &mut self,
         frame: ViewFrame,

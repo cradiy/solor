@@ -284,6 +284,12 @@ impl Presenter {
 impl ViewRenderer for Presenter {
     type Target = Native;
 
+    fn has_svg_raster(&self, raster: &solor::raster::svg::SvgRaster, mask: bool) -> bool {
+        self.fills
+            .try_borrow()
+            .is_ok_and(|r| r.has_svg_raster(raster, mask))
+    }
+
     fn render(
         &mut self,
         frame: ViewFrame,

@@ -34,6 +34,10 @@ pub(super) struct SvgCache {
 const SVG_CACHE_BUDGET: usize = (SVG_CACHE_PIXELS * 4) as usize;
 
 impl SvgCache {
+    pub(super) fn contains(&self, raster: &SvgRaster, mask: bool) -> bool {
+        self.cached(mask, |cached| cached == raster).is_some()
+    }
+
     pub(super) fn clear(&mut self) {
         self.entries.clear();
         self.entries.shrink_to_fit();
@@ -44,12 +48,12 @@ impl SvgCache {
         &self,
         monochrome: bool,
         mut matches: impl FnMut(&SvgRaster) -> bool,
-    ) -> Option<Rc<Vec<u8>>> {
+    ) -> Option<&Rc<Vec<u8>>> {
         self.entries
             .iter()
             .rev()
             .find(|e| e.monochrome == monochrome && matches(&e.region))
-            .map(|e| Rc::clone(&e.pixels))
+            .map(|e| &e.pixels)
     }
 
     fn rasterize(&mut self, region: SvgRaster, monochrome: bool) -> Result<Rc<Vec<u8>>> {
@@ -82,7 +86,7 @@ impl SvgCache {
         }
         let region = SvgRaster::new(asset, viewport, viewport)?;
         if let Some(pixels) = self.cached(false, |cached| *cached == region) {
-            return Ok(Some(pixels));
+            return Ok(Some(Rc::clone(pixels)));
         }
         self.rasterize(region, false).map(Some)
     }
@@ -115,7 +119,7 @@ impl SvgCache {
         let pixels = match self.cached(monochrome, |cached| {
             *cached == region.raster || region.reuse_preview(cached, visible)
         }) {
-            Some(pixels) => pixels,
+            Some(pixels) => Rc::clone(pixels),
             None => self.rasterize(region.raster, monochrome)?,
         };
         let width = (damage.right - damage.left) as usize;

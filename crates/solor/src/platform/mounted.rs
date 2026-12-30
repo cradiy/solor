@@ -20,6 +20,12 @@ pub trait ViewRenderer {
         reset: bool,
     ) -> Result<<Self::Target as Presentation>::Frame<'_>>;
 
+    /// Can this exact color raster or alpha mask be drawn without rasterizing it again?
+    #[cfg(feature = "svg-raster")]
+    fn has_svg_raster(&self, _raster: &crate::raster::svg::SvgRaster, _mask: bool) -> bool {
+        false
+    }
+
     /// Releases transient offscreen caches after a visible window has been idle.
     fn trim_idle(&mut self) {}
 
@@ -216,6 +222,7 @@ impl<R: ViewRenderer> UiWindow<R> {
                 scale.buffer_size(recorded.size)?,
                 scale,
                 self.ui.tasks.host.as_ref(),
+                &self.renderer,
             );
             if zoom.idle() {
                 self.zoom = None;

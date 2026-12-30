@@ -281,7 +281,7 @@ pub(crate) struct GpuPresenter {
     device: wgpu::Device,
     queue: wgpu::Queue,
     hooks: Rc<GpuRenderHooks>,
-    fills: Rc<std::cell::RefCell<Renderer>>,
+    pub(super) fills: Rc<std::cell::RefCell<Renderer>>,
     format: wgpu::TextureFormat,
     background: WindowBackground,
     prefer_transparent: bool,

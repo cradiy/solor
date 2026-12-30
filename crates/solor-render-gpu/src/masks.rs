@@ -148,6 +148,10 @@ impl UploadRegion {
 }
 
 impl Atlas {
+    pub(super) fn has_svg(&self, raster: &SvgRaster) -> bool {
+        self.svgs.contains_key(raster)
+    }
+
     pub(super) fn flush(&mut self, queue: &wgpu::Queue) {
         self.storage.flush(queue);
     }

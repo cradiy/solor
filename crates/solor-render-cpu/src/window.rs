@@ -115,6 +115,11 @@ impl CpuRenderer {
 }
 impl ViewRenderer for CpuRenderer {
     type Target = Rgba8;
+
+    fn has_svg_raster(&self, raster: &solor::raster::svg::SvgRaster, mask: bool) -> bool {
+        self.caches.svgs.contains(raster, mask)
+    }
+
     fn render(
         &mut self,
         frame: ViewFrame,

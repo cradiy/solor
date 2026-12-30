@@ -12,6 +12,7 @@ use crate::{
     layout::{Origin, Size},
 };
 use resvg::tiny_skia::{Pixmap, Transform};
+use rustc_hash::FxHashMap;
 use std::{
     cell::{Cell, RefCell},
     hash::{Hash, Hasher},
@@ -22,6 +23,7 @@ use std::{
 
 /// Maximum cached crop area, including margins. Larger visible regions omit margins.
 pub const SVG_CACHE_PIXELS: u64 = 4 * 1024 * 1024;
+const PREVIEW_PIXELS: u64 = 1024 * 1024;
 
 /// Renderer constraints used to select the same crop on a worker as on the render thread.
 #[derive(Clone, Copy)]
@@ -51,7 +53,7 @@ struct Feedback {
     cost: Cell<std::time::Duration>,
 }
 
-#[derive(Clone, PartialEq)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 struct Request {
     raster: SvgRaster,
     mask: bool,
@@ -64,9 +66,9 @@ pub struct PreparedSvg {
     ready: Option<Box<Ready>>,
 }
 
+#[derive(Default)]
 struct Ready {
-    request: Request,
-    pixels: Rc<Vec<u8>>,
+    rasters: FxHashMap<Request, Rc<Vec<u8>>>,
 }
 
 impl PreparedSvg {
@@ -81,10 +83,12 @@ impl PreparedSvg {
             raster: raster.clone(),
             mask,
         };
-        let pixels = if let Some(ready) = &self.ready
-            && ready.request == request
+        let pixels = if let Some(pixels) = self
+            .ready
+            .as_ref()
+            .and_then(|ready| ready.rasters.get(&request))
         {
-            Rc::clone(&ready.pixels)
+            Rc::clone(pixels)
         } else {
             let start = crate::Instant::now();
             let pixels = render()?;
@@ -278,7 +282,7 @@ impl SvgRegion {
         let vertical = window(height, visible.top, visible.bottom, target.height);
         // Bound the work of a level change to one megapixel, including the pan margin.
         let (w, h) = (horizontal.len, vertical.len);
-        let pixels = cache_pixels.min(1024 * 1024);
+        let pixels = cache_pixels.min(PREVIEW_PIXELS);
         let fit = (pixels as f64 / (w * h))
             .sqrt()
             .min(f64::from(max_dimension) / w.max(h))

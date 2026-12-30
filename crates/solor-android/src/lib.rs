@@ -180,6 +180,17 @@ impl AndroidRenderer {
 impl ViewRenderer for AndroidRenderer {
     type Target = AndroidPresentation;
 
+    fn has_svg_raster(&self, raster: &solor::raster::svg::SvgRaster, mask: bool) -> bool {
+        match &self.backend {
+            Backend::Cpu { renderer, .. } => renderer.has_svg_raster(raster, mask),
+            #[cfg(feature = "gpu")]
+            Backend::Gpu(gpu) => gpu
+                .fills
+                .try_borrow()
+                .is_ok_and(|r| r.has_svg_raster(raster, mask)),
+        }
+    }
+
     fn render(
         &mut self,
         frame: ViewFrame,

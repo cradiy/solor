@@ -225,7 +225,7 @@ pub(super) struct ViewCaches {
     images: solor::ImageCache,
     glyphs: GlyphMasks,
     pub(super) rasterizer: GlyphRasterizer,
-    svgs: crate::svg::SvgCache,
+    pub(super) svgs: crate::svg::SvgCache,
     snapshot: Option<SnapshotSurfaceCache>,
     shadows: shadow_cache::ShadowCache,
     backdrop_cache: BackdropEffectCache,

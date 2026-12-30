@@ -9,8 +9,8 @@ thread_local! {
 }
 
 impl Request {
-    pub(super) async fn run(self) -> io::Result<Uint8Array> {
-        let raster = self.raster;
+    pub(super) async fn run(&self) -> io::Result<Vec<u8>> {
+        let raster = &self.raster;
         let [w, h] = raster.viewport;
         let [x, y] = raster.offset;
         let crop = [w, h, x, y, raster.width.into(), raster.height.into()];
@@ -34,8 +34,8 @@ impl Request {
         {
             return Err(io::Error::other("invalid SVG worker raster length"));
         }
-        LAST_SOURCE.set(Some(raster.tree));
-        Ok(pixels)
+        LAST_SOURCE.set(Some(raster.tree.clone()));
+        Ok(pixels.to_vec())
     }
 }
 

@@ -122,7 +122,7 @@ pub(super) struct Presenter {
     configured: bool,
     device: wgpu::Device,
     queue: wgpu::Queue,
-    renderer: Rc<std::cell::RefCell<Renderer>>,
+    pub(super) renderer: Rc<std::cell::RefCell<Renderer>>,
     clear: wgpu::Color,
     failed: Arc<AtomicBool>,
 }

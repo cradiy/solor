@@ -1,15 +1,15 @@
-use super::{Feedback, PreparedSvg, Ready, Request, SvgRaster, SvgRegion, Tree};
+use super::{Feedback, PREVIEW_PIXELS, PreparedSvg, Ready, Request, SvgRaster, SvgRegion, Tree};
 use crate::{
     Draw, Instant, SvgAsset, ViewFrame,
     raster::{Clip, DeviceSize, RasterScale, clip_to_content},
 };
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use std::{
     future::Future,
     io,
     pin::Pin,
     rc::Rc,
-    sync::Arc,
+    sync::{Arc, Weak},
     task::{Context, Poll, Waker},
 };
 
@@ -87,30 +87,79 @@ impl Sampling<'_> {
     }
 }
 
-#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
-impl Request {
-    async fn run(self) -> io::Result<Vec<u8>> {
-        solor_io::run_blocking_when_ready(move || self.raster.rasterize(self.mask)).await?
+#[derive(Default, PartialEq)]
+struct Batch {
+    requests: FxHashSet<Request>,
+    pixels: u64,
+}
+
+impl Batch {
+    fn add(&mut self, request: Request) {
+        // Bound both the number of small icons and the total area. An oversized crop runs alone.
+        const MAX_RASTERS: usize = 128;
+        let size = request.raster.size();
+        let pixels = u64::from(size.width) * u64::from(size.height);
+        if self.requests.len() < MAX_RASTERS
+            && (self.requests.is_empty() || self.pixels.saturating_add(pixels) <= PREVIEW_PIXELS)
+            && self.requests.insert(request)
+        {
+            self.pixels += pixels;
+        }
+    }
+
+    async fn run(wanted: Weak<Self>, requests: Vec<Request>) -> io::Result<Box<Ready>> {
+        // Only the window owns the batch. Stop between icons if the user zooms again.
+        let requests = requests
+            .into_iter()
+            .take_while(move |_| wanted.strong_count() != 0);
+        #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+        let results = solor_io::run_blocking_when_ready(move || {
+            requests
+                .map(|request| {
+                    let pixels = request.raster.rasterize(request.mask);
+                    (request, pixels)
+                })
+                .collect::<Vec<_>>()
+        })
+        .await?;
+        #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+        let results = {
+            let mut results = Vec::new();
+            for request in requests {
+                let pixels = request.run().await;
+                if pixels.is_err() && !crate::web_worker::svg_available() {
+                    break;
+                }
+                results.push((request, pixels));
+            }
+            results
+        };
+        let mut ready = Box::<Ready>::default();
+        ready.rasters.reserve(results.len());
+        for (request, result) in results {
+            match result {
+                Ok(pixels) => {
+                    ready.rasters.insert(request, Rc::new(pixels));
+                }
+                Err(error) => log::warn!("refining SVG after zoom: {error}"),
+            }
+        }
+        Ok(ready)
     }
 }
 
-#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
-type RasterPixels = js_sys::Uint8Array;
-#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
-type RasterPixels = Vec<u8>;
+type RasterTask = Pin<Box<dyn Future<Output = io::Result<Box<Ready>>>>>;
 
-type RasterTask = Pin<Box<dyn Future<Output = io::Result<RasterPixels>>>>;
-
-// Each window has at most one running raster and one replaceable destination.
+// Each window has at most one running batch and one replaceable destination.
 // Recheck the destination on both completion and presentation.
 #[derive(Default)]
 pub(crate) struct Zoom {
     previews: FxHashMap<usize, Preview>,
     feedback: Rc<Feedback>,
     preloading: bool,
-    running: Option<(Request, RasterTask)>,
-    wanted: Option<Request>,
-    ready: Option<io::Result<Vec<u8>>>,
+    running: Option<(Weak<Batch>, RasterTask)>,
+    wanted: Option<Arc<Batch>>,
+    ready: Option<Box<Ready>>,
 }
 
 impl Zoom {
@@ -124,25 +173,34 @@ impl Zoom {
 
     pub(crate) fn poll(&mut self, waker: &Waker) {
         while self.ready.is_none() {
-            if let Some((request, task)) = &mut self.running {
+            if let Some((batch, task)) = &mut self.running {
                 let Poll::Ready(result) = task.as_mut().poll(&mut Context::from_waker(waker))
                 else {
                     return;
                 };
-                if self.wanted.as_ref() == Some(request) {
-                    #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
-                    let result = result.map(|pixels| pixels.to_vec());
-                    self.ready = Some(result);
+                if batch.strong_count() != 0 {
+                    self.ready = Some(result.unwrap_or_else(|error| {
+                        log::warn!("refining SVG after zoom: {error}");
+                        Box::default()
+                    }));
                 }
                 self.running = None;
                 continue;
             }
-            let Some(request) = self.wanted.clone() else {
+            let Some(batch) = &self.wanted else {
                 break;
             };
-            let task = request.clone().run();
-            self.running = Some((request, Box::pin(task)));
+            let requests = batch.requests.iter().cloned().collect();
+            let wanted = Arc::downgrade(batch);
+            let task = Batch::run(wanted.clone(), requests);
+            self.running = Some((wanted, Box::pin(task)));
         }
+    }
+
+    fn wants(&self, request: &Request) -> bool {
+        self.wanted
+            .as_ref()
+            .is_some_and(|batch| batch.requests.contains(request))
     }
 
     pub(crate) fn trim_idle(&mut self) {
@@ -171,7 +229,7 @@ impl Zoom {
             return None;
         }
         let current = sampling.preview(bounds, &last.raster)?;
-        if self.preloading && self.wanted.as_ref() == Some(&current) && self.ready.is_some() {
+        if self.preloading && self.wants(&current) && self.ready.is_some() {
             return Some(Prediction::Matched);
         }
         if last != &current {
@@ -181,7 +239,7 @@ impl Zoom {
         // A synchronous miss stretches that frame. Don't mistake its raster
         // time for spare time before the next sample.
         let gap = now.saturating_duration_since(previous.sampled.max(*finished_at));
-        if self.wanted.as_ref() != Some(&upcoming) && self.feedback.cost.get() > gap * steps {
+        if !self.wants(&upcoming) && self.feedback.cost.get() > gap * steps {
             return None;
         }
         Some(Prediction::Upcoming(upcoming))
@@ -193,12 +251,14 @@ impl Zoom {
         size: DeviceSize,
         scale: RasterScale,
         waker: Option<&Waker>,
+        renderer: &impl crate::platform::ViewRenderer,
     ) {
         let now = Instant::now();
         let limits = self.feedback.limits.get();
         let mut preload = None;
-        let mut next = None;
+        let mut next = Batch::default();
         let mut finished = false;
+        let mut pending = false;
         let mut count = 0;
         for draw in frame.draws_mut() {
             let Draw::Svg {
@@ -221,6 +281,7 @@ impl Zoom {
             let clip = clip_to_content(Clip::canvas(size), clip.as_deref(), scale);
             if asset.zoom_preview {
                 let Some(rect) = SvgRegion::preview_bounds(asset, bounds, scale) else {
+                    asset.zoom_preview = false;
                     self.previews.remove(&slot);
                     continue;
                 };
@@ -279,53 +340,49 @@ impl Zoom {
                 raster: region.raster,
                 mask,
             };
-            if self.wanted.as_ref() == Some(&request) && self.ready.is_some() {
+            let wanted = self.wants(&request);
+            if wanted && self.ready.is_some() {
                 finished = true;
                 self.previews.remove(&slot);
                 continue;
             }
-            if next.is_none() || self.wanted.as_ref() == Some(&request) {
-                next = Some(request);
+            if renderer.has_svg_raster(&request.raster, mask) {
+                self.previews.remove(&slot);
+                continue;
+            }
+            // Keep useful work even if some other icons have entered or left the viewport.
+            pending |= wanted;
+            if !pending {
+                next.add(request);
             }
             asset.zoom_preview = true;
         }
         self.previews.retain(|slot, _| *slot < count);
-        let mut prepared = PreparedSvg {
+        frame.zoom.set(PreparedSvg {
             feedback: Some(Rc::clone(&self.feedback)),
-            ready: None,
-        };
-        if finished
-            && let Some(request) = self.wanted.take()
-            && let Some(result) = self.ready.take()
-        {
-            match result {
-                Ok(pixels) => {
-                    prepared.ready = Some(Box::new(Ready {
-                        request,
-                        pixels: Rc::new(pixels),
-                    }))
-                }
-                Err(error) => log::warn!("refining SVG after zoom: {error}"),
+            ready: if finished { self.ready.take() } else { None },
+        });
+        self.preloading = false;
+        if !pending {
+            // Dropping a Web task stops its worker. Only interrupt it for an
+            // exact crop, not for every change in the predicted zoom direction.
+            #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+            if !next.requests.is_empty() {
+                self.running = None;
+            }
+            if next.requests.is_empty()
+                && let Some(request) = preload
+                && !renderer.has_svg_raster(&request.raster, request.mask)
+            {
+                self.preloading = true;
+                next.add(request);
+            }
+            let next = (!next.requests.is_empty()).then_some(next);
+            if next.as_ref() != self.wanted.as_deref() {
+                self.ready = None;
+                self.wanted = next.map(Arc::new);
             }
         }
-        frame.zoom.set(prepared);
-        // Dropping a Web task stops its worker. Only interrupt it for an
-        // exact crop, not for every change in the predicted zoom direction.
-        #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
-        if let Some(exact) = &next
-            && self
-                .running
-                .as_ref()
-                .is_some_and(|(running, _)| running != exact)
-        {
-            self.running = None;
-        }
-        self.preloading = next.is_none() && preload.is_some();
-        let next = next.or(preload);
-        if next != self.wanted {
-            self.ready = None;
-        }
-        self.wanted = next;
         if let Some(waker) = waker {
             self.poll(waker);
         }

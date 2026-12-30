@@ -367,14 +367,10 @@ fn releasing_zoom_restores_one_pixel_details_without_a_layout_change() -> Result
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-#[test]
-fn zoom_release_keeps_the_preview_until_the_latest_crop_wakes_the_window() -> Result<()> {
-    use solor::platform::{WindowBackground, WindowHandler};
-    use solor_render_cpu::CpuWindow;
+fn zoom_host() -> (std::task::Waker, std::sync::mpsc::Receiver<()>) {
     use std::{
         sync::{Arc, mpsc},
         task::{Wake, Waker},
-        time::Duration,
     };
 
     struct Host(mpsc::Sender<()>);
@@ -384,7 +380,76 @@ fn zoom_release_keeps_the_preview_until_the_latest_crop_wakes_the_window() -> Re
         }
     }
     let (tx, rx) = mpsc::channel();
-    let host = Waker::from(Arc::new(Host(tx)));
+    (Waker::from(Arc::new(Host(tx))), rx)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn zoom_release_reuses_cached_color_and_refines_new_masks_and_icons_together() -> Result<()> {
+    use solor::platform::{WindowBackground, WindowHandler};
+    use solor_render_cpu::CpuWindow;
+
+    let (host, rx) = zoom_host();
+    let icon = SvgAsset::from_bytes(HAIRLINE)?;
+    let other = SvgAsset::from_bytes(HAIRLINE)?;
+    let size = icon.size();
+    let viewport = Size {
+        width: px(192.),
+        height: size.height,
+    };
+    let mut ui = Ui::new();
+    let state = ui.context().signal((false, false));
+    let mut window = CpuWindow::mount_with_background(
+        ui,
+        component(move |_| {
+            div().paint(move |cx| {
+                let (preview, more) = *cx.read(state)?;
+                let icon = icon.clone().with_zoom_preview(preview);
+                let at = |x| Origin {
+                    x: px(x),
+                    y: px(0.),
+                };
+                cx.paint_color_svg(at(0.), size, &icon)?;
+                if more {
+                    cx.paint_svg(at(64.), size, &icon, rgb(0x00ff00))?;
+                    cx.paint_color_svg(at(128.), size, &other.clone().with_zoom_preview(preview))?;
+                }
+                Ok(())
+            })
+        }),
+        WindowBackground::Transparent,
+    )?;
+    window.poll_tasks(&host)?;
+    window.frame(viewport, RasterScale::ONE)?;
+    window.frame_submitted()?;
+    window.context().set(state, (true, true))?;
+    let preview = window.frame(viewport, RasterScale::ONE)?.rgba.to_vec();
+    window.frame_submitted()?;
+    window.context().set(state, (false, true))?;
+    let release = window.frame(viewport, RasterScale::ONE)?;
+    assert_eq!(&release.rgba[31 * 4..32 * 4], &[255, 0, 0, 255]);
+    assert_eq!(&release.rgba[64 * 4..192 * 4], &preview[64 * 4..192 * 4]);
+    window.frame_submitted()?;
+    while window.next_redraw().is_none() {
+        rx.recv_timeout(std::time::Duration::from_secs(5))?;
+        window.poll_tasks(&host)?;
+    }
+    let refined = window.frame(viewport, RasterScale::ONE)?;
+    assert_eq!(&refined.rgba[95 * 4..96 * 4], &[0, 255, 0, 255]);
+    assert_eq!(&refined.rgba[159 * 4..160 * 4], &[255, 0, 0, 255]);
+    window.frame_submitted()?;
+    assert!(window.next_redraw().is_none());
+    Ok(())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn zoom_release_keeps_the_preview_until_the_latest_crop_wakes_the_window() -> Result<()> {
+    use solor::platform::{WindowBackground, WindowHandler};
+    use solor_render_cpu::CpuWindow;
+    use std::time::Duration;
+
+    let (host, rx) = zoom_host();
     let image = SvgAsset::from_bytes(HAIRLINE)?;
     let size = image.size();
     let mut ui = Ui::new();

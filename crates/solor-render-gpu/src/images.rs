@@ -450,6 +450,12 @@ impl super::Renderer {
 }
 
 impl Images {
+    pub(super) fn has_svg(&self, raster: &SvgRaster) -> bool {
+        self.resident
+            .contains_key(&TextureSource::Svg(raster.clone()))
+            || self.recent_svgs.iter().any(|(key, _)| key == raster)
+    }
+
     pub(super) fn reuse_preview(&self, region: &mut SvgRegion, visible: Clip) {
         if let Some(current) = &self.crops.current
             && region.reuse_preview(current, visible)
