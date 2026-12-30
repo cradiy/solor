@@ -129,7 +129,7 @@ pub use bitmap::ImageFile;
 pub use bitmap::web_decode::decode_in_worker as __decode_image_worker;
 pub use bitmap::{
     CustomImage, DisplayImage, ImageAsset, ImageCache, ImageFill, ImageRegion, ImageRenderer,
-    ImageSampling, ImageSurface,
+    ImageSampling, ImageSurface, WeakImageAsset,
 };
 pub use element::image::{ImageBatch, ImageSource, image};
 pub use element::svg::{Svg, SvgAsset, SvgSource, svg};

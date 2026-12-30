@@ -1646,6 +1646,7 @@ impl Renderer {
         let image_groups = self.images.prepare(
             frame_images,
             size,
+            self.cache_budget.image_bytes,
             match &recording {
                 Recording::External(encoder) => Some(encoder),
                 _ => None,

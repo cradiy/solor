@@ -362,6 +362,40 @@ fn offscreen_images_outlive_renderer_cache_eviction() -> Result<()> {
     assert!(trimmed.masks.misses > warm.masks.misses);
     assert_eq!(trimmed.masks.evictions(), warm.masks.allocations * 2);
     assert_eq!(first.readback()?.pixels(), second.readback()?.pixels());
+    verify_bitmap_rotation(&mut renderer)?;
+    Ok(())
+}
+
+fn verify_bitmap_rotation(renderer: &mut Renderer) -> Result<()> {
+    use solor::platform::ViewRenderer;
+    use solor_render_gpu::GpuCacheBudget;
+
+    let red = ImageAsset::from_rgba8(1, 1, vec![255, 0, 0, 255])?;
+    let blue = ImageAsset::from_rgba8(1, 1, vec![0, 0, 255, 255])?;
+    let mut ui = Ui::new();
+    let current = ui.context().signal(red.clone());
+    let size = red.dimensions().at_unit_scale();
+    let view = ui.mount(component(|_| image(current)))?;
+    renderer.set_cache_budget(GpuCacheBudget {
+        image_bytes: Some(8),
+        ..Default::default()
+    });
+    let before = renderer.cache_stats().images;
+    for bitmap in [&red, &blue, &red] {
+        ui.context().set(current, bitmap.clone())?;
+        ui.flush()?;
+        ui.layout(view, size)?;
+        let result = renderer.render(ui.record_frame(view)?, size, RasterScale::ONE, false)?;
+        assert_eq!(result.readback()?.pixels(), bitmap.pixels());
+    }
+    let warm = renderer.cache_stats().images;
+    assert_eq!(warm.misses - before.misses, 2);
+    assert_eq!(warm.bytes, 8);
+    let hidden = blue.downgrade();
+    drop((ui, blue));
+    assert!(hidden.upgrade().is_none());
+    renderer.trim_idle_targets();
+    assert_eq!(renderer.cache_stats().images.bytes, 4);
     Ok(())
 }
 

@@ -28,6 +28,17 @@ use std::{collections::VecDeque, path::Path, sync::Weak};
 #[derive(Clone)]
 pub struct ImageAsset(Arc<Bitmap>);
 
+/// A cache reference that does not keep decoded pixels alive.
+#[derive(Clone)]
+pub struct WeakImageAsset(std::sync::Weak<Bitmap>);
+
+impl WeakImageAsset {
+    /// Recovers the original image if it is still in use.
+    pub fn upgrade(&self) -> Option<ImageAsset> {
+        self.0.upgrade().map(ImageAsset)
+    }
+}
+
 struct Bitmap {
     dimensions: DeviceSize,
     rgba: PixelStorage,
@@ -142,6 +153,11 @@ impl ImageAsset {
     /// Returns the source width and height in pixels.
     pub fn dimensions(&self) -> DeviceSize {
         self.0.dimensions
+    }
+
+    /// Tracks this bitmap's identity without retaining its pixels.
+    pub fn downgrade(&self) -> WeakImageAsset {
+        WeakImageAsset(Arc::downgrade(&self.0))
     }
 
     /// Selects a nonempty rectangle in source pixels, sharing the bitmap's storage.
