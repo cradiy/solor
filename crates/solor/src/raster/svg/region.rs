@@ -1,5 +1,7 @@
 //! Render isolated SVG groups in the coordinate system of the requested pixels.
-use resvg::tiny_skia::{FillRule, Mask, Paint, Pixmap, PixmapPaint, Rect, Transform};
+use resvg::tiny_skia::{
+    FillRule, FilterQuality, Mask, Paint, Pattern, Pixmap, Rect, SpreadMode, Transform,
+};
 use usvg::{Group, Node};
 
 pub(super) fn render(tree: &usvg::Tree, transform: Transform, target: &mut Pixmap) {
@@ -75,10 +77,9 @@ fn composite(group: &Group, transform: Transform, area: Rect, target: &mut Pixma
     let transform = transform.post_translate(-rect.x() as f32, -rect.y() as f32);
     let mut layer = Pixmap::new(rect.width(), rect.height())?;
     children(group, transform, &mut layer)?;
-    // A group of widely separated contours can span the viewport without touching a pixel.
-    if uniform(layer.data(), 0) {
+    let Some(bounds) = painted_bounds(&layer, rect.x(), rect.y()) else {
         return Some(());
-    }
+    };
     if let Some(clip) = group.clip_path() {
         if clip.clip_path().is_some() {
             return None;
@@ -93,18 +94,51 @@ fn composite(group: &Group, transform: Transform, area: Rect, target: &mut Pixma
             layer.apply_mask(&mask);
         }
     }
-    target.draw_pixmap(
-        rect.x(),
-        rect.y(),
+    let shader = Pattern::new(
         layer.as_ref(),
-        &PixmapPaint {
-            opacity: group.opacity().get(),
+        SpreadMode::Pad,
+        FilterQuality::Nearest,
+        group.opacity().get(),
+        Transform::from_translate(rect.x() as f32, rect.y() as f32),
+    );
+    target.fill_rect(
+        bounds,
+        &Paint {
+            shader,
+            anti_alias: false,
             ..Default::default()
         },
         Transform::identity(),
         None,
     );
     Some(())
+}
+
+// A group can span the viewport while only a sliver of one contour is visible.
+// Trim whole transparent blocks so finding horizontal bounds costs less than compositing.
+fn painted_bounds(layer: &Pixmap, x: i32, y: i32) -> Option<Rect> {
+    const BLOCK: usize = 128;
+    let transparent = |&block: &&[u8; BLOCK]| block == &[0; BLOCK];
+    let stride = layer.width() as usize * 4;
+    let rows = layer.data().chunks_exact(stride);
+    let top = rows.clone().position(|row| !uniform(row, 0))?;
+    let bottom = rows.clone().rposition(|row| !uniform(row, 0))? + 1;
+    let (mut left, mut right) = (stride, stride);
+    for row in rows.take(bottom).skip(top) {
+        let (prefix, _) = row[..left].as_chunks::<BLOCK>();
+        let (_, suffix) = row[stride - right..].as_rchunks::<BLOCK>();
+        left = prefix.iter().take_while(transparent).count() * BLOCK;
+        right = suffix.iter().rev().take_while(transparent).count() * BLOCK;
+        if left == 0 && right == 0 {
+            break;
+        }
+    }
+    Rect::from_xywh(
+        x as f32 + (left / 4) as f32,
+        y as f32 + top as f32,
+        ((stride - left - right) / 4) as f32,
+        (bottom - top) as f32,
+    )
 }
 
 fn uniform(bytes: &[u8], value: u8) -> bool {
