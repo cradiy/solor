@@ -48,7 +48,7 @@ fn library() -> impl Render {
 
 - `push` creates a distinct page even for an equal route. `pop` reveals the same previous attachment, including its list position. `replace` discards the top page's local state. `pop_to_root` removes all but the original root. At the root, `pop` does nothing.
 - The builder receives a borrowed route. Copy an ID or clone owned data for callbacks. Use stable record IDs if items can move. Keep shared data above the stack and page-local signals inside a page component. Hidden pages stay mounted, so unmount-driven task cancellation happens on removal. A virtual list may still recycle its rows.
-- Use `nav.can_pop()` to bind a Back control's availability. The host already handles Back. A second handler that also pops can interfere with previews. For reduced motion, return a spec with zero duration or choose the plain stack when constructing the view.
+- Use `nav.can_pop()` to bind a Back control's availability. The host already handles Back. A second handler that also pops can interfere with previews. For reduced motion, return a spec with zero duration or choose the plain stack. To [follow the system duration scale](android.md#follow-font-and-motion-preferences), read it inside the transition closure for each action.
 
 [Navigation API](https://github.com/cradiy/solor/blob/main/crates/solor/src/element/navigation.rs) · [Orbit with five routes, shared state and safe areas](https://github.com/cradiy/solor/blob/main/crates/solor-gallery/examples/orbit/main.rs) · [List restoration and input tests](https://github.com/cradiy/solor/blob/main/crates/solor/tests/navigation.rs)
 

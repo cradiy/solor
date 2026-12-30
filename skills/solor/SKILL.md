@@ -1,6 +1,6 @@
 ---
 name: solor
-description: Build, debug, or package Rust apps using Solor. Use for shared GUI and TUI views, signals and virtual lists, Android navigation and gestures, widgets, notifications, system tray, Wayland surfaces and extensions, media, charts, game views, 3D rendering, or the Solor CLI.
+description: Build, debug, or package Rust apps using Solor. Use for shared GUI and TUI views, signals and virtual lists, navigation and gestures, Android input, Activity state and native Views, widgets, notifications, system tray, Wayland surfaces and extensions, media, charts, game views, 3D rendering, or the Solor CLI.
 ---
 
 # Build applications with Solor
@@ -66,7 +66,9 @@ Read only the relevant references. Use the application's target and feature flag
 | Preserve row identity, edit, reorder, page or scroll a list | [Lists and SignalVec](references/lists.md) |
 | Open a detail page, preserve the previous view or handle predictive Back | [Page navigation and gestures](references/navigation.md) |
 | Coordinate nested scrollers or pass a fling to another viewport | [Scroll handoff](references/lists.md#route-scroll-remainders) |
-| Diagnose Android list stutter or missing glyphs | [Android scrolling and fonts](references/platforms.md#check-android-scrolling-and-fonts) |
+| Focus an Android editor, avoid keyboard overlap or follow system font and animation settings | [Android input and preferences](references/android.md) |
+| Restore state after Android recreates an Activity or embed a native control | [Saved state](references/android.md#restore-activity-state) · [Native Views](references/android.md#embed-an-android-view) |
+| Diagnose Android list stutter, idle redraws or missing glyphs | [Android scrolling and fonts](references/platforms.md#check-android-scrolling-and-fonts) |
 | Build a custom component, bind actions, edit text or schedule paint | [Components and input](references/components.md) |
 | Use controls, charts, themes, responsive layouts and overlays | [Widgets and themes](references/widgets.md) |
 | Share GUI and TUI code, choose Kitty output, handle terminal keys, cursor or cell coordinates | [Terminal applications](references/tui.md) |
