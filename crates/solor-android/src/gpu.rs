@@ -241,6 +241,12 @@ fn open_device_without_memory_budget(
     }
 }
 
+fn default_instance_flags() -> wgpu::InstanceFlags {
+    // Exclude `DEBUG` on Android: debug builds enable `VK_EXT_debug_utils`, and some Android
+    // Vulkan drivers crash in `vk_common_SetDebugUtilsObjectNameEXT` regardless of log filtering.
+    wgpu::InstanceFlags::default() - wgpu::InstanceFlags::DEBUG
+}
+
 fn probe_adapter(
     native: &surface::Surface,
     flags: wgpu::InstanceFlags,
@@ -292,7 +298,7 @@ impl GpuPresenter {
         memory_policy: GpuMemoryPolicy,
         requirements: Option<GpuRequirements>,
     ) -> std::result::Result<Self, (anyhow::Error, surface::Surface)> {
-        let default_flags = wgpu::InstanceFlags::default();
+        let default_flags = default_instance_flags();
         let (mut probe_flags, (mut instance, mut surface, mut adapter)) = match probe_adapter(
             &native,
             default_flags,

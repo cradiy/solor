@@ -13,7 +13,12 @@ use std::{
     sync::Arc,
 };
 
-#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+#[cfg(any(
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos",
+    target_os = "windows"
+))]
 #[path = "native_atomic.rs"]
 mod atomic;
 
@@ -120,6 +125,7 @@ impl PlatformFile for NativeFile {
         self.writable
             && cfg!(any(
                 target_os = "linux",
+                target_os = "android",
                 target_os = "macos",
                 target_os = "windows"
             ))
@@ -188,13 +194,19 @@ impl PlatformFile for NativeFile {
         let executor = self.executor.clone();
         self.executor.run(move || {
             if options.mode == WriteMode::AtomicReplace {
-                #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+                #[cfg(any(
+                    target_os = "linux",
+                    target_os = "android",
+                    target_os = "macos",
+                    target_os = "windows"
+                ))]
                 return Ok(FileWriter::from_blocking(
                     atomic::AtomicWriter::open(&path)?,
                     executor,
                 ));
                 #[cfg(not(any(
                     target_os = "linux",
+                    target_os = "android",
                     target_os = "macos",
                     target_os = "windows"
                 )))]

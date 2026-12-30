@@ -1,6 +1,11 @@
 //! Atomic replacement and writer lifecycle across native filesystems.
 
-#![cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+#![cfg(any(
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos",
+    target_os = "windows"
+))]
 
 use futures::executor::block_on;
 use solor_io::{FileHandle, IoExecutor, WriteOptions};
