@@ -92,6 +92,8 @@ impl Default for Repeat {
     }
 }
 
+pub(super) const REPEAT_STALL_THRESHOLD: Duration = Duration::from_millis(250);
+
 impl Repeat {
     fn configure(&mut self, rate: i32, delay: i32, now: Instant) {
         self.interval =
@@ -112,6 +114,21 @@ impl Repeat {
         }
     }
 
+    fn on_loop_stall(&mut self, now: Instant) {
+        let Some((_, deadline)) = self.held.as_mut() else {
+            return;
+        };
+        if now >= *deadline {
+            // A repeat deadline expired while the event loop was stalled (e.g., GPU/DPMS wake);
+            // cancel the stale held state instead of injecting phantom repeats.
+            self.held = None;
+        } else {
+            // Push the upcoming deadline forward so a brief press before a stall does not
+            // immediately trigger repeat before a delayed Key::Released arrives.
+            *deadline = now + self.delay;
+        }
+    }
+
     fn due(&mut self, now: Instant) -> Option<u32> {
         let (code, deadline) = self.held.as_mut()?;
         if now < *deadline {
@@ -121,6 +138,19 @@ impl Repeat {
         let next = *deadline + interval;
         *deadline = if next > now { next } else { now + interval };
         Some(*code)
+    }
+}
+
+pub(super) fn has_held_repeat(seats: &[super::pointer::Seat]) -> bool {
+    seats
+        .iter()
+        .filter_map(|s| s.keyboard.as_ref())
+        .any(|kb| kb.repeat.held.is_some())
+}
+
+pub(super) fn handle_repeat_stall(seats: &mut [super::pointer::Seat], now: Instant) {
+    for keyboard in seats.iter_mut().filter_map(|s| s.keyboard.as_mut()) {
+        keyboard.repeat.on_loop_stall(now);
     }
 }
 

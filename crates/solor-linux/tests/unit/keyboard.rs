@@ -351,3 +351,25 @@ fn tab_and_surface_focus_notify_the_editor_without_another_keypress() -> Result<
     );
     Ok(())
 }
+
+#[test]
+fn loop_stall_cancels_overdue_repeat_and_postpones_pending_repeat() {
+    let start = Instant::now();
+    let at = |ms| start + Duration::from_millis(ms);
+    let mut repeat = Repeat::default();
+    repeat.configure(25, 300, start);
+
+    // An overdue repeat after a stall is cancelled instead of injecting phantom repeats.
+    repeat.press(30, start);
+    repeat.on_loop_stall(at(450));
+    assert_eq!(repeat.due(at(450)), None);
+    assert_eq!(repeat.due(at(900)), None);
+
+    // A stall occurring before the initial delay expires pushes the deadline forward
+    // by a full delay so a delayed Key::Released can arrive first.
+    repeat.press(14, at(1000));
+    repeat.on_loop_stall(at(1260));
+    assert_eq!(repeat.due(at(1300)), None);
+    assert_eq!(repeat.due(at(1559)), None);
+    assert_eq!(repeat.due(at(1560)), Some(14));
+}

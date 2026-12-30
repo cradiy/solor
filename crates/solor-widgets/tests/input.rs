@@ -1626,3 +1626,91 @@ fn rich_cut_paste_and_undo_preserve_gradient_and_rebase_trimmed_ranges() -> Resu
     );
     Ok(())
 }
+
+#[test]
+fn masked_password_blocks_stray_ime_commit_and_printable_key_repeats() -> Result<()> {
+    let mut ui = Ui::with_font(FONT.to_vec())?;
+    let pw_state = ui.context().signal(TextInputState::new(""));
+    let opt_in_state = ui.context().signal(TextInputState::new(""));
+
+    let view = ui.mount(component(move |cx| {
+        let runtime = setup_runtime(cx);
+        provide_widget_theme(
+            runtime,
+            div()
+                .p(px(16.0))
+                .gap(px(12.0))
+                .child(TextInput::password(pw_state).transition_duration(Duration::ZERO))
+                .child(
+                    TextInput::password(opt_in_state)
+                        .password_ime(true)
+                        .transition_duration(Duration::ZERO),
+                ),
+        )
+    }))?;
+    accept(&mut ui, view, 400.0, 200.0)?;
+
+    let pw_nodes = find_nodes(&ui, view, Role::PasswordInput)?;
+    let default_pw = pw_nodes[0].0;
+    let opt_in_pw = pw_nodes[1].0;
+    ui.focus(view, default_pw)?;
+    accept(&mut ui, view, 400.0, 200.0)?;
+
+    // Stray IME Commit while masked with password_ime=false must not insert characters.
+    assert!(ui.dispatch_text_input(view, TextInputEvent::Commit("leaked".into()))?);
+    assert_eq!(ui.context().read(pw_state)?.text(), "");
+
+    // Non-repeat printable key inserts normally; repeat printable keys are ignored while masked.
+    let press_a = KeyEvent {
+        key: Key::Character('a'),
+        physical_key: solor::keyboard::PhysicalKey::Unidentified,
+        state: KeyState::Down,
+        repeat: false,
+        modifiers: Modifiers::default(),
+    };
+    let repeat_a = KeyEvent {
+        repeat: true,
+        ..press_a.clone()
+    };
+    let repeat_text = KeyEvent {
+        key: Key::Text("bc".into()),
+        physical_key: solor::keyboard::PhysicalKey::Unidentified,
+        state: KeyState::Down,
+        repeat: true,
+        modifiers: Modifiers::default(),
+    };
+    let repeat_bs = KeyEvent {
+        key: Key::Named(NamedKey::Backspace),
+        physical_key: solor::keyboard::PhysicalKey::Unidentified,
+        state: KeyState::Down,
+        repeat: true,
+        modifiers: Modifiers::default(),
+    };
+    ui.dispatch_key(view, &press_a)?;
+    ui.dispatch_key(view, &repeat_a)?;
+    ui.dispatch_key(view, &repeat_text)?;
+    assert_eq!(ui.context().read(pw_state)?.text(), "a");
+
+    // Backspace repeat continues to work while masked.
+    ui.dispatch_key(view, &repeat_bs)?;
+    assert_eq!(ui.context().read(pw_state)?.text(), "");
+
+    // Revealing the password re-enables both IME Commit and printable key repeat.
+    let toggle_node = find_nodes(&ui, view, Role::Button)?
+        .into_iter()
+        .find(|(_, label)| label == "Show password")
+        .expect("toggle button")
+        .0;
+    assert!(ui.dispatch_semantic_action(view, toggle_node, SemanticAction::Click)?);
+    accept(&mut ui, view, 400.0, 200.0)?;
+    assert!(ui.dispatch_text_input(view, TextInputEvent::Commit("ok".into()))?);
+    ui.dispatch_key(view, &repeat_a)?;
+    assert_eq!(ui.context().read(pw_state)?.text(), "oka");
+
+    // Opt-in password_ime(true) still accepts IME Commit while masked.
+    ui.focus(view, opt_in_pw)?;
+    accept(&mut ui, view, 400.0, 200.0)?;
+    assert!(ui.dispatch_text_input(view, TextInputEvent::Commit("pin".into()))?);
+    assert_eq!(ui.context().read(opt_in_state)?.text(), "pin");
+    Ok(())
+}

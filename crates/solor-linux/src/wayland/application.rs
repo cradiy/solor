@@ -1532,6 +1532,8 @@ impl EventLoop {
         let mut inboxes = Vec::new();
         let mut first_window_error = None;
         let waker = std::task::Waker::from(wake.clone());
+        let mut work_started = Instant::now();
+        let mut work_stalled = false;
         loop {
             self.windows.revisit.set(false);
             if let Some(preferences) = self.settings.as_ref().and_then(|settings| settings.take()) {
@@ -1603,6 +1605,18 @@ impl EventLoop {
                     window.life.notify_app_menu_action(action_id);
                     self.windows.revisit.set(true);
                 }
+            }
+            if super::keyboard::has_held_repeat(&self.desktop.seats) {
+                // Drain already-queued Wayland events (such as `wl_keyboard::Key::Released`)
+                // before synthesizing any client-side key repeats.
+                dispatch_available(&mut self.queue, &mut self.desktop)?;
+                if work_stalled {
+                    super::keyboard::handle_repeat_stall(&mut self.desktop.seats, Instant::now());
+                }
+            }
+            if work_stalled {
+                work_stalled = false;
+                work_started = Instant::now();
             }
             let mut deadline = more.then(Instant::now);
             let mut closed = Vec::new();
@@ -1808,6 +1822,8 @@ impl EventLoop {
                 || !self.windows.inboxes.borrow().is_empty()
                 || self.windows.pending_drag.borrow().is_some()
             {
+                work_stalled |= Instant::now().saturating_duration_since(work_started)
+                    > super::keyboard::REPEAT_STALL_THRESHOLD;
                 continue;
             }
             let write_interest = flush_interest(&self.queue)?;
@@ -1818,6 +1834,8 @@ impl EventLoop {
             {
                 return first_window_error.map_or(Ok(()), Err);
             }
+            work_stalled = Instant::now().saturating_duration_since(work_started)
+                > super::keyboard::REPEAT_STALL_THRESHOLD;
             dispatch_until(
                 &mut self.queue,
                 &mut self.desktop,
@@ -1825,6 +1843,7 @@ impl EventLoop {
                 deadline,
                 wake,
             )?;
+            work_started = Instant::now();
         }
     }
 }
@@ -2060,6 +2079,43 @@ fn flush_interest(queue: &EventQueue<Desktop>) -> Result<PollFlags, WaylandError
         Err(WaylandError::Io(e)) if e.kind() == io::ErrorKind::WouldBlock => Ok(PollFlags::OUT),
         Err(error) => Err(error),
     }
+}
+
+fn dispatch_available(
+    queue: &mut EventQueue<Desktop>,
+    desktop: &mut Desktop,
+) -> anyhow::Result<()> {
+    use rustix::event::{PollFd, Timespec, poll};
+    if desktop.popup_only {
+        return Ok(());
+    }
+    queue.dispatch_pending(desktop)?;
+    if let Some(guard) = queue.prepare_read() {
+        let mut fds = [PollFd::new(queue, PollFlags::IN)];
+        let zero = Timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
+        match poll(&mut fds, Some(&zero)) {
+            Ok(0) | Err(rustix::io::Errno::INTR) => return Ok(()),
+            Err(error) => return Err(error.into()),
+            Ok(_) => {}
+        }
+        let ready = fds[0].revents();
+        anyhow::ensure!(
+            !ready.intersects(PollFlags::HUP | PollFlags::ERR | PollFlags::NVAL),
+            "Wayland connection closed"
+        );
+        if ready.contains(PollFlags::IN) {
+            match guard.read() {
+                Ok(_) => {}
+                Err(WaylandError::Io(e)) if e.kind() == io::ErrorKind::WouldBlock => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
+    }
+    queue.dispatch_pending(desktop)?;
+    Ok(())
 }
 
 // A pending hint can wake an otherwise idle window. Input queued before the

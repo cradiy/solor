@@ -163,7 +163,9 @@ fn handle_text_input_event(
 ) -> Result<bool> {
     match event {
         TextInputEvent::Commit(raw) => {
-            if !*cx.read(cfg.edit_blocked)? {
+            let blocked_password_ime =
+                is_password && cx.read(cfg.state)?.is_masked() && !*cx.read(ime_enabled)?;
+            if !*cx.read(cfg.edit_blocked)? && !blocked_password_ime {
                 cfg.preferred_x.set(None);
                 if raw.is_empty() {
                     apply_committed_edit(cx, cfg, false, |s| s.commit(""))?;
@@ -351,7 +353,7 @@ fn handle_key_down(
 
     match &event.key {
         Key::Character(ch) if !mods.control && !mods.meta && !mods.alt && !ch.is_control() => {
-            if !read_only {
+            if !read_only && !(is_masked && event.repeat) {
                 cfg.preferred_x.set(None);
                 let mut buf = [0; 4];
                 insert_text(cx, cfg, ch.encode_utf8(&mut buf), true)?;
@@ -360,7 +362,7 @@ fn handle_key_down(
         Key::Text(value)
             if !mods.control && !mods.meta && !mods.alt && !value.chars().any(char::is_control) =>
         {
-            if !read_only {
+            if !read_only && !(is_masked && event.repeat) {
                 cfg.preferred_x.set(None);
                 insert_text(cx, cfg, value, true)?;
             }
