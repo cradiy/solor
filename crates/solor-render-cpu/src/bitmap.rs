@@ -155,18 +155,32 @@ pub(super) fn scaled_rows<const N: usize>(
         .collect();
     let mut rows = [HorizontalRow::default(), HorizontalRow::default()];
     let mut line = vec![0; columns.len() * N];
+    let (Some(first), Some(last)) = (columns.first(), columns.last()) else {
+        return Ok(());
+    };
+    let span = |row: usize| &src[row * width + first.left..=row * width + last.right];
+    let mut solid = None;
     for y in bounds.top..bounds.bottom {
         let (top, bottom, wy) = linear_coordinate(
             (y as f64 + 0.5 - origin[1]) * density[1],
             size.height as usize,
         );
-        if empty_row(src[top * width..][..width].as_flattened())
-            && (top == bottom
-                || wy == 0
-                || empty_row(src[bottom * width..][..width].as_flattened()))
+        // At high zoom both input rows often lie inside one solid shape.
+        let band = span(top);
+        if band[1..].as_flattened() == band[..band.len() - 1].as_flattened()
+            && (wy == 0 || top == bottom || band.as_flattened() == span(bottom).as_flattened())
         {
+            let color = band[0];
+            if color != [0; N] {
+                if solid != Some(color) {
+                    line.as_chunks_mut::<N>().0.fill(color);
+                    solid = Some(color);
+                }
+                paint(y, &line, color[N - 1] == 255)?;
+            }
             continue;
         }
+        solid = None;
         for i in [top, bottom] {
             rows[i % 2].prepare(i, &src[i * width..][..width], &columns);
         }
