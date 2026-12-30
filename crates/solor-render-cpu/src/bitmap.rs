@@ -121,15 +121,20 @@ fn vertical(a: u16, b: u16, wy: u32) -> u8 {
 }
 
 fn filter_row(dst: &mut [u8], top: &[u16], bottom: &[u16], wy: u32) {
-    // SSE2 can multiply eight 16-bit lanes at once. Recover the carry and
-    // rounding bit from the low halves to match the full Q16 sum exactly.
-    if cfg!(all(target_feature = "sse2", not(target_feature = "avx2"))) && dst.len() >= 128 {
+    // Keep both factors narrow for Wasm's widening multiplies and SSE2's
+    // low/high products. Only round after combining the two contributions.
+    let sse2 = cfg!(all(target_feature = "sse2", not(target_feature = "avx2")));
+    if cfg!(target_feature = "simd128") || (sse2 && dst.len() >= 128) {
         let w = wy as u16;
         for ((d, &a), &b) in dst.iter_mut().zip(top).zip(bottom) {
             let x = u32::from(a) * u32::from(256 - w);
             let y = u32::from(b) * u32::from(w);
-            let (lo, carry) = (x as u16).overflowing_add(y as u16);
-            *d = ((x >> 16) as u16 + (y >> 16) as u16 + u16::from(carry) + (lo >> 15)) as u8;
+            if cfg!(target_feature = "simd128") {
+                *d = ((x + y + 32768) >> 16) as u8;
+            } else {
+                let (lo, carry) = (x as u16).overflowing_add(y as u16);
+                *d = ((x >> 16) as u16 + (y >> 16) as u16 + u16::from(carry) + (lo >> 15)) as u8;
+            }
         }
         return;
     }
@@ -247,10 +252,54 @@ pub(super) fn blend_image_row(dst: &mut [[u8; 4]], src: &[[u8; 4]], opaque: bool
         return;
     }
     for (pixel, &texel) in dst.iter_mut().zip(src) {
-        if texel[3] == 255 {
+        if cfg!(target_feature = "simd128") {
+            *pixel = crate::pixels::source_over(*pixel, u32::from_le_bytes(texel));
+        } else if texel[3] == 255 {
             *pixel = texel;
         } else {
             crate::pixels::blend_premultiplied(pixel, texel);
+        }
+    }
+}
+
+fn blend_filtered_row(
+    dst: &mut [[u8; 4]],
+    upper: &HorizontalRow,
+    lower: &HorizontalRow,
+    offset: usize,
+    wy: u32,
+) {
+    let a = &upper.samples[offset..];
+    let b = &lower.samples[offset..];
+    if upper.opaque && lower.opaque {
+        filter_row(
+            dst.as_flattened_mut(),
+            a.as_flattened(),
+            b.as_flattened(),
+            wy,
+        );
+    } else if cfg!(target_feature = "simd128") {
+        // Separate filtering and blending so both loops vectorize, even with varying alpha.
+        const BLOCK: usize = 256;
+        let mut scratch = [[0; 4]; BLOCK];
+        for ((dst, a), b) in dst
+            .chunks_mut(BLOCK)
+            .zip(a.chunks(BLOCK))
+            .zip(b.chunks(BLOCK))
+        {
+            let pixels = &mut scratch[..dst.len()];
+            filter_row(
+                pixels.as_flattened_mut(),
+                a.as_flattened(),
+                b.as_flattened(),
+                wy,
+            );
+            blend_image_row(dst, pixels, false);
+        }
+    } else {
+        for (dst, (a, b)) in dst.iter_mut().zip(a.iter().zip(b)) {
+            let src = std::array::from_fn(|i| vertical(a[i], b[i], wy));
+            crate::pixels::blend_premultiplied(dst, src);
         }
     }
 }
@@ -485,26 +534,13 @@ impl<'a> ImageSampler<'a> {
                     for index in [top, bottom] {
                         rows[index % 2].prepare(index, source_row(index), columns);
                     }
-                    let upper = &rows[top % 2];
-                    let lower = &rows[bottom % 2];
-                    let offset = (x - *first) as usize;
-                    let upper_pixels = &upper.samples[offset..];
-                    let lower_pixels = &lower.samples[offset..];
-                    if upper.opaque && lower.opaque {
-                        filter_row(
-                            dst.as_flattened_mut(),
-                            upper_pixels.as_flattened(),
-                            lower_pixels.as_flattened(),
-                            wy,
-                        );
-                    } else {
-                        let pairs = upper_pixels.iter().zip(lower_pixels);
-                        for (dst, (a, b)) in dst.iter_mut().zip(pairs) {
-                            let src = std::array::from_fn(|i| vertical(a[i], b[i], wy));
-                            crate::pixels::blend_premultiplied(dst, src);
-                        }
-                    }
-                    return;
+                    return blend_filtered_row(
+                        dst,
+                        &rows[top % 2],
+                        &rows[bottom % 2],
+                        (x - *first) as usize,
+                        wy,
+                    );
                 }
                 let (upper, lower) = (source_row(top), source_row(bottom));
                 if y_coverage == 1.0 && *all_covered {
