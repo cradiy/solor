@@ -1,4 +1,6 @@
 //! Rasterization of a visible region of a scaled SVG.
+mod region;
+
 use super::{Clip, DeviceSize, RasterScale};
 use crate::{SvgAsset, layout::Size};
 use resvg::tiny_skia::{Pixmap, Transform};
@@ -104,7 +106,13 @@ impl SvgRaster {
             -(self.offset[0] as f32),
             -(self.offset[1] as f32),
         );
-        resvg::render(&tree, transform, &mut pixmap.as_mut());
+        // Filters and masks can depend on content beyond the cropped group.
+        let cropped = self.viewport != [u64::from(self.width), u64::from(self.height)];
+        if cropped && tree.filters().is_empty() && tree.masks().is_empty() {
+            region::render(&tree, transform, &mut pixmap);
+        } else {
+            resvg::render(&tree, transform, &mut pixmap.as_mut());
+        }
         Ok(pixmap)
     }
 
