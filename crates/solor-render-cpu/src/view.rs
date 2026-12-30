@@ -1083,14 +1083,14 @@ impl Surface {
                     rounded_clip,
                     ..
                 } => {
-                    let viewport = SvgRaster::viewport(scale.bounds(*origin, *size), *size, scale);
                     let visible = visible.intersect(Clip::canvas(self.size));
                     let tint = tint
                         .as_ref()
                         .map(|ink| crate::mask::painter(ink, *origin, *size, scale, (0, 0), bounds))
                         .transpose()?;
                     let region = crate::svg::Viewport {
-                        bounds: viewport,
+                        bounds: (*origin, *size),
+                        scale,
                         visible,
                         corners: rounded_clip
                             .as_deref()

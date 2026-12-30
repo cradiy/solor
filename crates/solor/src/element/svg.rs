@@ -15,7 +15,10 @@ use std::{io::Read as _, path::PathBuf, rc::Rc};
 
 /// A parsed SVG document shared by elements and recorded frames.
 #[derive(Clone, Debug)]
-pub struct SvgAsset(pub(crate) Rc<usvg::Tree>);
+pub struct SvgAsset {
+    tree: Rc<usvg::Tree>,
+    pub(crate) zoom_preview: bool,
+}
 
 impl SvgAsset {
     /// Reads and parses a self-contained SVG from a local file.
@@ -33,19 +36,34 @@ impl SvgAsset {
     pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
         let mut options = usvg::Options::default();
         options.image_href_resolver.resolve_string = Box::new(|_, _| None);
-        Ok(Self(Rc::new(
+        Ok(Self::from_tree(Rc::new(
             usvg::Tree::from_data(bytes, &options).context("invalid SVG asset")?,
         )))
     }
 
+    pub(crate) fn from_tree(tree: Rc<usvg::Tree>) -> Self {
+        Self {
+            tree,
+            zoom_preview: false,
+        }
+    }
+
+    /// Allows lower-resolution raster reuse while interactively resizing the SVG.
+    /// Disable this when the gesture ends to redraw at the exact display resolution.
+    /// Explicit `rasterize` calls always use the requested dimensions.
+    pub fn with_zoom_preview(mut self, enabled: bool) -> Self {
+        self.zoom_preview = enabled;
+        self
+    }
+
     /// Shared vector tree used by rendering backends.
     pub fn tree(&self) -> &Rc<usvg::Tree> {
-        &self.0
+        &self.tree
     }
 
     /// Intrinsic viewport in logical pixels.
     pub fn size(&self) -> Size {
-        let size = self.0.size();
+        let size = self.tree.size();
         Size {
             width: px(size.width()),
             height: px(size.height()),
@@ -76,7 +94,7 @@ impl SvgAsset {
 
 impl PartialEq for SvgAsset {
     fn eq(&self, other: &Self) -> bool {
-        Rc::ptr_eq(&self.0, &other.0)
+        self.zoom_preview == other.zoom_preview && Rc::ptr_eq(&self.tree, &other.tree)
     }
 }
 

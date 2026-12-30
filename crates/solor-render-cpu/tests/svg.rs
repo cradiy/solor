@@ -343,6 +343,30 @@ fn bound_artwork_updates_pixels_and_only_remeasures_for_a_new_viewport() -> Resu
 }
 
 #[test]
+fn releasing_zoom_restores_one_pixel_details_without_a_layout_change() -> Result<()> {
+    use solor::platform::{ViewRenderer, WindowBackground};
+    use solor_render_cpu::CpuRenderer;
+    let asset = SvgAsset::from_bytes(
+        br#"<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+            <rect x="31" width="1" height="64" fill="red"/></svg>"#,
+    )?;
+    let size = asset.size();
+    let mut ui = Ui::new();
+    let image = ui.context().signal(asset.clone().with_zoom_preview(true));
+    let view = ui.mount(component(|_| svg(image).preserve_colors()))?;
+    ui.layout(view, size)?;
+    let mut renderer = CpuRenderer::from(WindowBackground::Transparent);
+    let preview = renderer.render(ui.record_frame(view)?, size, RasterScale::ONE, false)?;
+    assert!((1..255).contains(&preview.rgba[31 * 4 + 3]));
+    ui.context().set(image, asset)?;
+    ui.flush()?;
+    assert_eq!(ui.layout(view, size)?, 0);
+    let exact = renderer.render(ui.record_frame(view)?, size, RasterScale::ONE, false)?;
+    assert_eq!(&exact.rgba[31 * 4..33 * 4], &[255, 0, 0, 255, 0, 0, 0, 0]);
+    Ok(())
+}
+
+#[test]
 fn transformed_svg_direct_blit_matches_zoom_and_pan() -> Result<()> {
     let split = SvgAsset::from_bytes(
         br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16">

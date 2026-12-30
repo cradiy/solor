@@ -39,7 +39,7 @@ use solor::{
     ColorSpace, Draw, EffectShader, Fill, GradientKind, Rgba, Transform2D, ViewFrame,
     layout::{Origin, Size},
     px,
-    raster::{Clip, DeviceSize, RasterScale, glyphs::GlyphRasterizer, shift_draws, svg::SvgRaster},
+    raster::{Clip, DeviceSize, RasterScale, glyphs::GlyphRasterizer, shift_draws, svg::SvgRegion},
 };
 use std::ops::Range;
 pub use viewport::GpuViewport;
@@ -975,17 +975,16 @@ impl Renderer {
                         ..
                     } = cmd
                     {
-                        let viewport = SvgRaster::viewport(viewport, *extent, scale);
-                        let source = SvgRaster::source(
+                        let region = SvgRegion::select(
                             asset,
-                            viewport,
+                            (*origin, *extent),
+                            scale,
                             bounds,
                             size,
                             self.svg_cache_pixels(ink.is_some()),
                             self.device.limits().max_texture_dimension_2d,
-                        );
-                        let region = SvgRaster::new(asset, viewport, source)?;
-                        let region_size = region.size();
+                        )?;
+                        let region_size = region.raster.size();
                         let width = region_size.width as f32;
                         let height = region_size.height as f32;
                         let rect = [
@@ -1012,25 +1011,27 @@ impl Renderer {
                             )
                         });
                         if ink.is_none() {
-                            let image = frame_images.index(TextureSource::Svg(region));
+                            let image = frame_images.index(TextureSource::Svg(region.raster));
+                            let [dx, dy] = region.density.map(|d| d as f32);
+                            let sampling = if region.density == [1.; 2] { 1. } else { -1. };
                             let index = quads.len() as u32;
                             quads.push([
                                 rect,
                                 radii,
                                 clip_edges,
                                 [
-                                    source.left as f32 - rect[0],
-                                    source.top as f32 - rect[1],
-                                    width,
-                                    height,
+                                    region.origin[0] as f32 - rect[0],
+                                    region.origin[1] as f32 - rect[1],
+                                    width / dx,
+                                    height / dy,
                                 ],
-                                [size.width as f32, size.height as f32, 1., 1.],
+                                [size.width as f32, size.height as f32, 1., sampling],
                                 [0., 0., width, height],
                             ]);
                             batch(batches, Material::Image(image), clip_id, index..index + 1);
                             return Ok(());
                         }
-                        Some((region, rect, radii, source))
+                        Some((region, rect, radii))
                     } else {
                         None
                     };
@@ -1069,6 +1070,8 @@ impl Renderer {
                         ]);
                         index as f32
                     });
+                    let filtered = svg.as_ref().is_some_and(|(r, ..)| r.density != [1.; 2]);
+                    let mask_scale = if filtered { -scale.0 } else { scale.0 } as f32;
                     let mut emit = |page, rect: [f32; 4], radii, uv: [f32; 2]| {
                         let index = quads.len() as u32;
                         quads.push([
@@ -1077,7 +1080,7 @@ impl Renderer {
                             clip_edges,
                             params,
                             [size.width as f32, size.height as f32, 1., oklab],
-                            [uv[0], uv[1], paint_box, scale.0 as f32],
+                            [uv[0], uv[1], paint_box, mask_scale],
                         ]);
                         batch(
                             batches,
@@ -1086,19 +1089,29 @@ impl Renderer {
                             index..index + 1,
                         );
                     };
-                    if let Some((region, rect, radii, source)) = svg {
-                        let tile =
-                            self.masks
-                                .svg(&self.device, &self.queue, &self.images, region)?;
-                        emit(
-                            tile.page,
-                            rect,
-                            radii,
-                            [
-                                tile.uv[0] as f32 + (rect[0] - source.left as f32),
-                                tile.uv[1] as f32 + (rect[1] - source.top as f32),
-                            ],
-                        );
+                    if let Some((region, rect, radii)) = svg {
+                        let tile = self.masks.svg(
+                            &self.device,
+                            &self.queue,
+                            &self.images,
+                            region.raster,
+                        )?;
+                        let [u, v] = tile.uv.map(|p| p as f32);
+                        let [dx, dy] = region.density.map(|d| d as f32);
+                        let x = u + (rect[0] - region.origin[0] as f32) * dx;
+                        let y = v + (rect[1] - region.origin[1] as f32) * dy;
+                        let uv = if filtered {
+                            let index = stops.len();
+                            let [w, h] = tile.size.map(|p| p as f32);
+                            stops.push([
+                                [x, y, dx, dy],
+                                [u + 0.5, v + 0.5, u + w - 0.5, v + h - 0.5],
+                            ]);
+                            [index as f32, 0.]
+                        } else {
+                            [x, y]
+                        };
+                        emit(tile.page, rect, radii, uv);
                     } else if let Draw::Text {
                         paragraph, span, ..
                     } = cmd

@@ -85,7 +85,7 @@ impl Assets {
             .as_ref()
             .with_context(|| format!("unknown SVG {name}"))?;
         if let Some(tree) = registry.trees.borrow().get(name).and_then(Weak::upgrade) {
-            return Ok(SvgAsset(tree));
+            return Ok(SvgAsset::from_tree(tree));
         }
         let bytes = registry
             .source

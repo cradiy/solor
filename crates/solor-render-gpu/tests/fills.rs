@@ -3541,9 +3541,11 @@ fn compare_scrolling_svg(
     )?;
     let mut ui = Ui::new();
     let placement = ui.context().signal((px(0.), px(19.)));
+    let preview = ui.context().signal(false);
     let view = ui.mount(component(move |_| {
         div().w_full().h_full().bg(rgb(0xffffff)).paint(move |cx| {
             let (y, side) = *cx.read(placement)?;
+            let art = art.clone().with_zoom_preview(*cx.read(preview)?);
             let tile = Size {
                 width: side,
                 height: side,
@@ -3593,6 +3595,30 @@ fn compare_scrolling_svg(
         let stats = renderer.cache_stats();
         let misses = (stats.images.misses, stats.masks.misses);
         assert_eq!(misses, *warm.get_or_insert(misses), "SVG re-upload at {y}");
+    }
+    // Pin the blue edge to the middle of the viewport, then release without resizing.
+    let mut preview_misses = None;
+    let mut last_preview = Vec::new();
+    for (side, active) in [(4096., true), (4120., true), (4120., false)] {
+        ui.context()
+            .set(placement, (px(64. - side * 0.6), px(side)))?;
+        ui.context().set(preview, active)?;
+        ui.flush()?;
+        let frame = ui.record_frame(view)?;
+        let gpu = pixels(device, queue, renderer, &frame, size, scale)?;
+        let cpu = Surface::draw_view(&frame, size, scale)?;
+        assert!(gpu.iter().zip(&cpu.rgba).all(|(a, b)| a.abs_diff(*b) <= 2));
+        for (y, expected) in [(76, [255, 255, 255, 255]), (84, [0, 0, 255, 255])] {
+            assert_eq!(&gpu[y * size.width as usize * 4..][..4], &expected);
+        }
+        if active {
+            let stats = renderer.cache_stats();
+            let misses = (stats.images.misses, stats.masks.misses);
+            assert_eq!(misses, *preview_misses.get_or_insert(misses));
+            last_preview = gpu;
+        } else {
+            assert_ne!(gpu, last_preview);
+        }
     }
     Ok(())
 }

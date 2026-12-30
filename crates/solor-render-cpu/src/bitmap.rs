@@ -55,14 +55,18 @@ impl Axis {
             let i = (source as usize).min(self.texels - 1);
             return (i, i, 0);
         }
-        let v = (source - 0.5).clamp(0.0, (self.texels - 1) as f64);
-        let i = v as usize;
-        (
-            i,
-            (i + 1).min(self.texels - 1),
-            ((v - i as f64) * 256.0).round() as u32,
-        )
+        linear_coordinate(source, self.texels)
     }
+}
+
+fn linear_coordinate(source: f64, texels: usize) -> (usize, usize, u32) {
+    let v = (source - 0.5).clamp(0.0, (texels - 1) as f64);
+    let i = v as usize;
+    (
+        i,
+        (i + 1).min(texels - 1),
+        ((v - i as f64) * 256.0).round() as u32,
+    )
 }
 
 struct Column {
@@ -73,14 +77,14 @@ struct Column {
 }
 
 #[derive(Default)]
-struct HorizontalRow {
+struct HorizontalRow<const N: usize = 4> {
     source: Option<usize>,
-    samples: Vec<[u16; 4]>,
+    samples: Vec<[u16; N]>,
     opaque: bool,
 }
 
-impl HorizontalRow {
-    fn prepare(&mut self, y: usize, source: &[[u8; 4]], columns: &[Column]) {
+impl<const N: usize> HorizontalRow<N> {
+    fn prepare(&mut self, y: usize, source: &[[u8; N]], columns: &[Column]) {
         if self.source == Some(y) {
             return;
         }
@@ -92,10 +96,56 @@ impl HorizontalRow {
             let b = source[col.right];
             let t = col.weight as u16;
             let sample = std::array::from_fn(|i| u16::from(a[i]) * (256 - t) + u16::from(b[i]) * t);
-            self.opaque &= sample[3] == 255 * 256;
+            self.opaque &= sample[N - 1] == 255 * 256;
             sample
         }));
     }
+}
+
+fn mix_rows<const N: usize>((a, b): (&[u16; N], &[u16; N]), wy: u32) -> [u8; N] {
+    std::array::from_fn(|i| {
+        ((u32::from(a[i]) * (256 - wy) + u32::from(b[i]) * wy + 32768) >> 16) as u8
+    })
+}
+
+pub(super) fn scaled_rows<const N: usize>(
+    pixels: &[u8],
+    size: DeviceSize,
+    origin: [f64; 2],
+    density: [f64; 2],
+    bounds: Clip,
+    mut paint: impl FnMut(i64, &[u8]) -> Result<()>,
+) -> Result<()> {
+    let width = size.width as usize;
+    let src = pixels.as_chunks::<N>().0;
+    let columns: Vec<_> = (bounds.left..bounds.right)
+        .map(|x| {
+            let (left, right, weight) =
+                linear_coordinate((x as f64 + 0.5 - origin[0]) * density[0], width);
+            Column {
+                left,
+                right,
+                weight,
+                coverage: 1.,
+            }
+        })
+        .collect();
+    let mut rows = [HorizontalRow::default(), HorizontalRow::default()];
+    let mut line = Vec::with_capacity(columns.len());
+    for y in bounds.top..bounds.bottom {
+        let (top, bottom, wy) = linear_coordinate(
+            (y as f64 + 0.5 - origin[1]) * density[1],
+            size.height as usize,
+        );
+        for i in [top, bottom] {
+            rows[i % 2].prepare(i, &src[i * width..][..width], &columns);
+        }
+        let pairs = rows[top % 2].samples.iter().zip(&rows[bottom % 2].samples);
+        line.clear();
+        line.extend(pairs.map(|pair| mix_rows(pair, wy)));
+        paint(y, line.as_flattened())?;
+    }
+    Ok(())
 }
 
 enum RowSampling {
@@ -319,12 +369,7 @@ impl<'a> ImageSampler<'a> {
                     let lower = &rows[bottom % 2];
                     let offset = (x - *first) as usize;
                     let pairs = upper.samples[offset..].iter().zip(&lower.samples[offset..]);
-                    let filter = |(a, b): (&[u16; 4], &[u16; 4])| {
-                        std::array::from_fn(|i| {
-                            ((u32::from(a[i]) * (256 - wy) + u32::from(b[i]) * wy + 32768) >> 16)
-                                as u8
-                        })
-                    };
+                    let filter = |pair| mix_rows(pair, wy);
                     if upper.opaque && lower.opaque {
                         for (dst, pair) in dst.iter_mut().zip(pairs) {
                             *dst = filter(pair);

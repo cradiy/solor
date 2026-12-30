@@ -1,10 +1,15 @@
 use crate::{pixels::Surface, rounded_clip::CornerMask};
-use solor::raster::svg::SvgRaster;
-use solor::{SvgAsset, raster::Clip};
+use solor::raster::svg::{SvgRaster, SvgRegion};
+use solor::{
+    SvgAsset,
+    layout::{Origin, Size},
+    raster::{Clip, RasterScale},
+};
 use std::{collections::VecDeque, io::Result, rc::Rc};
 
 pub(super) struct Viewport {
-    pub bounds: Clip,
+    pub bounds: (Origin, Size),
+    pub scale: RasterScale,
     pub visible: Clip,
     pub corners: Option<CornerMask>,
 }
@@ -88,26 +93,27 @@ impl SvgCache {
     ) -> Result<()> {
         let Viewport {
             bounds: viewport,
+            scale,
             visible,
             corners,
         } = viewport;
-        let source = SvgRaster::source(
+        let region = SvgRegion::select(
             asset,
             viewport,
+            scale,
             visible,
             surface.size,
             SVG_CACHE_PIXELS,
             u32::MAX,
-        );
-        let region = SvgRaster::new(asset, viewport, source)?;
-        let stride = region.size().width as usize;
-        let pixels = self.resolve(region, tint.is_some())?;
+        )?;
+        let size = region.raster.size();
+        let monochrome = tint.is_some();
+        let pixels = self.resolve(region.raster, monochrome)?;
         let width = (damage.right - damage.left) as usize;
         let mut masked = Vec::new();
-        for y in damage.top..damage.bottom {
+        let mut paint = |y, src: &[u8]| {
             let dest = (y as usize * surface.size.width as usize + damage.left as usize) * 4;
             let row = surface.rgba[dest..dest + width * 4].as_chunks_mut::<4>().0;
-            let start = (y - source.top) as usize * stride + (damage.left - source.left) as usize;
             let full = damage.left..damage.right;
             let inner = corners
                 .as_ref()
@@ -124,7 +130,7 @@ impl SvgCache {
                 let to = (span.end - damage.left) as usize;
                 let dest = &mut row[from..to];
                 if let Some(paint) = &mut tint {
-                    let src = &pixels[start + from..start + to];
+                    let src = &src[from..to];
                     let alpha = if let Some(mask) = mask {
                         masked.clear();
                         masked.extend(
@@ -138,9 +144,7 @@ impl SvgCache {
                     };
                     paint.paint_row(dest, alpha, span.start, y)?;
                 } else {
-                    let src = pixels[(start + from) * 4..(start + to) * 4]
-                        .as_chunks::<4>()
-                        .0;
+                    let src = src[from * 4..to * 4].as_chunks::<4>().0;
                     for ((dst, &src), x) in dest.iter_mut().zip(src).zip(span) {
                         let src = if let Some(mask) = mask {
                             let alpha = mask.coverage(x, y);
@@ -152,6 +156,21 @@ impl SvgCache {
                     }
                 }
             }
+            Ok(())
+        };
+        if region.density != [1.; 2] {
+            let draw = if monochrome {
+                crate::bitmap::scaled_rows::<1>
+            } else {
+                crate::bitmap::scaled_rows::<4>
+            };
+            return draw(&pixels, size, region.origin, region.density, damage, paint);
+        }
+        let [left, top] = region.origin.map(|x| x as i64);
+        let channels = if monochrome { 1 } else { 4 };
+        for y in damage.top..damage.bottom {
+            let start = (y - top) as usize * size.width as usize + (damage.left - left) as usize;
+            paint(y, &pixels[start * channels..(start + width) * channels])?;
         }
         Ok(())
     }

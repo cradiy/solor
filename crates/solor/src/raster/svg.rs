@@ -2,7 +2,10 @@
 mod region;
 
 use super::{Clip, DeviceSize, RasterScale};
-use crate::{SvgAsset, layout::Size};
+use crate::{
+    SvgAsset,
+    layout::{Origin, Size},
+};
 use resvg::tiny_skia::{Pixmap, Transform};
 use std::{
     hash::{Hash, Hasher},
@@ -35,6 +38,124 @@ pub struct SvgRaster {
     height: u32,
 }
 
+/// Pixel storage and the mapping from the destination to its texels.
+pub struct SvgRegion {
+    /// Cache key, independent of where the artwork is drawn.
+    pub raster: SvgRaster,
+    /// Device position of the raster's top left edge.
+    pub origin: [f64; 2],
+    /// Texels per device pixel. Exact draws map one to one.
+    pub density: [f64; 2],
+}
+
+impl SvgRegion {
+    /// Selects a region for a draw, including a stable sampling margin for panning.
+    pub fn select(
+        asset: &SvgAsset,
+        (origin, size): (Origin, Size),
+        scale: RasterScale,
+        visible: Clip,
+        target: DeviceSize,
+        cache_pixels: u64,
+        max_dimension: u32,
+    ) -> Result<Self> {
+        if asset.zoom_preview
+            && let Some(region) = Self::preview(asset, origin, size, scale, visible)
+        {
+            let pixels = region.raster.size();
+            if pixels.width.max(pixels.height) <= max_dimension
+                && u64::from(pixels.width) * u64::from(pixels.height) <= cache_pixels
+            {
+                return Ok(region);
+            }
+        }
+        let viewport = SvgRaster::viewport(scale.bounds(origin, size), size, scale);
+        let source = SvgRaster::source(
+            asset,
+            viewport,
+            visible,
+            target,
+            cache_pixels,
+            max_dimension,
+        );
+        Ok(Self {
+            raster: SvgRaster::new(asset, viewport, source)?,
+            origin: [source.left as f64, source.top as f64],
+            density: [1.; 2],
+        })
+    }
+
+    fn preview(
+        asset: &SvgAsset,
+        origin: Origin,
+        size: Size,
+        scale: RasterScale,
+        visible: Clip,
+    ) -> Option<Self> {
+        let tree = asset.tree();
+        let width = f64::from(size.width) * scale.0;
+        let height = f64::from(size.height) * scale.0;
+        if width.min(height) < 16. || !tree.filters().is_empty() || !tree.masks().is_empty() {
+            return None;
+        }
+        // Two levels per octave. Keep the continuous mapping separate from the
+        // integer cache key so a zoom around a fixed point stays anchored.
+        let extent = width.max(height);
+        let base = 2f64.powi((extent as u64).checked_ilog2()? as i32);
+        let level = if extent < base * 1.5 {
+            base * 0.75
+        } else {
+            base
+        };
+        let axis = |origin: f64, size: f64, start: i64, end: i64| {
+            let full = (level * size / extent).round() as i64;
+            let density = full as f64 / size;
+            let span = start.abs_diff(end) as f64;
+            let margin = (span / 16.).ceil().max(4.);
+            let len = full.min((0.75 * span + 2. * margin).ceil() as i64);
+            let center = (start as f64 + span / 2. - origin) * density;
+            let snap = ((center - len as f64 / 2.) / margin).round() * margin;
+            let offset = (snap as i64).clamp(0, full - len);
+            (
+                full,
+                offset,
+                offset + len,
+                origin + offset as f64 / density,
+                density,
+            )
+        };
+        let (w, left, right, x, dx) = axis(
+            f64::from(origin.x) * scale.0,
+            width,
+            visible.left,
+            visible.right,
+        );
+        let (h, top, bottom, y, dy) = axis(
+            f64::from(origin.y) * scale.0,
+            height,
+            visible.top,
+            visible.bottom,
+        );
+        let viewport = Clip {
+            left: 0,
+            top: 0,
+            right: w,
+            bottom: h,
+        };
+        let crop = Clip {
+            left,
+            top,
+            right,
+            bottom,
+        };
+        Some(Self {
+            raster: SvgRaster::new(asset, viewport, crop).ok()?,
+            origin: [x, y],
+            density: [dx, dy],
+        })
+    }
+}
+
 impl SvgRaster {
     /// Keeps the raster extent independent of the fractional scroll offset.
     /// Clip drawing to the rounded destination, which can be one pixel smaller.
@@ -59,7 +180,7 @@ impl SvgRaster {
 
     /// Keeps ordinary artwork whole across scroll clips. For magnified artwork,
     /// align a small pan margin to the SVG's own pixel grid at the exact zoom.
-    pub fn source(
+    fn source(
         asset: &SvgAsset,
         viewport: Clip,
         visible: Clip,
