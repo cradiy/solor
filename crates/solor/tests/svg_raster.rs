@@ -52,6 +52,13 @@ fn large_zoom_preview_covers_moving_edges_without_rebuilding_the_raster() -> Res
         let end = b.origin[axis] + f64::from(pixels) / b.density[axis];
         assert!((end - edge).abs() < 0.001);
     }
+    let center = select(1450., 25120.)?;
+    let mut nearby = select(1450., 25670.)?;
+    let visible = Clip::canvas(target);
+    assert!(nearby.reuse_preview(&center.raster, visible));
+    assert!((nearby.origin[0] - center.origin[0] - 550.).abs() < 0.001);
+    let mut far = select(1450., 27620.)?;
+    assert!(!far.reuse_preview(&center.raster, visible));
     Ok(())
 }
 

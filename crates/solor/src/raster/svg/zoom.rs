@@ -1,4 +1,4 @@
-use super::{Feedback, PreparedSvg, Ready, Request, SvgRegion, Tree};
+use super::{Feedback, PreparedSvg, Ready, Request, SvgRaster, SvgRegion, Tree};
 use crate::{
     Draw, Instant, SvgAsset, ViewFrame,
     raster::{Clip, DeviceSize, RasterScale, clip_to_content},
@@ -34,7 +34,7 @@ struct Sampling<'a> {
 }
 
 impl Sampling<'_> {
-    fn preview(&self, bounds: [f64; 4]) -> Option<Request> {
+    fn preview(&self, bounds: [f64; 4], previous: &SvgRaster) -> Option<Request> {
         let [x, y, w, h] = bounds;
         let visible = self.clip.intersect(Clip {
             left: x.round() as i64,
@@ -45,7 +45,7 @@ impl Sampling<'_> {
         if visible.empty() {
             return None;
         }
-        let region = SvgRegion::preview(
+        let mut region = SvgRegion::preview(
             self.asset,
             bounds,
             visible,
@@ -53,6 +53,7 @@ impl Sampling<'_> {
             self.pixels,
             self.dimension,
         )?;
+        region.reuse_preview(previous, visible);
         Some(Request {
             raster: region.raster,
             mask: self.mask,
@@ -77,7 +78,7 @@ impl Sampling<'_> {
                 *delta *= ratio;
                 *value += *delta;
             }
-            let next = self.preview(now)?;
+            let next = self.preview(now, &current.raster)?;
             if &next != current {
                 return Some((next, advance));
             }
@@ -167,7 +168,7 @@ impl Zoom {
         if last.raster.tree != previous.tree {
             return None;
         }
-        let current = sampling.preview(bounds)?;
+        let current = sampling.preview(bounds, &last.raster)?;
         if self.preloading && self.wanted.as_ref() == Some(&current) && self.ready.is_some() {
             return Some(Prediction::Matched);
         }

@@ -40,14 +40,19 @@ impl SvgCache {
         self.bytes = 0;
     }
 
-    fn resolve(&mut self, region: SvgRaster, monochrome: bool) -> Result<Rc<Vec<u8>>> {
-        if let Some(entry) = self
-            .entries
+    fn cached(
+        &self,
+        monochrome: bool,
+        mut matches: impl FnMut(&SvgRaster) -> bool,
+    ) -> Option<Rc<Vec<u8>>> {
+        self.entries
             .iter()
-            .find(|e| e.region == region && e.monochrome == monochrome)
-        {
-            return Ok(Rc::clone(&entry.pixels));
-        }
+            .rev()
+            .find(|e| e.monochrome == monochrome && matches(&e.region))
+            .map(|e| Rc::clone(&e.pixels))
+    }
+
+    fn rasterize(&mut self, region: SvgRaster, monochrome: bool) -> Result<Rc<Vec<u8>>> {
         let pixels = self.prepared.resolve(&region, monochrome)?;
         let bytes = pixels.capacity();
         if bytes <= SVG_CACHE_BUDGET {
@@ -76,7 +81,10 @@ impl SvgCache {
             return Ok(None);
         }
         let region = SvgRaster::new(asset, viewport, viewport)?;
-        self.resolve(region, false).map(Some)
+        if let Some(pixels) = self.cached(false, |cached| *cached == region) {
+            return Ok(Some(pixels));
+        }
+        self.rasterize(region, false).map(Some)
     }
 
     pub(super) fn draw(
@@ -93,7 +101,7 @@ impl SvgCache {
             visible,
             corners,
         } = viewport;
-        let region = SvgRegion::select(
+        let mut region = SvgRegion::select(
             asset,
             viewport,
             scale,
@@ -102,9 +110,14 @@ impl SvgCache {
             SVG_CACHE_PIXELS,
             u32::MAX,
         )?;
-        let size = region.raster.size();
         let monochrome = tint.is_some();
-        let pixels = self.resolve(region.raster, monochrome)?;
+        let size = region.raster.size();
+        let pixels = match self.cached(monochrome, |cached| {
+            *cached == region.raster || region.reuse_preview(cached, visible)
+        }) {
+            Some(pixels) => pixels,
+            None => self.rasterize(region.raster, monochrome)?,
+        };
         let width = (damage.right - damage.left) as usize;
         let mut masked = Vec::new();
         let mut paint = |y, src: &[u8], opaque| {

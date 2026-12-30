@@ -149,6 +149,39 @@ fn crop_span(span: u64, limit: u32, divisions: u64) -> u64 {
 }
 
 impl SvgRegion {
+    /// Reuses a preview at the same resolution when it still covers the
+    /// visible rectangle and the surrounding linear sampling footprint.
+    pub fn reuse_preview(&mut self, cached: &SvgRaster, visible: Clip) -> bool {
+        if self.density == [1.; 2]
+            || cached.tree != self.raster.tree
+            || cached.viewport != self.raster.viewport
+            || cached.size() != self.raster.size()
+        {
+            return false;
+        }
+        if cached.offset == self.raster.offset {
+            return true;
+        }
+        let mut origin = self.origin;
+        for (i, start, end, len) in [
+            (0, visible.left, visible.right, cached.width),
+            (1, visible.top, visible.bottom, cached.height),
+        ] {
+            let shift = cached.offset[i] as f64 - self.raster.offset[i] as f64;
+            let density = self.density[i];
+            origin[i] += shift / density;
+            if (cached.offset[i] > 0 && (start as f64 - origin[i]) * density < 1.)
+                || (cached.offset[i] + u64::from(len) < cached.viewport[i]
+                    && (end as f64 - origin[i]) * density > f64::from(len) - 1.)
+            {
+                return false;
+            }
+        }
+        self.origin = origin;
+        self.raster.offset = cached.offset;
+        true
+    }
+
     /// Selects a region for a draw, including a stable sampling margin for panning.
     pub fn select(
         asset: &SvgAsset,
@@ -261,10 +294,16 @@ impl SvgRegion {
             if len < 1 || (len < full && (len as f64) < span * density + step + 2.) {
                 return None;
             }
-            let center = (start as f64 + span / 2. - origin) * density;
-            let centered = (full - len) as f64 / 2.;
-            let snap = ((center - full as f64 / 2.) / step).round() * step;
-            let offset = ((centered + snap) as i64).clamp(0, full - len);
+            // Project the scroll fraction onto the widest span at this level.
+            // Zooming about the same point keeps that fraction fixed.
+            let offset = if full == len {
+                0
+            } else {
+                let anchor = (start as f64 - origin) / (size - span);
+                let travel = (full - len) as f64;
+                let snap = ((anchor - 0.5) * (travel + step + 2.) / step).round() * step;
+                ((travel / 2. + snap) as i64).clamp(0, full - len)
+            };
             Some((
                 full,
                 offset,

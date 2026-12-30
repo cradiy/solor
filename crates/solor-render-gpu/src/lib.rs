@@ -1001,7 +1001,7 @@ impl Renderer {
                             }
                             return Ok(());
                         }
-                        let region = SvgRegion::select(
+                        let mut region = SvgRegion::select(
                             asset,
                             (*origin, *extent),
                             scale,
@@ -1010,6 +1010,7 @@ impl Renderer {
                             self.svg_cache_pixels(ink.is_some()),
                             self.device.limits().max_texture_dimension_2d,
                         )?;
+                        let preview = region.density != [1.; 2];
                         let region_size = region.raster.size();
                         let width = region_size.width as f32;
                         let height = region_size.height as f32;
@@ -1037,8 +1038,8 @@ impl Renderer {
                             )
                         });
                         if ink.is_none() {
-                            let preview = region.density != [1.; 2];
                             if preview && !region.raster.reusable() {
+                                self.images.reuse_preview(&mut region, bounds);
                                 frame_images.preview_crop = Some(region.raster.clone());
                             }
                             let image = frame_images.index(TextureSource::Svg(region.raster));
@@ -1060,6 +1061,9 @@ impl Renderer {
                             ]);
                             batch(batches, Material::Image(image), clip_id, index..index + 1);
                             return Ok(());
+                        }
+                        if preview && !region.raster.reusable() {
+                            self.masks.reuse_preview(&mut region, bounds);
                         }
                         Some((region, rect, radii))
                     } else {

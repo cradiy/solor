@@ -2,8 +2,8 @@ use anyhow::{Result, ensure};
 use solor::{
     DisplayImage, ImageSurface,
     raster::{
-        DeviceSize,
-        svg::{PreparedSvg, SVG_CACHE_PIXELS, SvgRaster},
+        Clip, DeviceSize,
+        svg::{PreparedSvg, SVG_CACHE_PIXELS, SvgRaster, SvgRegion},
     },
 };
 use std::collections::{HashMap, VecDeque, hash_map::Entry};
@@ -450,6 +450,17 @@ impl super::Renderer {
 }
 
 impl Images {
+    pub(super) fn reuse_preview(&self, region: &mut SvgRegion, visible: Clip) {
+        if let Some(current) = &self.crops.current
+            && region.reuse_preview(current, visible)
+        {
+            return;
+        }
+        if let Some(previous) = &self.crops.previous {
+            region.reuse_preview(previous, visible);
+        }
+    }
+
     pub(super) fn stats(&self) -> super::GpuTextureStats {
         let mut stats = self.activity.stats();
         for texture in self
