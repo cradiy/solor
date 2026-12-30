@@ -61,7 +61,7 @@ function send(client, url, message, transfer) {
                     client.idle = setTimeout(() => {
                         worker.terminate();
                         client.worker = undefined;
-                    }, 30000);
+                    }, 3000);
                 }
                 if ("error" in data) reject(data.error);
                 else resolve(data.image);
