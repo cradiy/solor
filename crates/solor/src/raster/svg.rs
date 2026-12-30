@@ -1,5 +1,9 @@
 //! Rasterization of a visible region of a scaled SVG.
 mod region;
+#[cfg(not(target_arch = "wasm32"))]
+mod zoom;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use zoom::Zoom;
 
 use super::{Clip, DeviceSize, RasterScale};
 use crate::{
@@ -8,10 +12,76 @@ use crate::{
 };
 use resvg::tiny_skia::{Pixmap, Transform};
 use std::{
+    cell::Cell,
     hash::{Hash, Hasher},
     io::{Error, Result},
-    rc::{Rc, Weak},
+    rc::Rc,
+    sync::{Arc, Weak},
 };
+
+/// Maximum cached crop area, including margins. Larger visible regions omit margins.
+pub const SVG_CACHE_PIXELS: u64 = 4 * 1024 * 1024;
+
+/// Renderer constraints used to select the same crop on a worker as on the render thread.
+#[derive(Clone, Copy)]
+pub struct SvgRasterLimits {
+    /// Area available for cached premultiplied color rasters, in pixels.
+    pub color: u64,
+    /// Area available for cached coverage masks, in pixels.
+    pub mask: u64,
+    /// Maximum width or height of a cached raster.
+    pub dimension: u32,
+}
+
+impl Default for SvgRasterLimits {
+    fn default() -> Self {
+        Self {
+            color: SVG_CACHE_PIXELS,
+            mask: SVG_CACHE_PIXELS,
+            dimension: u32::MAX,
+        }
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct ZoomFrame {
+    limits: Option<Rc<Cell<SvgRasterLimits>>>,
+    pixels: Cell<PreparedSvg>,
+}
+
+/// A completed window raster, transferred once to the renderer's ordinary cache.
+#[derive(Default)]
+pub struct PreparedSvg(Option<Box<Ready>>);
+
+struct Ready {
+    raster: SvgRaster,
+    mask: bool,
+    pixels: Rc<Vec<u8>>,
+}
+
+impl PreparedSvg {
+    /// A frame may replay the same crop into several damage rectangles, even when
+    /// the raster is too large for the persistent cache.
+    pub fn resolve(&self, raster: &SvgRaster, mask: bool) -> Result<Rc<Vec<u8>>> {
+        if let Some(ready) = &self.0
+            && ready.mask == mask
+            && ready.raster == *raster
+        {
+            return Ok(Rc::clone(&ready.pixels));
+        }
+        if mask { raster.mask() } else { raster.rgba() }.map(Rc::new)
+    }
+}
+
+impl crate::ViewFrame {
+    /// Reports the active preview's raster limits and takes any matching background result.
+    pub fn take_prepared_svg(&self, limits: impl FnOnce() -> SvgRasterLimits) -> PreparedSvg {
+        if let Some(target) = &self.zoom.limits {
+            target.set(limits());
+        }
+        self.zoom.pixels.take()
+    }
+}
 
 #[derive(Clone)]
 struct Tree(Weak<usvg::Tree>);
@@ -302,7 +372,7 @@ impl SvgRaster {
         }
         let extent = |a: i64, b: i64| u32::try_from(a.abs_diff(b)).map_err(Error::other);
         Ok(Self {
-            tree: Tree(Rc::downgrade(asset.tree())),
+            tree: Tree(Arc::downgrade(asset.tree())),
             viewport: [
                 viewport.right.abs_diff(viewport.left),
                 viewport.bottom.abs_diff(viewport.top),

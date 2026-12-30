@@ -71,6 +71,25 @@ pub struct Clip {
     pub bottom: i64,
 }
 
+/// Clips device bounds to independently constrained logical axes.
+pub fn clip_to_content(
+    mut bounds: Clip,
+    clip: Option<&crate::ContentClip>,
+    scale: RasterScale,
+) -> Clip {
+    if let Some(clip) = clip {
+        if let Some(x) = &clip.x {
+            bounds.left = bounds.left.max(scale.edge(f64::from(x.start)));
+            bounds.right = bounds.right.min(scale.edge(f64::from(x.end)));
+        }
+        if let Some(y) = &clip.y {
+            bounds.top = bounds.top.max(scale.edge(f64::from(y.start)));
+            bounds.bottom = bounds.bottom.min(scale.edge(f64::from(y.end)));
+        }
+    }
+    bounds
+}
+
 impl Clip {
     /// Covers the entire target.
     pub fn canvas(size: DeviceSize) -> Self {

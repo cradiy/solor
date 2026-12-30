@@ -447,7 +447,13 @@ impl Renderer {
             self.clear_captures();
         }
         self.pair_frame = self.pair_frame.wrapping_add(1);
+        self.images.prepared = frame.take_prepared_svg(|| solor::raster::svg::SvgRasterLimits {
+            color: self.svg_cache_pixels(false),
+            mask: self.svg_cache_pixels(true),
+            dimension: self.device.limits().max_texture_dimension_2d,
+        });
         let result = self.encode_frame(recording, frame, target, size, scale, load);
+        self.images.prepared = Default::default();
         let reused_cached_layer = result.as_ref().copied().unwrap_or(false);
         if external || result.is_err() {
             self.clear_captures();
@@ -2170,18 +2176,7 @@ fn clipped_pixels(
     size: DeviceSize,
     scale: RasterScale,
 ) -> Clip {
-    let mut bounds = bounds.intersect(Clip::canvas(size));
-    if let Some(clip) = clip {
-        if let Some(x) = &clip.x {
-            bounds.left = bounds.left.max(scale.edge(x.start.into()));
-            bounds.right = bounds.right.min(scale.edge(x.end.into()));
-        }
-        if let Some(y) = &clip.y {
-            bounds.top = bounds.top.max(scale.edge(y.start.into()));
-            bounds.bottom = bounds.bottom.min(scale.edge(y.end.into()));
-        }
-    }
-    bounds
+    solor::raster::clip_to_content(bounds.intersect(Clip::canvas(size)), clip, scale)
 }
 
 fn visible_bounds(

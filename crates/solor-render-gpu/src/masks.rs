@@ -263,9 +263,13 @@ impl Atlas {
             return Ok(*tile);
         }
         self.storage.activity.misses += 1;
-        let tile = self
-            .storage
-            .upload(device, queue, images, region.size(), &region.mask()?)?;
+        let tile = self.storage.upload(
+            device,
+            queue,
+            images,
+            region.size(),
+            &images.prepared.resolve(&region, true)?,
+        )?;
         self.svgs.insert(region, tile);
         Ok(tile)
     }

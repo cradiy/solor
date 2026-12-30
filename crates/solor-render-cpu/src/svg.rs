@@ -1,5 +1,5 @@
 use crate::{pixels::Surface, rounded_clip::CornerMask};
-use solor::raster::svg::{SvgRaster, SvgRegion};
+use solor::raster::svg::{PreparedSvg, SVG_CACHE_PIXELS, SvgRaster, SvgRegion};
 use solor::{
     SvgAsset,
     layout::{Origin, Size},
@@ -26,12 +26,12 @@ struct Entry {
 
 #[derive(Default)]
 pub(super) struct SvgCache {
+    pub(super) prepared: PreparedSvg,
     entries: VecDeque<Entry>,
     bytes: usize,
 }
 
-const SVG_CACHE_BUDGET: usize = 16 * 1024 * 1024;
-const SVG_CACHE_PIXELS: u64 = (SVG_CACHE_BUDGET / 4) as u64;
+const SVG_CACHE_BUDGET: usize = (SVG_CACHE_PIXELS * 4) as usize;
 
 impl SvgCache {
     pub(super) fn clear(&mut self) {
@@ -48,11 +48,7 @@ impl SvgCache {
         {
             return Ok(Rc::clone(&entry.pixels));
         }
-        let pixels = Rc::new(if monochrome {
-            region.mask()?
-        } else {
-            region.rgba()?
-        });
+        let pixels = self.prepared.resolve(&region, monochrome)?;
         let bytes = pixels.capacity();
         if bytes <= SVG_CACHE_BUDGET {
             while self.entries.len() >= 128 || self.bytes + bytes > SVG_CACHE_BUDGET {

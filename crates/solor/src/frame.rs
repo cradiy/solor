@@ -261,6 +261,8 @@ impl FixedDraw {
 
 /// Commands in view-local logical coordinates and the matching pointer geometry.
 pub struct ViewFrame {
+    #[cfg(feature = "svg-raster")]
+    pub(crate) zoom: crate::raster::svg::ZoomFrame,
     pub(crate) sequence: Option<std::num::NonZeroU64>,
     pub(crate) submission: Option<Rc<Cell<Option<crate::platform::SubmissionTiming>>>>,
     draws: Vec<Draw>,
@@ -1839,6 +1841,8 @@ impl Ui {
         }
         instance.repaints.borrow_mut().dirty.clear();
         Ok(ViewFrame {
+            #[cfg(feature = "svg-raster")]
+            zoom: Default::default(),
             sequence: None,
             submission: None,
             fixed_edges: if !culled_prefix && pointer.group_events().is_empty() {

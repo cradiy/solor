@@ -1,9 +1,11 @@
 use anyhow::{Result, ensure};
 use solor::{
     DisplayImage, ImageSurface,
-    raster::{DeviceSize, svg::SvgRaster},
+    raster::{
+        DeviceSize,
+        svg::{PreparedSvg, SVG_CACHE_PIXELS, SvgRaster},
+    },
 };
-use std::borrow::Cow;
 use std::collections::{HashMap, VecDeque, hash_map::Entry};
 
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
@@ -136,7 +138,7 @@ impl ImageTexture {
                 let source = TextureSource::Bitmap(image);
                 let texture =
                     Texture::allocate(device, source.extent(device)?, source.texture_usage());
-                source.upload(queue, &texture)?;
+                source.upload(queue, &texture, &PreparedSvg::default())?;
                 (texture.create_view(&Default::default()), None)
             }
         };
@@ -164,6 +166,7 @@ impl SampledImage {
 }
 
 pub(super) struct Images {
+    pub(super) prepared: PreparedSvg,
     activity: super::cache::Activity,
     sampler: ImageSampler,
     resident: HashMap<TextureSource, Texture>,
@@ -215,17 +218,28 @@ pub(super) enum TextureSource {
 }
 
 impl TextureSource {
-    fn upload(&self, queue: &wgpu::Queue, pixels: &wgpu::Texture) -> Result<()> {
-        queue.write_texture(
-            pixels.as_image_copy(),
-            &self.pixels()?,
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(pixels.width() * 4),
-                rows_per_image: None,
-            },
-            pixels.size(),
-        );
+    fn upload(
+        &self,
+        queue: &wgpu::Queue,
+        pixels: &wgpu::Texture,
+        prepared: &PreparedSvg,
+    ) -> Result<()> {
+        let upload = |data: &[u8]| {
+            queue.write_texture(
+                pixels.as_image_copy(),
+                data,
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(pixels.width() * 4),
+                    rows_per_image: None,
+                },
+                pixels.size(),
+            );
+        };
+        match self {
+            Self::Bitmap(asset) => upload(bytemuck::cast_slice(asset.readback()?.pixels())),
+            Self::Svg(region) => upload(&prepared.resolve(region, false)?),
+        }
         Ok(())
     }
 
@@ -234,13 +248,6 @@ impl TextureSource {
             Self::Bitmap(asset) => asset.dimensions(),
             Self::Svg(region) => region.size(),
         }
-    }
-
-    fn pixels(&self) -> Result<Cow<'_, [u8]>> {
-        Ok(match self {
-            Self::Bitmap(asset) => Cow::Borrowed(bytemuck::cast_slice(asset.readback()?.pixels())),
-            Self::Svg(region) => Cow::Owned(region.rgba()?),
-        })
     }
 
     fn extent(&self, device: &wgpu::Device) -> Result<wgpu::Extent3d> {
@@ -407,13 +414,12 @@ impl super::Renderer {
     pub(super) fn svg_cache_pixels(&self, mask: bool) -> u64 {
         // Even a single visible row can belong to a very large SVG. Bound the
         // temporary RGBA raster as well as the resident texture or mask.
-        const MAX_PIXELS: u64 = 4 * 1024 * 1024;
         let budget = if mask {
             self.cache_budget.mask_bytes
         } else {
             self.cache_budget.image_bytes.map(|bytes| bytes / 4)
         };
-        budget.unwrap_or(MAX_PIXELS).min(MAX_PIXELS)
+        budget.unwrap_or(SVG_CACHE_PIXELS).min(SVG_CACHE_PIXELS)
     }
 }
 
@@ -460,6 +466,7 @@ impl Images {
     ) -> Self {
         Self {
             sampler: ImageSampler::from_parts(device, queue, bindings, sampler),
+            prepared: Default::default(),
             activity: Default::default(),
             resident: HashMap::new(),
             recent_svgs: VecDeque::new(),
@@ -604,7 +611,7 @@ impl Images {
                         {
                             return Ok(entry.insert(texture).group.clone());
                         }
-                        entry.key().upload(queue, &texture.pixels)?;
+                        entry.key().upload(queue, &texture.pixels, &self.prepared)?;
                         entry.insert(texture)
                     }
                 };

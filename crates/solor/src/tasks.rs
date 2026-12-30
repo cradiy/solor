@@ -363,7 +363,7 @@ pub(super) struct Tasks {
     pub(super) completions: OnceCell<Rc<RefCell<Vec<UiCompletion>>>>,
     driver: OnceCell<Box<Driver>>,
     pub(crate) app: TaskScope,
-    host: Option<Waker>,
+    pub(crate) host: Option<Waker>,
 }
 
 impl Context<'_> {

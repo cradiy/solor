@@ -530,6 +530,8 @@ struct MountedOverlay {
 
 #[derive(Default)]
 struct PaintState {
+    #[cfg(all(feature = "svg-raster", not(target_arch = "wasm32")))]
+    painted_zoom_preview: bool,
     #[cfg(any(feature = "gif", feature = "webp"))]
     image_deadlines: FxHashMap<NodeId, Instant>,
     dirty: FxHashSet<NodeId>,

@@ -8,8 +8,8 @@ use solor::{
     layout::{Origin, Size},
     px,
     raster::{
-        BoxShadowGeometry, Damage, OpaqueLinearGradient, glyphs::GlyphRasterizer, same_draw,
-        shift_draws, svg::SvgRaster,
+        BoxShadowGeometry, Damage, OpaqueLinearGradient, clip_to_content, glyphs::GlyphRasterizer,
+        same_draw, shift_draws, svg::SvgRaster,
     },
     style::Corners,
 };
@@ -255,7 +255,8 @@ impl ViewCaches {
         self.backdrop_cache.clear();
     }
 
-    pub(super) fn begin_frame(&mut self) {
+    pub(super) fn begin_frame(&mut self, frame: &ViewFrame) {
+        self.svgs.prepared = frame.take_prepared_svg(Default::default);
         if let Some(cached) = &mut self.snapshot {
             cached.used = false;
         }
@@ -293,6 +294,7 @@ impl ViewCaches {
     }
 
     pub(super) fn end_frame(&mut self) {
+        self.svgs.prepared = Default::default();
         if self.snapshot.as_ref().is_some_and(|cached| !cached.used) {
             self.snapshot = None;
         }
@@ -1701,24 +1703,6 @@ fn opaque_cover(draw: &Draw, scale: RasterScale, area: Clip) -> Result<Option<so
 pub(super) fn device_bounds(draw: &Draw, scale: RasterScale) -> Result<Clip> {
     let bounds = primitive_bounds(draw, scale)?;
     Ok(clip_to_content(bounds, draw.content_clip(), scale))
-}
-
-fn clip_to_content(
-    mut bounds: Clip,
-    clip: Option<&solor::ContentClip>,
-    scale: RasterScale,
-) -> Clip {
-    if let Some(clip) = clip {
-        if let Some(x) = &clip.x {
-            bounds.left = bounds.left.max(scale.edge(f64::from(x.start)));
-            bounds.right = bounds.right.min(scale.edge(f64::from(x.end)));
-        }
-        if let Some(y) = &clip.y {
-            bounds.top = bounds.top.max(scale.edge(f64::from(y.start)));
-            bounds.bottom = bounds.bottom.min(scale.edge(f64::from(y.end)));
-        }
-    }
-    bounds
 }
 
 fn is_pure_translation(t: Transform2D) -> bool {

@@ -342,14 +342,14 @@ fn bound_artwork_updates_pixels_and_only_remeasures_for_a_new_viewport() -> Resu
     Ok(())
 }
 
+const HAIRLINE: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+    <rect x="31" width="1" height="64" fill="red"/></svg>"#;
+
 #[test]
 fn releasing_zoom_restores_one_pixel_details_without_a_layout_change() -> Result<()> {
     use solor::platform::{ViewRenderer, WindowBackground};
     use solor_render_cpu::CpuRenderer;
-    let asset = SvgAsset::from_bytes(
-        br#"<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
-            <rect x="31" width="1" height="64" fill="red"/></svg>"#,
-    )?;
+    let asset = SvgAsset::from_bytes(HAIRLINE)?;
     let size = asset.size();
     let mut ui = Ui::new();
     let image = ui.context().signal(asset.clone().with_zoom_preview(true));
@@ -363,6 +363,76 @@ fn releasing_zoom_restores_one_pixel_details_without_a_layout_change() -> Result
     assert_eq!(ui.layout(view, size)?, 0);
     let exact = renderer.render(ui.record_frame(view)?, size, RasterScale::ONE, false)?;
     assert_eq!(&exact.rgba[31 * 4..33 * 4], &[255, 0, 0, 255, 0, 0, 0, 0]);
+    Ok(())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn zoom_release_keeps_the_preview_until_the_latest_crop_wakes_the_window() -> Result<()> {
+    use solor::platform::{WindowBackground, WindowHandler};
+    use solor_render_cpu::CpuWindow;
+    use std::{
+        sync::{Arc, mpsc},
+        task::{Wake, Waker},
+        time::Duration,
+    };
+
+    struct Host(mpsc::Sender<()>);
+    impl Wake for Host {
+        fn wake(self: Arc<Self>) {
+            let _ = self.0.send(());
+        }
+    }
+    let (tx, rx) = mpsc::channel();
+    let host = Waker::from(Arc::new(Host(tx)));
+    let image = SvgAsset::from_bytes(HAIRLINE)?;
+    let size = image.size();
+    let mut ui = Ui::new();
+    let state = ui.context().signal((true, false));
+    let mut window = CpuWindow::mount_with_background(
+        ui,
+        component(move |_| {
+            div().paint(move |cx| {
+                let (preview, moved) = *cx.read(state)?;
+                let art = image.clone().with_zoom_preview(preview);
+                if moved {
+                    cx.paint_svg(
+                        Origin {
+                            x: px(-8.),
+                            y: px(0.),
+                        },
+                        size,
+                        &art,
+                        rgb(0x00ff00),
+                    )
+                } else {
+                    cx.paint_color_svg(Origin::default(), size, &art)
+                }
+            })
+        }),
+        WindowBackground::Transparent,
+    )?;
+    window.poll_tasks(&host)?;
+    for moved in [false, true] {
+        window.context().set(state, (true, moved))?;
+        let preview = window.frame(size, RasterScale::ONE)?.rgba.to_vec();
+        window.frame_submitted()?;
+        window.context().set(state, (false, moved))?;
+        let release = window.frame(size, RasterScale::ONE)?;
+        assert_eq!(release.rgba, preview);
+        assert!(release.damage.is_empty());
+        window.frame_submitted()?;
+        while window.next_redraw().is_none() {
+            rx.recv_timeout(Duration::from_secs(5))?;
+            window.poll_tasks(&host)?;
+        }
+        // Supersede the first completed raster before the host can present it.
+    }
+    let exact = window.frame(size, RasterScale::ONE)?;
+    assert_eq!(&exact.rgba[23 * 4..25 * 4], &[0, 255, 0, 255, 0, 0, 0, 0]);
+    assert_eq!(&exact.rgba[31 * 4..32 * 4], &[0; 4]);
+    window.frame_submitted()?;
+    assert!(window.next_redraw().is_none());
     Ok(())
 }
 

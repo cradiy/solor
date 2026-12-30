@@ -833,7 +833,11 @@ impl Draw {
 
 /// Local content bounds, inherited color and state access during recording.
 pub struct PaintContext<'a> {
-    #[cfg(any(feature = "gif", feature = "webp"))]
+    #[cfg(any(
+        feature = "gif",
+        feature = "webp",
+        all(feature = "svg-raster", not(target_arch = "wasm32"))
+    ))]
     image_owner: (&'a crate::Instance, crate::NodeId),
     origin: Origin,
     // Position of this node's border box in the clip coordinate system.
@@ -2670,7 +2674,11 @@ impl MountedNode {
             }
         };
         let mut cx = PaintContext {
-            #[cfg(any(feature = "gif", feature = "webp"))]
+            #[cfg(any(
+                feature = "gif",
+                feature = "webp",
+                all(feature = "svg-raster", not(target_arch = "wasm32"))
+            ))]
             image_owner: (instance, self.id),
             clip: clips.content.clone(),
             frame_offset,

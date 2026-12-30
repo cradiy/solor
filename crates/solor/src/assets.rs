@@ -7,7 +7,8 @@ use std::{
     collections::HashMap,
     fs::{File, Metadata},
     path::Path,
-    rc::{Rc, Weak},
+    rc::Rc,
+    sync::{Arc, Weak},
 };
 
 pub(crate) fn open_image_file(path: &Path) -> Result<(File, Metadata)> {
@@ -97,7 +98,7 @@ impl Assets {
         if trees.len() == trees.capacity() {
             trees.retain(|_, t| t.strong_count() > 0);
         }
-        trees.insert(name.clone(), Rc::downgrade(asset.tree()));
+        trees.insert(name.clone(), Arc::downgrade(asset.tree()));
         Ok(asset)
     }
 

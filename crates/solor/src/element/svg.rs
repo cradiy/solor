@@ -11,12 +11,12 @@ use crate::{
     style::ObjectFit,
 };
 use anyhow::{Context as _, Result};
-use std::{io::Read as _, path::PathBuf, rc::Rc};
+use std::{io::Read as _, path::PathBuf, rc::Rc, sync::Arc};
 
 /// A parsed SVG document shared by elements and recorded frames.
 #[derive(Clone, Debug)]
 pub struct SvgAsset {
-    tree: Rc<usvg::Tree>,
+    tree: Arc<usvg::Tree>,
     pub(crate) zoom_preview: bool,
 }
 
@@ -36,12 +36,12 @@ impl SvgAsset {
     pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
         let mut options = usvg::Options::default();
         options.image_href_resolver.resolve_string = Box::new(|_, _| None);
-        Ok(Self::from_tree(Rc::new(
+        Ok(Self::from_tree(Arc::new(
             usvg::Tree::from_data(bytes, &options).context("invalid SVG asset")?,
         )))
     }
 
-    pub(crate) fn from_tree(tree: Rc<usvg::Tree>) -> Self {
+    pub(crate) fn from_tree(tree: Arc<usvg::Tree>) -> Self {
         Self {
             tree,
             zoom_preview: false,
@@ -49,7 +49,8 @@ impl SvgAsset {
     }
 
     /// Allows direct GPU paths or lower-resolution raster reuse during interactive zoom.
-    /// Disable this when the gesture ends to redraw at the exact display resolution.
+    /// Disable this at gesture end. Native windows with a task waker can keep the
+    /// preview visible while the exact crop is rasterized in the background.
     /// Explicit `rasterize` calls always use the requested dimensions.
     pub fn with_zoom_preview(mut self, enabled: bool) -> Self {
         self.zoom_preview = enabled;
@@ -57,7 +58,7 @@ impl SvgAsset {
     }
 
     /// Shared vector tree used by rendering backends.
-    pub fn tree(&self) -> &Rc<usvg::Tree> {
+    pub fn tree(&self) -> &Arc<usvg::Tree> {
         &self.tree
     }
 
@@ -94,7 +95,7 @@ impl SvgAsset {
 
 impl PartialEq for SvgAsset {
     fn eq(&self, other: &Self) -> bool {
-        self.zoom_preview == other.zoom_preview && Rc::ptr_eq(&self.tree, &other.tree)
+        self.zoom_preview == other.zoom_preview && Arc::ptr_eq(&self.tree, &other.tree)
     }
 }
 
@@ -141,6 +142,14 @@ impl PaintContext<'_> {
             .checked_add(offset)
             .context("invalid SVG position")?;
         if size.width > px(0.) && size.height > px(0.) {
+            #[cfg(all(feature = "svg-raster", not(target_arch = "wasm32")))]
+            if asset.zoom_preview {
+                self.image_owner
+                    .0
+                    .repaints
+                    .borrow_mut()
+                    .painted_zoom_preview = true;
+            }
             self.commands.push(Draw::Svg {
                 origin,
                 size,
