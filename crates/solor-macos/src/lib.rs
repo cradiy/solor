@@ -22,6 +22,8 @@ mod ime;
 mod life;
 mod menu;
 mod motion;
+#[cfg(feature = "notifications")]
+mod notifications;
 mod placement;
 mod pointer;
 mod popup;
@@ -36,6 +38,8 @@ mod window;
 pub use app::{MacApplication, MacOs};
 pub use clipboard::MacClipboard;
 pub use font::system_ui_font;
+#[cfg(feature = "notifications")]
+pub use notifications::NotificationCenter;
 pub use pointer::MacWindowExt;
 pub use resources::{
     app_lifecycle, observe_app_lifecycle, observe_memory_trim, observe_thermal_state, thermal_state,
