@@ -48,8 +48,10 @@ internal class EdgeGestureArbiter(
     private var pending: PendingDown? = null
     private var inwardHoldDeferred = false
 
-    private val holdFlush = Runnable {
-        val current = pending ?: return@Runnable
+    private val holdFlush = Runnable(::flushHeldDown)
+
+    private fun flushHeldDown() {
+        val current = pending ?: return
         val inward = inwardDelta(current, current.lastX)
         if (inward <= touchSlop || inwardHoldDeferred) {
             pending = null
