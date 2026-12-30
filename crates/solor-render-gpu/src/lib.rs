@@ -1037,9 +1037,13 @@ impl Renderer {
                             )
                         });
                         if ink.is_none() {
+                            let preview = region.density != [1.; 2];
+                            if preview && !region.raster.reusable() {
+                                frame_images.preview_crop = Some(region.raster.clone());
+                            }
                             let image = frame_images.index(TextureSource::Svg(region.raster));
                             let [dx, dy] = region.density.map(|d| d as f32);
-                            let sampling = if region.density == [1.; 2] { 1. } else { -1. };
+                            let sampling = if preview { -1. } else { 1. };
                             let index = quads.len() as u32;
                             quads.push([
                                 rect,

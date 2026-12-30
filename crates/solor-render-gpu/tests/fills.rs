@@ -3648,6 +3648,26 @@ fn compare_scrolling_svg(
             assert_ne!(gpu, last_preview);
         }
     }
+    // Alternate two clipped views of the lower blue band across a zoom level.
+    ui.context().set(preview, true)?;
+    let mut warm = None;
+    for i in 0..6 {
+        let (side, bottom, expected) = if i % 2 == 0 {
+            (4096., 64., [0, 0, 255, 255])
+        } else {
+            (5000., 40., [255; 4])
+        };
+        ui.context().set(placement, (px(bottom - side), px(side)))?;
+        ui.flush()?;
+        let frame = ui.record_frame(view)?;
+        let gpu = pixels(device, queue, renderer, &frame, size, scale)?;
+        let offset = 60 * size.width as usize * 4;
+        assert_eq!(&gpu[offset..offset + 4], &expected);
+        if i >= 3 {
+            let misses = renderer.cache_stats().images.misses;
+            assert_eq!(misses, *warm.get_or_insert(misses));
+        }
+    }
     Ok(())
 }
 

@@ -171,9 +171,34 @@ pub(super) struct Images {
     sampler: ImageSampler,
     resident: HashMap<TextureSource, Texture>,
     recent_svgs: VecDeque<(SvgRaster, Texture)>,
+    crops: PreviewCrops,
     recent_bitmaps: VecDeque<(solor::WeakImageAsset, Texture)>,
     #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
     browser_upload: browser_upload::BrowserUpload,
+}
+
+#[derive(Default)]
+struct PreviewCrops {
+    current: Option<SvgRaster>,
+    previous: Option<SvgRaster>,
+    reversals: u8,
+}
+
+impl PreviewCrops {
+    // A single reversal is common while panning. Keep the other crop's pixels
+    // only when two keys alternate (A, B, A, B), within the hidden image budget.
+    fn track(&mut self, next: Option<SvgRaster>) -> Option<&SvgRaster> {
+        if next != self.current {
+            self.reversals = if next.is_some() && next == self.previous {
+                self.reversals.saturating_add(1)
+            } else {
+                0
+            };
+            self.previous = next.as_ref().and(self.current.take());
+            self.current = next;
+        }
+        self.previous.as_ref().filter(|_| self.reversals >= 2)
+    }
 }
 
 struct Texture {
@@ -289,6 +314,7 @@ impl TextureSource {
 pub(super) struct FrameImages {
     indices: HashMap<TextureSource, usize>,
     assets: Vec<TextureSource>,
+    pub(super) preview_crop: Option<SvgRaster>,
 }
 
 impl FrameImages {
@@ -445,6 +471,7 @@ impl Images {
     pub(super) fn trim_idle(&mut self) {
         self.clear_hidden_bitmaps();
         self.recent_svgs.clear();
+        self.crops = PreviewCrops::default();
         self.recent_svgs.shrink_to_fit();
         self.resident.shrink_to_fit();
     }
@@ -470,6 +497,7 @@ impl Images {
             activity: Default::default(),
             resident: HashMap::new(),
             recent_svgs: VecDeque::new(),
+            crops: PreviewCrops::default(),
             recent_bitmaps: VecDeque::new(),
             #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
             browser_upload: Default::default(),
@@ -516,6 +544,10 @@ impl Images {
                 bytes.saturating_sub(pixels.saturating_mul(4))
             })
         });
+        let returning = self.crops.track(frame.preview_crop).filter(|region| {
+            let size = region.size();
+            budget.is_none() || u64::from(size.width) * u64::from(size.height) * 4 <= spare
+        });
         if !preserve_unused {
             // Give newly hidden SVGs priority when reversing a scroll.
             let mut remaining = recent_bytes;
@@ -527,7 +559,7 @@ impl Images {
             {
                 if let TextureSource::Svg(region) = &asset
                     && slots > 0
-                    && region.reusable()
+                    && (region.reusable() || returning == Some(region))
                     && super::cache::reserve(&mut remaining, &texture.pixels)
                 {
                     slots -= 1;
@@ -629,7 +661,8 @@ impl Images {
         let mut remaining = recent_bytes;
         self.recent_svgs.truncate(RECENT_COUNT);
         self.recent_svgs.retain(|(region, texture)| {
-            region.reusable() && super::cache::reserve(&mut remaining, &texture.pixels)
+            (region.reusable() || returning == Some(region))
+                && super::cache::reserve(&mut remaining, &texture.pixels)
         });
         groups
     }
