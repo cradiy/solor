@@ -41,17 +41,67 @@ impl SvgRaster {
     pub fn viewport(destination: Clip, size: Size, scale: RasterScale) -> Clip {
         let width = (f64::from(size.width) * scale.0).ceil() as i64;
         let height = (f64::from(size.height) * scale.0).ceil() as i64;
+        // At a half pixel across zero, rounding the two edges away from zero
+        // adds a pixel. Keep the positive edge and discard the offscreen surplus.
+        let left = destination
+            .left
+            .max(destination.right.saturating_sub(width));
+        let top = destination
+            .top
+            .max(destination.bottom.saturating_sub(height));
         Clip {
-            right: destination
-                .left
-                .saturating_add(width)
-                .max(destination.right),
-            bottom: destination
-                .top
-                .saturating_add(height)
-                .max(destination.bottom),
-            ..destination
+            left,
+            top,
+            right: left.saturating_add(width),
+            bottom: top.saturating_add(height),
         }
+    }
+
+    /// Keeps ordinary artwork whole across scroll clips. For magnified artwork,
+    /// align a small pan margin to the SVG's own pixel grid at the exact zoom.
+    pub fn source(
+        asset: &SvgAsset,
+        viewport: Clip,
+        visible: Clip,
+        target: DeviceSize,
+        cache_pixels: u64,
+        max_dimension: u32,
+    ) -> Clip {
+        let area = |r: Clip| {
+            r.left
+                .abs_diff(r.right)
+                .saturating_mul(r.top.abs_diff(r.bottom))
+        };
+        let fits = |r: Clip| {
+            area(r) <= cache_pixels
+                && r.left.abs_diff(r.right).max(r.top.abs_diff(r.bottom))
+                    <= u64::from(max_dimension)
+        };
+        let target_pixels = u64::from(target.width) * u64::from(target.height);
+        let tree = asset.tree();
+        if !tree.filters().is_empty() || !tree.masks().is_empty() {
+            return if fits(viewport) { viewport } else { visible };
+        }
+        if area(viewport) <= target_pixels.saturating_mul(2) && fits(viewport) {
+            return viewport;
+        }
+        let axis = |start: i64, end: i64, origin: i64| {
+            let step = (start.abs_diff(end) / 16).max(1);
+            let shift = start.abs_diff(origin) % step;
+            (
+                start.saturating_sub(shift as i64),
+                end.saturating_add((step - 1 - shift) as i64),
+            )
+        };
+        let (left, right) = axis(visible.left, visible.right, viewport.left);
+        let (top, bottom) = axis(visible.top, visible.bottom, viewport.top);
+        let window = viewport.intersect(Clip {
+            left,
+            top,
+            right,
+            bottom,
+        });
+        if fits(window) { window } else { visible }
     }
 
     /// Only complete rasters with a live source can be reused across arbitrary clips.

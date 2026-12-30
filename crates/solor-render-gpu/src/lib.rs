@@ -976,7 +976,14 @@ impl Renderer {
                     } = cmd
                     {
                         let viewport = SvgRaster::viewport(viewport, *extent, scale);
-                        let source = self.svg_source(viewport, bounds, ink.is_some());
+                        let source = SvgRaster::source(
+                            asset,
+                            viewport,
+                            bounds,
+                            size,
+                            self.svg_cache_pixels(ink.is_some()),
+                            self.device.limits().max_texture_dimension_2d,
+                        );
                         let region = SvgRaster::new(asset, viewport, source)?;
                         let region_size = region.size();
                         let width = region_size.width as f32;

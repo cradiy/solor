@@ -3540,14 +3540,14 @@ fn compare_scrolling_svg(
         </svg>"#,
     )?;
     let mut ui = Ui::new();
-    let top = ui.context().signal(px(0.));
+    let placement = ui.context().signal((px(0.), px(19.)));
     let view = ui.mount(component(move |_| {
         div().w_full().h_full().bg(rgb(0xffffff)).paint(move |cx| {
+            let (y, side) = *cx.read(placement)?;
             let tile = Size {
-                width: px(19.),
-                height: px(19.),
+                width: side,
+                height: side,
             };
-            let y = *cx.read(top)?;
             cx.paint_color_svg(Origin { x: px(0.), y }, tile, &art)?;
             cx.paint_svg(Origin { x: px(20.), y }, tile, &art, rgb(0x008800))
         })
@@ -3555,13 +3555,13 @@ fn compare_scrolling_svg(
     let scale = RasterScale(1.25);
     let logical = Size {
         width: px(40.),
-        height: px(20.),
+        height: px(128.),
     };
     let size = scale.buffer_size(logical)?;
     ui.layout(view, logical)?;
     let mut warm = None;
     for y in [0., -1.1, -6., -24., -13.] {
-        ui.context().set(top, px(y))?;
+        ui.context().set(placement, (px(y), px(19.)))?;
         ui.flush()?;
         let frame = ui.record_frame(view)?;
         let cpu = Surface::draw_view(&frame, size, scale)?;
@@ -3572,6 +3572,24 @@ fn compare_scrolling_svg(
             assert_eq!(&gpu[..4], &[0, 0, 255, 255]);
             assert_eq!(&gpu[tinted..tinted + 4], &[0, 136, 0, 255]);
         }
+        let stats = renderer.cache_stats();
+        let misses = (stats.images.misses, stats.masks.misses);
+        assert_eq!(misses, *warm.get_or_insert(misses), "SVG re-upload at {y}");
+    }
+    // The blue band crosses the viewport while the cached source stays fixed.
+    let mut warm = None;
+    for y in [-2401., -2402., -2404., -2407.] {
+        ui.context().set(placement, (px(y), px(4096.)))?;
+        ui.flush()?;
+        let frame = ui.record_frame(view)?;
+        let gpu = pixels(device, queue, renderer, &frame, size, scale)?;
+        assert!(gpu == Surface::draw_view(&frame, size, scale)?.rgba);
+        let bottom = scale.edge(f64::from(y) + 4096.) as usize;
+        let edge = bottom - scale.edge(4096.) as usize * 8 / 20;
+        let row = |y: usize| y * size.width as usize * 4;
+        assert_eq!(&gpu[row(edge - 1)..][..4], &[255; 4]);
+        assert_eq!(&gpu[row(edge)..][..4], &[0, 0, 255, 255]);
+        assert_eq!(&gpu[row(edge) + 25 * 4..][..4], &[0, 136, 0, 255]);
         let stats = renderer.cache_stats();
         let misses = (stats.images.misses, stats.masks.misses);
         assert_eq!(misses, *warm.get_or_insert(misses), "SVG re-upload at {y}");

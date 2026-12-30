@@ -1,7 +1,7 @@
 use anyhow::{Result, ensure};
 use solor::{
     DisplayImage, ImageSurface,
-    raster::{Clip, DeviceSize, svg::SvgRaster},
+    raster::{DeviceSize, svg::SvgRaster},
 };
 use std::borrow::Cow;
 use std::collections::{HashMap, VecDeque, hash_map::Entry};
@@ -380,7 +380,7 @@ fn surface_view<'a>(
 }
 
 impl super::Renderer {
-    pub(super) fn svg_source(&self, viewport: Clip, visible: Clip, mask: bool) -> Clip {
+    pub(super) fn svg_cache_pixels(&self, mask: bool) -> u64 {
         // Even a single visible row can belong to a very large SVG. Bound the
         // temporary RGBA raster as well as the resident texture or mask.
         const MAX_PIXELS: u64 = 4 * 1024 * 1024;
@@ -389,15 +389,7 @@ impl super::Renderer {
         } else {
             self.cache_budget.image_bytes.map(|bytes| bytes / 4)
         };
-        let width = viewport.left.abs_diff(viewport.right);
-        let height = viewport.top.abs_diff(viewport.bottom);
-        if width.saturating_mul(height) <= budget.unwrap_or(MAX_PIXELS).min(MAX_PIXELS)
-            && width.max(height) <= u64::from(self.device.limits().max_texture_dimension_2d)
-        {
-            viewport
-        } else {
-            visible
-        }
+        budget.unwrap_or(MAX_PIXELS).min(MAX_PIXELS)
     }
 }
 

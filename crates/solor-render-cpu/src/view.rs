@@ -1311,9 +1311,7 @@ impl Surface {
             let destination = scale.bounds(direct.origin, direct.size);
             let svg_viewport = SvgRaster::viewport(destination, direct.size, scale);
             if !destination.empty()
-                && let Some(pixels) = replay
-                    .svgs
-                    .resolve_full(direct.asset, svg_viewport, false)?
+                && let Some(pixels) = replay.svgs.resolve_full(direct.asset, svg_viewport)?
             {
                 let src_w = svg_viewport.right - svg_viewport.left;
                 let src_h = svg_viewport.bottom - svg_viewport.top;
