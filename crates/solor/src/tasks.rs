@@ -352,9 +352,11 @@ impl Drop for Driver {
 }
 
 type UiCompletion = Box<dyn FnOnce(&mut Ui) -> Result<()>>;
+pub(super) type FontScaler = Box<dyn Fn(crate::Pixels) -> crate::Pixels>;
 
 #[derive(Default)]
 pub(super) struct Tasks {
+    pub(super) font_scaler: Option<Signal<FontScaler>>,
     pub(super) frame_timings: crate::platform::WindowListeners<crate::platform::FrameTiming>,
     pub(super) clipboard: crate::clipboard::Clipboard,
     pub(super) primary_selection: OnceCell<crate::clipboard::Clipboard>,

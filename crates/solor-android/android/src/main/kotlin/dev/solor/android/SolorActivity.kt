@@ -19,6 +19,7 @@ import android.os.Bundle
 import android.os.Environment
 import android.os.Handler
 import android.os.Looper
+import android.util.TypedValue
 import android.util.Xml
 import android.view.Choreographer
 import android.view.DragEvent
@@ -39,9 +40,11 @@ import android.widget.FrameLayout
 import android.view.WindowInsets
 import java.io.File
 import java.util.Locale
-import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.abs
 import org.xmlpull.v1.XmlPullParser
+
+private const val IDLE_TRIM_DELAY_MS = 3_000L
 
 internal object Bridge {
     init { System.loadLibrary("solor_app") }
@@ -51,11 +54,13 @@ internal object Bridge {
         insets: IntArray?, foreground: Boolean,
     )
     @JvmStatic external fun detachSurface()
+    @JvmStatic external fun saveInstanceState(state: Bundle)
     @JvmStatic external fun destroy()
     @JvmStatic external fun active(active: Boolean)
     @JvmStatic external fun appForegroundChanged(foreground: Boolean)
     @JvmStatic external fun colorSchemeChanged(scheme: Int)
     @JvmStatic external fun accentColorChanged(argb: Int)
+    @JvmStatic external fun trimIdle()
     @JvmStatic external fun trimMemory(level: Int)
     @JvmStatic external fun thermalStatusChanged(status: Int)
     @JvmStatic external fun audioOutputsChanged()
@@ -65,7 +70,8 @@ internal object Bridge {
     @JvmStatic external fun usbDevicesChanged()
     @JvmStatic external fun usbDetached(attachment: Long)
     @JvmStatic external fun usbPermissionResult(token: Int, granted: Boolean, error: String?)
-    @JvmStatic external fun reducedMotionChanged(reduced: Boolean)
+    @JvmStatic external fun animationScaleChanged(scale: Float)
+    @JvmStatic external fun fontScaleChanged()
     @JvmStatic external fun audioState(id: Long, state: Int, position: Long, duration: Long, seekable: Boolean, seekCompleted: Boolean, suspended: Boolean, error: String?)
     @JvmStatic external fun videoFrame(id: Long, width: Int, height: Int, position: Long, live: Boolean, pixels: ByteArray?)
     @JvmStatic external fun hasNativeVideo(): Boolean
@@ -79,7 +85,9 @@ internal object Bridge {
     @JvmStatic external fun mediaNotificationCommand(id: Long, action: Int, position: Long, rate: Float)
     @JvmStatic external fun windowInsetsChanged(density: Float, insets: IntArray)
     @JvmStatic external fun fullscreenChanged(fullscreen: Boolean)
-    @JvmStatic external fun poll(): Boolean
+    const val POLL_CLOSED = 0
+    const val POLL_REDRAW = 2
+    @JvmStatic external fun poll(): Int
     @JvmStatic external fun draw(timestamp: Long): Long
     @JvmStatic external fun touch(action: Int, id: Int, x: Float, y: Float, timestamp: Long)
     @JvmStatic external fun mouse(action: Int, device: Int, buttons: Int, modifiers: Int, x: Float, y: Float, scrollX: Float, scrollY: Float)
@@ -117,6 +125,7 @@ internal object Bridge {
 }
 
 open class SolorActivity : Activity() {
+    private var restoredState: Bundle? = null
     private lateinit var view: SolorView
     private var fullscreenHost: FullscreenHost? = null
     private var systemBarHost: SystemBarHost? = null
@@ -134,6 +143,7 @@ open class SolorActivity : Activity() {
 
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
+        restoredState = state?.getBundle("dev.solor.ui")
         audioPlaybackHost = AudioPlaybackHost(applicationContext)
         mediaNotificationHost = MediaNotificationHost(applicationContext, audioPlaybackHost)
         view = SolorView(this)
@@ -162,6 +172,22 @@ open class SolorActivity : Activity() {
         if (state == null) receiveOpenRequest(intent)
         setContentView(container)
         view.requestFocus()
+    }
+
+    @Suppress("unused") // Called from Rust.
+    fun takeSavedState(key: String): ByteArray? {
+        val state = restoredState ?: return null
+        val bytes = state.getByteArray(key) ?: return null
+        state.remove(key)
+        return bytes
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        // A second recreation can happen before the first surface or a lazy page mounts.
+        val state = restoredState?.let { Bundle(it) } ?: Bundle()
+        if (view.hasSession) Bridge.saveInstanceState(state)
+        if (!state.isEmpty) outState.putBundle("dev.solor.ui", state)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -289,25 +315,30 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
         activity.syncVideoLayers(rectangles, fallback)
 
     private val handler = Handler(Looper.getMainLooper())
+    private var nativeViews: NativeViews? = null
     private val choreographer = Choreographer.getInstance()
-    private val wakeQueued = AtomicBoolean()
+    private enum class Wake { TASKS, REDRAW }
+    private val wakeQueued = AtomicReference<Wake?>()
     private val screenOrientation = ScreenOrientationHost(activity)
-    private val motionPreferences = MotionPreferences(activity.applicationContext.contentResolver, handler, ::reportReducedMotion)
+    private val motionPreferences = MotionPreferences(activity.applicationContext.contentResolver, handler, ::reportAnimationScale)
     private val contacts = mutableSetOf<Int>()
     private var resumed = false
     private val systemBack = SystemBack(activity, this)
     private var backEnabled = false
     private var pendingFullscreen: Boolean? = null
-    private var pendingReducedMotion: Boolean? = null
+    private var pendingAnimationScale: Float? = null
+    private var fontScale = resources.configuration.fontScale
     private var latestInsets: IntArray? = null
     private var insetsDirty = false
     private var waitingForInsetLayout = false
     private var attached = false
     private enum class FrameRequest { IDLE, RESERVED, ONCE, CONTINUOUS }
     private var queued = FrameRequest.IDLE
-    private var imeSession = 0L
+    private var editorSession: EditorSession? = null
+    private val imeSession get() = editorSession?.token ?: 0L
     private var readonlySelectionSession = 0L
-    private var inputConnection: SolorInputConnection? = null
+    private val inputConnection get() = editorSession?.connection
+    private var pendingKeyboard: Boolean? = null
     private val selectionHandles = TextSelectionHandles(this)
     private val textEditMenu = TextEditMenu(this)
     private val accessibility = SolorAccessibilityHost(this)
@@ -324,6 +355,7 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
         private set
 
     private val delayedFrame = Runnable { requestFrame() }
+    private val idleTrim = Runnable { Bridge.trimIdle() }
     private val longPress = Runnable {
         val active = activeSelectionSession()
         if (!tap || active == 0L || !canAcceptIme() ||
@@ -347,7 +379,15 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
             // Submitting a buffer can block past the next vsync request deadline.
             if (continuous) queueFrame(FrameRequest.RESERVED)
             selectionHandles.beforeFrame(timestamp)
-            val delay = Bridge.draw(timestamp)
+            val requested = Bridge.draw(timestamp)
+            nativeViews?.applyPlacements()
+            val delay = if (requested < -1L) {
+                // Register between display ticks so timer jitter doesn't skip the target vsync.
+                val interval = display?.refreshRate?.takeIf { it > 0f }?.let { 1000.0 / it }
+                if (interval != null && -requested > interval) {
+                    (-requested - interval / 2).toLong()
+                } else 0L
+            } else requested
             val updateSelection = imeSelectionDirty
             imeSelectionDirty = false
             syncIme(updateSelection = updateSelection)
@@ -358,7 +398,12 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
                 queueFrame(FrameRequest.CONTINUOUS)
             } else {
                 if (queued == FrameRequest.RESERVED) stopFrames()
-                if (delay > 0L && queued == FrameRequest.IDLE) handler.postDelayed(delayedFrame, delay)
+                if (queued == FrameRequest.IDLE) {
+                    if (delay > 0L) handler.postDelayed(delayedFrame, delay)
+                    if (delay < 0L || delay > IDLE_TRIM_DELAY_MS) {
+                        handler.postDelayed(idleTrim, IDLE_TRIM_DELAY_MS)
+                    }
+                }
             }
         }
     }
@@ -377,25 +422,35 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
         if (accessibility.dispatchHoverEvent(event)) true else super.dispatchHoverEvent(event)
 
     fun wake() {
-        if (disposed || wakeQueued.getAndSet(true)) return
+        if (disposed || wakeQueued.getAndSet(Wake.REDRAW) != null) return
+        postWake()
+    }
+
+    @Suppress("unused") // Called from Rust.
+    fun wakeTasks() {
+        if (disposed || !wakeQueued.compareAndSet(null, Wake.TASKS)) return
+        postWake()
+    }
+
+    private fun postWake() {
         handler.post {
-            wakeQueued.set(false)
+            val redraw = wakeQueued.getAndSet(null) == Wake.REDRAW
             if (hasSession && !disposed) {
                 val fullscreen = pendingFullscreen
                 pendingFullscreen = null
                 fullscreen?.let(Bridge::fullscreenChanged)
-                val reducedMotion = pendingReducedMotion
-                pendingReducedMotion = null
-                reducedMotion?.let(Bridge::reducedMotionChanged)
+                pendingAnimationScale?.let(Bridge::animationScaleChanged)
+                pendingAnimationScale = null
                 if (insetsDirty) {
                     insetsDirty = false
                     latestInsets?.let { Bridge.windowInsetsChanged(resources.displayMetrics.density, it) }
                 }
-                if (Bridge.poll()) {
+                val result = Bridge.poll()
+                if (result != Bridge.POLL_CLOSED) {
                     screenOrientation.applyPending()
                     syncIme(updateSelection = true)
                     accessibility.syncEvents()
-                    requestFrame()
+                    if (redraw || result == Bridge.POLL_REDRAW) requestFrame()
                 } else activity.finish()
             }
         }
@@ -403,7 +458,13 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
 
     fun updateTitle(title: String) { activity.title = title }
 
-    fun prefersReducedMotion(): Boolean = motionPreferences.reduced
+    fun animationScale(): Float = motionPreferences.scale
+
+    fun scaledFontSize(size: Float): Float {
+        val metrics = resources.displayMetrics
+        return TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, size, metrics) / metrics.density
+    }
+
     fun colorSchemePreference(): Int =
         when (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) {
             Configuration.UI_MODE_NIGHT_NO -> 1
@@ -420,6 +481,13 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
+        if (fontScale != newConfig.fontScale) {
+            fontScale = newConfig.fontScale
+            if (hasSession) {
+                Bridge.fontScaleChanged()
+                wakeTasks()
+            }
+        }
         if (hasSession) {
             Bridge.colorSchemeChanged(colorSchemePreference())
             Bridge.accentColorChanged(systemAccentColor())
@@ -438,8 +506,8 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
     fun bluetoothLeHost(): BluetoothLe = bluetoothLe.value
     fun usbHost(): UsbHost = usb.value
 
-    private fun reportReducedMotion(reduced: Boolean) {
-        pendingReducedMotion = reduced
+    private fun reportAnimationScale(scale: Float) {
+        pendingAnimationScale = scale
         wake()
     }
 
@@ -519,6 +587,14 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
     }
 
     fun hostActivity(): SolorActivity = activity
+
+    @Suppress("unused") // Called from Rust.
+    fun placeNativeView(child: View, bounds: IntArray?) {
+        if (disposed) return
+        val layers = nativeViews ?: NativeViews(this).also { nativeViews = it }
+        layers.place(child, bounds)
+    }
+
     fun systemNotifications(): SystemNotifications = activity.systemNotifications
 
     fun permissionStatus(name: String): Int = activity.runtimePermissions.status(name)
@@ -647,12 +723,16 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
     private fun queueFrame(request: FrameRequest) {
         if (!resumed || !attached || disposed) return
         handler.removeCallbacks(delayedFrame)
-        if (queued == FrameRequest.IDLE) choreographer.postFrameCallback(frame)
+        if (queued == FrameRequest.IDLE) {
+            handler.removeCallbacks(idleTrim)
+            choreographer.postFrameCallback(frame)
+        }
         if (queued != FrameRequest.CONTINUOUS) queued = request
     }
 
     private fun stopFrames() {
         handler.removeCallbacks(delayedFrame)
+        handler.removeCallbacks(idleTrim)
         choreographer.removeFrameCallback(frame)
         queued = FrameRequest.IDLE
     }
@@ -677,10 +757,20 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
 
     override fun onFocusChanged(focused: Boolean, direction: Int, previous: Rect?) {
         super.onFocusChanged(focused, direction, previous)
-        if (hasSession) {
+        if (!hasSession) return
+        if (nativeViews == null) {
             syncIme()
-            requestFrame()
+        } else {
+            // A native child can request focus from inside a Rust callback.
+            post {
+                if (!hasSession || disposed || focused != isFocused) return@post
+                syncIme()
+                if (canAcceptIme() && imeSession == 0L) {
+                    windowToken?.let { inputManager().hideSoftInputFromWindow(it, 0) }
+                }
+            }
         }
+        requestFrame()
     }
 
     override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
@@ -700,6 +790,7 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
     }
 
     fun pause() {
+        pendingKeyboard = null
         clearFileDrag()
         resumed = false
         motionPreferences.pause()
@@ -711,6 +802,7 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
 
     fun dispose() {
         disposed = true
+        nativeViews = null
         accessibility.dispose()
         resourceMonitor.close()
         audioRoutes?.close()
@@ -780,8 +872,8 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
 
     private fun canAcceptIme() = resumed && attached && !disposed && hasWindowFocus() && isFocused
 
-    internal fun ownsInput(connection: SolorInputConnection): Boolean =
-        canAcceptIme() && inputConnection === connection
+    internal fun acceptsInput(session: EditorSession): Boolean =
+        canAcceptIme() && editorSession === session
 
     internal fun imeChanged() {
         closeTextEditing()
@@ -837,18 +929,28 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
         requestFrame()
     }
 
+    @Suppress("unused") // Called from Rust.
+    fun setSoftKeyboardVisible(visible: Boolean) {
+        // A request can originate inside a Rust focus callback. Sync after dispatch returns.
+        pendingKeyboard = visible
+        wake()
+    }
+
     private fun syncIme(show: Boolean = false, updateSelection: Boolean = false) {
-        val next = if (canAcceptIme()) Bridge.imeSession() else 0L
+        val active = canAcceptIme()
+        val requested = if (active) pendingKeyboard else null
+        if (active) pendingKeyboard = null
+        val next = if (active) Bridge.imeSession() else 0L
         if (imeSession != next) {
             handler.removeCallbacks(longPress)
             closeTextEditing()
-            imeSession = next
-            inputConnection?.invalidate()
-            inputConnection = null
+            editorSession = if (next == 0L) null else EditorSession(next)
             inputManager().restartInput(this)
-            if (next == 0L) windowToken?.let { inputManager().hideSoftInputFromWindow(it, 0) }
+            if (next == 0L && (isFocused || nativeViews == null)) {
+                windowToken?.let { inputManager().hideSoftInputFromWindow(it, 0) }
+            }
         }
-        val nextReadonly = if (canAcceptIme() && next == 0L) Bridge.textSelectionSession() else 0L
+        val nextReadonly = if (active && next == 0L) Bridge.textSelectionSession() else 0L
         if (readonlySelectionSession != nextReadonly) {
             handler.removeCallbacks(longPress)
             closeTextEditing()
@@ -859,7 +961,11 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
                 connection.refreshTextContext()
                 if (updateSelection) connection.updateSelection()
             }
-            if (show) inputManager().showSoftInput(this, InputMethodManager.SHOW_IMPLICIT)
+            if (requested == false) {
+                windowToken?.let { inputManager().hideSoftInputFromWindow(it, 0) }
+            } else if (requested == true || show) {
+                inputManager().showSoftInput(this, InputMethodManager.SHOW_IMPLICIT)
+            }
         }
     }
 
@@ -867,7 +973,8 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
 
     override fun onCreateInputConnection(info: EditorInfo): InputConnection? {
         if (!onCheckIsTextEditor()) return null
-        val editor = Bridge.imeEditor(imeSession, Build.VERSION.SDK_INT >= 30) ?: return null
+        val session = editorSession ?: return null
+        val editor = Bridge.imeEditor(session.token, Build.VERSION.SDK_INT >= 30) ?: return null
         info.inputType = editor.inputType
         info.imeOptions = editor.imeOptions
         info.initialSelStart = editor.anchor
@@ -875,8 +982,7 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
         if (Build.VERSION.SDK_INT >= 30) {
             editor.surroundingText?.let { info.setInitialSurroundingSubText(it, editor.surroundingOffset) }
         }
-        inputConnection?.invalidate()
-        return SolorInputConnection(this, imeSession, editor).also { inputConnection = it }
+        return SolorInputConnection(this, session, editor)
     }
 
     override fun onHoverEvent(event: MotionEvent): Boolean =

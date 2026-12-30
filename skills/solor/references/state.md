@@ -10,6 +10,8 @@
 
 Copy a handle into callbacks, and use the context supplied at invocation time. The handle grants access through the owning UI; storing it elsewhere does not extend the owner's lifetime. Separate native windows created with separate `Ui` instances need explicit application data or messages between them. [Context and mount ownership](https://github.com/cradiy/solor/blob/main/crates/solor/src/lib.rs) · [Handle identity](https://github.com/cradiy/solor/blob/main/crates/solor/src/state.rs) · [Multiple windows](https://github.com/cradiy/solor/blob/main/crates/solor-platform/examples/multiple_windows.rs)
 
+On Android, Activity recreation can replace the entire `Ui`. [Save the model values needed to rebuild it](android.md#restore-activity-state) and create new signals during mount. A retained page still owns its signals when covered by another page.
+
 ## Choose a state representation and write path
 
 Use plain values for fixed declarations. Use `Signal<T>` for data that changes while the view is mounted, keeping fields together when consumers need one consistent snapshot. For list membership and row state, choose among counts, key sequences and `SignalVec<T>` using the [list guide](lists.md).

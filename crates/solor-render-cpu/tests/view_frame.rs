@@ -18,6 +18,67 @@ fn pixel(surface: &Surface, x: usize, y: usize) -> &[u8] {
 }
 
 #[test]
+fn host_anchors_keep_full_size_and_follow_only_submitted_scroll_clips() -> Result<()> {
+    use solor::platform::{SurfaceRect, WindowHandler};
+    use solor_render_cpu::CpuWindow;
+
+    let anchor = solor::AnchorHandle::new();
+    let scroll = solor::ScrollHandle::new();
+    let tracked = scroll.clone();
+    let mut window = CpuWindow::mount(
+        Ui::new(),
+        component(move |_| {
+            div()
+                .flex_col()
+                .overflow_y_scroll()
+                .track_scroll(&tracked)
+                .child(
+                    div()
+                        .w_full()
+                        .h(px(50.))
+                        .flex_shrink(0.)
+                        .track_anchor(anchor),
+                )
+                .child(div().h(px(120.)).flex_shrink(0.))
+        }),
+    )?;
+    let size = DeviceSize {
+        width: 100,
+        height: 60,
+    }
+    .at_unit_scale();
+    window.frame(size, RasterScale::ONE)?;
+    assert!(window.anchor_bounds(anchor).is_none());
+    window.frame_submitted()?;
+    let initial = window.anchor_bounds(anchor).unwrap();
+    scroll.scroll_to_offset(Origin {
+        x: px(0.),
+        y: px(20.),
+    })?;
+    window.frame(size, RasterScale::ONE)?;
+    assert_eq!(window.anchor_bounds(anchor), Some(initial));
+    window.frame_submitted()?;
+    let placement = window.anchor_bounds(anchor).unwrap();
+    assert_eq!(
+        placement.bounds,
+        SurfaceRect::new(px(0.), px(-20.), px(100.), px(50.))
+    );
+    assert_eq!(
+        placement.visible,
+        SurfaceRect::new(px(0.), px(0.), px(100.), px(30.))
+    );
+
+    scroll.scroll_to_offset(Origin {
+        x: px(0.),
+        y: px(70.),
+    })?;
+    window.frame(size, RasterScale::ONE)?;
+    window.frame_submitted()?;
+    assert!(window.anchor_bounds(anchor).is_none());
+    Ok(())
+}
+
+#[test]
 fn configured_cpu_window_renders_a_six_k_target_after_resize() -> Result<()> {
     use solor::platform::{ViewRenderer, WindowBackground};
     use solor_render_cpu::CpuRenderer;

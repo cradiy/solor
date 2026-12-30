@@ -18,8 +18,8 @@ use solor::{
     keyboard::{Key, KeyEvent, KeyState, Modifiers, NamedKey},
     layout::Origin,
     platform::{
-        AppLifecycle, HapticFeedback, ScreenOrientation, SystemBarAppearance, SystemBarStyle,
-        WindowEvent, WindowHandler, WindowInsets, evdev::physical_key,
+        AppLifecycle, HapticFeedback, MemoryTrimLevel, ScreenOrientation, SystemBarAppearance,
+        SystemBarStyle, WindowEvent, WindowHandler, WindowInsets, evdev::physical_key,
     },
     pointer::{PointerButton, PointerId, PointerInput, PointerKind, PointerSample, ScrollDelta},
     raster::RasterScale,
@@ -55,8 +55,12 @@ impl WakeHost {
     }
 
     pub(crate) fn request(&self) {
+        self.post("wake");
+    }
+
+    fn post(&self, method: &'static str) {
         if let Ok(mut env) = self.vm.attach_current_thread() {
-            let _ = env.call_method(self.view.as_obj(), "wake", "()V", &[]);
+            let _ = env.call_method(self.view.as_obj(), method, "()V", &[]);
         }
     }
 
@@ -157,6 +161,32 @@ impl WakeHost {
         }
     }
 
+    pub(super) fn set_soft_keyboard_visible(&self, visible: bool) -> io::Result<()> {
+        self.with_view("requesting Android keyboard visibility", |env, view| {
+            env.call_method(
+                view,
+                "setSoftKeyboardVisible",
+                "(Z)V",
+                &[JValue::Bool(visible.into())],
+            )?;
+            Ok(())
+        })
+        .map_err(io::Error::other)
+    }
+
+    pub(super) fn scaled_font_size(&self, size: solor::Pixels) -> solor::Pixels {
+        self.with_view("scaling Android font size", |env, view| {
+            let value = env
+                .call_method(view, "scaledFontSize", "(F)F", &[JValue::Float(size.get())])?
+                .f()?;
+            Ok(solor::px(value))
+        })
+        .unwrap_or_else(|error| {
+            log::warn!("Android font scaling failed: {error:#}");
+            size
+        })
+    }
+
     pub(super) fn use_application_insets(&self) -> io::Result<()> {
         let accepted = self
             .with_view("enabling Android edge-to-edge layout", |env, view| {
@@ -235,10 +265,10 @@ impl WakeHost {
 
 impl Wake for WakeHost {
     fn wake(self: Arc<Self>) {
-        self.request();
+        self.wake_by_ref();
     }
     fn wake_by_ref(self: &Arc<Self>) {
-        self.request();
+        self.post("wakeTasks");
     }
 }
 
@@ -296,6 +326,11 @@ pub fn initialize(vm: JavaVM, entry: fn() -> ExitCode) -> Result<()> {
             attach as *mut c_void,
         ),
         method("detachSurface", "()V", detach_surface as *mut c_void),
+        method(
+            "saveInstanceState",
+            "(Landroid/os/Bundle;)V",
+            super::saved_state::save as *mut c_void,
+        ),
         method("destroy", "()V", destroy as *mut c_void),
         method("active", "(Z)V", active as *mut c_void),
         method(
@@ -303,6 +338,7 @@ pub fn initialize(vm: JavaVM, entry: fn() -> ExitCode) -> Result<()> {
             "(Z)V",
             app_foreground_changed as *mut c_void,
         ),
+        method("trimIdle", "()V", trim_idle as *mut c_void),
         method("trimMemory", "(I)V", trim_memory as *mut c_void),
         method(
             "thermalStatusChanged",
@@ -318,10 +354,11 @@ pub fn initialize(vm: JavaVM, entry: fn() -> ExitCode) -> Result<()> {
             super::url_requests::receive_url as *mut c_void,
         ),
         method(
-            "reducedMotionChanged",
-            "(Z)V",
-            reduced_motion_changed as *mut c_void,
+            "animationScaleChanged",
+            "(F)V",
+            animation_scale_changed as *mut c_void,
         ),
+        method("fontScaleChanged", "()V", font_scale_changed as *mut c_void),
         method(
             "colorSchemeChanged",
             "(I)V",
@@ -342,7 +379,7 @@ pub fn initialize(vm: JavaVM, entry: fn() -> ExitCode) -> Result<()> {
             "(Z)V",
             fullscreen_changed as *mut c_void,
         ),
-        method("poll", "()Z", poll as *mut c_void),
+        method("poll", "()I", poll as *mut c_void),
         method("draw", "(J)J", draw as *mut c_void),
         method("touch", "(IIFFJ)V", touch as *mut c_void),
         method("mouse", "(IIIIFFFF)V", mouse as *mut c_void),
@@ -460,6 +497,8 @@ extern "system" fn attach(
                     ui: None,
                     life: Rc::new(WindowLife {
                         schedule: Default::default(),
+                        rendered: Cell::new(0),
+                        submitted: Cell::new(0),
                         text_shaper: Default::default(),
                         #[cfg(feature = "gpu")]
                         gpu_hooks: Default::default(),
@@ -467,6 +506,8 @@ extern "system" fn attach(
                         state: Default::default(),
                         lifecycle: super::LifecycleState::new(lifecycle_phase(foreground)),
                         resources: Default::default(),
+                        saved_state: Default::default(),
+                        native_views: Default::default(),
                         #[cfg(feature = "audio-routing")]
                         audio_output_listeners: Default::default(),
                         #[cfg(feature = "bluetooth-le")]
@@ -487,7 +528,6 @@ extern "system" fn attach(
                     }),
                     pending_surface: None,
                     ime_geometry_ready: false,
-                    size: Default::default(),
                     scale: RasterScale::ONE,
                     animation_origin: None,
                     mouse: Default::default(),
@@ -505,10 +545,8 @@ extern "system" fn attach(
             Ok::<_, anyhow::Error>(first.then(|| session.life.clone()))
         })?;
         if let Some(life) = opened {
-            let reduced = env
-                .call_method(&view, "prefersReducedMotion", "()Z", &[])?
-                .z()?;
-            life.state.set_reduced_motion(reduced);
+            let scale = env.call_method(&view, "animationScale", "()F", &[])?.f()?;
+            life.state.set_animation_scale(scale);
             life.state.publish();
             let scheme = env
                 .call_method(&view, "colorSchemePreference", "()I", &[])?
@@ -556,17 +594,32 @@ extern "system" fn app_foreground_changed(
         // Activity callbacks run even when the host has stopped scheduling frames.
         // Keep session borrows out of listeners that call back into window services.
         if let Ok(life) = services::current_window() {
-            life.lifecycle.update(lifecycle_phase(foreground));
+            let phase = lifecycle_phase(foreground);
+            life.lifecycle.update(phase);
+            if phase == AppLifecycle::Background {
+                trim_caches(true);
+            }
         }
         Ok(())
     });
 }
 
-extern "system" fn reduced_motion_changed(mut env: JNIEnv<'_>, _: JClass<'_>, reduced: jboolean) {
+extern "system" fn font_scale_changed(mut env: JNIEnv<'_>, _: JClass<'_>) {
+    call(&mut env, |_| {
+        SESSION.with_borrow_mut(|session| {
+            if let Some(ui) = session.as_mut().and_then(|s| s.ui.as_mut()) {
+                ui.context().refresh_font_scale()?;
+            }
+            Ok(())
+        })
+    });
+}
+
+extern "system" fn animation_scale_changed(mut env: JNIEnv<'_>, _: JClass<'_>, scale: jfloat) {
     call(&mut env, |_| {
         SESSION.with_borrow(|session| {
             if let Some(session) = session.as_ref().filter(|session| session.life.open.get()) {
-                session.life.state.set_reduced_motion(reduced != JNI_FALSE);
+                session.life.state.set_animation_scale(scale);
             }
         });
         Ok(())
@@ -601,10 +654,36 @@ extern "system" fn accent_color_changed(mut env: JNIEnv<'_>, _: JClass<'_>, argb
     });
 }
 
+fn trim_caches(release_retained: bool) {
+    SESSION.with_borrow_mut(|session| {
+        if let Some(ui) = session.as_mut().and_then(|session| session.ui.as_mut()) {
+            if release_retained {
+                ui.trim_hidden();
+            } else {
+                ui.trim_idle();
+            }
+        }
+    });
+}
+
+extern "system" fn trim_idle(mut env: JNIEnv<'_>, _: JClass<'_>) {
+    call(&mut env, |_| {
+        trim_caches(false);
+        Ok(())
+    });
+}
+
 extern "system" fn trim_memory(mut env: JNIEnv<'_>, _: JClass<'_>, level: jint) {
     call(&mut env, |_| {
-        if let Ok(life) = services::current_window() {
-            life.resources.trim_memory(level);
+        if let Ok(life) = services::current_window()
+            && let Some(level) = life.resources.trim_memory(level)
+        {
+            match level {
+                // onStop owns the hidden transition. A posted UI_HIDDEN can arrive after resume.
+                MemoryTrimLevel::UiHidden => {}
+                MemoryTrimLevel::Moderate => trim_caches(false),
+                MemoryTrimLevel::Background | MemoryTrimLevel::Critical => trim_caches(true),
+            }
         }
         Ok(())
     });
@@ -766,7 +845,10 @@ extern "system" fn fullscreen_changed(mut env: JNIEnv<'_>, _: JClass<'_>, fullsc
     });
 }
 
-extern "system" fn poll(mut env: JNIEnv<'_>, _: JClass<'_>) -> jboolean {
+extern "system" fn poll(mut env: JNIEnv<'_>, _: JClass<'_>) -> jint {
+    const CLOSED: jint = 0;
+    const IDLE: jint = 1;
+    const REDRAW: jint = 2;
     call(&mut env, |_| {
         let life = SESSION.with_borrow(|session| session.as_ref().map(|s| s.life.clone()));
         // Listeners may call window services, so publish outside the session borrow.
@@ -777,19 +859,24 @@ extern "system" fn poll(mut env: JNIEnv<'_>, _: JClass<'_>) -> jboolean {
         }
         SESSION.with_borrow_mut(|session| {
             let Some(session) = session else {
-                return Ok(JNI_TRUE);
+                return Ok(IDLE);
             };
+            let mut redraw = false;
             if session.life.open.get()
                 && let Some(ui) = &mut session.ui
             {
                 let waker = Waker::from(session.life.wake.clone());
                 #[cfg(feature = "gpu")]
                 if let super::Backend::Gpu(presenter) = &mut ui.renderer_mut().backend {
-                    presenter.recover()?;
+                    redraw = presenter.recover()?;
                 }
                 session.file_drop.poll(ui, &waker, &session.life)?;
                 if session.life.open.get() {
                     ui.poll_tasks(&waker)?;
+                    // Semantic updates can flush pending bindings before the next draw.
+                    redraw |= ui
+                        .next_redraw()
+                        .is_some_and(|at| at <= solor::Instant::now());
                     if let Some(title) = session.life.pending_a11y_title.borrow_mut().take() {
                         session
                             .accessibility
@@ -798,13 +885,26 @@ extern "system" fn poll(mut env: JNIEnv<'_>, _: JClass<'_>) -> jboolean {
                     session.accessibility.sync(ui, session.scale.0 as f32)?;
                 }
             }
-            Ok(if session.life.open.get() {
-                JNI_TRUE
+            Ok(if !session.life.open.get() {
+                CLOSED
+            } else if redraw {
+                REDRAW
             } else {
-                JNI_FALSE
+                IDLE
             })
         })
     })
+}
+
+fn animation_delay(schedule: &solor::platform::FrameSchedule) -> jlong {
+    let Some(next) = schedule.next_tick() else {
+        return 0;
+    };
+    let wait = next
+        .saturating_duration_since(solor::Instant::now())
+        .as_millis() as jlong;
+    // Positive delays are UI timers, -1 is idle. Rate limits need a lead time for vsync.
+    if wait > 1 { -wait } else { 0 }
 }
 
 extern "system" fn draw(mut env: JNIEnv<'_>, _: JClass<'_>, timestamp: jlong) -> jlong {
@@ -822,23 +922,37 @@ extern "system" fn draw(mut env: JNIEnv<'_>, _: JClass<'_>, timestamp: jlong) ->
             if !session.life.open.get() {
                 return Ok(-1);
             }
-            if !session.life.schedule.accept_tick(solor::Instant::now()) {
-                return Ok(0);
+            let schedule = &session.life.schedule;
+            let now = solor::Instant::now();
+            // A sub-millisecond wakeup difference must not cost an entire refresh.
+            let tick = match schedule.next_tick() {
+                Some(next) if next > now && (next - now).as_millis() == 0 => next,
+                _ => now,
+            };
+            if !schedule.accept_tick(tick) {
+                return Ok(animation_delay(schedule));
             }
             session.ime_geometry_ready = false;
             ui.event(WindowEvent::FrameReady(elapsed(
                 &mut session.animation_origin,
                 timestamp,
             )))?;
-            let frame = ui.frame(session.size, session.scale)?;
+            let viewport = session.life.state.viewport(ui.renderer().surface_size);
+            let frame = ui.frame(viewport, session.scale)?;
             session.life.wake.sync_back(
                 env,
                 &mut session.back_enabled,
                 ui.handles_back()? || session.life.close_guard.borrow().is_some(),
             )?;
             let animate = match frame {
-                super::AndroidFrame::Presented { animate } => {
+                super::AndroidFrame::Ready { animate, submitted } => {
+                    let life = &session.life;
+                    life.rendered.set(life.rendered.get() + 1);
+                    if submitted {
+                        life.submitted.set(life.submitted.get() + 1);
+                    }
                     ui.frame_submitted()?;
+                    super::native_view::sync(life, ui, viewport, session.scale);
                     animate
                 }
                 super::AndroidFrame::Retry => return Ok(0),
@@ -868,7 +982,7 @@ extern "system" fn draw(mut env: JNIEnv<'_>, _: JClass<'_>, timestamp: jlong) ->
             }
             session.ime_geometry_ready = true;
             if animate {
-                return Ok(0);
+                return Ok(animation_delay(schedule));
             }
             Ok(ui.next_redraw().map_or(-1, |deadline| {
                 let delay = deadline.saturating_duration_since(solor::Instant::now());

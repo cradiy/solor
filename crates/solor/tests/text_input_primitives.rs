@@ -444,7 +444,7 @@ fn multiline_caret_auto_scrolls_on_enter_and_arrows_without_fighting_wheel_scrol
     let view = ui.mount(component(move |_| {
         div()
             .w(px(220.0))
-            .h(px(64.0))
+            .h_full()
             .overflow_y_scroll()
             .track_scroll(&tracked)
             .child(
@@ -484,6 +484,14 @@ fn multiline_caret_auto_scrolls_on_enter_and_arrows_without_fighting_wheel_scrol
     let initial_metrics = scroll_handle.metrics().expect("scroll metrics");
     assert_eq!(initial_metrics.offset.y, px(0.0));
     assert_eq!(initial_metrics.max_offset.height, px(0.0));
+
+    // Opening a software keyboard can hide the caret without moving the selection.
+    accept(&mut ui, view, 220.0, 40.0)?;
+    let smaller = scroll_handle.metrics().unwrap();
+    assert!(smaller.offset.y > px(0.0));
+    assert_eq!(smaller.offset.y, smaller.max_offset.height);
+    accept(&mut ui, view, 220.0, 64.0)?;
+    assert_eq!(scroll_handle.metrics().unwrap().offset.y, px(0.0));
 
     // Pressing Enter on the last line adds an empty trailing line and scrolls down on the same frame!
     ui.dispatch_key(view, &key_down(Key::Named(NamedKey::Enter)))?;

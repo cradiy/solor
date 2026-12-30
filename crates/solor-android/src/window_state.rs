@@ -1,6 +1,6 @@
 use solor::{
     Rgba,
-    layout::Edges,
+    layout::{Edges, Size},
     platform::{
         AppLifecycle, ColorScheme, WindowInsets, WindowListeners, WindowState, WindowSubscription,
     },
@@ -48,8 +48,9 @@ pub(super) struct PresentationState {
     insets: Cell<Option<WindowInsets>>,
     reported_insets: Cell<Option<WindowInsets>>,
     inset_listeners: WindowListeners<WindowInsets>,
-    reduced_motion: Cell<bool>,
-    reported_reduced_motion: Cell<bool>,
+    animation_scale: Cell<Option<f32>>,
+    reported_animation_scale: Cell<Option<f32>>,
+    scale_listeners: WindowListeners<f32>,
     motion_listeners: WindowListeners<bool>,
     color_scheme: Cell<Option<ColorScheme>>,
     color_scheme_listeners: WindowListeners<Option<ColorScheme>>,
@@ -92,6 +93,17 @@ impl PresentationState {
         self.insets.set(Some(insets));
     }
 
+    pub(super) fn viewport(&self, mut surface: Size) -> Size {
+        if let Some(insets) = self.insets.get() {
+            let keyboard = insets
+                .consumed
+                .bottom
+                .saturating_sub(insets.safe_area.bottom);
+            surface.height = surface.height.saturating_sub(keyboard);
+        }
+        surface
+    }
+
     pub(super) fn observe_insets(
         &self,
         listener: Box<dyn FnMut(WindowInsets)>,
@@ -100,11 +112,22 @@ impl PresentationState {
     }
 
     pub(super) fn prefers_reduced_motion(&self) -> bool {
-        self.reduced_motion.get()
+        self.animation_scale() == 0.0
     }
 
-    pub(super) fn set_reduced_motion(&self, reduced: bool) {
-        self.reduced_motion.set(reduced);
+    pub(super) fn animation_scale(&self) -> f32 {
+        self.animation_scale.get().unwrap_or(1.0)
+    }
+
+    pub(super) fn set_animation_scale(&self, scale: f32) {
+        self.animation_scale.set(Some(scale));
+    }
+
+    pub(super) fn observe_animation_scale(
+        &self,
+        listener: Box<dyn FnMut(f32)>,
+    ) -> WindowSubscription {
+        self.scale_listeners.observe(listener)
     }
 
     pub(super) fn observe_reduced_motion(
@@ -158,9 +181,16 @@ impl PresentationState {
         {
             self.inset_listeners.notify(insets);
         }
-        let reduced = self.prefers_reduced_motion();
-        if self.reported_reduced_motion.replace(reduced) != reduced {
-            self.motion_listeners.notify(reduced);
+        let scale = self.animation_scale();
+        let previous = self
+            .reported_animation_scale
+            .replace(Some(scale))
+            .unwrap_or(1.0);
+        if scale != previous {
+            self.scale_listeners.notify(scale);
+            if (scale == 0.0) != (previous == 0.0) {
+                self.motion_listeners.notify(scale == 0.0);
+            }
         }
     }
 
@@ -168,6 +198,7 @@ impl PresentationState {
         self.listeners.clear();
         self.inset_listeners.clear();
         self.motion_listeners.clear();
+        self.scale_listeners.clear();
         self.color_scheme_listeners.clear();
         self.accent_color_listeners.clear();
     }

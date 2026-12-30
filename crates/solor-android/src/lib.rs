@@ -24,12 +24,14 @@ mod java_resource;
 #[cfg(feature = "system-controls")]
 mod media_notification;
 mod mouse;
+mod native_view;
 #[cfg(feature = "notifications")]
 mod notifications;
 #[cfg(feature = "notifications")]
 pub use notifications::NotificationCenter;
 mod permissions;
 mod resource_state;
+mod saved_state;
 mod services;
 #[cfg(feature = "sharing")]
 mod sharing;
@@ -46,8 +48,8 @@ use solor::{
     Render, Ui, ViewFrame,
     layout::Size,
     platform::{
-        GpuMemoryPolicy, HapticFeedback, InsetHandling, PlatformWindow, Presentation, Renderer,
-        ScreenOrientation, SystemBarAppearance, ViewRenderer, WindowHandle, WindowInsets,
+        FrameStats, GpuMemoryPolicy, HapticFeedback, InsetHandling, PlatformWindow, Presentation,
+        Renderer, ScreenOrientation, SystemBarAppearance, ViewRenderer, WindowHandle, WindowInsets,
         WindowOptions, WindowState, WindowSubscription,
     },
     raster::RasterScale,
@@ -76,7 +78,9 @@ pub use documents::{pick_directory, pick_file_for_edit, pick_files, pick_save_fi
 pub use incoming_share::{IncomingShares, ReceivedShare, incoming_shares};
 #[cfg(feature = "system-controls")]
 pub use media_notification::MediaNotification;
+pub use native_view::{NativeView, native_view};
 pub use permissions::{PermissionStatus, permission_status, request_permissions};
+pub use saved_state::{on_save_state, take_saved_state};
 pub use services::{
     app_lifecycle, observe_app_lifecycle, observe_memory_trim, observe_thermal_state, open_url,
     thermal_state, with_activity,
@@ -104,7 +108,7 @@ thread_local! {
 pub(crate) struct AndroidPresentation;
 
 pub(crate) enum AndroidFrame {
-    Presented { animate: bool },
+    Ready { animate: bool, submitted: bool },
     Retry,
     Skipped { animate: bool },
 }
@@ -125,6 +129,7 @@ enum Backend {
 
 pub(crate) struct AndroidRenderer {
     backend: Backend,
+    surface_size: Size,
     #[cfg(feature = "video")]
     video: video_layers::VideoLayerSync,
 }
@@ -176,7 +181,7 @@ impl ViewRenderer for AndroidRenderer {
     fn render(
         &mut self,
         frame: ViewFrame,
-        size: Size,
+        _viewport: Size,
         scale: RasterScale,
         reset: bool,
     ) -> Result<AndroidFrame> {
@@ -195,31 +200,46 @@ impl ViewRenderer for AndroidRenderer {
                     }
                 }
             };
-            self.video.prepare(&mut frame, size, scale, mode)?;
+            self.video.prepare(&mut frame, _viewport, scale, mode)?;
         }
-        let animate = frame.requests_animation_frame();
+        // The keyboard changes the layout viewport without resizing the swapchain.
+        let size = self.surface_size;
         match &mut self.backend {
             Backend::Cpu {
                 renderer,
                 surface,
                 needs_present,
             } => {
+                let animate = frame.requests_animation_frame();
                 let raster = renderer.render(frame, size, scale, reset || *needs_present)?;
                 let Some(surface) = surface.as_ref() else {
                     return Ok(AndroidFrame::Skipped { animate });
                 };
-                if (*needs_present || !raster.damage.is_empty()) && !surface.submit(&raster)? {
+                let submitted = *needs_present || !raster.damage.is_empty();
+                if submitted && !surface.submit(&raster)? {
                     return Ok(AndroidFrame::Retry);
                 }
                 *needs_present = false;
-                Ok(AndroidFrame::Presented { animate })
+                Ok(AndroidFrame::Ready { animate, submitted })
             }
             #[cfg(feature = "gpu")]
-            Backend::Gpu(gpu) => match gpu.render(&frame, size, scale)? {
-                gpu::DrawOutcome::Presented => Ok(AndroidFrame::Presented { animate }),
-                gpu::DrawOutcome::Retry => Ok(AndroidFrame::Retry),
-                gpu::DrawOutcome::Skipped => Ok(AndroidFrame::Skipped { animate }),
-            },
+            Backend::Gpu(gpu) => gpu.render(frame, size, scale, reset),
+        }
+    }
+
+    fn trim_idle(&mut self) {
+        match &mut self.backend {
+            Backend::Cpu { renderer, .. } => renderer.trim_idle(),
+            #[cfg(feature = "gpu")]
+            Backend::Gpu(gpu) => gpu.trim_idle(),
+        }
+    }
+
+    fn trim_hidden(&mut self) {
+        match &mut self.backend {
+            Backend::Cpu { renderer, .. } => renderer.trim_hidden(),
+            #[cfg(feature = "gpu")]
+            Backend::Gpu(gpu) => gpu.trim_hidden(),
         }
     }
 }
@@ -227,9 +247,8 @@ impl ViewRenderer for AndroidRenderer {
 struct Session {
     ui: Option<AndroidWindow>,
     life: Rc<WindowLife>,
-    pending_surface: Option<surface::Surface>,
+    pending_surface: Option<(surface::Surface, Size)>,
     ime_geometry_ready: bool,
-    size: Size,
     scale: RasterScale,
     animation_origin: Option<i64>,
     mouse: mouse::Mouse,
@@ -260,17 +279,19 @@ impl Session {
             "invalid Android surface extent or density"
         );
         self.ime_geometry_ready = false;
-        self.size = Size {
+        let size = Size {
             width: solor::px(width as f32 / density),
             height: solor::px(height as f32 / density),
         };
         self.scale = RasterScale(f64::from(density));
         if let Some(ui) = &mut self.ui {
             self.pending_surface = None;
+            ui.renderer_mut().surface_size = size;
             ui.renderer_mut().attach_surface(surface)?;
         } else {
-            self.pending_surface = Some(surface);
+            self.pending_surface = Some((surface, size));
         }
+        self.life.schedule.reset_deadline();
         Ok(())
     }
 
@@ -285,6 +306,8 @@ impl Session {
 
 struct WindowLife {
     pub(crate) schedule: solor::platform::FrameSchedule,
+    rendered: Cell<u64>,
+    submitted: Cell<u64>,
     text_shaper: std::cell::OnceCell<solor::TextShaper>,
     #[cfg(feature = "gpu")]
     gpu_hooks: std::cell::OnceCell<std::rc::Weak<solor_render_gpu::GpuRenderHooks>>,
@@ -292,6 +315,8 @@ struct WindowLife {
     state: PresentationState,
     lifecycle: LifecycleState,
     resources: resource_state::ResourceState,
+    saved_state: saved_state::Providers,
+    native_views: native_view::Slots,
     #[cfg(feature = "audio-routing")]
     audio_output_listeners: solor::platform::WindowListeners<()>,
     #[cfg(feature = "bluetooth-le")]
@@ -320,6 +345,7 @@ impl WindowLife {
         self.state.clear();
         self.lifecycle.clear();
         self.resources.clear();
+        self.native_views.borrow_mut().clear();
         #[cfg(feature = "audio-routing")]
         self.audio_output_listeners.clear();
         #[cfg(feature = "bluetooth-le")]
@@ -338,6 +364,15 @@ impl WindowLife {
 impl PlatformWindow for WindowLife {
     fn frame_schedule(&self) -> Option<&solor::platform::FrameSchedule> {
         Some(&self.schedule)
+    }
+
+    fn frame_stats(&self) -> Option<FrameStats> {
+        Some(FrameStats {
+            sampled_at: solor::Instant::now(),
+            rendered: self.rendered.get(),
+            submitted: self.submitted.get(),
+            presented: None,
+        })
     }
 
     fn request_redraw(&self) {
@@ -378,6 +413,12 @@ impl PlatformWindow for WindowLife {
     fn observe_reduced_motion(&self, listener: Box<dyn FnMut(bool)>) -> WindowSubscription {
         self.state.observe_reduced_motion(listener)
     }
+    fn animation_scale(&self) -> f32 {
+        self.state.animation_scale()
+    }
+    fn observe_animation_scale(&self, listener: Box<dyn FnMut(f32)>) -> WindowSubscription {
+        self.state.observe_animation_scale(listener)
+    }
     fn color_scheme(&self) -> Option<solor::platform::ColorScheme> {
         self.state.color_scheme()
     }
@@ -408,6 +449,9 @@ impl PlatformWindow for WindowLife {
     }
     fn set_screen_orientation(&self, orientation: ScreenOrientation) -> std::io::Result<()> {
         self.wake.screen_orientation(orientation)
+    }
+    fn set_soft_keyboard_visible(&self, visible: bool) -> std::io::Result<()> {
+        self.wake.set_soft_keyboard_visible(visible)
     }
     fn perform_haptic_feedback(&self, feedback: HapticFeedback) -> bool {
         self.is_open()
@@ -470,6 +514,8 @@ fn mount_window<R: Render>(
         );
         Ok::<_, anyhow::Error>((session.life.clone(), session.pending_surface.take()))
     })?;
+    let (pending_surface, surface_size) = pending_surface.unzip();
+    let surface_size = surface_size.unwrap_or_default();
     life.schedule.set(options.frame_pacing);
     if options.inset_handling == InsetHandling::Application {
         life.wake.use_application_insets()?;
@@ -486,6 +532,8 @@ fn mount_window<R: Render>(
         .context("setting Android Activity title")?;
     *life.pending_a11y_title.borrow_mut() = Some(options.title.to_owned());
     ui.set_clipboard(Rc::new(services::ActivityClipboard(Rc::downgrade(&life))));
+    let host = life.wake.clone();
+    ui.set_font_scaler(move |size| host.scaled_font_size(size))?;
     let _ = life.text_shaper.set(ui.text_shaper());
     let platform: Rc<dyn PlatformWindow> = life.clone();
     let requested = options.renderer.unwrap_or(if cfg!(feature = "gpu") {
@@ -524,7 +572,7 @@ fn mount_window<R: Render>(
                         Err((error, surface)) if require_gpu => {
                             SESSION.with_borrow_mut(|session| {
                                 if let Some(session) = session {
-                                    session.pending_surface = Some(surface);
+                                    session.pending_surface = Some((surface, surface_size));
                                 }
                             });
                             return Err(error);
@@ -569,6 +617,7 @@ fn mount_window<R: Render>(
     };
     let renderer = AndroidRenderer {
         backend,
+        surface_size,
         #[cfg(feature = "video")]
         video: video_layers::VideoLayerSync::new(life.wake.clone()),
     };

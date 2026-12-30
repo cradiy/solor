@@ -25,8 +25,13 @@ fn display_ticks_preserve_fractional_rates_and_drop_missed_intervals() {
     let resumed = start + Duration::from_secs(5);
     assert!(schedule.accept_tick(resumed));
     assert!(!schedule.accept_tick(resumed + Duration::from_millis(16)));
+    let old_deadline = schedule.next_tick().unwrap();
+    let replacement = resumed + Duration::from_millis(20);
+    schedule.reset_deadline();
+    assert!(schedule.accept_tick(replacement));
+    assert!(!schedule.accept_tick(old_deadline));
     schedule.set(FramePacing::Vsync);
-    assert!(schedule.accept_tick(resumed + Duration::from_millis(32)));
+    assert!(schedule.accept_tick(old_deadline));
 }
 
 type RouteListener = Box<dyn FnMut()>;

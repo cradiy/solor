@@ -634,6 +634,37 @@ impl Instance {
         Some((owner, source, key))
     }
 
+    pub(crate) fn focused_scroll_viewports(
+        &self,
+        size: Size,
+    ) -> smallvec::SmallVec<[(NodeId, Size); 2]> {
+        let mut viewports = smallvec::SmallVec::new();
+        let Some(caret) = self.focused_caret_scroll else {
+            return viewports;
+        };
+        if !self.scene.is_pending()
+            && self
+                .scene
+                .geometry(self.scene.root())
+                .is_some_and(|g| g.metrics.size == size)
+        {
+            return viewports;
+        }
+        let mut node = Some(caret.node);
+        while let Some(id) = node {
+            if self
+                .bodies
+                .get(&id)
+                .is_some_and(|body| body.scroll_axes != ScrollAxes::default())
+                && let Some(old) = self.scene.geometry(id)
+            {
+                viewports.push((id, old.metrics.size));
+            }
+            node = self.scene.parent(id).ok().flatten();
+        }
+        viewports
+    }
+
     fn scroll_node_affects_focus(&self, scroll_node: NodeId, focus_owner: NodeId) -> bool {
         if scroll_node == focus_owner {
             return true;

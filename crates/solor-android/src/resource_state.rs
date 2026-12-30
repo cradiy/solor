@@ -9,15 +9,16 @@ pub(super) struct ResourceState {
 }
 
 impl ResourceState {
-    pub(super) fn trim_memory(&self, level: i32) {
+    pub(super) fn trim_memory(&self, level: i32) -> Option<MemoryTrimLevel> {
         let level = match level {
             80.. | 15..=19 => MemoryTrimLevel::Critical,
             60..=79 | 5..=14 => MemoryTrimLevel::Moderate,
             40..=59 => MemoryTrimLevel::Background,
             20..=39 => MemoryTrimLevel::UiHidden,
-            _ => return,
+            _ => return None,
         };
         self.trim_listeners.notify(level);
+        Some(level)
     }
 
     pub(super) fn observe_memory_trim(

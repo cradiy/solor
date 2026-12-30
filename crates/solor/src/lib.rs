@@ -280,6 +280,25 @@ impl Context<'_> {
         self.engine.cell_size()
     }
 
+    /// A font size in scalable pixels, for example `text("Name").text_size(cx.sp(16.))`.
+    /// Follows system font preferences on supported hosts and uses logical pixels elsewhere.
+    pub fn sp(&self, size: f32) -> style::Property<AbsoluteLength> {
+        match self.tasks.font_scaler {
+            Some(scaler) => {
+                style::Property::from_signal(scaler, move |scale| scale(px(size)).into())
+            }
+            None => px(size).into(),
+        }
+    }
+
+    /// Re-evaluates scalable text sizes after the host's font preferences change.
+    pub fn refresh_font_scale(&mut self) -> Result<()> {
+        if let Some(scaler) = self.tasks.font_scaler {
+            self.notify(scaler)?;
+        }
+        Ok(())
+    }
+
     /// Returns a cloneable shaper sharing this UI's fonts and bounded shaping cache.
     pub fn text_shaper(&self) -> TextShaper {
         TextShaper::from_system(self.engine.clone())
@@ -712,6 +731,7 @@ impl Instance {
         let mut retained = 0;
         let track_layout = self.inspector.is_some();
         let mut raw_changed: Vec<NodeId> = Vec::new();
+        let viewports = self.focused_scroll_viewports(size);
         let mut changed = self.scene.run_view(
             size,
             &mut |id, old, new| {
@@ -736,6 +756,15 @@ impl Instance {
             },
             track_layout.then_some(&mut raw_changed),
         )?;
+        if viewports.iter().any(|&(id, old)| {
+            self.scene.geometry(id).is_some_and(|new| {
+                let axes = self.bodies[&id].scroll_axes;
+                (axes.y && new.metrics.size.height < old.height)
+                    || (axes.x && new.metrics.size.width < old.width)
+            })
+        }) {
+            self.focused_caret_scroll = None;
+        }
         let layout_changed_nodes: Vec<NodeId> = if track_layout {
             raw_changed
                 .into_iter()
@@ -2338,6 +2367,18 @@ impl Ui {
     /// Set before mounting views when the host draws the caret and handles preedit locally.
     pub fn set_host_draws_caret(&mut self, external: bool) {
         self.engine.set_host_draws_caret(external);
+    }
+
+    /// Installs the host's scalable-to-logical font size conversion before mounting views.
+    pub fn set_font_scaler(&mut self, scale: impl Fn(Pixels) -> Pixels + 'static) -> Result<()> {
+        let scale: tasks::FontScaler = Box::new(scale);
+        if let Some(scaler) = self.tasks.font_scaler {
+            self.context()
+                .update_in_place(scaler, |value| *value = scale)?;
+        } else {
+            self.tasks.font_scaler = Some(self.context().signal(scale));
+        }
+        Ok(())
     }
 
     /// Installs host text layout before mounting views. Registered and isolated fonts

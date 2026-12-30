@@ -196,6 +196,15 @@ impl<R: ViewRenderer> UiWindow<R> {
         self.ui.context()
     }
 
+    /// Looks up a hit-testable anchor in the last submitted input geometry.
+    /// Fully clipped anchors and transforms other than translation and positive
+    /// axis-aligned scaling have no rectangular placement.
+    pub fn anchor_bounds(&self, anchor: crate::AnchorHandle) -> Option<super::AnchorBounds> {
+        let instance = self.ui.instance(self.view).ok()?;
+        let node = *instance.anchor_targets.get(&anchor)?;
+        instance.pointer.frame.as_ref()?.anchor_bounds(node)
+    }
+
     /// Accesses the renderer for read-only presentation status checks.
     pub fn renderer(&self) -> &R {
         &self.renderer

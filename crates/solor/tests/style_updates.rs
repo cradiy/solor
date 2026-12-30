@@ -67,6 +67,45 @@ fn corner_presets_compose_per_corner_and_fit_the_assigned_box() -> Result<()> {
 }
 
 #[test]
+fn system_font_scaling_reflows_only_scalable_text_in_the_mounted_view() -> Result<()> {
+    let mut ui = Ui::with_font(FONT.to_vec())?;
+    let enlarged = Rc::new(std::cell::Cell::new(false));
+    let setting = enlarged.clone();
+    ui.set_font_scaler(move |size| if setting.get() { size * 2.0 } else { size })?;
+    let view = ui.mount(component(|cx| {
+        div()
+            .flex_col()
+            .items_stretch()
+            .child(text("中文").text_size(cx.sp(16.0)))
+            .child(text("中文").text_size(px(16.0)))
+    }))?;
+    let mut lines = || -> Result<Vec<usize>> {
+        ui.context().refresh_font_scale()?;
+        ui.flush()?;
+        ui.layout(
+            view,
+            Size {
+                width: px(42.0),
+                height: px(180.0),
+            },
+        )?;
+        Ok(ui
+            .record_frame(view)?
+            .draws()
+            .iter()
+            .filter_map(|draw| match draw {
+                Draw::Text { paragraph, .. } => Some(paragraph.lines.len()),
+                _ => None,
+            })
+            .collect())
+    };
+    assert_eq!(lines()?, [1, 1]);
+    enlarged.set(true);
+    assert_eq!(lines()?, [2, 1]);
+    Ok(())
+}
+
+#[test]
 fn signed_letter_spacing_uses_the_view_rem_and_changes_wrapping() -> Result<()> {
     const LABEL: &str = "中fi AV";
     let mut ui = Ui::with_font(FONT.to_vec())?;

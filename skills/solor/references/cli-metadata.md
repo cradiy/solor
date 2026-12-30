@@ -86,20 +86,25 @@ solor android start Pixel_9
 solor android start Pixel_9 --headless
 ```
 
-3. Build, install, and launch on a device or emulator (with optional live logcat streaming for the app process):
+3. Build, install and launch on the selected device or emulator. Set `SERIAL` to an attached device or replace `Pixel_9` with an AVD name from `solor android devices`. Use `--log` for the app process.
 
 ```sh
-solor run android -p my-app --bin my-app --device <SERIAL> --log
-solor run android -p my-app --bin my-app --avd Pixel_9 --release -F gpu --log
+solor run android -p my-app --bin my-app --device "$SERIAL" --log
+solor run android -p my-app --bin my-app --avd Pixel_9 --profile release -F gpu --log
 ```
 
-4. Build a distributable APK or Play Store App Bundle without connecting a device:
+The managed runner requires a debug APK and rejects `run android --release`. Use `--profile release` to optimize the Rust code while retaining debug packaging. Pass `-F gpu` only if the application defines that feature. For a project targeting Android 11 and later, pass `--min-sdk 30` to both run and build.
+
+4. Build an APK or Play Store App Bundle without connecting a device. Choose `--abi` explicitly for a single test target.
 
 ```sh
 # Debug APK (host ABI by default)
 solor build android -p my-app --bin my-app --out-dir dist
 
-# Release APK (packages both arm64-v8a and x86_64 by default)
+# Debug APK with optimized Rust for an x86_64 emulator
+solor build android -p my-app --bin my-app --profile release --abi x86_64 --out-dir dist
+
+# Managed release APK, unsigned without signing options, both ABIs by default
 solor build android -p my-app --bin my-app --release --out-dir dist
 
 # Signed release App Bundle (AAB requires --release)

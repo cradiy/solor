@@ -62,11 +62,13 @@ fn search_field(draft: Signal<TextInputState>) -> impl IntoElement {
 
 Initialize the draft with `cx.signal(TextInputState::new(""))`. In application key handlers, check active preedit before consuming editing shortcuts. Bind application commands at the appropriate focus scope. For selecting a file rather than typing a path, the native file picker returns asynchronously and can update the same application model. [Gallery input field](https://github.com/cradiy/solor/blob/main/crates/solor-gallery/src/specimens.rs) · [Editing and IME tests](https://github.com/cradiy/solor/blob/main/crates/solor/tests/text_input.rs)
 
+For [Android keyboard control](android.md#focus-an-editor-and-control-the-keyboard), focus the editor and request the keyboard separately. Use [an embedded Android View](android.md#embed-an-android-view) when the control must own its native input connection.
+
 ## Layout, paint and frame scheduling
 
 | Need | Solor mechanism |
 | --- | --- |
-| Change spacing, size, font, foreground or other supported style | Use a `Styled` builder. Give a setter the fixed value or compatible signal. Use `px`, `rem` or `percent` according to what the dimension is relative to. |
+| Change spacing, size, font, foreground or other supported style | Use a `Styled` builder. Give a setter the fixed value or compatible signal. Choose `px`, `rem` or `percent` for geometry and [`.text_size(cx.sp(16.0))`](android.md#follow-font-and-motion-preferences) for text that follows system font sizing. |
 | Round a surface and clip its children | Use `div().rounded_g2(px(24.)).overflow_hidden()` for continuous curvature or `.rounded(px(24.))` for circular corners. The last radius setter chooses the curve. [Corner styles](https://github.com/cradiy/solor/blob/main/crates/solor/src/style/styled.rs) |
 | Animate between supported property values | Declare a transition for the property, then change the bound value. This fits discrete changes such as toggling a panel or changing color. |
 | Draw a graph from samples | Keep layout in ordinary elements. Use `.paint(move |cx| ...)` for the plot area and read the sample signal inside it. A read there records the dependency for that drawing. |
