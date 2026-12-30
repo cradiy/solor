@@ -254,13 +254,17 @@ impl SvgRegion {
             let full = (window.full * fit).floor() as i64;
             let len = (window.len * fit).floor() as i64;
             let margin = (window.margin * fit).floor().max(1.);
+            // Snapping shifts the center by at most half a step. Use both
+            // margins, leaving room for rounding and linear sampling.
+            let step = (2. * margin - 4.).max(margin);
             let density = full as f64 / size;
-            if len < 1 || (len < full && (len as f64) < span * density + margin + 2.) {
+            if len < 1 || (len < full && (len as f64) < span * density + step + 2.) {
                 return None;
             }
             let center = (start as f64 + span / 2. - origin) * density;
-            let snap = ((center - len as f64 / 2.) / margin).round() * margin;
-            let offset = (snap as i64).clamp(0, full - len);
+            let centered = (full - len) as f64 / 2.;
+            let snap = ((center - full as f64 / 2.) / step).round() * step;
+            let offset = ((centered + snap) as i64).clamp(0, full - len);
             Some((
                 full,
                 offset,
