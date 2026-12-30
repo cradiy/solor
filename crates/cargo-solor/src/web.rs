@@ -365,6 +365,10 @@ fn build(
         "build"
     };
     let mut cargo = options.cargo(command, package);
+    // Use Cargo's lowest-priority flags so target settings and RUSTFLAGS win.
+    if std::env::var_os("CARGO_BUILD_RUSTFLAGS").is_none() {
+        cargo.env("CARGO_BUILD_RUSTFLAGS", "-Ctarget-feature=+simd128");
+    }
     if dependencies.cpu_renderer && !options.release && options.profile.is_none() {
         cargo.args([
             "--config",

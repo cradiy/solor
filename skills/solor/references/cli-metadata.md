@@ -69,6 +69,8 @@ solor build web -p my-app --bin my-app -F gpu --renderer gpu --out-dir dist
 
 `solor build web` generates `index.html`, JS/WASM bindings, workers for the enabled features, and any icons configured under `[package.metadata.solor.web]`. Deploy the entire output directory over HTTP. The output path must be absent, empty, or contain a previous Solor Web export (`.solor-web-build`).
 
+Web builds enable Wasm SIMD by default. If you supply target-specific Rust flags or `RUSTFLAGS`, include `-Ctarget-feature=+simd128` there to retain vectorized rasterization.
+
 During interactive zoom, draw clones of the same `SvgAsset` with `.with_zoom_preview(true)`. Switch back to the original asset on release. The Web renderer can keep the preview visible while a worker rasterizes the exact crop. Local SVGs need no `network` feature. If the worker cannot load, the renderer completes the crop synchronously.
 
 ### Android (toolchain, emulator, live run, and APK/AAB packaging)
