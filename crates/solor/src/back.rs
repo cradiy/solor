@@ -121,7 +121,7 @@ impl Instance {
             let body = &self.bodies[&id];
             if body.visible
                 && !body.disabled
-                && !body.inert
+                && !body.back_inert
                 && let Some(handler) = body.handlers.as_ref().and_then(|h| h.back.as_ref())
                 && handler.enabled.read(state)?
             {

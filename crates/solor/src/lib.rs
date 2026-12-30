@@ -586,6 +586,13 @@ impl PaintState {
 type Repaints = Rc<RefCell<PaintState>>;
 type VisibilityBatch = BTreeMap<Rc<[usize]>, (NodeId, bool)>;
 type VisibilityUpdates = Rc<RefCell<HashMap<ViewId, VisibilityBatch>>>;
+#[derive(Clone, Copy, Default)]
+pub(crate) struct InertDelta {
+    pub(crate) inert: Option<bool>,
+    pub(crate) back_inert: Option<bool>,
+}
+type InertBatch = BTreeMap<Rc<[usize]>, (NodeId, InertDelta)>;
+type InertUpdates = Rc<RefCell<HashMap<ViewId, InertBatch>>>;
 type FocusTrapUpdates = Rc<RefCell<HashMap<(ViewId, NodeId), bool>>>;
 type SemanticUpdates = Rc<RefCell<HashSet<(ViewId, NodeId)>>>;
 type Restyle = Rc<dyn Fn(&mut Instance, NodeId, &mut Runtime<()>, bool) -> Result<()>>;
@@ -718,7 +725,7 @@ struct Attachment<'a> {
     content_updates: &'a ContentUpdates,
     visibility: &'a VisibilityUpdates,
     disabled_updates: &'a VisibilityUpdates,
-    inert_updates: &'a VisibilityUpdates,
+    inert_updates: &'a InertUpdates,
     focus_trap_updates: &'a FocusTrapUpdates,
     semantic_updates: &'a SemanticUpdates,
     snapshot_pending: &'a snapshot_transition::SnapshotPending,
@@ -1321,14 +1328,19 @@ impl Instance {
 
     fn apply_inert(
         &mut self,
-        updates: VisibilityBatch,
+        updates: InertBatch,
         state: &mut Runtime<()>,
         engine: &TextSystem,
         tasks: &Tasks,
     ) -> Result<()> {
-        for &(id, inert) in updates.values() {
+        for &(id, delta) in updates.values() {
             if let Some(body) = self.bodies.get_mut(&id) {
-                body.local_inert = inert;
+                if let Some(inert) = delta.inert {
+                    body.local_inert = inert;
+                }
+                if let Some(back_inert) = delta.back_inert {
+                    body.local_back_inert = back_inert;
+                }
             }
         }
         let had_focus = self.focused;
@@ -1339,35 +1351,46 @@ impl Instance {
             if !self.bodies.contains_key(&id) {
                 continue;
             }
-            let parent_inert = path
-                .split_last()
-                .is_some_and(|(_, path)| self.bodies[&self.nodes[path]].inert);
-            pending.push((id, parent_inert));
-            while let Some((id, parent_inert)) = pending.pop() {
+            let (parent_inert, parent_back_inert) =
+                path.split_last().map_or((false, false), |(_, path)| {
+                    let parent = &self.bodies[&self.nodes[path]];
+                    (parent.inert, parent.back_inert)
+                });
+            pending.push((id, parent_inert, parent_back_inert));
+            while let Some((id, parent_inert, parent_back_inert)) = pending.pop() {
                 let body = self.bodies.get_mut(&id).expect("mounted inert target");
                 let inert = body.local_inert || parent_inert;
-                if body.inert == inert {
+                let back_inert = body.local_back_inert || parent_back_inert;
+                if body.inert == inert && body.back_inert == back_inert {
                     continue;
                 }
+                let inert_changed = body.inert != inert;
                 body.inert = inert;
-                if inert {
-                    if body.restore_focus
-                        && let Some(saved) = body.saved_focus.take()
-                    {
-                        restore_candidates.push(saved);
+                body.back_inert = back_inert;
+                if inert_changed {
+                    if inert {
+                        if body.restore_focus
+                            && let Some(saved) = body.saved_focus.take()
+                        {
+                            restore_candidates.push(saved);
+                        }
+                        self.remove_focus_trap(id);
+                        if self.focused == Some(id) {
+                            self.set_focus(None, false, state, engine, tasks);
+                        }
+                    } else {
+                        if body.restore_focus && body.visible {
+                            body.saved_focus = had_focus;
+                        }
+                        self.sync_focus_trap(id);
                     }
-                    self.remove_focus_trap(id);
-                    if self.focused == Some(id) {
-                        self.set_focus(None, false, state, engine, tasks);
-                    }
-                } else {
-                    if body.restore_focus && body.visible {
-                        body.saved_focus = had_focus;
-                    }
-                    self.sync_focus_trap(id);
+                    changed = true;
                 }
-                changed = true;
-                pending.extend(self.scene.children(id)?.map(|child| (child, inert)));
+                pending.extend(
+                    self.scene
+                        .children(id)?
+                        .map(|child| (child, inert, back_inert)),
+                );
             }
         }
         if changed {
@@ -1871,6 +1894,7 @@ impl Instance {
         node.visible &= parent_body.visible;
         node.disabled |= parent_body.disabled;
         node.inert |= parent_body.inert;
+        node.back_inert |= parent_body.back_inert;
         if node.restore_focus && node.visible && !node.inert {
             node.saved_focus = self.focused;
         }
@@ -2284,10 +2308,11 @@ pub struct Ui {
     content_updates: ContentUpdates,
     visibility: VisibilityUpdates,
     disabled_updates: VisibilityUpdates,
-    inert_updates: VisibilityUpdates,
+    inert_updates: InertUpdates,
     focus_trap_updates: FocusTrapUpdates,
     semantic_updates: SemanticUpdates,
     snapshot_pending: snapshot_transition::SnapshotPending,
+    snapshot_after_layout: Vec<(ViewId, NodeId, Rc<snapshot_transition::SnapshotInner>)>,
 }
 
 impl Ui {
@@ -2608,21 +2633,49 @@ impl Ui {
                             snap_subtrees.push((view, owner));
                         }
                         snapshot_transition::PendingAction::Capture {
-                            spec,
+                            mut spec,
                             commit,
                             interactive,
+                            progress,
+                            direction,
                         } => {
-                            let has_layout = self
-                                .instances
-                                .get(&view)
-                                .is_some_and(|inst| inst.scene.geometry(owner).is_some());
-                            if has_layout && (interactive || !spec.duration.is_zero()) {
+                            let (has_geometry, layout_pending) =
+                                self.instances.get(&view).map_or((false, false), |inst| {
+                                    (
+                                        inst.scene.geometry(owner).is_some(),
+                                        inst.scene.is_pending(),
+                                    )
+                                });
+                            if has_geometry
+                                && layout_pending
+                                && (interactive || !spec.duration.is_zero())
+                            {
+                                *inner.pending.borrow_mut() =
+                                    Some(snapshot_transition::PendingAction::Capture {
+                                        spec,
+                                        commit,
+                                        interactive,
+                                        progress,
+                                        direction,
+                                    });
+                                if !self.snapshot_after_layout.iter().any(|(v, o, existing)| {
+                                    *v == view && *o == owner && Rc::ptr_eq(existing, &inner)
+                                }) {
+                                    self.snapshot_after_layout.push((view, owner, inner));
+                                }
+                                continue;
+                            }
+                            if has_geometry && (interactive || !spec.duration.is_zero()) {
                                 let (old_draws, interrupted) = inner.capture(|composed| {
                                     self.record_subtree(view, owner, composed)
                                 })?;
+                                if interactive && direction.is_some() {
+                                    spec.direction = direction;
+                                }
                                 let key = snapshot_transition::next_snapshot_key();
+                                let initial_linear = if interactive { progress } else { 0.0 };
                                 let initial_eased = if interactive {
-                                    0.0
+                                    progress
                                 } else {
                                     spec.eval_easing(0.0)
                                 };
@@ -2646,13 +2699,13 @@ impl Ui {
                                         interrupted,
                                         spec,
                                         playback,
-                                        linear: 0.0,
+                                        linear: initial_linear,
                                         eased: initial_eased,
                                     });
                                 {
                                     let mut cx = self.context();
                                     commit(&mut cx)?;
-                                    cx.set(inner.progress_sig, 0.0)?;
+                                    cx.set(inner.progress_sig, initial_linear)?;
                                     cx.set(inner.active_sig, true)?;
                                     cx.set(inner.animating_sig, !interactive)?;
                                 }
@@ -3031,38 +3084,44 @@ impl Ui {
                 .ok_or(crate::tree::TreeError::InvalidNode(view.0))?;
             let (changed, layout_changed) = instance.layout_pass(size)?;
             total += changed;
-            if instance.lists.is_empty() {
-                break instance;
-            }
-            let mut cx = Attachment {
-                tasks: &self.tasks,
-                assets: &self.assets,
-                scope: view.0,
-                state: self.state.get_mut(),
-                pending: &self.pending,
-                overlay_pending: &self.overlay_pending,
-                overlay_point_updates: &self.overlay_point_updates,
-                styles: &self.styles,
-                content_updates: &self.content_updates,
-                visibility: &self.visibility,
-                disabled_updates: &self.disabled_updates,
-                inert_updates: &self.inert_updates,
-                focus_trap_updates: &self.focus_trap_updates,
-                semantic_updates: &self.semantic_updates,
-                snapshot_pending: &self.snapshot_pending,
-                engine: &self.engine,
-            };
-            instance.update_lists(&mut cx, layout_changed)?;
-            if !instance.scene.is_pending() {
+            if !instance.lists.is_empty() {
+                let mut cx = Attachment {
+                    tasks: &self.tasks,
+                    assets: &self.assets,
+                    scope: view.0,
+                    state: self.state.get_mut(),
+                    pending: &self.pending,
+                    overlay_pending: &self.overlay_pending,
+                    overlay_point_updates: &self.overlay_point_updates,
+                    styles: &self.styles,
+                    content_updates: &self.content_updates,
+                    visibility: &self.visibility,
+                    disabled_updates: &self.disabled_updates,
+                    inert_updates: &self.inert_updates,
+                    focus_trap_updates: &self.focus_trap_updates,
+                    semantic_updates: &self.semantic_updates,
+                    snapshot_pending: &self.snapshot_pending,
+                    engine: &self.engine,
+                };
+                instance.update_lists(&mut cx, layout_changed)?;
+                if instance.scene.is_pending() {
+                    // Newly mounted rows may declare bindings or contain another list.
+                    self.flush()?;
+                    continue;
+                }
                 for list in instance.lists.values() {
                     if let Some(handle) = &list.scroll {
                         handle.publish(cx.state);
                     }
                 }
-                break instance;
             }
-            // Newly mounted rows may declare bindings or contain another list.
-            self.flush()?;
+            if self.drain_deferred_snapshots(view)? {
+                continue;
+            }
+            break self
+                .instances
+                .get_mut(&view)
+                .ok_or(crate::tree::TreeError::InvalidNode(view.0))?;
         };
         instance.reveal_focused_caret(self.state.get_mut())?;
         if !instance.tracked_scroll.is_empty() {
@@ -3125,6 +3184,37 @@ impl Ui {
             self.state.get_mut().advance_signal_epoch();
         }
         Ok(total)
+    }
+
+    fn drain_deferred_snapshots(&mut self, view: ViewId) -> Result<bool> {
+        if !self
+            .snapshot_after_layout
+            .iter()
+            .any(|(v, _, _)| *v == view)
+        {
+            return Ok(false);
+        }
+        let mut remaining = Vec::with_capacity(self.snapshot_after_layout.len());
+        let mut ready = Vec::new();
+        for entry in self.snapshot_after_layout.drain(..) {
+            if entry.0 == view {
+                if entry.2.pending.borrow().is_some() {
+                    ready.push(entry);
+                }
+            } else {
+                remaining.push(entry);
+            }
+        }
+        self.snapshot_after_layout = remaining;
+        if ready.is_empty() {
+            return Ok(false);
+        }
+        self.snapshot_pending.borrow_mut().extend(ready);
+        self.flush()?;
+        Ok(self
+            .instances
+            .get(&view)
+            .is_some_and(|instance| instance.scene.is_pending()))
     }
 
     /// Published geometry in parent-local coordinates after a completed layout.
@@ -3208,6 +3298,8 @@ impl Ui {
             .retain(|(view, _)| *view != scope);
         self.snapshot_pending
             .borrow_mut()
+            .retain(|(view, _, _)| *view != scope);
+        self.snapshot_after_layout
             .retain(|(view, _, _)| *view != scope);
         self.styles
             .borrow_mut()

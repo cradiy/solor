@@ -159,7 +159,12 @@ open class SolorActivity : Activity() {
             window.setDecorFitsSystemWindows(false)
             val fullscreen = FullscreenHost(container, view::reportFullscreen)
             val systemBars = SystemBarHost(container)
-            val windowInsets = WindowInsetsHost(window, container, view::reportInsets)
+            val windowInsets = WindowInsetsHost(
+                window,
+                container,
+                view::reportInsets,
+                view::reportSystemGestureEdges,
+            )
             fullscreenHost = fullscreen
             systemBarHost = systemBars
             windowInsetsHost = windowInsets
@@ -349,6 +354,7 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
     private val viewConfiguration = ViewConfiguration.get(activity)
     private val mouse = MouseInput(viewConfiguration)
     private val touchSlop = viewConfiguration.scaledTouchSlop
+    private val edgeArbiter = EdgeGestureArbiter(handler, touchSlop, ::flushPendingEdgeDown)
     private var tap = false
     private var longPressed = false
     private var tapX = 0f
@@ -547,6 +553,14 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
         if (latestInsets.contentEquals(insets)) return
         latestInsets = insets
         refreshInsets()
+    }
+
+    internal fun reportSystemGestureEdges(left: Int, right: Int) {
+        edgeArbiter.updateEdges(left, right)
+    }
+
+    internal fun cancelPendingEdgeTouch() {
+        edgeArbiter.cancel()
     }
 
     fun refreshInsets() {
@@ -815,6 +829,7 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
 
     fun dispose() {
         disposed = true
+        edgeArbiter.cancel()
         nativeViews = null
         accessibility.dispose()
         resourceMonitor.close()
@@ -861,6 +876,7 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
     }
 
     private fun cancelTouches() {
+        edgeArbiter.cancel()
         tap = false
         handler.removeCallbacks(longPress)
         for (id in contacts) Bridge.touch(3, id, 0f, 0f, System.nanoTime())
@@ -1042,6 +1058,41 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
         return true
     }
 
+    private fun deliverPrimaryDown(id: Int, x: Float, y: Float, timestamp: Long) {
+        tap = true
+        longPressed = false
+        closeTextEditing()
+        requestFocus()
+        tapX = x
+        tapY = y
+        contacts.add(id)
+        Bridge.touch(0, id, x, y, timestamp)
+    }
+
+    private fun finishPrimaryDown() {
+        syncIme(show = false, updateSelection = true)
+        val active = activeSelectionSession()
+        val hit = (imeSession != 0L && Bridge.imeHit(tapX, tapY)) ||
+            (readonlySelectionSession != 0L && Bridge.textSelectionHit(tapX, tapY))
+        if (active != 0L && hit) {
+            handler.postDelayed(longPress, ViewConfiguration.getLongPressTimeout().toLong())
+        }
+    }
+
+    private fun flushPendingEdgeDown(down: EdgeGestureArbiter.PendingDown, replayMove: Boolean) {
+        if (!resumed || !attached || disposed) return
+        deliverPrimaryDown(down.id, down.x, down.y, down.timestamp)
+        if (replayMove && (abs(down.lastX - down.x) > touchSlop || abs(down.lastY - down.y) > touchSlop)) {
+            tap = false
+            handler.removeCallbacks(longPress)
+            Bridge.touch(2, down.id, down.lastX, down.lastY, down.lastTimestamp)
+            imeSelectionDirty = true
+        } else {
+            finishPrimaryDown()
+        }
+        requestFrame()
+    }
+
     override fun onTouchEvent(event: MotionEvent): Boolean {
         if (!resumed || !attached) return false
         if (event.isFromSource(InputDevice.SOURCE_MOUSE)) return forwardMouse(event)
@@ -1051,20 +1102,25 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
             }
             return true
         }
+        val timestamp = if (Build.VERSION.SDK_INT >= 34) event.eventTimeNanos else event.eventTime * 1_000_000L
+        if (edgeArbiter.handle(event, width, timestamp) == EdgeGestureArbiter.Decision.CONSUME) {
+            return true
+        }
         val index = event.actionIndex
         val releasedDrag = event.actionMasked == MotionEvent.ACTION_UP && !tap
-        val timestamp = if (Build.VERSION.SDK_INT >= 34) event.eventTimeNanos else event.eventTime * 1_000_000L
         var showIme = false
         when (event.actionMasked) {
-            MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
-                tap = event.actionMasked == MotionEvent.ACTION_DOWN
-                if (tap) {
-                    longPressed = false
-                    closeTextEditing()
-                    requestFocus()
-                    tapX = event.getX(index)
-                    tapY = event.getY(index)
-                } else handler.removeCallbacks(longPress)
+            MotionEvent.ACTION_DOWN -> {
+                deliverPrimaryDown(
+                    event.getPointerId(index),
+                    event.getX(index),
+                    event.getY(index),
+                    timestamp,
+                )
+            }
+            MotionEvent.ACTION_POINTER_DOWN -> {
+                tap = false
+                handler.removeCallbacks(longPress)
                 val id = event.getPointerId(index)
                 contacts.add(id)
                 Bridge.touch(0, id, event.getX(index), event.getY(index), timestamp)
@@ -1092,15 +1148,11 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
         }
         if (event.actionMasked == MotionEvent.ACTION_MOVE) {
             imeSelectionDirty = true
+        } else if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+            finishPrimaryDown()
         } else {
             syncIme(show = showIme, updateSelection = true)
             if (showIme && imeSession != 0L) selectionHandles.open(imeSession)
-            val active = activeSelectionSession()
-            val hit = (imeSession != 0L && Bridge.imeHit(tapX, tapY)) ||
-                (readonlySelectionSession != 0L && Bridge.textSelectionHit(tapX, tapY))
-            if (event.actionMasked == MotionEvent.ACTION_DOWN && active != 0L && hit) {
-                handler.postDelayed(longPress, ViewConfiguration.getLongPressTimeout().toLong())
-            }
         }
         if (releasedDrag) queueFrame(FrameRequest.CONTINUOUS) else requestFrame()
         return true

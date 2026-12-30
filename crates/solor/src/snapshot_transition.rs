@@ -52,7 +52,7 @@ pub struct SnapshotTransitionSpec {
     pub(crate) back_preview_limit: f32,
     easing_fn: Option<EasingFn>,
     params_fn: Option<ParamsFn>,
-    direction: Option<[f32; 2]>,
+    pub(crate) direction: Option<[f32; 2]>,
 }
 
 impl SnapshotTransitionSpec {
@@ -164,6 +164,8 @@ pub(crate) enum PendingAction {
         spec: SnapshotTransitionSpec,
         commit: CommitFn,
         interactive: bool,
+        progress: f32,
+        direction: Option<[f32; 2]>,
     },
     SnapOnly,
 }
@@ -368,6 +370,8 @@ impl SnapshotTransition {
             spec,
             commit: Box::new(commit),
             interactive: false,
+            progress: 0.0,
+            direction: None,
         });
         cx.update(self.inner.trigger, |rev| *rev = rev.wrapping_add(1))
     }
@@ -397,8 +401,21 @@ impl SnapshotTransition {
             spec,
             commit: Box::new(commit),
             interactive: true,
+            progress: 0.0,
+            direction: None,
         });
         cx.update(self.inner.trigger, |rev| *rev = rev.wrapping_add(1))
+    }
+
+    pub(crate) fn has_pending_capture(&self) -> bool {
+        matches!(
+            *self.inner.pending.borrow(),
+            Some(PendingAction::Capture { .. })
+        )
+    }
+
+    pub(crate) fn discard_pending(&self) {
+        *self.inner.pending.borrow_mut() = None;
     }
 
     pub(crate) fn replay_interactive(
@@ -406,6 +423,7 @@ impl SnapshotTransition {
         cx: &mut Context<'_>,
         mut spec: SnapshotTransitionSpec,
     ) -> Result<f32> {
+        *self.inner.pending.borrow_mut() = None;
         let mut guard = self.inner.active.borrow_mut();
         let Some(active) = guard.as_mut() else {
             return Ok(0.);
@@ -439,6 +457,26 @@ impl SnapshotTransition {
         progress: f32,
         direction: Option<[f32; 2]>,
     ) -> Result<()> {
+        let updated_pending = {
+            let mut pending = self.inner.pending.borrow_mut();
+            if let Some(PendingAction::Capture {
+                interactive: true,
+                progress: pending_progress,
+                direction: pending_direction,
+                ..
+            }) = pending.as_mut()
+            {
+                *pending_progress = progress;
+                *pending_direction = direction;
+                true
+            } else {
+                false
+            }
+        };
+        if updated_pending {
+            cx.set(self.inner.animating_sig, false)?;
+            return cx.set(self.inner.progress_sig, progress);
+        }
         {
             let mut guard = self.inner.active.borrow_mut();
             let Some(active) = guard.as_mut() else {
@@ -463,6 +501,27 @@ impl SnapshotTransition {
     /// When `duration` is zero, drops the snapshot immediately and leaves the committed target UI
     /// visible.
     pub fn finish(&self, cx: &mut Context<'_>, duration: Duration) -> Result<()> {
+        if self.has_pending_capture() {
+            if duration.is_zero() {
+                let pending = self.inner.pending.borrow_mut().take();
+                *self.inner.active.borrow_mut() = None;
+                cx.set(self.inner.animating_sig, false)?;
+                cx.set(self.inner.progress_sig, 1.0)?;
+                cx.set(self.inner.active_sig, false)?;
+                if let Some(PendingAction::Capture { commit, .. }) = pending {
+                    commit(cx)?;
+                }
+                return Ok(());
+            }
+            if let Some(PendingAction::Capture {
+                spec, interactive, ..
+            }) = self.inner.pending.borrow_mut().as_mut()
+            {
+                *interactive = false;
+                spec.duration = duration;
+            }
+            return Ok(());
+        }
         if duration.is_zero() {
             *self.inner.pending.borrow_mut() = None;
             *self.inner.active.borrow_mut() = None;
@@ -502,6 +561,13 @@ impl SnapshotTransition {
         duration: Duration,
         rollback: impl FnOnce(&mut Context<'_>) -> Result<()> + 'static,
     ) -> Result<()> {
+        if self.has_pending_capture() {
+            *self.inner.pending.borrow_mut() = None;
+            if self.inner.active.borrow().is_none() {
+                return self.inner.rollback(cx, rollback);
+            }
+            return Ok(());
+        }
         if duration.is_zero() || self.inner.active.borrow().is_none() {
             *self.inner.pending.borrow_mut() = None;
             return self.inner.rollback(cx, rollback);

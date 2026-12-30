@@ -24,6 +24,7 @@ internal class SystemBack(private val activity: SolorActivity, private val view:
             object : OnBackAnimationCallback {
                 override fun onBackStarted(event: BackEvent) {
                     if (registered !== this || !view.canPreviewBack()) return
+                    view.cancelPendingEdgeTouch()
                     preview = true
                     Bridge.back(START, event.swipeEdge, event.progress)
                     view.requestFrame()

@@ -2099,6 +2099,8 @@ pub(super) struct MountedNode {
     pub(crate) disabled: bool,
     pub(super) local_inert: bool,
     pub(crate) inert: bool,
+    pub(super) local_back_inert: bool,
+    pub(crate) back_inert: bool,
     pub(super) focus_trap: bool,
     pub(super) restore_focus: bool,
     pub(super) saved_focus: Option<NodeId>,
@@ -2433,6 +2435,7 @@ impl MountedNode {
         auto_focus: bool,
         local_disabled: bool,
         local_inert: bool,
+        local_back_inert: bool,
         focus_trap: bool,
         restore_focus: bool,
         semantics: Option<Box<crate::semantics::NodeSemantics>>,
@@ -2499,6 +2502,8 @@ impl MountedNode {
             disabled: local_disabled,
             local_inert,
             inert: local_inert,
+            local_back_inert,
+            back_inert: local_back_inert,
             focus_trap,
             restore_focus,
             saved_focus: None,
@@ -2588,6 +2593,8 @@ impl MountedNode {
             disabled: false,
             local_inert: false,
             inert: false,
+            local_back_inert: false,
+            back_inert: false,
             focus_trap,
             restore_focus,
             saved_focus,
@@ -3013,6 +3020,8 @@ impl AnyElement {
                 }
                 None => false,
             };
+            let custom_back_inert = node.back_inert.take();
+            let separate_back_policy = custom_back_inert.is_some();
             let local_inert = match node.inert.take() {
                 Some(prop) => {
                     let initial = prop.read(cx.state)?;
@@ -3022,17 +3031,47 @@ impl AnyElement {
                             let view = ViewId(cx.scope);
                             let path: Rc<[usize]> = path.into();
                             prop.observe_value(cx.state, target, move |inert| {
-                                updates
-                                    .borrow_mut()
+                                let mut map = updates.borrow_mut();
+                                let entry = map
                                     .entry(view)
                                     .or_default()
-                                    .insert(Rc::clone(&path), (id, inert));
+                                    .entry(Rc::clone(&path))
+                                    .or_insert((id, crate::InertDelta::default()));
+                                entry.0 = id;
+                                entry.1.inert = Some(inert);
+                                if !separate_back_policy {
+                                    entry.1.back_inert = Some(inert);
+                                }
                             })
                         }));
                     }
                     initial
                 }
                 None => false,
+            };
+            let local_back_inert = match custom_back_inert {
+                Some(prop) => {
+                    let initial = prop.read(cx.state)?;
+                    if prop.is_signal() {
+                        node.watches.push(Box::new(move |cx, target, id, path, _| {
+                            let updates = Rc::clone(cx.inert_updates);
+                            let view = ViewId(cx.scope);
+                            let path: Rc<[usize]> = path.into();
+                            prop.observe_value(cx.state, target, move |back_inert| {
+                                let mut map = updates.borrow_mut();
+                                let entry = map
+                                    .entry(view)
+                                    .or_default()
+                                    .entry(Rc::clone(&path))
+                                    .or_insert((id, crate::InertDelta::default()));
+                                entry.0 = id;
+                                entry.1.back_inert = Some(back_inert);
+                            })
+                        }));
+                    }
+                    initial
+                }
+                None => local_inert,
             };
             let focus_trap = match node.focus_trap.take() {
                 Some(prop) => {
@@ -3101,6 +3140,7 @@ impl AnyElement {
                     node.auto_focus,
                     local_disabled,
                     local_inert,
+                    local_back_inert,
                     focus_trap,
                     node.restore_focus,
                     node.semantics,
@@ -3350,6 +3390,7 @@ pub struct Node<E> {
     auto_focus: bool,
     disabled: Option<crate::style::Property<bool>>,
     inert: Option<crate::style::Property<bool>>,
+    back_inert: Option<crate::style::Property<bool>>,
     focus_trap: Option<crate::style::Property<bool>>,
     restore_focus: bool,
     inspector_ignored: bool,
@@ -3385,6 +3426,7 @@ fn node<E>(body: E, record: Option<Record>) -> Node<E> {
         auto_focus: false,
         disabled: None,
         inert: None,
+        back_inert: None,
         focus_trap: None,
         restore_focus: false,
         inspector_ignored: false,
@@ -3458,6 +3500,17 @@ impl<E: Element> Node<E> {
     /// Excludes this subtree from hit testing, focus, and semantics without hiding its visuals.
     pub fn inert(mut self, inert: impl Into<crate::style::Property<bool>>) -> Self {
         self.inert = Some(inert.into());
+        self.back_inert = None;
+        self
+    }
+
+    pub(crate) fn inert_with_back_policy(
+        mut self,
+        inert: impl Into<crate::style::Property<bool>>,
+        back_inert: impl Into<crate::style::Property<bool>>,
+    ) -> Self {
+        self.inert = Some(inert.into());
+        self.back_inert = Some(back_inert.into());
         self
     }
 

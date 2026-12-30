@@ -16,7 +16,7 @@ use anyhow::{Context, Result, bail, ensure};
 use clap::Subcommand;
 use solor_base::Instant;
 use std::{
-    io::{self, IsTerminal, Write},
+    io::{self, BufRead, IsTerminal, Write},
     path::Path,
     process::{Child, Command, Stdio},
     thread,
@@ -182,13 +182,45 @@ fn report_check(label: &str, result: Result<impl std::fmt::Display>) -> bool {
     }
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
 struct Device {
     serial: String,
     state: String,
     model: Option<String>,
+    usb: bool,
 }
 
 impl Device {
+    fn is_emulator(&self) -> bool {
+        emulator_serial(&self.serial)
+    }
+
+    fn transport_label(&self) -> &'static str {
+        if self.is_emulator() {
+            "emulator"
+        } else if self.usb {
+            "USB"
+        } else {
+            "network"
+        }
+    }
+
+    fn sort_key(&self) -> (u8, &str) {
+        let rank = if self.is_emulator() {
+            2
+        } else if self.usb {
+            0
+        } else {
+            1
+        };
+        (rank, self.serial.as_str())
+    }
+
+    fn summary(&self) -> String {
+        let model = self.model.as_deref().unwrap_or("unknown model");
+        format!("{} ({model}, {})", self.serial, self.transport_label())
+    }
+
     fn status(&self) -> &str {
         match self.state.as_str() {
             "device" => "connected",
@@ -211,6 +243,10 @@ impl Device {
 
 fn attached(adb: &Path, deadline: Instant) -> Result<Vec<Device>> {
     let devices = output(Command::new(adb).args(["devices", "-l"]), deadline)?;
+    parse_attached(&devices)
+}
+
+fn parse_attached(devices: &str) -> Result<Vec<Device>> {
     let (_, rows) = devices
         .split_once("List of devices attached")
         .context("unrecognized output from adb devices -l")?;
@@ -225,15 +261,122 @@ fn attached(adb: &Path, deadline: Instant) -> Result<Vec<Device>> {
             } else {
                 state
             };
+            let mut model = None;
+            let mut usb = false;
+            for field in fields {
+                if let Some(value) = field.strip_prefix("model:") {
+                    model = Some(value.replace('_', " "));
+                } else if field.starts_with("usb:") {
+                    usb = true;
+                }
+            }
             Some(Device {
                 serial: serial.into(),
                 state: state.into(),
-                model: fields
-                    .find_map(|field| field.strip_prefix("model:"))
-                    .map(|model| model.replace('_', " ")),
+                model,
+                usb,
             })
         })
         .collect())
+}
+
+fn deduplicate_ready_devices<'a>(
+    adb: &Path,
+    ready: Vec<&'a Device>,
+    deadline: Instant,
+) -> Vec<&'a Device> {
+    deduplicate_devices_with(ready, |serial| {
+        getprop(adb, serial, "ro.serialno", deadline)
+            .ok()
+            .filter(|value| !value.is_empty())
+    })
+}
+
+fn deduplicate_devices_with(
+    mut ready: Vec<&Device>,
+    mut hardware_serial: impl FnMut(&str) -> Option<String>,
+) -> Vec<&Device> {
+    ready.sort_by_key(|device| device.sort_key());
+    if ready.len() <= 1 {
+        return ready;
+    }
+    let mut seen_hardware = std::collections::HashSet::new();
+    let mut usb_serials = std::collections::HashSet::new();
+    let mut unique = Vec::with_capacity(ready.len());
+    for device in ready {
+        if !device.is_emulator() {
+            // Collapse wireless mDNS/TCP transports for a physical device already connected via USB.
+            if !device.usb
+                && let Some(rest) = device.serial.strip_prefix("adb-")
+                && usb_serials
+                    .iter()
+                    .any(|usb: &String| rest.starts_with(usb) && rest[usb.len()..].starts_with('-'))
+            {
+                continue;
+            }
+            if let Some(hw) = hardware_serial(&device.serial)
+                && !seen_hardware.insert(hw)
+            {
+                continue;
+            }
+            if device.usb {
+                usb_serials.insert(device.serial.clone());
+            }
+        }
+        unique.push(device);
+    }
+    unique
+}
+
+fn choose_device<'a>(devices: &[&'a Device]) -> Result<&'a Device> {
+    if let [device] = devices {
+        return Ok(device);
+    }
+    let summary = devices
+        .iter()
+        .map(|device| device.summary())
+        .collect::<Vec<_>>()
+        .join(", ");
+    ensure!(
+        io::stdin().is_terminal(),
+        "multiple Android devices are connected ({summary}); pass --device SERIAL or --avd NAME"
+    );
+    let mut stdin = io::stdin().lock();
+    let mut stderr = io::stderr().lock();
+    choose_device_from(devices, &mut stdin, &mut stderr)
+}
+
+fn choose_device_from<'a>(
+    devices: &[&'a Device],
+    input: &mut impl BufRead,
+    output: &mut impl Write,
+) -> Result<&'a Device> {
+    writeln!(output, "Select an Android device")?;
+    for (index, device) in devices.iter().enumerate() {
+        writeln!(output, "  {}. {}", index + 1, device.summary())?;
+    }
+    loop {
+        write!(output, "Device [1-{}, default 1]: ", devices.len())?;
+        output.flush()?;
+        let mut line = String::new();
+        ensure!(
+            input.read_line(&mut line)? != 0,
+            "Android device selection cancelled"
+        );
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            return Ok(devices[0]);
+        }
+        if let Some(device) = trimmed
+            .parse::<usize>()
+            .ok()
+            .and_then(|number| number.checked_sub(1))
+            .and_then(|index| devices.get(index))
+        {
+            return Ok(device);
+        }
+        writeln!(output, "Enter a number from the list.")?;
+    }
 }
 
 fn getprop(adb: &Path, serial: &str, property: &str, deadline: Instant) -> Result<String> {
@@ -574,14 +717,15 @@ pub(crate) fn run_app(
             .iter()
             .filter(|device| device.state == "device")
             .collect();
+        let ready = deduplicate_ready_devices(adb, ready, probe_deadline());
         match ready.as_slice() {
             [] => {
                 let (_, serial, abis) = start(&tools, adb, None, false)?;
                 (serial, abis)
             }
-            [device] => (device.serial.clone(), device.abis(adb, probe_deadline())?),
-            _ => {
-                bail!("multiple Android devices are connected; pass --device SERIAL or --avd NAME")
+            devices => {
+                let device = choose_device(devices)?;
+                (device.serial.clone(), device.abis(adb, probe_deadline())?)
             }
         }
     };
@@ -663,4 +807,70 @@ struct Launcher {
 
 fn shell_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Cursor;
+
+    #[test]
+    fn deduplicates_usb_and_wireless_transports_for_same_physical_device() {
+        let parsed = parse_attached(concat!(
+            "List of devices attached\n",
+            "emulator-5554 device product:sdk model:Pixel_Tablet transport_id:1\n",
+            "adb-R5CT123-xyz._adb-tls-connect._tcp device product:dm1q model:SM_S9110 transport_id:2\n",
+            "R5CT123 device usb:1-2 product:dm1q model:SM_S9110 transport_id:3\n",
+        ))
+        .unwrap();
+        let refs: Vec<_> = parsed.iter().collect();
+        let deduped = deduplicate_devices_with(refs, |serial| match serial {
+            "R5CT123" | "adb-R5CT123-xyz._adb-tls-connect._tcp" => Some("R5CT123".into()),
+            _ => None,
+        });
+        assert_eq!(deduped.len(), 2);
+        // Physical USB device sorts before emulator, and duplicate wireless transport is dropped.
+        assert_eq!(deduped[0].serial, "R5CT123");
+        assert_eq!(deduped[0].transport_label(), "USB");
+        assert_eq!(deduped[1].serial, "emulator-5554");
+        assert_eq!(deduped[1].transport_label(), "emulator");
+    }
+
+    #[test]
+    fn collapses_single_physical_phone_with_both_usb_and_wifi_adb() {
+        let parsed = parse_attached(concat!(
+            "List of devices attached\n",
+            "192.168.1.20:5555 device product:husky model:Pixel_8_Pro transport_id:1\n",
+            "ABC987654 device usb:2-1 product:husky model:Pixel_8_Pro transport_id:2\n",
+        ))
+        .unwrap();
+        let refs: Vec<_> = parsed.iter().collect();
+        let deduped = deduplicate_devices_with(refs, |_| Some("ABC987654".into()));
+        assert_eq!(deduped.len(), 1);
+        assert_eq!(deduped[0].serial, "ABC987654");
+        assert!(deduped[0].usb);
+    }
+
+    #[test]
+    fn interactive_device_selection_defaults_to_first_and_accepts_choice() {
+        let parsed = parse_attached(concat!(
+            "List of devices attached\n",
+            "emulator-5554 device model:Tablet\n",
+            "ABC987654 device usb:2-1 model:Pixel_8_Pro\n",
+        ))
+        .unwrap();
+        let refs: Vec<_> = parsed.iter().collect();
+        let ordered = deduplicate_devices_with(refs, |_| None);
+
+        let mut out = Vec::new();
+        let chosen = choose_device_from(&ordered, &mut Cursor::new(b"\n"), &mut out).unwrap();
+        assert_eq!(chosen.serial, "ABC987654");
+
+        let mut out = Vec::new();
+        let chosen = choose_device_from(&ordered, &mut Cursor::new(b"bad\n2\n"), &mut out).unwrap();
+        assert_eq!(chosen.serial, "emulator-5554");
+        let prompt = String::from_utf8(out).unwrap();
+        assert!(prompt.contains("1. ABC987654 (Pixel 8 Pro, USB)"));
+        assert!(prompt.contains("2. emulator-5554 (Tablet, emulator)"));
+    }
 }

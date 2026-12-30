@@ -2954,6 +2954,10 @@ impl Ui {
         let layout_pending = instance.scene.is_pending();
         if self.has_pending_bindings()
             || !instance.repaints.borrow().dirty.is_empty()
+            || self
+                .snapshot_after_layout
+                .iter()
+                .any(|(v, _, _)| *v == view)
             || instance.tracked_scroll.iter().any(|(&node, tracked)| {
                 tracked.has_request() && (layout_pending || instance.scroll_metrics(node).is_some())
             })

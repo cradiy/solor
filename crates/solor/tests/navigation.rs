@@ -604,3 +604,210 @@ fn right_swipe_can_take_a_list_row_or_a_yielded_pan_but_never_a_claimed_pan() ->
     assert_eq!(*stack.current(&ui.context())?, 0);
     Ok(())
 }
+
+#[test]
+fn predictive_back_restarted_while_layout_is_pending_defers_capture_without_crashing() -> Result<()>
+{
+    use solor::{Draw, Fill, SnapshotTransitionSpec, rgb};
+    use std::time::Duration;
+
+    let mut ui = Ui::new();
+    let stack = ui
+        .context()
+        .navigation_stack_with_transition(0x112233, |_| {
+            SnapshotTransitionSpec::new(FADE, Duration::from_millis(400))
+                .back_preview_limit(0.5)
+                .easing(|t| t)
+        });
+    stack.push(0x778899, &mut ui.context())?;
+    let view = ui.mount(component(move |_| {
+        stack.host(|color| div().flex_1().bg(rgb(*color)))
+    }))?;
+    submit(&mut ui, view)?;
+
+    // Start from left, cancel at progress 0 (rollback runs immediately and marks layout pending),
+    // then immediately start from right before any layout pass runs.
+    assert!(ui.dispatch_back(
+        view,
+        BackEvent::Started {
+            edge: Some(BackEdge::Left),
+        },
+    )?);
+    assert!(ui.dispatch_back(view, BackEvent::Cancelled)?);
+    assert!(ui.dispatch_back(
+        view,
+        BackEvent::Started {
+            edge: Some(BackEdge::Right),
+        },
+    )?);
+    assert!(ui.dispatch_back(view, BackEvent::Progress { progress: 0.4 })?);
+    assert_eq!(*stack.current(&ui.context())?, 0x778899);
+
+    submit(&mut ui, view)?;
+    let frame = ui.record_frame(view)?;
+    let [Draw::LayerPair { inputs, params, .. }] = frame.draws() else {
+        panic!("expected deferred snapshot pair: {:?}", frame.draws())
+    };
+    assert!(
+        matches!(&inputs[0][..], [Draw::Fill { fill: Fill::Solid(c), .. }] if *c == rgb(0x778899)),
+        "{inputs:?}"
+    );
+    assert!(
+        matches!(&inputs[1][..], [Draw::Fill { fill: Fill::Solid(c), .. }] if *c == rgb(0x112233)),
+        "{inputs:?}"
+    );
+    assert!((params[0] - 0.2).abs() < 0.001, "{params:?}");
+    Ok(())
+}
+
+#[test]
+fn predictive_back_cancelled_or_committed_while_waiting_for_layout_does_not_leak_capture()
+-> Result<()> {
+    use solor::{Draw, Fill, SnapshotTransitionSpec, rgb};
+    use std::time::Duration;
+
+    let mut ui = Ui::new();
+    let stack = ui
+        .context()
+        .navigation_stack_with_transition(0x112233, |_| {
+            SnapshotTransitionSpec::new(FADE, Duration::from_millis(400))
+                .back_preview_limit(0.5)
+                .easing(|t| t)
+        });
+    stack.push(0x778899, &mut ui.context())?;
+    let view = ui.mount(component(move |_| {
+        stack.host(|color| div().flex_1().bg(rgb(*color)))
+    }))?;
+    submit(&mut ui, view)?;
+
+    // Leave layout pending, queue an interactive Back capture, then cancel before layout runs.
+    ui.dispatch_back(
+        view,
+        BackEvent::Started {
+            edge: Some(BackEdge::Left),
+        },
+    )?;
+    ui.dispatch_back(view, BackEvent::Cancelled)?;
+    ui.dispatch_back(
+        view,
+        BackEvent::Started {
+            edge: Some(BackEdge::Right),
+        },
+    )?;
+    ui.dispatch_back(view, BackEvent::Cancelled)?;
+    submit(&mut ui, view)?;
+    assert_eq!(*stack.current(&ui.context())?, 0x778899);
+    assert!(
+        matches!(ui.record_frame(view)?.draws(), [Draw::Fill { fill: Fill::Solid(c), .. }] if *c == rgb(0x778899))
+    );
+
+    // Repeat and commit before layout runs: page must pop cleanly and animate without crashing.
+    ui.dispatch_back(
+        view,
+        BackEvent::Started {
+            edge: Some(BackEdge::Left),
+        },
+    )?;
+    ui.dispatch_back(view, BackEvent::Cancelled)?;
+    ui.dispatch_back(
+        view,
+        BackEvent::Started {
+            edge: Some(BackEdge::Right),
+        },
+    )?;
+    ui.dispatch_back(view, BackEvent::Committed)?;
+    assert_eq!(*stack.current(&ui.context())?, 0x112233);
+    submit(&mut ui, view)?;
+    let frame = ui.record_frame(view)?;
+    assert!(
+        matches!(frame.draws(), [Draw::LayerPair { .. }]),
+        "expected pop transition pair: {:?}",
+        frame.draws()
+    );
+    Ok(())
+}
+
+#[test]
+fn page_back_handler_stays_active_during_committed_transition_while_touches_stay_inert()
+-> Result<()> {
+    use solor::{SnapshotTransitionSpec, rgb};
+    use std::time::Duration;
+
+    let mut ui = Ui::new();
+    let editor_backs = ui.context().signal(0usize);
+    let editor_clicks = ui.context().signal(0usize);
+    let stack = ui
+        .context()
+        .navigation_stack_with_transition("editor", |_| {
+            SnapshotTransitionSpec::new(FADE, Duration::from_millis(400)).easing(|t| t)
+        });
+    stack.push("settings", &mut ui.context())?;
+    let view = ui.mount(component(move |_| {
+        stack.host(move |route| match *route {
+            "editor" => div()
+                .flex_1()
+                .bg(rgb(0x112233))
+                .on_back(true, move |event, cx| {
+                    if event == BackEvent::Committed {
+                        cx.update(editor_backs, |n| *n += 1)?;
+                    }
+                    Ok(())
+                })
+                .child(
+                    div()
+                        .w(px(100.))
+                        .h(px(100.))
+                        .on_click(move |cx| cx.update(editor_clicks, |n| *n += 1)),
+                )
+                .into_element(),
+            _ => div().flex_1().bg(rgb(0x778899)).into_element(),
+        })
+    }))?;
+    submit(&mut ui, view)?;
+
+    // Predictive back preview on Settings must NOT let Editor's `.on_back` steal or cancel it.
+    assert!(ui.dispatch_back(
+        view,
+        BackEvent::Started {
+            edge: Some(BackEdge::Left),
+        },
+    )?);
+    submit(&mut ui, view)?;
+    assert!(ui.dispatch_back(view, BackEvent::Progress { progress: 0.5 })?);
+    submit(&mut ui, view)?;
+    assert_eq!(
+        ui.context().read(stack.back_gesture())?.map(|g| g.progress),
+        Some(0.5)
+    );
+    assert_eq!(*ui.context().read(editor_backs)?, 0);
+
+    // Commit Settings -> Editor: pop transition is now actively animating, stack is at root,
+    // yet Editor's `.on_back` must remain active so Android keeps Back interception enabled.
+    assert!(ui.dispatch_back(view, BackEvent::Committed)?);
+    assert_eq!(*stack.current(&ui.context())?, "editor");
+    assert!(ui.handles_back(view)?);
+    submit(&mut ui, view)?;
+    assert!(ui.handles_back(view)?);
+
+    // Ordinary touch clicks inside the animating page must remain isolated (`inert`).
+    let tap = contact(40., 40.);
+    ui.dispatch_pointer(view, PointerInput::Down(tap, PointerButton::Primary))?;
+    ui.dispatch_pointer(view, PointerInput::Up(tap, PointerButton::Primary))?;
+    submit(&mut ui, view)?;
+    assert_eq!(*ui.context().read(editor_clicks)?, 0);
+
+    // A second Back event during the transition reaches Editor instead of falling through to Host.
+    assert!(ui.dispatch_back(view, BackEvent::Committed)?);
+    assert_eq!(*ui.context().read(editor_backs)?, 1);
+
+    // Once the transition finishes, clicks on Editor work again.
+    for ms in [0, 500] {
+        ui.dispatch_frame(view, Duration::from_millis(ms))?;
+        submit(&mut ui, view)?;
+    }
+    ui.dispatch_pointer(view, PointerInput::Down(tap, PointerButton::Primary))?;
+    ui.dispatch_pointer(view, PointerInput::Up(tap, PointerButton::Primary))?;
+    submit(&mut ui, view)?;
+    assert_eq!(*ui.context().read(editor_clicks)?, 1);
+    Ok(())
+}

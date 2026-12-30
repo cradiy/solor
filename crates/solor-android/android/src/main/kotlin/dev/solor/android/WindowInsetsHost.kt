@@ -13,6 +13,7 @@ internal class WindowInsetsHost(
     private val window: Window,
     private val container: View,
     private val publish: (IntArray) -> Unit,
+    private val publishSystemGestureEdges: (Int, Int) -> Unit,
 ) {
     private var latest: WindowInsets? = null
     private var applicationManaged = false
@@ -71,9 +72,14 @@ internal class WindowInsetsHost(
     private fun update(insets: WindowInsets) {
         val safe = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
         val ime = insets.getInsets(WindowInsets.Type.ime())
+        val gestures = insets.getInsets(WindowInsets.Type.systemGestures())
         val consumed = if (applicationManaged) Insets.NONE else Insets.max(safe, ime)
         // Keep the SurfaceView at a stable height. Rust applies bottom IME avoidance at layout.
         container.setPadding(consumed.left, consumed.top, consumed.right, if (applicationManaged) 0 else safe.bottom)
+        publishSystemGestureEdges(
+            (gestures.left - consumed.left).coerceAtLeast(0),
+            (gestures.right - consumed.right).coerceAtLeast(0),
+        )
         publish(intArrayOf(
             safe.left, safe.top, safe.right, safe.bottom,
             ime.left, ime.top, ime.right, ime.bottom,

@@ -56,6 +56,7 @@ struct Motion<R> {
     snapshot: SnapshotTransition,
     effect: Box<dyn Fn(NavigationAction) -> SnapshotTransitionSpec>,
     visible: Signal<Signal<R>>,
+    block_back: Signal<bool>,
     gesture: Cell<Option<(Signal<R>, Gesture)>>,
 }
 
@@ -97,10 +98,23 @@ impl Context<'_> {
         effect: impl Fn(NavigationAction) -> SnapshotTransitionSpec + 'static,
     ) -> NavigationStack<R> {
         let mut stack = self.navigation_stack(root);
+        let snapshot = SnapshotTransition::create(self, true);
+        let visible = self.signal(stack.top(self).expect("new stack has a root"));
+        let active = snapshot.active_signal();
+        let order = stack.pages.order;
+        // Keep destination-page `.on_back` handlers active during committed transitions
+        // (`visible == top`), while blocking them during interactive Back preview / rollback
+        // (`visible != top`) so the previewed page cannot hijack the stack's ongoing gesture.
+        let block_back = self
+            .derived(move |cx| {
+                Ok(*cx.read(active)? && cx.read(order)?.last() != Some(cx.read(visible)?))
+            })
+            .expect("new stack signals live in scope");
         let motion = Motion {
-            snapshot: SnapshotTransition::create(self, true),
+            snapshot,
             effect: Box::new(effect),
-            visible: self.signal(stack.top(self).expect("new stack has a root")),
+            visible,
+            block_back,
             gesture: Cell::new(None),
         };
         stack.motion = Some(self.signal(Rc::new(motion)));
@@ -284,7 +298,7 @@ impl<R: 'static> NavigationStack<R> {
                 let content = self
                     .content(Some(motion.visible), build)
                     .flex_1()
-                    .inert(snapshot.active_signal());
+                    .inert_with_back_policy(snapshot.active_signal(), motion.block_back);
                 let host = snapshot_transition(snapshot, content).on_back_with_swipe(
                     self.can_pop(),
                     self.drag_back,
@@ -403,10 +417,21 @@ impl<R: 'static> Motion<R> {
                 if top != owner {
                     return Ok(());
                 }
-                if duration.is_zero() || !self.snapshot.is_active() {
+                if duration.is_zero()
+                    || !self.snapshot.is_active()
+                    || self.snapshot.has_pending_capture()
+                {
+                    let had_pending = self.snapshot.has_pending_capture();
+                    self.snapshot.discard_pending();
                     return if commit {
                         stack.pop_from(edge, cx)
                     } else if duration.is_zero() {
+                        Ok(())
+                    } else if !self.snapshot.is_active() {
+                        cx.set(visible, top)
+                    } else if had_pending {
+                        // A pending capture never committed `visible = previous`, so leave
+                        // any earlier transition undisturbed.
                         Ok(())
                     } else {
                         cx.set(visible, top)
