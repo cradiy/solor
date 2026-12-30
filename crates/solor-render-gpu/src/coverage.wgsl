@@ -1,7 +1,8 @@
-fn solor_rounded_coverage(local: vec2f, size: vec2f, packed: vec4f, scale: f32) -> f32 {
+fn solor_rounded_coverage(point: vec2f, rect: vec4f, packed: vec4f, scale: f32) -> f32 {
     let g2 = any(packed < vec4f(0.));
     let radii = abs(packed);
-    let far = size - local;
+    let local = point - rect.xy;
+    let far = rect.xy + rect.zw - point;
     let corners = array(local,vec2f(far.x,local.y),far,vec2f(local.x,far.y));
     let half_pixel = 0.5 / scale;
     var touches_corner = false;
@@ -19,9 +20,8 @@ fn solor_rounded_coverage(local: vec2f, size: vec2f, packed: vec4f, scale: f32) 
             }
         }
     }
-    let pixel_min = local * scale - 0.5;
-    let pixel_max = pixel_min + 1.0;
-    let overlap = clamp(min(pixel_max, size * scale) - max(pixel_min, vec2f(0.0)),
+    // Measure each half from the pixel center. Large local coordinates can lose a half-pixel offset.
+    let overlap = clamp(min(local * scale, vec2f(0.5)) + min(far * scale, vec2f(0.5)),
                         vec2f(0.0), vec2f(1.0));
     var coverage = overlap.x * overlap.y;
     if touches_corner {
@@ -58,11 +58,11 @@ fn solor_clip_coverage(point: vec2f, index: u32) -> f32 {
     var coverage = 1.;
     for (var i = range.x; i < range.y; i++) {
         let clip = solor_stops[i];
-        coverage = min(coverage, solor_rounded_coverage(point - clip.color.xy, clip.color.zw, clip.segment, 1.));
+        coverage = min(coverage, solor_rounded_coverage(point, clip.color, clip.segment, 1.));
     }
     return coverage;
 }
 
-fn solor_box_coverage(local: vec2f, q: solor_Quad) -> f32 {
-    return solor_rounded_coverage(local, q.rect.zw, q.radii, q.viewport.z);
+fn solor_box_coverage(point: vec2f, q: solor_Quad) -> f32 {
+    return solor_rounded_coverage(point, q.rect, q.radii, q.viewport.z);
 }

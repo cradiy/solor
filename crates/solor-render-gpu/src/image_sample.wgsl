@@ -2,11 +2,12 @@ fn solor_sample_image(local: vec2f, size: vec2f, fit: vec4f, region: vec4f, scal
     let fitted_start = fit.xy;
     let fitted_size = fit.zw;
     let half_pixel = vec2f(0.5 / scale);
-    let lo = max(local - half_pixel, vec2f(0.0));
-    let hi = min(local + half_pixel, size);
-    let overlap = clamp((min(hi, fitted_start + fitted_size) - max(lo, fitted_start)) /
+    let lo = max(-half_pixel, -local);
+    let hi = min(half_pixel, size - local);
+    let fitted = local - fitted_start;
+    let overlap = clamp((min(hi, fitted_size - fitted) - max(lo, -fitted)) /
                         max(hi - lo, vec2f(1e-8)), vec2f(0.0), vec2f(1.0));
-    let source = region.xy + (local - fitted_start) / fitted_size * (region.zw - region.xy);
+    let source = region.xy + fitted / fitted_size * (region.zw - region.xy);
     // Restrict the filter footprint to the selected sprite, including when it is magnified.
     let texel = clamp(source, region.xy + 0.5, region.zw - 0.5);
     var color: vec4f;

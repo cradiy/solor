@@ -154,6 +154,7 @@ fn ordered_fills_match_cpu_across_scales() -> Result<()> {
     compare_patterns(&device, &queue, &mut renderer)?;
     compare_gradients(&device, &queue, &mut renderer)?;
     compare_replaced_images(&device, &queue, &mut renderer)?;
+    compare_magnified_fills(&device, &queue, &mut renderer)?;
     compare_text(&device, &queue, &mut renderer)?;
     check_timed_text(&device, &queue, &mut renderer)?;
     check_text_pair(&device, &queue, &mut renderer)?;
@@ -2906,6 +2907,46 @@ fn compare_replaced_images(
             }
         }
     }
+    Ok(())
+}
+
+fn compare_magnified_fills(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    renderer: &mut Renderer,
+) -> Result<()> {
+    let mut ui = Ui::new();
+    let image =
+        solor::ImageFill::from(solor::ImageAsset::from_rgba8(1, 1, vec![36, 170, 20, 255])?);
+    let logical = Size {
+        width: px(32.),
+        height: px(16.),
+    };
+    let view = ui.mount(component(move |_| {
+        div().w_full().h_full().paint(move |cx| {
+            let size = Size {
+                width: px(33_554_432.),
+                height: px(8.),
+            };
+            let at = |y| Origin {
+                x: px(-16_777_216.),
+                y: px(y),
+            };
+            cx.fill_rect(at(0.), size, rgb(0xe8aa14))?;
+            cx.paint_image(at(8.), size, &image, solor::style::ObjectFit::Fill)
+        })
+    }))?;
+    ui.layout(view, logical)?;
+    let frame = ui.record_frame(view)?;
+    let size = RasterScale::ONE.buffer_size(logical)?;
+    let actual = pixels(device, queue, renderer, &frame, size, RasterScale::ONE)?;
+    let expected = Surface::draw_view(&frame, size, RasterScale::ONE)?;
+    assert!(
+        actual
+            .iter()
+            .zip(&expected.rgba)
+            .all(|(a, b)| a.abs_diff(*b) <= 1)
+    );
     Ok(())
 }
 
