@@ -1,3 +1,5 @@
+mod svg;
+
 use super::{FrameImages, Material, Renderer, TextureSource, brush::Brush, effect};
 use anyhow::{Result, ensure};
 use solor::{
@@ -16,6 +18,7 @@ enum Kind {
 enum Paint<'a> {
     Solid(Rgba),
     Brush(Brush<'a>),
+    SvgGradient(svg::Gradient),
     Image(&'a solor::ImageFill),
     Shader(&'a solor::ShaderFill),
 }
@@ -89,7 +92,7 @@ impl<'a> Path<'a> {
             Paint::Shader(fill) => {
                 Material::Effect(renderer.effect_pipeline(&fill.shader, effect::Target::Path)?)
             }
-            Paint::Solid(_) | Paint::Brush(_) => Material::Path,
+            Paint::Solid(_) | Paint::Brush(_) | Paint::SvgGradient(_) => Material::Path,
         })
     }
 
@@ -111,6 +114,17 @@ impl<'a> Path<'a> {
                 clip.bottom = clip.bottom.min(scale.edge(y.end.into()));
             }
         }
+        self.record_clipped(clip, size, scale, quads, edges)
+    }
+
+    fn record_clipped(
+        &self,
+        clip: Clip,
+        size: DeviceSize,
+        scale: RasterScale,
+        quads: &mut Vec<[[f32; 4]; 6]>,
+        edges: &mut Vec<[[f32; 4]; 2]>,
+    ) -> Result<()> {
         if clip.empty() || matches!(self.paint, Paint::Solid(c) if c.alpha == 0) {
             return Ok(());
         }
@@ -146,10 +160,23 @@ impl<'a> Path<'a> {
                         let start = ((left - clip.left) / strip_width) as usize;
                         let end = ((right - 1 - clip.left) / strip_width) as usize;
                         let edge = [a[0] as f32, a[1] as f32, b[0] as f32, b[1] as f32];
+                        let (lo, hi) = (a[1].min(b[1]), a[1].max(b[1]));
+                        // A diagonal may span the entire viewport, but only a few rows per strip.
+                        let slope =
+                            (reach == 0. && start < end).then(|| (b[1] - a[1]) / (b[0] - a[0]));
+                        let mut x = clip.left + start as i64 * strip_width;
                         for strip in &mut strips[start..=end] {
                             strip.edges.push(edge);
-                            strip.top = strip.top.min((a[1].min(b[1]) - reach).floor() as i64);
-                            strip.bottom = strip.bottom.max((a[1].max(b[1]) + reach).ceil() as i64);
+                            let (top, bottom) = if let Some(slope) = slope {
+                                let y = a[1] + (x as f64 - a[0]) * slope;
+                                let next = y + strip_width as f64 * slope;
+                                (lo.max(y.min(next)), hi.min(y.max(next)))
+                            } else {
+                                (lo - reach, hi + reach)
+                            };
+                            strip.top = strip.top.min(top.floor() as i64);
+                            strip.bottom = strip.bottom.max(bottom.ceil() as i64);
+                            x += strip_width;
                         }
                     }
                 }
@@ -158,6 +185,7 @@ impl<'a> Path<'a> {
         }
         let paint_box = match self.paint {
             Paint::Solid(_) => [0.; 4],
+            Paint::SvgGradient(g) => [g.transform.tx, g.transform.ty, 0., 0.],
             _ => {
                 if !strips
                     .iter()
@@ -185,6 +213,10 @@ impl<'a> Path<'a> {
         };
         let (params, paint_arg) = match self.paint {
             Paint::Solid(c) => (super::rgba(c), 0.),
+            Paint::SvgGradient(g) => {
+                let t = g.transform;
+                ([t.sx, t.kx, t.ky, t.sy], g.index as f32)
+            }
             Paint::Brush(brush) => {
                 let extent = Size {
                     width: px(paint_box[2]),
@@ -204,12 +236,12 @@ impl<'a> Path<'a> {
                     return Ok(());
                 };
                 let index = edges.len();
-                edges.push([params.source, [scale.0 as f32, params.nearest, 0., 0.]]);
+                edges.push([params.source, [scale.0 as f32, params.sampling, 0., 0.]]);
                 (params.fit, index as f32)
             }
             Paint::Shader(fill) => (fill.params, scale.0 as f32),
         };
-        for (i, strip) in strips.into_iter().enumerate() {
+        for (i, mut strip) in strips.into_iter().enumerate() {
             let top = strip.top.max(clip.top);
             let bottom = strip.bottom.min(clip.bottom);
             if top >= bottom {
@@ -217,6 +249,14 @@ impl<'a> Path<'a> {
             }
             let left = clip.left + i as i64 * strip_width;
             let right = (left + strip_width).min(clip.right);
+            if let Kind::Fill(rule) = self.kind
+                && let Some(winding) = strip.uniform_winding(left, top, right, bottom)
+            {
+                if winding == 0 || (rule == FillRule::EvenOdd && winding % 2 == 0) {
+                    continue;
+                }
+                strip.edges.clear();
+            }
             let base = edges.len();
             // The quad stores exact integer indices as f32.
             ensure!(
@@ -253,6 +293,33 @@ struct Strip {
     edges: Vec<[f32; 4]>,
     top: i64,
     bottom: i64,
+}
+
+impl Strip {
+    fn uniform_winding(&self, left: i64, top: i64, right: i64, bottom: i64) -> Option<i32> {
+        let mut winding = 0;
+        for &[x, y, u, v] in &self.edges {
+            if y.min(v) >= bottom as f32 {
+                continue;
+            }
+            if x.min(u) > left as f32 || x.max(u) < right as f32 {
+                return None;
+            }
+            if y.max(v) > top as f32 {
+                let slope = (f64::from(v) - f64::from(y)) / (f64::from(u) - f64::from(x));
+                let at = |t: i64| f64::from(y) + (t as f64 - f64::from(x)) * slope;
+                let (a, b) = (at(left), at(right));
+                if a.min(b) >= bottom as f64 {
+                    continue;
+                }
+                if a.max(b) > top as f64 {
+                    return None;
+                }
+            }
+            winding += if x < u { 1 } else { -1 };
+        }
+        Some(winding)
+    }
 }
 
 impl Default for Strip {

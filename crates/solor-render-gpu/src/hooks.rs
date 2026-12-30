@@ -282,6 +282,10 @@ impl GpuRenderHooks {
     /// Connects a presenter-owned renderer to this window's cache controls.
     pub fn bind_renderer(&self, mut renderer: Renderer) -> Rc<RefCell<Renderer>> {
         renderer.set_cache_budget(self.cache_budget.get());
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            renderer.window_previews = true;
+        }
         let renderer = Rc::new(RefCell::new(renderer));
         self.renderer.replace(Rc::downgrade(&renderer));
         renderer

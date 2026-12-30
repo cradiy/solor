@@ -6,7 +6,8 @@ use wgpu::Texture;
 /// and zero disables reuse for the category.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GpuCacheBudget {
-    /// Uploaded bitmaps and color images.
+    /// Uploaded bitmaps and color images. With an explicit limit, spare bytes
+    /// can keep recently hidden, still-live bitmaps ready for reuse.
     pub image_bytes: Option<u64>,
     /// Glyph, platform text and SVG atlas pages. Defaults to 4 MiB.
     pub mask_bytes: Option<u64>,
@@ -155,6 +156,9 @@ impl Renderer {
 
     /// Applies retention limits immediately and after subsequent frames.
     pub fn set_cache_budget(&mut self, budget: GpuCacheBudget) {
+        if budget.image_bytes.is_none() {
+            self.images.clear_hidden_bitmaps();
+        }
         self.cache_budget = budget;
         self.enforce_cache_budget();
     }

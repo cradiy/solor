@@ -83,6 +83,7 @@ impl Surface {
                     crate::bitmap::blend_image_row(
                         &mut pixels[dst..dst + width],
                         &image.pixels()[src..src + width],
+                        image.is_opaque(),
                     );
                 }
             } else if batch.sampling() == ImageSampling::Nearest

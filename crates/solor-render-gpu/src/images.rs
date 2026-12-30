@@ -1,9 +1,11 @@
 use anyhow::{Result, ensure};
 use solor::{
     DisplayImage, ImageSurface,
-    raster::{Clip, DeviceSize, svg::SvgRaster},
+    raster::{
+        Clip, DeviceSize,
+        svg::{PreparedSvg, SVG_CACHE_PIXELS, SvgRaster, SvgRegion},
+    },
 };
-use std::borrow::Cow;
 use std::collections::{HashMap, VecDeque, hash_map::Entry};
 
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
@@ -12,7 +14,7 @@ mod browser_upload;
 pub(super) struct ImageParams {
     pub fit: [f32; 4],
     pub source: [f32; 4],
-    pub nearest: f32,
+    pub sampling: f32,
 }
 
 impl ImageParams {
@@ -35,8 +37,30 @@ impl ImageParams {
                 src.right as f32,
                 src.bottom as f32,
             ],
-            nearest: f32::from(image.sampling() == solor::ImageSampling::Nearest),
+            sampling: f32::from(image.sampling() == solor::ImageSampling::Nearest),
         }))
+    }
+
+    // At large magnifications, subtracting the image origin can lose entire screen pixels.
+    // Anchor nearest sampling at the far edge of the first visible texel on each axis.
+    pub fn for_quad(mut self, at: solor::layout::Origin, size: solor::layout::Size) -> Self {
+        let [w, h] = [size.width.get(), size.height.get()];
+        let [x, y, fw, fh] = self.fit;
+        let covers_quad = x <= 0. && y <= 0. && fw + x >= w && fh + y >= h;
+        if self.sampling == 0. || fw.max(fh) * f32::EPSILON < 1. || !covers_quad {
+            return self;
+        }
+        for (i, origin) in [at.x.get(), at.y.get()].into_iter().enumerate() {
+            let count = f64::from(self.source[i + 2] - self.source[i]);
+            let pitch = f64::from(self.fit[i + 2]) / count;
+            let start = f64::from(origin) + f64::from(self.fit[i]);
+            let skip = (-start / pitch).floor().max(0.);
+            self.source[i] += skip as f32;
+            self.fit[i] = (start + (skip + 1.) * pitch) as f32;
+            self.fit[i + 2] = pitch as f32;
+        }
+        self.sampling = 2.;
+        self
     }
 }
 
@@ -49,30 +73,31 @@ pub(super) fn append_instances(
     scale: solor::raster::RasterScale,
 ) {
     let sampling = f32::from(batch.sampling() == solor::ImageSampling::Nearest);
-    let viewport = [
-        size.width as f32,
-        size.height as f32,
-        scale.0 as f32,
-        sampling,
-    ];
-    let bounds = super::clip_to_logical(clip, viewport[0] / viewport[2], viewport[1] / viewport[2]);
+    let [width, height, factor] = [size.width as f32, size.height as f32, scale.0 as f32];
+    let bounds = super::clip_to_logical(clip, width / factor, height / factor);
     for (at, extent, src) in batch.instances(origin, scale) {
         if !super::intersects_bounds(at, extent, bounds) {
             continue;
         }
         let [w, h] = [extent.width.get(), extent.height.get()];
-        quads.push([
-            [at.x.get(), at.y.get(), w, h],
-            [0.; 4],
-            bounds,
-            [0., 0., w, h],
-            viewport,
-            [
+        let params = ImageParams {
+            fit: [0., 0., w, h],
+            source: [
                 src.left as f32,
                 src.top as f32,
                 src.right as f32,
                 src.bottom as f32,
             ],
+            sampling,
+        }
+        .for_quad(at, extent);
+        quads.push([
+            [at.x.get(), at.y.get(), w, h],
+            [0.; 4],
+            bounds,
+            params.fit,
+            [width, height, factor, params.sampling],
+            params.source,
         ]);
     }
 }
@@ -113,7 +138,7 @@ impl ImageTexture {
                 let source = TextureSource::Bitmap(image);
                 let texture =
                     Texture::allocate(device, source.extent(device)?, source.texture_usage());
-                source.upload(queue, &texture)?;
+                source.upload(queue, &texture, &PreparedSvg::default())?;
                 (texture.create_view(&Default::default()), None)
             }
         };
@@ -141,12 +166,39 @@ impl SampledImage {
 }
 
 pub(super) struct Images {
+    pub(super) prepared: PreparedSvg,
     activity: super::cache::Activity,
     sampler: ImageSampler,
     resident: HashMap<TextureSource, Texture>,
     recent_svgs: VecDeque<(SvgRaster, Texture)>,
+    crops: PreviewCrops,
+    recent_bitmaps: VecDeque<(solor::WeakImageAsset, Texture)>,
     #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
     browser_upload: browser_upload::BrowserUpload,
+}
+
+#[derive(Default)]
+struct PreviewCrops {
+    current: Option<SvgRaster>,
+    previous: Option<SvgRaster>,
+    reversals: u8,
+}
+
+impl PreviewCrops {
+    // A single reversal is common while panning. Keep the other crop's pixels
+    // only when two keys alternate (A, B, A, B), within the hidden image budget.
+    fn track(&mut self, next: Option<SvgRaster>) -> Option<&SvgRaster> {
+        if next != self.current {
+            self.reversals = if next.is_some() && next == self.previous {
+                self.reversals.saturating_add(1)
+            } else {
+                0
+            };
+            self.previous = next.as_ref().and(self.current.take());
+            self.current = next;
+        }
+        self.previous.as_ref().filter(|_| self.reversals >= 2)
+    }
 }
 
 struct Texture {
@@ -191,17 +243,28 @@ pub(super) enum TextureSource {
 }
 
 impl TextureSource {
-    fn upload(&self, queue: &wgpu::Queue, pixels: &wgpu::Texture) -> Result<()> {
-        queue.write_texture(
-            pixels.as_image_copy(),
-            &self.pixels()?,
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(pixels.width() * 4),
-                rows_per_image: None,
-            },
-            pixels.size(),
-        );
+    fn upload(
+        &self,
+        queue: &wgpu::Queue,
+        pixels: &wgpu::Texture,
+        prepared: &PreparedSvg,
+    ) -> Result<()> {
+        let upload = |data: &[u8]| {
+            queue.write_texture(
+                pixels.as_image_copy(),
+                data,
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(pixels.width() * 4),
+                    rows_per_image: None,
+                },
+                pixels.size(),
+            );
+        };
+        match self {
+            Self::Bitmap(asset) => upload(bytemuck::cast_slice(asset.readback()?.pixels())),
+            Self::Svg(region) => upload(&prepared.resolve(region, false)?),
+        }
         Ok(())
     }
 
@@ -210,13 +273,6 @@ impl TextureSource {
             Self::Bitmap(asset) => asset.dimensions(),
             Self::Svg(region) => region.size(),
         }
-    }
-
-    fn pixels(&self) -> Result<Cow<'_, [u8]>> {
-        Ok(match self {
-            Self::Bitmap(asset) => Cow::Borrowed(bytemuck::cast_slice(asset.readback()?.pixels())),
-            Self::Svg(region) => Cow::Owned(region.rgba()?),
-        })
     }
 
     fn extent(&self, device: &wgpu::Device) -> Result<wgpu::Extent3d> {
@@ -258,6 +314,7 @@ impl TextureSource {
 pub(super) struct FrameImages {
     indices: HashMap<TextureSource, usize>,
     assets: Vec<TextureSource>,
+    pub(super) preview_crop: Option<SvgRaster>,
 }
 
 impl FrameImages {
@@ -380,42 +437,52 @@ fn surface_view<'a>(
 }
 
 impl super::Renderer {
-    pub(super) fn svg_source(&self, viewport: Clip, visible: Clip, mask: bool) -> Clip {
+    pub(super) fn svg_cache_pixels(&self, mask: bool) -> u64 {
         // Even a single visible row can belong to a very large SVG. Bound the
         // temporary RGBA raster as well as the resident texture or mask.
-        const MAX_PIXELS: u64 = 4 * 1024 * 1024;
         let budget = if mask {
             self.cache_budget.mask_bytes
         } else {
             self.cache_budget.image_bytes.map(|bytes| bytes / 4)
         };
-        let width = viewport.left.abs_diff(viewport.right);
-        let height = viewport.top.abs_diff(viewport.bottom);
-        if width.saturating_mul(height) <= budget.unwrap_or(MAX_PIXELS).min(MAX_PIXELS)
-            && width.max(height) <= u64::from(self.device.limits().max_texture_dimension_2d)
-        {
-            viewport
-        } else {
-            visible
-        }
+        budget.unwrap_or(SVG_CACHE_PIXELS).min(SVG_CACHE_PIXELS)
     }
 }
 
 impl Images {
+    pub(super) fn reuse_preview(&self, region: &mut SvgRegion, visible: Clip) {
+        if let Some(current) = &self.crops.current
+            && region.reuse_preview(current, visible)
+        {
+            return;
+        }
+        if let Some(previous) = &self.crops.previous {
+            region.reuse_preview(previous, visible);
+        }
+    }
+
     pub(super) fn stats(&self) -> super::GpuTextureStats {
         let mut stats = self.activity.stats();
         for texture in self
             .resident
             .values()
             .chain(self.recent_svgs.iter().map(|(_, t)| t))
+            .chain(self.recent_bitmaps.iter().map(|(_, t)| t))
         {
             stats.add(&texture.pixels);
         }
         stats
     }
 
+    pub(super) fn clear_hidden_bitmaps(&mut self) {
+        self.recent_bitmaps.clear();
+        self.recent_bitmaps.shrink_to_fit();
+    }
+
     pub(super) fn trim_idle(&mut self) {
+        self.clear_hidden_bitmaps();
         self.recent_svgs.clear();
+        self.crops = PreviewCrops::default();
         self.recent_svgs.shrink_to_fit();
         self.resident.shrink_to_fit();
     }
@@ -423,6 +490,8 @@ impl Images {
     pub(super) fn trim(&mut self, mut remaining: u64) {
         self.resident
             .retain(|_, texture| super::cache::reserve(&mut remaining, &texture.pixels));
+        self.recent_bitmaps
+            .retain(|(_, texture)| super::cache::reserve(&mut remaining, &texture.pixels));
         self.recent_svgs
             .retain(|(_, texture)| super::cache::reserve(&mut remaining, &texture.pixels));
     }
@@ -435,9 +504,12 @@ impl Images {
     ) -> Self {
         Self {
             sampler: ImageSampler::from_parts(device, queue, bindings, sampler),
+            prepared: Default::default(),
             activity: Default::default(),
             resident: HashMap::new(),
             recent_svgs: VecDeque::new(),
+            crops: PreviewCrops::default(),
+            recent_bitmaps: VecDeque::new(),
             #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
             browser_upload: Default::default(),
         }
@@ -451,10 +523,11 @@ impl Images {
         &mut self,
         frame: FrameImages,
         size: DeviceSize,
+        budget: Option<u64>,
         encoder: Option<&wgpu::CommandEncoder>,
         preserve_unused: bool,
     ) -> Vec<Option<wgpu::BindGroup>> {
-        const RECENT_SVG_COUNT: usize = 128;
+        const RECENT_COUNT: usize = 128;
         // Allow up to half a viewport of hidden RGBA artwork, capped at 8 MiB.
         let pixels = u64::from(size.width) * u64::from(size.height);
         let recent_bytes = pixels.saturating_mul(2).min(8 * 1024 * 1024);
@@ -466,32 +539,73 @@ impl Images {
         // When a cached layer skipped recording its subtree, keep resident textures
         // warm so ending the transition does not force full image re-uploads.
         let mut reusable = HashMap::<(u32, u32, wgpu::TextureUsages), Vec<Texture>>::new();
+        let mut recycle = |texture: Texture| {
+            if !texture.external {
+                let pixels = &texture.pixels;
+                reusable
+                    .entry((pixels.width(), pixels.height(), pixels.usage()))
+                    .or_default()
+                    .push(texture);
+            }
+        };
+        let mut spare = budget.map_or(0, |bytes| {
+            frame.assets.iter().fold(bytes, |bytes, asset| {
+                let size = asset.dimensions();
+                let pixels = u64::from(size.width) * u64::from(size.height);
+                bytes.saturating_sub(pixels.saturating_mul(4))
+            })
+        });
+        let returning = self.crops.track(frame.preview_crop).filter(|region| {
+            let size = region.size();
+            budget.is_none() || u64::from(size.width) * u64::from(size.height) * 4 <= spare
+        });
         if !preserve_unused {
             // Give newly hidden SVGs priority when reversing a scroll.
             let mut remaining = recent_bytes;
-            let mut slots = RECENT_SVG_COUNT;
+            let mut slots = RECENT_COUNT;
+            let mut bitmap_slots = RECENT_COUNT;
             for (asset, texture) in self
                 .resident
                 .extract_if(|asset, _| !frame.indices.contains_key(asset))
             {
                 if let TextureSource::Svg(region) = &asset
                     && slots > 0
-                    && region.reusable()
+                    && (region.reusable() || returning == Some(region))
                     && super::cache::reserve(&mut remaining, &texture.pixels)
                 {
                     slots -= 1;
                     self.recent_svgs.push_front((region.clone(), texture));
                     continue;
                 }
-                if texture.external {
+                if spare > 0
+                    && bitmap_slots > 0
+                    && let TextureSource::Bitmap(DisplayImage::Bitmap(bitmap)) = asset
+                {
+                    bitmap_slots -= 1;
+                    self.recent_bitmaps
+                        .push_front((bitmap.downgrade(), texture));
                     continue;
                 }
-                let size = asset.dimensions();
-                reusable
-                    .entry((size.width, size.height, texture.pixels.usage()))
-                    .or_default()
-                    .push(texture);
+                recycle(texture);
             }
+        }
+        // Promote returning images before recycling any texture for new uploads.
+        let mut slots = RECENT_COUNT;
+        for _ in 0..self.recent_bitmaps.len() {
+            let (weak, texture) = self.recent_bitmaps.pop_front().unwrap();
+            if let Some(bitmap) = weak.upgrade() {
+                let key = TextureSource::Bitmap(DisplayImage::Bitmap(bitmap));
+                if frame.indices.contains_key(&key) {
+                    self.resident.insert(key, texture);
+                    continue;
+                }
+                if slots > 0 && super::cache::reserve(&mut spare, &texture.pixels) {
+                    slots -= 1;
+                    self.recent_bitmaps.push_back((weak, texture));
+                    continue;
+                }
+            }
+            recycle(texture);
         }
         let mut groups = Vec::with_capacity(frame.assets.len());
         for asset in frame.assets {
@@ -540,7 +654,7 @@ impl Images {
                         {
                             return Ok(entry.insert(texture).group.clone());
                         }
-                        entry.key().upload(queue, &texture.pixels)?;
+                        entry.key().upload(queue, &texture.pixels, &self.prepared)?;
                         entry.insert(texture)
                     }
                 };
@@ -556,9 +670,10 @@ impl Images {
             });
         }
         let mut remaining = recent_bytes;
-        self.recent_svgs.truncate(RECENT_SVG_COUNT);
+        self.recent_svgs.truncate(RECENT_COUNT);
         self.recent_svgs.retain(|(region, texture)| {
-            region.reusable() && super::cache::reserve(&mut remaining, &texture.pixels)
+            (region.reusable() || returning == Some(region))
+                && super::cache::reserve(&mut remaining, &texture.pixels)
         });
         groups
     }

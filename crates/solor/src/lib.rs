@@ -122,6 +122,12 @@ pub use crate::{
     tree::NodeId,
 };
 mod bitmap;
+#[cfg(all(
+    target_arch = "wasm32",
+    target_os = "unknown",
+    any(feature = "network", feature = "svg-raster")
+))]
+mod web_worker;
 #[cfg(feature = "image")]
 pub use bitmap::ImageFile;
 #[cfg(all(feature = "network", target_arch = "wasm32", target_os = "unknown"))]
@@ -129,10 +135,13 @@ pub use bitmap::ImageFile;
 pub use bitmap::web_decode::decode_in_worker as __decode_image_worker;
 pub use bitmap::{
     CustomImage, DisplayImage, ImageAsset, ImageCache, ImageFill, ImageRegion, ImageRenderer,
-    ImageSampling, ImageSurface,
+    ImageSampling, ImageSurface, WeakImageAsset,
 };
 pub use element::image::{ImageBatch, ImageSource, image};
 pub use element::svg::{Svg, SvgAsset, SvgSource, svg};
+#[cfg(all(feature = "svg-raster", target_arch = "wasm32", target_os = "unknown"))]
+#[doc(hidden)]
+pub use raster::svg::web::rasterize as __rasterize_svg_worker;
 mod snapshot_transition;
 pub use element::{
     AnyElement, BlendMode, Bloom, BlurEdge, ChildSource, Children, CpuLayerEffect, CpuLayerPair,
@@ -530,6 +539,8 @@ struct MountedOverlay {
 
 #[derive(Default)]
 struct PaintState {
+    #[cfg(feature = "svg-raster")]
+    painted_zoom_preview: bool,
     #[cfg(any(feature = "gif", feature = "webp"))]
     image_deadlines: FxHashMap<NodeId, Instant>,
     dirty: FxHashSet<NodeId>,

@@ -28,9 +28,21 @@ use std::{collections::VecDeque, path::Path, sync::Weak};
 #[derive(Clone)]
 pub struct ImageAsset(Arc<Bitmap>);
 
+/// A cache reference that does not keep decoded pixels alive.
+#[derive(Clone)]
+pub struct WeakImageAsset(std::sync::Weak<Bitmap>);
+
+impl WeakImageAsset {
+    /// Recovers the original image if it is still in use.
+    pub fn upgrade(&self) -> Option<ImageAsset> {
+        self.0.upgrade().map(ImageAsset)
+    }
+}
+
 struct Bitmap {
     dimensions: DeviceSize,
     rgba: PixelStorage,
+    opaque: bool,
     #[cfg(any(feature = "gif", feature = "webp"))]
     animation: Option<Box<animation::Animation>>,
 }
@@ -81,28 +93,40 @@ impl ImageAsset {
     /// Takes ownership of tightly packed, straight-alpha RGBA8 pixels in top-to-bottom row order.
     pub fn from_rgba8(width: u32, height: u32, mut bytes: Vec<u8>) -> Result<Self> {
         Self::check_size(width, height, bytes.len())?;
+        let mut opaque = true;
         for [r, g, b, a] in bytes.as_chunks_mut::<4>().0 {
             if *a != 255 {
+                opaque = false;
                 for channel in [r, g, b] {
                     *channel = ((u16::from(*channel) * u16::from(*a) + 127) / 255) as u8;
                 }
             }
         }
-        Ok(Self::with_pixels(width, height, PixelStorage::Owned(bytes)))
+        Ok(Self::with_pixels(
+            width,
+            height,
+            PixelStorage::Owned(bytes),
+            opaque,
+        ))
     }
 
     /// Takes tightly packed premultiplied RGBA8 pixels in top-to-bottom row order.
     pub fn from_premultiplied_rgba8(width: u32, height: u32, bytes: Vec<u8>) -> Result<Self> {
         Self::check_size(width, height, bytes.len())?;
+        let mut opaque = true;
         ensure!(
-            bytes
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .all(|&[r, g, b, a]| r.max(g).max(b) <= a),
+            bytes.as_chunks::<4>().0.iter().all(|&[r, g, b, a]| {
+                opaque &= a == 255;
+                r.max(g).max(b) <= a
+            }),
             "invalid premultiplied RGBA8 pixels"
         );
-        Ok(Self::with_pixels(width, height, PixelStorage::Owned(bytes)))
+        Ok(Self::with_pixels(
+            width,
+            height,
+            PixelStorage::Owned(bytes),
+            opaque,
+        ))
     }
 
     /// Shares tightly packed opaque RGBA8 pixels with their producer. Translucent
@@ -116,6 +140,7 @@ impl ImageAsset {
             width,
             height,
             PixelStorage::Shared(bytes),
+            true,
         ))
     }
 
@@ -130,10 +155,11 @@ impl ImageAsset {
         Ok(())
     }
 
-    fn with_pixels(width: u32, height: u32, rgba: PixelStorage) -> Self {
+    fn with_pixels(width: u32, height: u32, rgba: PixelStorage, opaque: bool) -> Self {
         Self(Arc::new(Bitmap {
             dimensions: DeviceSize { width, height },
             rgba,
+            opaque,
             #[cfg(any(feature = "gif", feature = "webp"))]
             animation: None,
         }))
@@ -142,6 +168,16 @@ impl ImageAsset {
     /// Returns the source width and height in pixels.
     pub fn dimensions(&self) -> DeviceSize {
         self.0.dimensions
+    }
+
+    /// Whether every pixel in this bitmap has full alpha.
+    pub fn is_opaque(&self) -> bool {
+        self.0.opaque
+    }
+
+    /// Tracks this bitmap's identity without retaining its pixels.
+    pub fn downgrade(&self) -> WeakImageAsset {
+        WeakImageAsset(Arc::downgrade(&self.0))
     }
 
     /// Selects a nonempty rectangle in source pixels, sharing the bitmap's storage.

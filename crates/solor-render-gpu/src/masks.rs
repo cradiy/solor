@@ -3,7 +3,7 @@ use solor::{
     raster::{
         Clip, DeviceSize, RasterScale,
         glyphs::{GlyphKey, GlyphMask},
-        svg::SvgRaster,
+        svg::{SvgRaster, SvgRegion},
     },
     text::PlatformTextRaster,
 };
@@ -90,6 +90,7 @@ impl Page {
 pub(super) struct Atlas {
     entries: HashMap<GlyphKey, Option<Tile>>,
     svgs: HashMap<SvgRaster, Tile>,
+    preview: Option<SvgRaster>,
     platform_text: HashMap<TextKey, Vec<(Clip, Tile)>>,
     storage: Pages,
     scratch: GlyphMask,
@@ -251,6 +252,15 @@ impl Atlas {
         Ok(Some(tile))
     }
 
+    pub(super) fn reuse_preview(&mut self, region: &mut SvgRegion, visible: Clip) {
+        if let Some(key) = &self.preview
+            && region.reuse_preview(key, visible)
+        {
+            return;
+        }
+        self.preview = Some(region.raster.clone());
+    }
+
     pub(super) fn svg(
         &mut self,
         device: &wgpu::Device,
@@ -263,9 +273,13 @@ impl Atlas {
             return Ok(*tile);
         }
         self.storage.activity.misses += 1;
-        let tile = self
-            .storage
-            .upload(device, queue, images, region.size(), &region.mask()?)?;
+        let tile = self.storage.upload(
+            device,
+            queue,
+            images,
+            region.size(),
+            &images.prepared.resolve(&region, true)?,
+        )?;
         self.svgs.insert(region, tile);
         Ok(tile)
     }

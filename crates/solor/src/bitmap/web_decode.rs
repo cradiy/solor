@@ -1,58 +1,17 @@
 use super::{ImageAsset, PixelStorage};
+use crate::web_worker;
 use anyhow::{Context, Result, anyhow, ensure};
-use js_sys::{Array, Promise, Uint8Array};
+use js_sys::{Array, Uint8Array};
 use std::time::Duration;
 use wasm_bindgen::{JsCast, convert::TryFromJsValue, prelude::*};
-use wasm_bindgen_futures::JsFuture;
-
-#[wasm_bindgen(module = "/src/bitmap/web_decode.js")]
-extern "C" {
-    #[wasm_bindgen(js_name = imageWorkerAvailable)]
-    fn available() -> bool;
-
-    type DecodeRequest;
-
-    #[wasm_bindgen(js_name = startImageDecode)]
-    fn start(bytes: Uint8Array) -> DecodeRequest;
-
-    #[wasm_bindgen(method, getter)]
-    fn result(this: &DecodeRequest) -> Promise;
-
-    #[wasm_bindgen(method)]
-    fn cancel(this: &DecodeRequest);
-}
-
-struct Pending(DecodeRequest);
-
-impl Drop for Pending {
-    fn drop(&mut self) {
-        self.0.cancel();
-    }
-}
-
-thread_local! {
-    static SLOT: (async_channel::Sender<()>, async_channel::Receiver<()>) = async_channel::bounded(1);
-}
-
-struct Slot(async_channel::Receiver<()>);
-
-impl Drop for Slot {
-    fn drop(&mut self) {
-        let _ = self.0.try_recv();
-    }
-}
 
 pub(super) async fn decode(bytes: &[u8]) -> Result<Option<ImageAsset>> {
-    if !available() {
+    if !web_worker::image_available() {
         return Ok(None);
     }
-    let (send, receive) = SLOT.with(Clone::clone);
-    send.send(()).await.context("image decode queue closed")?;
-    let _slot = Slot(receive);
-    let request = Pending(start(Uint8Array::from(bytes)));
-    let result = JsFuture::from(request.0.result())
+    let result = web_worker::run(&web_worker::IMAGES, || web_worker::decode(bytes))
         .await
-        .map_err(|error| anyhow!("decoding image: {}", error.as_string().unwrap_or_default()))?;
+        .context("decoding image")?;
     if result.is_null() {
         return Ok(None);
     }
@@ -154,8 +113,10 @@ fn unpack_frame(width: u32, height: u32, frame: JsValue) -> Result<(Duration, Im
         .dyn_into::<Uint8Array>()
         .map_err(|_| anyhow!("invalid decoded pixels"))?;
     ImageAsset::check_size(width, height, pixels.length() as usize)?;
+    let bytes = pixels.to_vec();
+    let opaque = super::is_opaque_rgba8(&bytes);
     Ok((
         end,
-        ImageAsset::with_pixels(width, height, PixelStorage::Owned(pixels.to_vec())),
+        ImageAsset::with_pixels(width, height, PixelStorage::Owned(bytes), opaque),
     ))
 }

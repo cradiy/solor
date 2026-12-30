@@ -127,7 +127,35 @@ impl ViewRenderer for CpuRenderer {
             self.prefix_spare = None;
             self.caches.clear_backdrop_cache();
         }
-        self.caches.begin_frame();
+        self.caches.begin_frame(&frame);
+        let result = self.render_surface(frame, size, scale);
+        self.caches.end_frame();
+        let (surface, damage) = result?;
+        let retained = self.retained.insert(surface);
+        Ok(RasterFrame {
+            size: retained.surface.size,
+            rgba: &retained.surface.rgba,
+            request_callback: retained.frame.requests_animation_frame() || !damage.is_empty(),
+            damage,
+        })
+    }
+
+    fn trim_idle(&mut self) {
+        self.trim_idle_caches();
+    }
+
+    fn trim_hidden(&mut self) {
+        self.trim_hidden_caches();
+    }
+}
+
+impl CpuRenderer {
+    fn render_surface(
+        &mut self,
+        frame: ViewFrame,
+        size: Size,
+        scale: RasterScale,
+    ) -> Result<(RetainedView, Damage)> {
         let physical = scale.buffer_size(size)?;
         let canvas = Clip::canvas(physical);
         // Take ownership before mutating pixels. On a raster error, retry from a clean image.
@@ -328,29 +356,16 @@ impl ViewRenderer for CpuRenderer {
                 None,
             ),
         };
-        self.caches.end_frame();
-        let animate = frame.requests_animation_frame();
-        let retained = self.retained.insert(RetainedView {
-            logical: size,
-            scale,
-            surface,
-            frame,
-            index,
-            prefix_cache,
-        });
-        Ok(RasterFrame {
-            size: physical,
-            rgba: &retained.surface.rgba,
-            request_callback: animate || !damage.is_empty(),
+        Ok((
+            RetainedView {
+                logical: size,
+                scale,
+                surface,
+                frame,
+                index,
+                prefix_cache,
+            },
             damage,
-        })
-    }
-
-    fn trim_idle(&mut self) {
-        self.trim_idle_caches();
-    }
-
-    fn trim_hidden(&mut self) {
-        self.trim_hidden_caches();
+        ))
     }
 }

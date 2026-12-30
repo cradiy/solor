@@ -11,6 +11,6 @@ fn read_sample(p: vec2i) -> vec4f {
     let p = vec2i(frame_point) - vec2i(q.params.xy);
     let original = unpack4x8unorm(textureLoad(rows, p, 0).y);
     let filtered = box_filter(p, vec2i(0, 1), i32(q.params.w), q.params.z);
-    let coverage = solor_box_coverage(frame_point / q.viewport.z - q.rect.xy, q);
+    let coverage = solor_box_coverage(frame_point / q.viewport.z, q);
     return mix(original, filtered, coverage * solor_clip_coverage(frame_point, v.clip));
 }

@@ -156,9 +156,9 @@ fn bundle(options: &BuildOptions, package: &Package, target: &Target, output: &P
         fs::copy(worker, output.join("solor-notifications.js"))
             .context("copying notification worker")?;
     }
-    let image_worker = match artifacts.decoder {
+    let workers = match artifacts.decoder {
         Some(libraries) => libraries.emit(&bundle, &binary)?,
-        None => None,
+        None => Vec::new(),
     };
     let directory = if options.split_pages {
         let directory = split::emit(&artifacts.app, &bundle)?;
@@ -168,7 +168,15 @@ fn bundle(options: &BuildOptions, package: &Package, target: &Target, output: &P
         String::new()
     };
     let entry = format!("{directory}{BINDINGS}.js");
-    let image_worker = image_worker.map(|name| format!("{directory}{name}"));
+    let workers: String = workers
+        .iter()
+        .map(|worker| {
+            format!(
+                "  globalThis.{} = new URL(\"./{directory}{}\", import.meta.url).href;\n",
+                worker.global, worker.script
+            )
+        })
+        .collect();
     config.write_assets(output)?;
     fs::write(
         output.join("index.html"),
@@ -176,7 +184,7 @@ fn bundle(options: &BuildOptions, package: &Package, target: &Target, output: &P
             package.name.as_str(),
             &entry,
             options.renderer,
-            image_worker.as_deref(),
+            &workers,
             &config,
         ),
     )?;
@@ -187,7 +195,7 @@ fn page(
     package: &str,
     entry: &str,
     renderer: Option<WebRenderer>,
-    image_worker: Option<&str>,
+    workers: &str,
     config: &config::WebConfig,
 ) -> String {
     let renderer = match renderer {
@@ -196,11 +204,6 @@ fn page(
         None => "",
     };
     let head_links = config.html_head_links();
-    let image_worker = image_worker.map_or_else(String::new, |entry| {
-        format!(
-            "  globalThis.__solorImageWorkerUrl = new URL(\"./{entry}\", import.meta.url).href;\n"
-        )
-    });
     format!(
         r#"<!doctype html>
 <html lang="en">
@@ -214,7 +217,7 @@ fn page(
 <canvas id="solor-canvas" aria-label="{package}"{renderer}></canvas>
 <script type="module">
   import init from "./{entry}";
-{image_worker}  try {{
+{workers}  try {{
     await init();
   }} catch (error) {{
     console.error(error);
@@ -294,11 +297,11 @@ pub(crate) fn dependencies(
             return None;
         }
         let node = nodes.get(&package.id)?;
-        if !node
-            .features
-            .iter()
-            .any(|feature| feature.as_str() == "network")
-        {
+        if !node.features.iter().any(|feature| {
+            image_worker::WORKERS
+                .iter()
+                .any(|w| feature.as_str() == w.feature)
+        }) {
             return None;
         }
         let bindgen = node.deps.iter().find(|dep| dep.name == "wasm_bindgen")?;
@@ -362,6 +365,10 @@ fn build(
         "build"
     };
     let mut cargo = options.cargo(command, package);
+    // Use Cargo's lowest-priority flags so target settings and RUSTFLAGS win.
+    if std::env::var_os("CARGO_BUILD_RUSTFLAGS").is_none() {
+        cargo.env("CARGO_BUILD_RUSTFLAGS", "-Ctarget-feature=+simd128");
+    }
     if dependencies.cpu_renderer && !options.release && options.profile.is_none() {
         cargo.args([
             "--config",

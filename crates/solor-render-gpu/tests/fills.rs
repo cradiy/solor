@@ -154,6 +154,7 @@ fn ordered_fills_match_cpu_across_scales() -> Result<()> {
     compare_patterns(&device, &queue, &mut renderer)?;
     compare_gradients(&device, &queue, &mut renderer)?;
     compare_replaced_images(&device, &queue, &mut renderer)?;
+    compare_magnified_fills(&device, &queue, &mut renderer)?;
     compare_text(&device, &queue, &mut renderer)?;
     check_timed_text(&device, &queue, &mut renderer)?;
     check_text_pair(&device, &queue, &mut renderer)?;
@@ -161,6 +162,7 @@ fn ordered_fills_match_cpu_across_scales() -> Result<()> {
     compare_host_text(&device, &queue, &mut renderer)?;
     compare_svg(&device, &queue, &mut renderer)?;
     compare_scrolling_svg(&device, &queue, &mut renderer)?;
+    check_svg_path_preview(&device, &queue, &mut renderer)?;
     check_svg_pair(&device, &queue, &mut renderer)?;
     let mut bgra = Renderer::new(&device, &queue, wgpu::TextureFormat::Bgra8Unorm)?;
     compare_transparent_blending(&device, &queue, &mut bgra)
@@ -2909,6 +2911,64 @@ fn compare_replaced_images(
     Ok(())
 }
 
+fn compare_magnified_fills(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    renderer: &mut Renderer,
+) -> Result<()> {
+    let mut ui = Ui::new();
+    let image =
+        solor::ImageFill::from(solor::ImageAsset::from_rgba8(1, 1, vec![36, 170, 20, 255])?);
+    let split = solor::ImageFill::from(solor::ImageAsset::from_rgba8(
+        2,
+        1,
+        vec![220, 35, 15, 255, 14, 77, 194, 255],
+    )?)
+    .with_sampling(solor::ImageSampling::Nearest);
+    let logical = Size {
+        width: px(32.),
+        height: px(24.),
+    };
+    let view = ui.mount(component(move |_| {
+        div().w_full().h_full().paint(move |cx| {
+            let size = Size {
+                width: px(33_554_432.),
+                height: px(8.),
+            };
+            let at = |y| Origin {
+                x: px(-16_777_216.),
+                y: px(y),
+            };
+            cx.fill_rect(at(0.), size, rgb(0xe8aa14))?;
+            cx.paint_image(at(8.), size, &image, solor::style::ObjectFit::Fill)?;
+            cx.paint_image(
+                Origin {
+                    x: px(-134_217_712.),
+                    y: px(16.),
+                },
+                Size {
+                    width: px(268_435_456.),
+                    height: px(8.),
+                },
+                &split,
+                solor::style::ObjectFit::Fill,
+            )
+        })
+    }))?;
+    ui.layout(view, logical)?;
+    let frame = ui.record_frame(view)?;
+    let size = RasterScale::ONE.buffer_size(logical)?;
+    let actual = pixels(device, queue, renderer, &frame, size, RasterScale::ONE)?;
+    let expected = Surface::draw_view(&frame, size, RasterScale::ONE)?;
+    assert!(
+        actual
+            .iter()
+            .zip(&expected.rgba)
+            .all(|(a, b)| a.abs_diff(*b) <= 1)
+    );
+    Ok(())
+}
+
 fn check_timed_text(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
@@ -3495,18 +3555,21 @@ fn compare_scrolling_svg(
 ) -> Result<()> {
     let art = solor::SvgAsset::from_bytes(
         br#"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20">
-          <path fill="red" d="M0 0h20v6H0z"/><path fill="blue" d="M0 12h20v8H0z"/>
+          <path fill="red" d="M0 0h20v6H0z"/>
+          <path stroke="blue" stroke-width="8" stroke-dasharray="12 2" d="M0 16H20"/>
         </svg>"#,
     )?;
     let mut ui = Ui::new();
-    let top = ui.context().signal(px(0.));
+    let placement = ui.context().signal((px(0.), px(19.)));
+    let preview = ui.context().signal(false);
     let view = ui.mount(component(move |_| {
         div().w_full().h_full().bg(rgb(0xffffff)).paint(move |cx| {
+            let (y, side) = *cx.read(placement)?;
+            let art = art.clone().with_zoom_preview(*cx.read(preview)?);
             let tile = Size {
-                width: px(19.),
-                height: px(19.),
+                width: side,
+                height: side,
             };
-            let y = *cx.read(top)?;
             cx.paint_color_svg(Origin { x: px(0.), y }, tile, &art)?;
             cx.paint_svg(Origin { x: px(20.), y }, tile, &art, rgb(0x008800))
         })
@@ -3514,13 +3577,13 @@ fn compare_scrolling_svg(
     let scale = RasterScale(1.25);
     let logical = Size {
         width: px(40.),
-        height: px(20.),
+        height: px(128.),
     };
     let size = scale.buffer_size(logical)?;
     ui.layout(view, logical)?;
     let mut warm = None;
     for y in [0., -1.1, -6., -24., -13.] {
-        ui.context().set(top, px(y))?;
+        ui.context().set(placement, (px(y), px(19.)))?;
         ui.flush()?;
         let frame = ui.record_frame(view)?;
         let cpu = Surface::draw_view(&frame, size, scale)?;
@@ -3534,6 +3597,222 @@ fn compare_scrolling_svg(
         let stats = renderer.cache_stats();
         let misses = (stats.images.misses, stats.masks.misses);
         assert_eq!(misses, *warm.get_or_insert(misses), "SVG re-upload at {y}");
+    }
+    // The blue band crosses the viewport while the cached source stays fixed.
+    for (start, offsets) in [(-2400., [1., 2., 4., 7.]), (-4000., [1., 2., 3., 4.])] {
+        let mut warm = None;
+        for offset in offsets {
+            let y = start - offset;
+            ui.context().set(placement, (px(y), px(4096.)))?;
+            ui.flush()?;
+            let frame = ui.record_frame(view)?;
+            let gpu = pixels(device, queue, renderer, &frame, size, scale)?;
+            assert!(gpu == Surface::draw_view(&frame, size, scale)?.rgba);
+            let bottom = scale.edge(f64::from(y) + 4096.) as usize;
+            let (blue, white) = if bottom < size.height as usize {
+                (bottom - 1, bottom)
+            } else {
+                let top = bottom - scale.edge(4096.) as usize * 8 / 20;
+                (top, top - 1)
+            };
+            let row = |y: usize| y * size.width as usize * 4;
+            assert_eq!(&gpu[row(white)..][..4], &[255; 4]);
+            assert_eq!(&gpu[row(blue)..][..4], &[0, 0, 255, 255]);
+            assert_eq!(&gpu[row(blue) + 25 * 4..][..4], &[0, 136, 0, 255]);
+            let stats = renderer.cache_stats();
+            let misses = (stats.images.misses, stats.masks.misses);
+            assert_eq!(misses, *warm.get_or_insert(misses), "SVG re-upload at {y}");
+        }
+    }
+    // Pin the blue edge to the middle of the viewport, then release without resizing.
+    let mut preview_misses = None;
+    let mut last_preview = Vec::new();
+    for (side, active) in [(4096., true), (4120., true), (4120., false)] {
+        ui.context()
+            .set(placement, (px(64. - side * 0.6), px(side)))?;
+        ui.context().set(preview, active)?;
+        ui.flush()?;
+        let frame = ui.record_frame(view)?;
+        let gpu = pixels(device, queue, renderer, &frame, size, scale)?;
+        let cpu = Surface::draw_view(&frame, size, scale)?;
+        assert!(gpu.iter().zip(&cpu.rgba).all(|(a, b)| a.abs_diff(*b) <= 2));
+        for (y, expected) in [(76, [255, 255, 255, 255]), (84, [0, 0, 255, 255])] {
+            assert_eq!(&gpu[y * size.width as usize * 4..][..4], &expected);
+        }
+        if active {
+            let stats = renderer.cache_stats();
+            let misses = (stats.images.misses, stats.masks.misses);
+            assert_eq!(misses, *preview_misses.get_or_insert(misses));
+            last_preview = gpu;
+        } else {
+            assert_ne!(gpu, last_preview);
+        }
+    }
+    // Alternate two clipped views of the lower blue band across a zoom level.
+    ui.context().set(preview, true)?;
+    let mut warm = None;
+    for i in 0..6 {
+        let (side, bottom, expected) = if i % 2 == 0 {
+            (4096., 64., [0, 0, 255, 255])
+        } else {
+            (5000., 40., [255; 4])
+        };
+        ui.context().set(placement, (px(bottom - side), px(side)))?;
+        ui.flush()?;
+        let frame = ui.record_frame(view)?;
+        let gpu = pixels(device, queue, renderer, &frame, size, scale)?;
+        let offset = 60 * size.width as usize * 4;
+        assert_eq!(&gpu[offset..offset + 4], &expected);
+        if i >= 3 {
+            let misses = renderer.cache_stats().images.misses;
+            assert_eq!(misses, *warm.get_or_insert(misses));
+        }
+    }
+    Ok(())
+}
+
+fn check_svg_path_preview(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    renderer: &mut Renderer,
+) -> Result<()> {
+    let at = |x, y| Origin { x: px(x), y: px(y) };
+    let size = |w, h| Size {
+        width: px(w),
+        height: px(h),
+    };
+    let logical = size(128., 64.);
+    let scale = RasterScale(1.25);
+    let buffer = scale.buffer_size(logical)?;
+    let gradients = solor::SvgAsset::from_bytes(
+        br#"<svg xmlns="http://www.w3.org/2000/svg" width="64" height="32">
+          <linearGradient id="a" x1=".2" x2=".6" y2=".3" gradientTransform="skewX(28)" spreadMethod="reflect">
+            <stop stop-color="red"/><stop offset="1" stop-color="blue" stop-opacity=".2"/>
+          </linearGradient>
+          <radialGradient id="b" r=".3" spreadMethod="repeat">
+            <stop stop-color="blue"/><stop offset=".5" stop-color="lime"/><stop offset="1" stop-color="blue"/>
+          </radialGradient>
+          <g transform="scale(2 1)">
+            <rect width="16" height="32" fill="url(#a)"/>
+            <rect x="16" width="16" height="32" fill="url(#b)" fill-opacity=".7"/>
+            <rect x="4" y="8" width="8" height="16" fill="lime"
+                  stroke="url(#b)" stroke-width="4" paint-order="stroke fill"/>
+            <path d="M20 8H28V24H20Z" fill="blue" stroke="red" stroke-opacity=".5" stroke-width="4"/>
+          </g>
+        </svg>"#,
+    )?;
+    let mut ui = Ui::new();
+    let art = ui.context().signal(gradients.clone());
+    let view = ui.mount(component(move |_| {
+        solor::svg(art).w_full().h_full().preserve_colors()
+    }))?;
+    ui.layout(view, logical)?;
+    let reference = Surface::draw_view(&ui.record_frame(view)?, buffer, scale)?;
+    ui.context().set(art, gradients.with_zoom_preview(true))?;
+    ui.flush()?;
+    ui.layout(view, logical)?;
+    let before = renderer.cache_stats().images.misses;
+    let frame = ui.record_frame(view)?;
+    let gpu = pixels(device, queue, renderer, &frame, buffer, scale)?;
+    assert_eq!(renderer.cache_stats().images.misses, before);
+    assert!(
+        gpu.iter()
+            .zip(&reference.rgba)
+            .all(|(a, b)| a.abs_diff(*b) <= 2)
+    );
+
+    for offset in [-64, 0] {
+        let doc = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="64" height="32">
+              <rect width="64" height="32" fill="red"/>
+              <clipPath id="left"><rect width="16" height="32"/></clipPath>
+              <g transform="translate({offset} 0)" opacity=".4" clip-path="url(#left)">
+                <rect width="32" height="32" fill="blue"/>
+                <rect width="32" height="32" fill="lime"/>
+                <rect x="144" width="16" height="32"/>
+              </g>
+            </svg>"#
+        );
+        let asset = solor::SvgAsset::from_bytes(doc.as_bytes())?.with_zoom_preview(true);
+        ui.context().set(art, asset)?;
+        ui.flush()?;
+        ui.layout(view, logical)?;
+        let before = renderer.cache_stats().images.misses;
+        let gpu = pixels(
+            device,
+            queue,
+            renderer,
+            &ui.record_frame(view)?,
+            buffer,
+            scale,
+        )?;
+        let pixel = |x: usize| &gpu[(40 * buffer.width as usize + x) * 4..][..4];
+        assert_eq!(pixel(60), [255, 0, 0, 255]);
+        if offset == 0 {
+            assert_eq!(pixel(20), [153, 102, 0, 255]);
+        } else {
+            assert_eq!(pixel(20), [255, 0, 0, 255]);
+            assert_eq!(renderer.cache_stats().images.misses, before);
+        }
+    }
+
+    for (stroke, tint) in [
+        ("", None),
+        (
+            r#"stroke="blue" stroke-width="0.5" stroke-dasharray="2 1""#,
+            None,
+        ),
+        ("", Some(rgb(0x0000ff))),
+        ("", Some(rgba(0x0000ff80))),
+    ] {
+        let doc = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+            <g transform="translate(32 32)">
+                <path fill="red" fill-opacity=".5" fill-rule="evenodd"
+                  d="M-32 -32H32V32H-32Z M-2 0C-2 -3 2 -3 2 0Q0 4 -2 0Z"/>
+                <path fill="green" {stroke} d="M4 -2H6V2H4Z"/>
+            </g>
+        </svg>"#
+        );
+        let art = solor::SvgAsset::from_bytes(doc.as_bytes())?.with_zoom_preview(true);
+        let mut ui = Ui::new();
+        let view = ui.mount(component(move |_| {
+            div().w_full().h_full().paint(move |cx| {
+                cx.with_clip(at(8., 8.), size(112., 48.), |cx| {
+                    let origin = at(-191.8, -224.);
+                    let extent = size(512., 512.);
+                    match tint {
+                        Some(c) => cx.paint_svg(origin, extent, &art, c),
+                        None => cx.paint_color_svg(origin, extent, &art),
+                    }
+                })
+            })
+        }))?;
+        ui.layout(view, logical)?;
+        let frame = ui.record_frame(view)?;
+        let before = renderer.cache_stats();
+        let gpu = pixels(device, queue, renderer, &frame, buffer, scale)?;
+        let pixel = |x: usize| &gpu[(40 * buffer.width as usize + x) * 4..][..4];
+        assert_eq!(pixel(5), [255; 4]);
+        assert_eq!(pixel(80), [255; 4]);
+        let stats = renderer.cache_stats();
+        if let Some(tint) = tint {
+            let bg = 255 - tint.alpha;
+            assert_eq!(pixel(130), [bg, bg, 255, 255]);
+            assert_eq!(stats.masks.misses - before.masks.misses, u64::from(bg != 0));
+        } else {
+            assert_eq!(pixel(130), [0, 128, 0, 255]);
+            if stroke.is_empty() {
+                // The green edge starts at x = 120.25 device pixels.
+                assert!(pixel(120)[0].abs_diff(64) <= 1);
+            }
+            // A dashed stroke forces raster fallback. The translucent red must be drawn only once.
+            assert!(pixel(40)[1].abs_diff(127) <= 1);
+            assert_eq!(
+                stats.images.misses - before.images.misses,
+                u64::from(!stroke.is_empty())
+            );
+        }
     }
     Ok(())
 }

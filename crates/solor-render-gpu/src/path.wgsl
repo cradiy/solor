@@ -84,7 +84,9 @@ fn solor_polygon(p: vec2f, base: u32, count: u32, nonzero: bool) -> f32 {
     let base = u32(q.ramp.x);
     let count = u32(q.ramp.y);
     var cover: f32;
-    if q.viewport.w == 2. {
+    if count == 0u {
+        cover = 1.;
+    } else if q.viewport.w == 2. {
         cover = solor_stroke(frame_point, base, count, q.ramp.z);
     } else {
         cover = solor_polygon(frame_point, base, count, q.viewport.w == 1.);

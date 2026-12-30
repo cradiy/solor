@@ -253,18 +253,23 @@ pub(super) fn blend_solid_span(pixels: &mut [[u8; 4]], color: solor::Rgba, cover
     }
 }
 
+fn scale_pixel(pixel: [u8; 4], factor: u32) -> u32 {
+    let rgba = u32::from_le_bytes(pixel);
+    let pair = |channels| divide_channel_pair((channels & CHANNEL_PAIR) * factor + 0x007f007f);
+    pair(rgba) | (pair(rgba >> 8) << 8)
+}
+
+#[inline]
+pub(super) fn source_over(dst: [u8; 4], src: u32) -> [u8; 4] {
+    (src + scale_pixel(dst, 255 - (src >> 24))).to_le_bytes()
+}
+
 // The capture and destination are both premultiplied. Round after each
 // multiplication so masking agrees with drawing the intermediate RGBA8 layer.
 pub(super) fn blend_masked_span(dst: &mut [[u8; 4]], src: &[[u8; 4]], mask: &[[u8; 4]]) {
-    fn scale_pixel(pixel: [u8; 4], factor: u32) -> u32 {
-        let rgba = u32::from_le_bytes(pixel);
-        let pair = |channels| divide_channel_pair((channels & CHANNEL_PAIR) * factor + 0x007f007f);
-        pair(rgba) | (pair(rgba >> 8) << 8)
-    }
     for ((dst, &src), mask) in dst.iter_mut().zip(src).zip(mask) {
         let source = scale_pixel(src, u32::from(mask[3]));
-        let backdrop = scale_pixel(*dst, 255 - (source >> 24));
-        *dst = (source + backdrop).to_le_bytes();
+        *dst = source_over(*dst, source);
     }
 }
 

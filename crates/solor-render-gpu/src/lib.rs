@@ -39,7 +39,7 @@ use solor::{
     ColorSpace, Draw, EffectShader, Fill, GradientKind, Rgba, Transform2D, ViewFrame,
     layout::{Origin, Size},
     px,
-    raster::{Clip, DeviceSize, RasterScale, glyphs::GlyphRasterizer, shift_draws, svg::SvgRaster},
+    raster::{Clip, DeviceSize, RasterScale, glyphs::GlyphRasterizer, shift_draws, svg::SvgRegion},
 };
 use std::ops::Range;
 pub use viewport::GpuViewport;
@@ -49,6 +49,8 @@ use wgpu::{BufferUsages, TextureFormat};
 pub struct Renderer {
     timer: Option<Box<timing::Timer>>,
     cache_budget: GpuCacheBudget,
+    #[cfg(not(target_arch = "wasm32"))]
+    window_previews: bool,
     layer_activity: cache::Activity,
     canvas_activity: cache::Activity,
     snapshot_allocations: u64,
@@ -288,6 +290,8 @@ impl Renderer {
             masks: Default::default(),
             timer: None,
             cache_budget: Default::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            window_previews: false,
             layer_activity: Default::default(),
             canvas_activity: Default::default(),
             snapshot_allocations: 0,
@@ -443,7 +447,13 @@ impl Renderer {
             self.clear_captures();
         }
         self.pair_frame = self.pair_frame.wrapping_add(1);
+        self.images.prepared = frame.take_prepared_svg(|| solor::raster::svg::SvgRasterLimits {
+            color: self.svg_cache_pixels(false),
+            mask: self.svg_cache_pixels(true),
+            dimension: self.device.limits().max_texture_dimension_2d,
+        });
         let result = self.encode_frame(recording, frame, target, size, scale, load);
+        self.images.prepared = Default::default();
         let reused_cached_layer = result.as_ref().copied().unwrap_or(false);
         if external || result.is_err() {
             self.clear_captures();
@@ -975,10 +985,33 @@ impl Renderer {
                         ..
                     } = cmd
                     {
-                        let viewport = SvgRaster::viewport(viewport, *extent, scale);
-                        let source = self.svg_source(viewport, bounds, ink.is_some());
-                        let region = SvgRaster::new(asset, viewport, source)?;
-                        let region_size = region.size();
+                        let first = quads.len();
+                        if rounded_clip.is_none()
+                            && let Some(rect) =
+                                SvgRegion::preview_bounds(asset, (*origin, *extent), scale)
+                            && self.record_svg(asset, ink, rect, (bounds, size), quads, stops)
+                        {
+                            if quads.len() > first {
+                                batch(
+                                    batches,
+                                    Material::Path,
+                                    clip_id,
+                                    first as u32..quads.len() as u32,
+                                );
+                            }
+                            return Ok(());
+                        }
+                        let mut region = SvgRegion::select(
+                            asset,
+                            (*origin, *extent),
+                            scale,
+                            bounds,
+                            size,
+                            self.svg_cache_pixels(ink.is_some()),
+                            self.device.limits().max_texture_dimension_2d,
+                        )?;
+                        let preview = region.density != [1.; 2];
+                        let region_size = region.raster.size();
                         let width = region_size.width as f32;
                         let height = region_size.height as f32;
                         let rect = [
@@ -1005,25 +1038,34 @@ impl Renderer {
                             )
                         });
                         if ink.is_none() {
-                            let image = frame_images.index(TextureSource::Svg(region));
+                            if preview && !region.raster.reusable() {
+                                self.images.reuse_preview(&mut region, bounds);
+                                frame_images.preview_crop = Some(region.raster.clone());
+                            }
+                            let image = frame_images.index(TextureSource::Svg(region.raster));
+                            let [dx, dy] = region.density.map(|d| d as f32);
+                            let sampling = if preview { -1. } else { 1. };
                             let index = quads.len() as u32;
                             quads.push([
                                 rect,
                                 radii,
                                 clip_edges,
                                 [
-                                    source.left as f32 - rect[0],
-                                    source.top as f32 - rect[1],
-                                    width,
-                                    height,
+                                    region.origin[0] as f32 - rect[0],
+                                    region.origin[1] as f32 - rect[1],
+                                    width / dx,
+                                    height / dy,
                                 ],
-                                [size.width as f32, size.height as f32, 1., 1.],
+                                [size.width as f32, size.height as f32, 1., sampling],
                                 [0., 0., width, height],
                             ]);
                             batch(batches, Material::Image(image), clip_id, index..index + 1);
                             return Ok(());
                         }
-                        Some((region, rect, radii, source))
+                        if preview && !region.raster.reusable() {
+                            self.masks.reuse_preview(&mut region, bounds);
+                        }
+                        Some((region, rect, radii))
                     } else {
                         None
                     };
@@ -1062,6 +1104,8 @@ impl Renderer {
                         ]);
                         index as f32
                     });
+                    let filtered = svg.as_ref().is_some_and(|(r, ..)| r.density != [1.; 2]);
+                    let mask_scale = if filtered { -scale.0 } else { scale.0 } as f32;
                     let mut emit = |page, rect: [f32; 4], radii, uv: [f32; 2]| {
                         let index = quads.len() as u32;
                         quads.push([
@@ -1070,7 +1114,7 @@ impl Renderer {
                             clip_edges,
                             params,
                             [size.width as f32, size.height as f32, 1., oklab],
-                            [uv[0], uv[1], paint_box, scale.0 as f32],
+                            [uv[0], uv[1], paint_box, mask_scale],
                         ]);
                         batch(
                             batches,
@@ -1079,19 +1123,29 @@ impl Renderer {
                             index..index + 1,
                         );
                     };
-                    if let Some((region, rect, radii, source)) = svg {
-                        let tile =
-                            self.masks
-                                .svg(&self.device, &self.queue, &self.images, region)?;
-                        emit(
-                            tile.page,
-                            rect,
-                            radii,
-                            [
-                                tile.uv[0] as f32 + (rect[0] - source.left as f32),
-                                tile.uv[1] as f32 + (rect[1] - source.top as f32),
-                            ],
-                        );
+                    if let Some((region, rect, radii)) = svg {
+                        let tile = self.masks.svg(
+                            &self.device,
+                            &self.queue,
+                            &self.images,
+                            region.raster,
+                        )?;
+                        let [u, v] = tile.uv.map(|p| p as f32);
+                        let [dx, dy] = region.density.map(|d| d as f32);
+                        let x = u + (rect[0] - region.origin[0] as f32) * dx;
+                        let y = v + (rect[1] - region.origin[1] as f32) * dy;
+                        let uv = if filtered {
+                            let index = stops.len();
+                            let [w, h] = tile.size.map(|p| p as f32);
+                            stops.push([
+                                [x, y, dx, dy],
+                                [u + 0.5, v + 0.5, u + w - 0.5, v + h - 0.5],
+                            ]);
+                            [index as f32, 0.]
+                        } else {
+                            [x, y]
+                        };
+                        emit(tile.page, rect, radii, uv);
                     } else if let Draw::Text {
                         paragraph, span, ..
                     } = cmd
@@ -1320,10 +1374,11 @@ impl Renderer {
                         let Some(params) = images::ImageParams::new(image, *extent)? else {
                             return Ok(());
                         };
+                        let params = params.for_quad(*origin, *extent);
                         material = Material::Image(
                             frame_images.index(TextureSource::Bitmap(image.asset().clone())),
                         );
-                        (params.fit, params.source, params.nearest)
+                        (params.fit, params.source, params.sampling)
                     }
                     other => {
                         let brush = brush::Brush::from_fill(other)
@@ -1626,6 +1681,7 @@ impl Renderer {
         let image_groups = self.images.prepare(
             frame_images,
             size,
+            self.cache_budget.image_bytes,
             match &recording {
                 Recording::External(encoder) => Some(encoder),
                 _ => None,
@@ -2128,18 +2184,7 @@ fn clipped_pixels(
     size: DeviceSize,
     scale: RasterScale,
 ) -> Clip {
-    let mut bounds = bounds.intersect(Clip::canvas(size));
-    if let Some(clip) = clip {
-        if let Some(x) = &clip.x {
-            bounds.left = bounds.left.max(scale.edge(x.start.into()));
-            bounds.right = bounds.right.min(scale.edge(x.end.into()));
-        }
-        if let Some(y) = &clip.y {
-            bounds.top = bounds.top.max(scale.edge(y.start.into()));
-            bounds.bottom = bounds.bottom.min(scale.edge(y.end.into()));
-        }
-    }
-    bounds
+    solor::raster::clip_to_content(bounds.intersect(Clip::canvas(size)), clip, scale)
 }
 
 fn visible_bounds(
