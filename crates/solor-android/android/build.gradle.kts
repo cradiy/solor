@@ -10,6 +10,10 @@ val ndkProperties = Properties().apply {
     ndk.resolve("source.properties").inputStream().use { load(it) }
 }
 
+val alternateIcons = providers.gradleProperty("solorAlternateIcons")
+    .map(String::toBoolean)
+    .getOrElse(false)
+
 android {
     namespace = "dev.solor.android"
     ndkPath = ndk.absolutePath
@@ -31,7 +35,15 @@ android {
         ndk { abiFilters += providers.gradleProperty("solorAbis").get().split(",") }
     }
     sourceSets.getByName("main") {
-        manifest.srcFile(host.resolve("src/main/AndroidManifest.xml"))
+        manifest.srcFile(
+            host.resolve(
+                if (alternateIcons) {
+                    "src/main/AndroidManifestAlternateIcons.xml"
+                } else {
+                    "src/main/AndroidManifest.xml"
+                },
+            ),
+        )
         kotlin.directories.add(host.resolve("src/main/kotlin").absolutePath)
         val playback = if (video) "video" else "audioOnly"
         kotlin.directories.add(host.resolve("src/$playback/kotlin").absolutePath)

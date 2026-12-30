@@ -133,6 +133,7 @@ open class SolorActivity : Activity() {
     internal val systemNotifications by lazy { SystemNotifications(this) }
     internal val filePicker = FilePicker(this)
     internal val runtimePermissions = RuntimePermissions(this)
+    internal val appIconHost = AppIconHost(this)
     internal lateinit var audioPlaybackHost: AudioPlaybackHost
         private set
     private lateinit var mediaNotificationHost: MediaNotificationHost
@@ -257,6 +258,7 @@ open class SolorActivity : Activity() {
     override fun onStop() {
         audioPlaybackHost.stop()
         setForeground(false)
+        appIconHost.applyPending()
         super.onStop()
     }
 
@@ -266,6 +268,7 @@ open class SolorActivity : Activity() {
     }
 
     override fun onDestroy() {
+        appIconHost.applyPending()
         runtimePermissions.close()
         mediaNotificationHost.close()
         videoLayers?.close()
@@ -587,6 +590,16 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
     }
 
     fun hostActivity(): SolorActivity = activity
+
+    @Suppress("unused") // Called from Rust.
+    fun availableAppIcons(): Array<String> = activity.appIconHost.availableIcons()
+
+    @Suppress("unused") // Called from Rust.
+    fun currentAppIcon(): String? = activity.appIconHost.currentIcon()
+
+    @Suppress("unused") // Called from Rust.
+    fun setAppIcon(name: String?, immediate: Boolean): Int =
+        activity.appIconHost.setIcon(name, immediate)
 
     @Suppress("unused") // Called from Rust.
     fun placeNativeView(child: View, bounds: IntArray?) {

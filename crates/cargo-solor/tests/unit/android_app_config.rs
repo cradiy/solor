@@ -1,6 +1,11 @@
 use super::{AppConfig, DEFAULT_ACTIVITY, FeatureManifest};
 use cargo_metadata::{MetadataCommand, Package};
-use std::{collections::BTreeSet, fs, path::Path, process::Command};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    path::Path,
+    process::Command,
+};
 
 fn package(root: &Path, metadata: &str) -> Package {
     fs::write(root.join("Cargo.toml"), format!(
@@ -108,7 +113,7 @@ share-mime-types = ["TEXT/PLAIN", "text/plain", "image/*", "application/vnd.exam
     let config = AppConfig::read(&package(root, "")).unwrap();
     assert!(
         !config
-            .manifest_overlay(None, &FeatureManifest::default())
+            .manifest_overlay(None, &BTreeMap::new(), &FeatureManifest::default())
             .unwrap()
             .contains("intent-filter")
     );
@@ -174,7 +179,7 @@ auto-verify = true
     ))
     .unwrap();
     let xml = config
-        .manifest_overlay(None, &FeatureManifest::default())
+        .manifest_overlay(None, &BTreeMap::new(), &FeatureManifest::default())
         .unwrap();
     let filters = xml.split("<intent-filter").skip(1).collect::<Vec<_>>();
     assert_eq!(filters.len(), 3);
@@ -360,7 +365,9 @@ audio-routing = ["android.permission.BLUETOOTH_SCAN"]
     )
     .unwrap();
     let default_app = AppConfig::read(&package(root, "")).unwrap();
-    let xml = default_app.manifest_overlay(None, &features).unwrap();
+    let xml = default_app
+        .manifest_overlay(None, &BTreeMap::new(), &features)
+        .unwrap();
     assert_eq!(xml.matches("android.permission.BLUETOOTH_SCAN").count(), 1);
     assert!(xml.contains("android.permission.BLUETOOTH\" android:maxSdkVersion=\"30\""));
     assert!(!xml.contains("neverForLocation"));
@@ -373,7 +380,9 @@ permissions = [{ name = "android.permission.BLUETOOTH_SCAN", never-for-location 
 "#,
     ))
     .unwrap();
-    let xml = app.manifest_overlay(None, &features).unwrap();
+    let xml = app
+        .manifest_overlay(None, &BTreeMap::new(), &features)
+        .unwrap();
     assert!(xml.contains(
         "android.permission.BLUETOOTH_SCAN\" android:usesPermissionFlags=\"neverForLocation\""
     ));
@@ -393,12 +402,14 @@ fn usb_host_declaration_is_optional_and_feature_owned() {
     let app = AppConfig::read(&package(root, "")).unwrap();
     let enabled = FeatureManifest::read(&host, &BTreeSet::from(["usb-host".into()])).unwrap();
     let disabled = FeatureManifest::read(&host, &BTreeSet::new()).unwrap();
-    let xml = app.manifest_overlay(None, &enabled).unwrap();
+    let xml = app
+        .manifest_overlay(None, &BTreeMap::new(), &enabled)
+        .unwrap();
     assert!(xml.contains(
         "<uses-feature android:name=\"android.hardware.usb.host\" android:required=\"false\" />"
     ));
     assert!(
-        !app.manifest_overlay(None, &disabled)
+        !app.manifest_overlay(None, &BTreeMap::new(), &disabled)
             .unwrap()
             .contains("android.hardware.usb.host")
     );
@@ -492,6 +503,7 @@ min-sdk = 24
     for property in [
         "icon = \"@mipmap/my_icon\"",
         "application-id = \"com.example.app\"",
+        "alternate-icons = { dark = \"@mipmap/my_dark\" }",
     ] {
         assert!(
             AppConfig::read(&package(
@@ -499,6 +511,216 @@ min-sdk = 24
                 &format!("[package.metadata.solor.android]\n{property}\n{package_metadata}")
             ))
             .is_err()
+        );
+    }
+}
+
+#[test]
+fn generates_adaptive_icon_resources_and_enforces_min_sdk_fallback() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let png = b"\x89PNG\r\n\x1a\n";
+    let vector = b"<vector xmlns:android=\"http://schemas.android.com/apk/res/android\"/>";
+    fs::write(root.join("fg.png"), png).unwrap();
+    fs::write(root.join("mono.xml"), vector).unwrap();
+    fs::write(root.join("legacy.png"), png).unwrap();
+
+    let config = AppConfig::read(&package(
+        root,
+        r##"
+[package.metadata.solor.android.icon]
+foreground = "fg.png"
+background = "#18181B"
+monochrome = "mono.xml"
+"##,
+    ))
+    .unwrap();
+    assert!(config.validate_min_sdk(26).is_ok());
+    assert!(config.validate_min_sdk(24).is_err());
+
+    let project = root.join("target/gradle");
+    let mut command = Command::new("gradle");
+    config
+        .configure(&project, &FeatureManifest::default(), &mut command)
+        .unwrap();
+    let res = project.join("solor-app/res");
+    assert_eq!(
+        fs::read(res.join("drawable-nodpi/solor_app_icon_foreground.png")).unwrap(),
+        png
+    );
+    assert_eq!(
+        fs::read(res.join("drawable/solor_app_icon_monochrome.xml")).unwrap(),
+        vector
+    );
+    let colors = fs::read_to_string(res.join("values/solor_app_icons.xml")).unwrap();
+    assert!(colors.contains("<color name=\"solor_app_icon_background\">#18181B</color>"));
+    let adaptive = fs::read_to_string(res.join("mipmap-anydpi-v26/solor_app_icon.xml")).unwrap();
+    assert!(
+        adaptive.contains("<background android:drawable=\"@color/solor_app_icon_background\" />")
+    );
+    assert!(
+        adaptive
+            .contains("<foreground android:drawable=\"@drawable/solor_app_icon_foreground\" />")
+    );
+    assert!(
+        adaptive
+            .contains("<monochrome android:drawable=\"@drawable/solor_app_icon_monochrome\" />")
+    );
+    let manifest = fs::read_to_string(project.join("solor-app/AndroidManifest.xml")).unwrap();
+    assert!(manifest.contains("android:icon=\"@mipmap/solor_app_icon\""));
+    assert!(
+        !command
+            .get_args()
+            .any(|arg| arg == "-PsolorAlternateIcons=true")
+    );
+
+    // With legacy fallback, API < 26 is accepted and mipmap-nodpi fallback is generated.
+    let with_legacy = AppConfig::read(&package(
+        root,
+        r##"
+[package.metadata.solor.android.icon]
+foreground = "fg.png"
+background = "@color/brand_bg"
+legacy = "legacy.png"
+"##,
+    ))
+    .unwrap();
+    assert!(with_legacy.validate_min_sdk(24).is_ok());
+    with_legacy
+        .configure(
+            &project,
+            &FeatureManifest::default(),
+            &mut Command::new("gradle"),
+        )
+        .unwrap();
+    assert_eq!(
+        fs::read(res.join("mipmap-nodpi/solor_app_icon.png")).unwrap(),
+        png
+    );
+    assert!(!res.join("values/solor_app_icons.xml").exists());
+    assert!(!res.join("drawable/solor_app_icon_monochrome.xml").exists());
+}
+
+#[test]
+fn generates_launcher_aliases_for_alternate_icons_and_prunes_stale_resources() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let png = b"\x89PNG\r\n\x1a\n";
+    fs::write(root.join("default.png"), png).unwrap();
+    fs::write(root.join("dark_fg.png"), png).unwrap();
+    fs::write(root.join("classic.png"), png).unwrap();
+
+    let config = AppConfig::read(&package(
+        root,
+        r##"
+[package.metadata.solor.android]
+icon = "default.png"
+
+[package.metadata.solor.android.alternate-icons]
+classic = "classic.png"
+brand = "@mipmap/ic_brand"
+
+[package.metadata.solor.android.alternate-icons.dark]
+foreground = "dark_fg.png"
+background = "#09090B"
+"##,
+    ))
+    .unwrap();
+
+    let project = root.join("target/gradle");
+    let mut command = Command::new("gradle");
+    config
+        .configure(&project, &FeatureManifest::default(), &mut command)
+        .unwrap();
+    assert!(
+        command
+            .get_args()
+            .any(|arg| arg == "-PsolorAlternateIcons=true")
+    );
+    let manifest = fs::read_to_string(project.join("solor-app/AndroidManifest.xml")).unwrap();
+    assert!(manifest.contains(
+        "android:name=\"${applicationId}.SolorIconDefault\" android:targetActivity=\"${solorActivity}\" android:exported=\"true\" android:enabled=\"true\" android:icon=\"@mipmap/solor_app_icon\""
+    ));
+    assert!(manifest.contains(
+        "<meta-data android:name=\"dev.solor.android.APP_ICON\" android:value=\"default\" />"
+    ));
+    assert!(manifest.contains(
+        "android:name=\"${applicationId}.SolorIcon_dark\" android:targetActivity=\"${solorActivity}\" android:exported=\"true\" android:enabled=\"false\" android:icon=\"@mipmap/solor_app_icon_dark\""
+    ));
+    assert!(manifest.contains(
+        "<meta-data android:name=\"dev.solor.android.APP_ICON\" android:value=\"icon:dark\" />"
+    ));
+    assert!(manifest.contains(
+        "android:name=\"${applicationId}.SolorIcon_brand\" android:targetActivity=\"${solorActivity}\" android:exported=\"true\" android:enabled=\"false\" android:icon=\"@mipmap/ic_brand\""
+    ));
+    assert!(manifest.contains(
+        "android:name=\"${applicationId}.SolorIcon_classic\" android:targetActivity=\"${solorActivity}\" android:exported=\"true\" android:enabled=\"false\" android:icon=\"@mipmap/solor_app_icon_classic\""
+    ));
+
+    let res = project.join("solor-app/res");
+    assert!(
+        res.join("mipmap-anydpi-v26/solor_app_icon_dark.xml")
+            .is_file()
+    );
+    assert!(
+        res.join("mipmap-nodpi/solor_app_icon_classic.png")
+            .is_file()
+    );
+
+    // Removing an alternate icon prunes its generated files.
+    let reduced = AppConfig::read(&package(
+        root,
+        r#"
+[package.metadata.solor.android]
+icon = "default.png"
+alternate-icons = { brand = "@mipmap/ic_brand" }
+"#,
+    ))
+    .unwrap();
+    reduced
+        .configure(
+            &project,
+            &FeatureManifest::default(),
+            &mut Command::new("gradle"),
+        )
+        .unwrap();
+    assert!(
+        !res.join("mipmap-anydpi-v26/solor_app_icon_dark.xml")
+            .exists()
+    );
+    assert!(!res.join("mipmap-nodpi/solor_app_icon_classic.png").exists());
+    assert!(res.join("mipmap-nodpi/solor_app_icon.png").is_file());
+}
+
+#[test]
+fn rejects_invalid_adaptive_and_alternate_icon_declarations() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let png = b"\x89PNG\r\n\x1a\n";
+    fs::write(root.join("icon.png"), png).unwrap();
+    fs::write(root.join("bad.xml"), "not xml").unwrap();
+    fs::write(root.join("bad.txt"), "plain").unwrap();
+
+    for metadata in [
+        // Missing background
+        "[package.metadata.solor.android.icon]\nforeground = \"icon.png\"\n",
+        // Invalid hex color
+        "[package.metadata.solor.android.icon]\nforeground = \"icon.png\"\nbackground = \"#12345\"\n",
+        // Unknown adaptive key
+        "[package.metadata.solor.android.icon]\nforeground = \"icon.png\"\nbackground = \"#FFF\"\nround = \"icon.png\"\n",
+        // Invalid XML drawable
+        "[package.metadata.solor.android.icon]\nforeground = \"bad.xml\"\nbackground = \"#FFF\"\n",
+        // Unsupported layer file type
+        "[package.metadata.solor.android.icon]\nforeground = \"bad.txt\"\nbackground = \"#FFF\"\n",
+        // Reserved alternate name "default"
+        "[package.metadata.solor.android.alternate-icons]\ndefault = \"icon.png\"\n",
+        // Invalid alternate icon name (hyphen / uppercase)
+        "[package.metadata.solor.android.alternate-icons]\ndark-mode = \"icon.png\"\n",
+        "[package.metadata.solor.android.alternate-icons]\nDark = \"icon.png\"\n",
+    ] {
+        assert!(
+            AppConfig::read(&package(root, metadata)).is_err(),
+            "expected error for:\n{metadata}"
         );
     }
 }

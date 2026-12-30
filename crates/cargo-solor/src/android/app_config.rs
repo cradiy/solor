@@ -11,7 +11,8 @@ use std::{
 };
 
 const DEFAULT_ACTIVITY: &str = "dev.solor.android.SolorActivity";
-const PNG_ICON: &str = "@mipmap/solor_app_icon";
+const DEFAULT_ICON_RESOURCE: &str = "solor_app_icon";
+const APP_ICON_META_KEY: &str = "dev.solor.android.APP_ICON";
 
 pub(super) struct AppConfig {
     root: PathBuf,
@@ -19,6 +20,7 @@ pub(super) struct AppConfig {
     pub(super) activity: Option<String>,
     pub(super) gradle: Option<GradleProject>,
     icon: Option<Icon>,
+    alternate_icons: BTreeMap<String, Icon>,
     permissions: BTreeMap<String, Permission>,
     share_mime_types: BTreeSet<String>,
     deep_links: Vec<DeepLink>,
@@ -44,6 +46,25 @@ pub(super) struct FeatureManifest {
 enum Icon {
     Resource(String),
     Png(Vec<u8>),
+    Adaptive(AdaptiveIcon),
+}
+
+struct AdaptiveIcon {
+    foreground: DrawableLayer,
+    background: BackgroundLayer,
+    monochrome: Option<DrawableLayer>,
+    legacy: Option<Vec<u8>>,
+}
+
+enum DrawableLayer {
+    Resource(String),
+    Png(Vec<u8>),
+    Xml(Vec<u8>),
+}
+
+enum BackgroundLayer {
+    Color(String),
+    Drawable(DrawableLayer),
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -126,6 +147,7 @@ impl AppConfig {
             activity: None,
             gradle: None,
             icon: None,
+            alternate_icons: BTreeMap::new(),
             permissions: BTreeMap::new(),
             share_mime_types: BTreeSet::new(),
             deep_links: Vec::new(),
@@ -159,31 +181,20 @@ impl AppConfig {
                     app.activity = Some(activity.into());
                 }
                 "icon" => {
-                    let icon = value
-                        .as_str()
-                        .context("Android icon must be a PNG path or resource reference")?;
-                    app.icon = Some(if let Some(reference) = icon.strip_prefix('@') {
-                        let (kind, name) = reference
-                            .split_once('/')
-                            .context("invalid Android icon resource reference")?;
-                        let kind = kind.rsplit(':').next().unwrap_or(kind);
+                    app.icon = Some(read_icon(root, value, "icon")?);
+                }
+                "alternate-icons" => {
+                    let entries = value
+                        .as_object()
+                        .context("Android alternate-icons must be a table")?;
+                    for (name, icon) in entries {
                         ensure!(
-                            matches!(kind, "mipmap" | "drawable") && !name.is_empty(),
-                            "Android icon must reference a mipmap or drawable resource"
+                            valid_alternate_icon_name(name),
+                            "invalid Android alternate icon name {name:?}; use lowercase ASCII letters, digits, and underscores starting with a letter, and avoid \"default\""
                         );
-                        Icon::Resource(icon.into())
-                    } else {
-                        let path = root.join(icon);
-                        let bytes = fs::read(&path).with_context(|| {
-                            format!("reading Android launcher icon {}", path.display())
-                        })?;
-                        ensure!(
-                            bytes.starts_with(b"\x89PNG\r\n\x1a\n"),
-                            "Android launcher icon {} is not a PNG",
-                            path.display()
-                        );
-                        Icon::Png(bytes)
-                    });
+                        let parsed = read_icon(root, icon, &format!("alternate icon {name:?}"))?;
+                        app.alternate_icons.insert(name.clone(), parsed);
+                    }
                 }
                 "permissions" => read_permissions(value, &mut app.permissions)?,
                 "share-mime-types" => {
@@ -300,6 +311,7 @@ impl AppConfig {
             app.gradle.is_none()
                 || (app.application_id.is_none()
                     && app.icon.is_none()
+                    && app.alternate_icons.is_empty()
                     && app.permissions.is_empty()),
             "declare the application ID, icons and permissions in the app-owned Gradle project"
         );
@@ -325,6 +337,22 @@ impl AppConfig {
         Ok(())
     }
 
+    pub(super) fn validate_min_sdk(&self, min_sdk: u32) -> Result<()> {
+        if min_sdk >= 26 {
+            return Ok(());
+        }
+        let needs_legacy = self
+            .icon
+            .iter()
+            .chain(self.alternate_icons.values())
+            .any(|icon| matches!(icon, Icon::Adaptive(adaptive) if adaptive.legacy.is_none()));
+        ensure!(
+            !needs_legacy,
+            "Android adaptive icons require min-sdk >= 26 or a legacy PNG fallback"
+        );
+        Ok(())
+    }
+
     pub(super) fn configure(
         &self,
         project: &Path,
@@ -342,19 +370,43 @@ impl AppConfig {
             }
         }
         let generated = project.join("solor-app");
-        let icon = match &self.icon {
-            Some(Icon::Png(bytes)) => {
-                let resources = generated.join("res");
-                let mipmap = resources.join("mipmap-nodpi");
-                fs::create_dir_all(&mipmap)?;
-                write_changed(&mipmap.join("solor_app_icon.png"), bytes)?;
-                property(gradle, "solorIconResources", &resources);
-                Some(PNG_ICON)
-            }
-            Some(Icon::Resource(resource)) => Some(resource.as_str()),
-            None => None,
-        };
+        let resources = generated.join("res");
+        let mut resource_files = BTreeMap::new();
+        let mut colors = BTreeMap::new();
+        let icon = self.icon.as_ref().map(|icon| {
+            stage_icon(
+                DEFAULT_ICON_RESOURCE,
+                icon,
+                &mut resource_files,
+                &mut colors,
+            )
+        });
+        let alternate_icons: BTreeMap<String, String> = self
+            .alternate_icons
+            .iter()
+            .map(|(name, icon)| {
+                let res_name = format!("{DEFAULT_ICON_RESOURCE}_{name}");
+                let reference = stage_icon(&res_name, icon, &mut resource_files, &mut colors);
+                (name.clone(), reference)
+            })
+            .collect();
+        if !colors.is_empty() {
+            resource_files.insert(
+                PathBuf::from("values/solor_app_icons.xml"),
+                render_color_values(&colors).into_bytes(),
+            );
+        }
+        if !resource_files.is_empty() {
+            sync_generated_directory(&resources, &resource_files)?;
+            property(gradle, "solorIconResources", &resources);
+        } else if resources.exists() {
+            fs::remove_dir_all(&resources)?;
+        }
+        if !alternate_icons.is_empty() {
+            gradle.arg("-PsolorAlternateIcons=true");
+        }
         if icon.is_some()
+            || !alternate_icons.is_empty()
             || !self.permissions.is_empty()
             || !self.share_mime_types.is_empty()
             || !self.deep_links.is_empty()
@@ -362,13 +414,22 @@ impl AppConfig {
         {
             fs::create_dir_all(&generated)?;
             let overlay = generated.join("AndroidManifest.xml");
-            write_changed(&overlay, self.manifest_overlay(icon, features)?.as_bytes())?;
+            write_changed(
+                &overlay,
+                self.manifest_overlay(icon.as_deref(), &alternate_icons, features)?
+                    .as_bytes(),
+            )?;
             property(gradle, "solorAppManifest", &overlay);
         }
         Ok(())
     }
 
-    fn manifest_overlay(&self, icon: Option<&str>, features: &FeatureManifest) -> Result<String> {
+    fn manifest_overlay(
+        &self,
+        icon: Option<&str>,
+        alternate_icons: &BTreeMap<String, String>,
+        features: &FeatureManifest,
+    ) -> Result<String> {
         let mut xml = String::from(
             "<manifest xmlns:android=\"http://schemas.android.com/apk/res/android\">\n",
         );
@@ -399,10 +460,12 @@ impl AppConfig {
             )?;
         }
         let activity_filters = !self.share_mime_types.is_empty() || !self.deep_links.is_empty();
+        let has_alternates = !alternate_icons.is_empty();
         let components = !features.receivers.is_empty()
             || !features.services.is_empty()
             || !features.providers.is_empty()
-            || activity_filters;
+            || activity_filters
+            || has_alternates;
         if icon.is_some() || components {
             xml.push_str("    <application");
             if let Some(icon) = icon {
@@ -417,6 +480,26 @@ impl AppConfig {
                     xml.push_str("        <activity android:name=\"${solorActivity}\">\n");
                     self.write_intent_filters(&mut xml)?;
                     xml.push_str("        </activity>\n");
+                }
+                if has_alternates {
+                    write_launcher_alias(
+                        &mut xml,
+                        "${applicationId}.SolorIconDefault",
+                        true,
+                        icon,
+                        "default",
+                    )?;
+                    for (name, alias_icon) in alternate_icons {
+                        let alias_name = format!("${{applicationId}}.SolorIcon_{name}");
+                        let meta_value = format!("icon:{name}");
+                        write_launcher_alias(
+                            &mut xml,
+                            &alias_name,
+                            false,
+                            Some(alias_icon.as_str()),
+                            &meta_value,
+                        )?;
+                    }
                 }
                 for name in &features.receivers {
                     writeln!(
@@ -680,6 +763,311 @@ impl FeatureManifest {
         }
         Ok(manifest)
     }
+}
+
+fn read_icon(root: &Path, value: &Value, label: &str) -> Result<Icon> {
+    if let Some(icon) = value.as_str() {
+        if icon.starts_with('@') {
+            validate_resource_ref(icon, &["mipmap", "drawable"], label)?;
+            return Ok(Icon::Resource(icon.into()));
+        }
+        return Ok(Icon::Png(read_png(root, icon, label)?));
+    }
+    let fields = value.as_object().with_context(|| {
+        format!("Android {label} must be a PNG path, resource reference, or adaptive icon table")
+    })?;
+    for key in fields.keys() {
+        ensure!(
+            matches!(
+                key.as_str(),
+                "foreground" | "background" | "monochrome" | "legacy"
+            ),
+            "unknown Android adaptive {label} setting {key:?}"
+        );
+    }
+    let foreground = fields
+        .get("foreground")
+        .and_then(Value::as_str)
+        .with_context(|| format!("Android adaptive {label} requires a foreground string"))?;
+    let background = fields
+        .get("background")
+        .and_then(Value::as_str)
+        .with_context(|| format!("Android adaptive {label} requires a background string"))?;
+    let monochrome = fields
+        .get("monochrome")
+        .map(|value| {
+            let value = value
+                .as_str()
+                .with_context(|| format!("Android adaptive {label} monochrome must be a string"))?;
+            read_drawable_layer(root, value, &format!("{label} monochrome"))
+        })
+        .transpose()?;
+    let legacy = fields
+        .get("legacy")
+        .map(|value| {
+            let value = value
+                .as_str()
+                .with_context(|| format!("Android adaptive {label} legacy must be a PNG path"))?;
+            read_png(root, value, &format!("{label} legacy"))
+        })
+        .transpose()?;
+    Ok(Icon::Adaptive(AdaptiveIcon {
+        foreground: read_drawable_layer(root, foreground, &format!("{label} foreground"))?,
+        background: read_background_layer(root, background, &format!("{label} background"))?,
+        monochrome,
+        legacy,
+    }))
+}
+
+fn read_drawable_layer(root: &Path, value: &str, label: &str) -> Result<DrawableLayer> {
+    if value.starts_with('@') {
+        validate_resource_ref(value, &["drawable", "mipmap"], label)?;
+        return Ok(DrawableLayer::Resource(value.into()));
+    }
+    let path = root.join(value);
+    let bytes =
+        fs::read(&path).with_context(|| format!("reading Android {label} {}", path.display()))?;
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        return Ok(DrawableLayer::Png(bytes));
+    }
+    let is_xml = path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("xml"));
+    if is_xml {
+        let text = std::str::from_utf8(&bytes)
+            .with_context(|| format!("Android {label} {} is not valid UTF-8", path.display()))?;
+        let trimmed = text.trim_start_matches('\u{feff}').trim();
+        ensure!(
+            trimmed.starts_with('<') && trimmed.ends_with('>'),
+            "Android {label} {} is not a valid XML drawable",
+            path.display()
+        );
+        return Ok(DrawableLayer::Xml(bytes));
+    }
+    anyhow::bail!(
+        "Android {label} {} must be a PNG or XML drawable",
+        path.display()
+    )
+}
+
+fn read_background_layer(root: &Path, value: &str, label: &str) -> Result<BackgroundLayer> {
+    if value.starts_with('#') {
+        ensure!(
+            valid_android_color(value),
+            "Android {label} color {value:?} must use #RGB, #ARGB, #RRGGBB, or #AARRGGBB"
+        );
+        return Ok(BackgroundLayer::Color(value.into()));
+    }
+    if value.starts_with('@') {
+        validate_resource_ref(value, &["color", "drawable", "mipmap"], label)?;
+        return Ok(BackgroundLayer::Drawable(DrawableLayer::Resource(
+            value.into(),
+        )));
+    }
+    Ok(BackgroundLayer::Drawable(read_drawable_layer(
+        root, value, label,
+    )?))
+}
+
+fn read_png(root: &Path, relative: &str, label: &str) -> Result<Vec<u8>> {
+    let path = root.join(relative);
+    let bytes = fs::read(&path)
+        .with_context(|| format!("reading Android launcher {label} {}", path.display()))?;
+    ensure!(
+        bytes.starts_with(b"\x89PNG\r\n\x1a\n"),
+        "Android launcher {label} {} is not a PNG",
+        path.display()
+    );
+    Ok(bytes)
+}
+
+fn validate_resource_ref(value: &str, allowed_kinds: &[&str], label: &str) -> Result<()> {
+    let reference = value
+        .strip_prefix('@')
+        .with_context(|| format!("invalid Android {label} resource reference"))?;
+    let (kind, name) = reference
+        .split_once('/')
+        .with_context(|| format!("invalid Android {label} resource reference"))?;
+    let kind = kind.rsplit(':').next().unwrap_or(kind);
+    ensure!(
+        allowed_kinds.contains(&kind) && !name.is_empty(),
+        "Android {label} must reference a {} resource",
+        allowed_kinds.join(" or ")
+    );
+    Ok(())
+}
+
+fn valid_android_color(value: &str) -> bool {
+    value.strip_prefix('#').is_some_and(|hex| {
+        matches!(hex.len(), 3 | 4 | 6 | 8) && hex.bytes().all(|byte| byte.is_ascii_hexdigit())
+    })
+}
+
+fn valid_alternate_icon_name(name: &str) -> bool {
+    name != "default"
+        && name.starts_with(|ch: char| ch.is_ascii_lowercase())
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
+}
+
+fn stage_icon(
+    res_name: &str,
+    icon: &Icon,
+    files: &mut BTreeMap<PathBuf, Vec<u8>>,
+    colors: &mut BTreeMap<String, String>,
+) -> String {
+    match icon {
+        Icon::Resource(reference) => reference.clone(),
+        Icon::Png(bytes) => {
+            files.insert(
+                PathBuf::from(format!("mipmap-nodpi/{res_name}.png")),
+                bytes.clone(),
+            );
+            format!("@mipmap/{res_name}")
+        }
+        Icon::Adaptive(adaptive) => {
+            let background = match &adaptive.background {
+                BackgroundLayer::Color(hex) => {
+                    let color_name = format!("{res_name}_background");
+                    colors.insert(color_name.clone(), hex.clone());
+                    format!("@color/{color_name}")
+                }
+                BackgroundLayer::Drawable(layer) => {
+                    stage_drawable_layer(&format!("{res_name}_background"), layer, files)
+                }
+            };
+            let foreground = stage_drawable_layer(
+                &format!("{res_name}_foreground"),
+                &adaptive.foreground,
+                files,
+            );
+            let monochrome = adaptive
+                .monochrome
+                .as_ref()
+                .map(|layer| stage_drawable_layer(&format!("{res_name}_monochrome"), layer, files));
+            if let Some(legacy) = &adaptive.legacy {
+                files.insert(
+                    PathBuf::from(format!("mipmap-nodpi/{res_name}.png")),
+                    legacy.clone(),
+                );
+            }
+            let mut xml = String::from(concat!(
+                "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n",
+                "<adaptive-icon xmlns:android=\"http://schemas.android.com/apk/res/android\">\n",
+            ));
+            let background = xml_attribute(&background);
+            let foreground = xml_attribute(&foreground);
+            let _ = writeln!(xml, "    <background android:drawable=\"{background}\" />");
+            let _ = writeln!(xml, "    <foreground android:drawable=\"{foreground}\" />");
+            if let Some(monochrome) = monochrome {
+                let monochrome = xml_attribute(&monochrome);
+                let _ = writeln!(xml, "    <monochrome android:drawable=\"{monochrome}\" />");
+            }
+            xml.push_str("</adaptive-icon>\n");
+            files.insert(
+                PathBuf::from(format!("mipmap-anydpi-v26/{res_name}.xml")),
+                xml.into_bytes(),
+            );
+            format!("@mipmap/{res_name}")
+        }
+    }
+}
+
+fn stage_drawable_layer(
+    res_name: &str,
+    layer: &DrawableLayer,
+    files: &mut BTreeMap<PathBuf, Vec<u8>>,
+) -> String {
+    match layer {
+        DrawableLayer::Resource(reference) => reference.clone(),
+        DrawableLayer::Png(bytes) => {
+            files.insert(
+                PathBuf::from(format!("drawable-nodpi/{res_name}.png")),
+                bytes.clone(),
+            );
+            format!("@drawable/{res_name}")
+        }
+        DrawableLayer::Xml(bytes) => {
+            files.insert(
+                PathBuf::from(format!("drawable/{res_name}.xml")),
+                bytes.clone(),
+            );
+            format!("@drawable/{res_name}")
+        }
+    }
+}
+
+fn render_color_values(colors: &BTreeMap<String, String>) -> String {
+    let mut xml = String::from("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<resources>\n");
+    for (name, value) in colors {
+        let _ = writeln!(xml, "    <color name=\"{name}\">{value}</color>");
+    }
+    xml.push_str("</resources>\n");
+    xml
+}
+
+fn sync_generated_directory(root: &Path, expected: &BTreeMap<PathBuf, Vec<u8>>) -> Result<()> {
+    fs::create_dir_all(root)?;
+    prune_stale_files(root, root, expected)?;
+    for (relative, contents) in expected {
+        let path = root.join(relative);
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        write_changed(&path, contents)?;
+    }
+    Ok(())
+}
+
+fn prune_stale_files(root: &Path, dir: &Path, expected: &BTreeMap<PathBuf, Vec<u8>>) -> Result<()> {
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let path = entry.path();
+        if entry.file_type()?.is_dir() {
+            prune_stale_files(root, &path, expected)?;
+            if fs::read_dir(&path)?.next().is_none() {
+                fs::remove_dir(&path)?;
+            }
+        } else if let Ok(relative) = path.strip_prefix(root)
+            && !expected.contains_key(relative)
+        {
+            fs::remove_file(&path)?;
+        }
+    }
+    Ok(())
+}
+
+fn write_launcher_alias(
+    xml: &mut String,
+    name: &str,
+    enabled: bool,
+    icon: Option<&str>,
+    meta_value: &str,
+) -> std::fmt::Result {
+    write!(
+        xml,
+        "        <activity-alias android:name=\"{name}\" android:targetActivity=\"${{solorActivity}}\" android:exported=\"true\" android:enabled=\"{enabled}\""
+    )?;
+    if let Some(icon) = icon {
+        let icon = xml_attribute(icon);
+        write!(xml, " android:icon=\"{icon}\"")?;
+    }
+    xml.push_str(">\n");
+    xml.push_str(concat!(
+        "            <intent-filter>\n",
+        "                <action android:name=\"android.intent.action.MAIN\" />\n",
+        "                <category android:name=\"android.intent.category.LAUNCHER\" />\n",
+        "            </intent-filter>\n",
+    ));
+    let meta_value = xml_attribute(meta_value);
+    writeln!(
+        xml,
+        "            <meta-data android:name=\"{APP_ICON_META_KEY}\" android:value=\"{meta_value}\" />"
+    )?;
+    xml.push_str("        </activity-alias>\n");
+    Ok(())
 }
 
 pub(super) fn validate_application_id(id: &str) -> Result<()> {

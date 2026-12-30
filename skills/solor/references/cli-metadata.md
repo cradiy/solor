@@ -173,11 +173,21 @@ Read by `solor run android` and `solor build android`. For managed builds, optio
 | --- | --- | --- |
 | `application-id` | `string` | Optional Android package identifier (dot-separated segments, at least two segments). Overrides `[package.metadata.solor].application-id`; overridden by `--application-id`. |
 | `activity` | `string` | Optional fully qualified Activity class name. Defaults to `dev.solor.android.SolorActivity`. |
-| `icon` | `string` | Optional launcher icon: either a package-relative path to a `.png` file (validated PNG signature, packaged as `@mipmap/solor_app_icon`) or an Android resource reference (`@mipmap/...` or `@drawable/...`). |
+| `icon` | `string` or `table` | Optional launcher icon: a package-relative `.png` path (packaged as `@mipmap/solor_app_icon`), an Android resource reference (`@mipmap/...` or `@drawable/...`), or an adaptive icon table `{ foreground, background, monochrome?, legacy? }` (see fields below). |
+| `alternate-icons` | `table` | Optional map of `<name> = <icon>` entries for runtime launcher icon switching via `<activity-alias>`. Keys must match `[a-z][a-z0-9_]*` and cannot be `"default"`. Each value accepts the same string or adaptive icon table formats as `icon`. |
 | `permissions` | `array` | Optional list of app-owned Android permissions. Each entry is either a permission name string or a table `{ name, max-sdk?, never-for-location? }` (`max-sdk` positive integer, `never-for-location` boolean). Merged with feature-declared permissions from `solor-android`. |
 | `share-mime-types` | `array<string>` | Optional list of MIME types (for example `"text/plain"`, `"image/*"`) generating `ACTION_SEND` and `ACTION_SEND_MULTIPLE` intent filters. |
 | `deep-links` | `array<table>` | Optional `[[package.metadata.solor.android.deep-links]]` entries generating `ACTION_VIEW` intent filters (see fields below). |
-| `gradle` | `table` | Optional `[package.metadata.solor.android.gradle]` block for an app-owned Gradle project (see fields below). Cannot be combined with managed `application-id`, `icon`, `permissions`, `share-mime-types`, or `deep-links`; declare those directly in the app-owned Gradle project. |
+| `gradle` | `table` | Optional `[package.metadata.solor.android.gradle]` block for an app-owned Gradle project (see fields below). Cannot be combined with managed `application-id`, `icon`, `alternate-icons`, `permissions`, `share-mime-types`, or `deep-links`; declare those directly in the app-owned Gradle project. |
+
+### Adaptive icon table (`icon` and `alternate-icons.<name>`)
+
+| Key | Type | Validation and behavior |
+| --- | --- | --- |
+| `foreground` | `string` | Required foreground layer: package-relative `.png` or XML drawable (`.xml`), or `@drawable/...` / `@mipmap/...` resource reference. |
+| `background` | `string` | Required background layer: hex color (`#RGB`, `#ARGB`, `#RRGGBB`, `#AARRGGBB`), package-relative `.png` or XML drawable (`.xml`), or `@color/...` / `@drawable/...` / `@mipmap/...` reference. |
+| `monochrome` | `string` | Optional Android 13+ themed icon layer: package-relative `.png` or XML drawable (`.xml`), or `@drawable/...` / `@mipmap/...` reference. |
+| `legacy` | `string` | Optional package-relative `.png` fallback written to `mipmap-nodpi/`. Required when targeting `--min-sdk` below `26`. |
 
 ### `[[package.metadata.solor.android.deep-links]]`
 
@@ -203,12 +213,20 @@ Read by `solor run android` and `solor build android`. For managed builds, optio
 ```toml
 [package.metadata.solor.android]
 application-id = "com.example.notes"
-icon = "assets/android-icon.png"
 permissions = [
   "android.permission.CAMERA",
   { name = "android.permission.BLUETOOTH_SCAN", never-for-location = true },
 ]
 share-mime-types = ["text/plain", "image/*"]
+
+[package.metadata.solor.android.icon]
+foreground = "assets/android-icon-fg.png"
+background = "#18181B"
+monochrome = "assets/android-icon-mono.xml"
+
+[package.metadata.solor.android.alternate-icons.dark]
+foreground = "assets/android-icon-dark-fg.png"
+background = "#09090B"
 
 [[package.metadata.solor.android.deep-links]]
 schemes = ["https"]

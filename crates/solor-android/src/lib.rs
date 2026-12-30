@@ -3,6 +3,7 @@
 
 mod accessibility;
 mod accessibility_model;
+mod app_icon;
 #[cfg(feature = "audio")]
 mod audio;
 #[cfg(feature = "audio-routing")]
@@ -64,6 +65,7 @@ use std::{
 };
 use window_state::{LifecycleState, PresentationState};
 
+pub use app_icon::{AppIconApply, available_app_icons, current_app_icon, set_app_icon};
 #[cfg(feature = "audio")]
 pub use audio::SystemAudioBackend;
 #[cfg(feature = "video")]

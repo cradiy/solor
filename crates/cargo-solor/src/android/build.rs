@@ -303,6 +303,7 @@ pub(super) fn build(
     property(&mut command, "solorHost", &host);
     property(&mut command, "solorLibraries", &libraries);
     property(&mut command, "solorNdk", &ndk);
+    app_config.validate_min_sdk(min_sdk)?;
     app_config.configure(
         &project,
         &feature_manifest.unwrap_or_default(),

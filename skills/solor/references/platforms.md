@@ -119,7 +119,7 @@ For the default managed project, declare the application ID in the selected Carg
 application-id = "com.example.notes"
 ```
 
-Keep app-provided Kotlin in `android/kotlin` and resources in `android/res`, relative to the package. Under `[package.metadata.solor.android]`, use `activity` for a custom Activity class and `icon` for a PNG path or an Android resource reference. Use `solor_platform::android::with_activity` for a narrowly scoped call to application-owned native code.
+Keep app-provided Kotlin in `android/kotlin` and resources in `android/res`, relative to the package. Under `[package.metadata.solor.android]`, use `activity` for a custom Activity class, `icon` for a PNG path, resource reference, or adaptive icon table (`foreground`, `background`, optional `monochrome`/`legacy`), and `alternate-icons` to declare `<activity-alias>` entries for runtime launcher icon switching via `solor_platform::android::{available_app_icons, current_app_icon, set_app_icon, AppIconApply}` (defaults to applying on background `onStop` to avoid foreground kills). Use `solor_platform::android::with_activity` for a narrowly scoped call to application-owned native code.
 
 Enable the Cargo feature for a Solor Android capability first. The managed build uses the enabled `solor-android` features to add their manifest declarations, such as permissions, receivers or services. Declare additional app-owned permissions in `[package.metadata.solor.android]`. When Android requires a runtime grant for an app-owned permission, request it through `solor_platform::android::request_permissions` and handle denial.
 
