@@ -49,6 +49,8 @@ use wgpu::{BufferUsages, TextureFormat};
 pub struct Renderer {
     timer: Option<Box<timing::Timer>>,
     cache_budget: GpuCacheBudget,
+    #[cfg(not(target_arch = "wasm32"))]
+    window_previews: bool,
     layer_activity: cache::Activity,
     canvas_activity: cache::Activity,
     snapshot_allocations: u64,
@@ -288,6 +290,8 @@ impl Renderer {
             masks: Default::default(),
             timer: None,
             cache_budget: Default::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            window_previews: false,
             layer_activity: Default::default(),
             canvas_activity: Default::default(),
             snapshot_allocations: 0,
@@ -979,7 +983,7 @@ impl Renderer {
                         if rounded_clip.is_none()
                             && let Some(rect) =
                                 SvgRegion::preview_bounds(asset, (*origin, *extent), scale)
-                            && path::record_svg(asset, ink, rect, bounds, size, quads, stops)
+                            && self.record_svg(asset, ink, rect, (bounds, size), quads, stops)
                         {
                             if quads.len() > first {
                                 batch(

@@ -41,12 +41,24 @@ struct SharedPipelinesInner {
     border: [OnceCell<wgpu::RenderPipeline>; 2],
     shadow: OnceCell<wgpu::RenderPipeline>,
     path: OnceCell<wgpu::RenderPipeline>,
+    #[cfg(not(target_arch = "wasm32"))]
+    path_task: RefCell<Option<std::thread::JoinHandle<wgpu::RenderPipeline>>>,
     image_path: OnceCell<wgpu::RenderPipeline>,
     underline: OnceCell<wgpu::RenderPipeline>,
     composite: [OnceCell<wgpu::RenderPipeline>; layers::Composite::DestinationOut as usize + 1],
     canvas_clear: OnceCell<wgpu::RenderPipeline>,
     backdrop: OnceCell<backdrop::FilterPipelines>,
     pairs: RefCell<PairPipelineCache>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Drop for SharedPipelinesInner {
+    fn drop(&mut self) {
+        // The driver must finish using the device before the host tears it down.
+        if let Some(worker) = self.path_task.get_mut().take() {
+            let _ = worker.join();
+        }
+    }
 }
 
 impl SharedPipelines {
@@ -124,6 +136,8 @@ impl SharedPipelines {
             border: Default::default(),
             shadow: OnceCell::new(),
             path: OnceCell::new(),
+            #[cfg(not(target_arch = "wasm32"))]
+            path_task: Default::default(),
             image_path: OnceCell::new(),
             underline: OnceCell::new(),
             composite: Default::default(),
@@ -218,29 +232,80 @@ impl SharedPipelines {
         })
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn preparing_path(&self) -> bool {
+        self.0
+            .path_task
+            .borrow()
+            .as_ref()
+            .is_some_and(|worker| !worker.is_finished())
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn prepare_path(&self, device: &wgpu::Device) -> bool {
+        if self.0.path.get().is_some() {
+            return true;
+        }
+        let mut task = self.0.path_task.borrow_mut();
+        if let Some(worker) = task.as_ref() {
+            return worker.is_finished();
+        }
+        let device = device.clone();
+        let layout = self.0.layout.clone();
+        let format = self.0.format;
+        match std::thread::Builder::new()
+            .name("solor-path".into())
+            .spawn(move || Self::build_path(&device, &layout, format))
+        {
+            Ok(worker) => {
+                *task = Some(worker);
+                return false;
+            }
+            Err(error) => {
+                log::warn!("failed to prepare GPU path pipeline in background: {error}")
+            }
+        }
+        true
+    }
+
     pub(super) fn path(&self, device: &wgpu::Device) -> &wgpu::RenderPipeline {
         self.0.path.get_or_init(|| {
-            module_pipeline(
-                device,
-                &self.0.layout,
-                self.0.format,
-                concat!(
-                    include_str!("vertex.wgsl"),
-                    include_str!("coverage.wgsl"),
-                    "\n",
-                    include_str!("gradient.wgsl"),
-                    "\n",
-                    include_str!("brush.wgsl"),
-                    "\n",
-                    include_str!("path_brush.wgsl"),
-                    "\n",
-                    include_str!("path.wgsl")
-                )
-                .to_owned(),
-                "solor_",
-                wgpu::BlendState::ALPHA_BLENDING,
-            )
+            #[cfg(not(target_arch = "wasm32"))]
+            if let Some(worker) = self.0.path_task.take() {
+                if let Ok(pipeline) = worker.join() {
+                    return pipeline;
+                }
+                log::warn!("GPU path compilation worker failed");
+            }
+            Self::build_path(device, &self.0.layout, self.0.format)
         })
+    }
+
+    fn build_path(
+        device: &wgpu::Device,
+        layout: &wgpu::PipelineLayout,
+        format: TextureFormat,
+    ) -> wgpu::RenderPipeline {
+        module_pipeline(
+            device,
+            layout,
+            format,
+            concat!(
+                include_str!("vertex.wgsl"),
+                include_str!("coverage.wgsl"),
+                "\n",
+                include_str!("gradient.wgsl"),
+                "\n",
+                include_str!("brush.wgsl"),
+                "\n",
+                include_str!("path_brush.wgsl"),
+                "\n",
+                include_str!("path.wgsl")
+            )
+            .to_owned(),
+            "solor_",
+            wgpu::BlendState::ALPHA_BLENDING,
+        )
     }
 
     pub(super) fn image_path(&self, device: &wgpu::Device) -> &wgpu::RenderPipeline {

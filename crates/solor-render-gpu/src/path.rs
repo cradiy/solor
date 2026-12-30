@@ -1,7 +1,5 @@
 mod svg;
 
-pub(super) use svg::record_svg;
-
 use super::{FrameImages, Material, Renderer, TextureSource, brush::Brush, effect};
 use anyhow::{Result, ensure};
 use solor::{

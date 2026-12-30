@@ -12,56 +12,75 @@ use usvg::{
     tiny_skia_path::{self, PathSegment, PathStroker},
 };
 
-pub(crate) fn record_svg(
-    asset: &SvgAsset,
-    ink: Option<&Ink>,
-    [x, y, width, height]: [f64; 4],
-    visible: Clip,
-    size: DeviceSize,
-    quads: &mut Vec<[[f32; 4]; 6]>,
-    edges: &mut Vec<[[f32; 4]; 2]>,
-) -> bool {
-    // Translucent tints must be applied once to the combined silhouette.
-    let tint = match ink {
-        None => None,
-        Some(Ink::Solid(c)) if c.alpha == 255 => Some(*c),
-        _ => return false,
-    };
-    let tree = asset.tree();
-    if !tree.patterns().is_empty() || !tree.clip_paths().is_empty() {
-        return false;
+impl super::Renderer {
+    pub(crate) fn record_svg(
+        &self,
+        asset: &SvgAsset,
+        ink: Option<&Ink>,
+        [x, y, width, height]: [f64; 4],
+        (visible, size): (Clip, DeviceSize),
+        quads: &mut Vec<[[f32; 4]; 6]>,
+        edges: &mut Vec<[[f32; 4]; 2]>,
+    ) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        let interactive = self.window_previews && self.svg_cache_pixels(ink.is_some()) > 0;
+        #[cfg(not(target_arch = "wasm32"))]
+        if interactive && self.pipelines.preparing_path() {
+            return false;
+        }
+        // Translucent tints must be applied once to the combined silhouette.
+        let tint = match ink {
+            None => None,
+            Some(Ink::Solid(c)) if c.alpha == 255 => Some(*c),
+            _ => return false,
+        };
+        let tree = asset.tree();
+        if !tree.patterns().is_empty() || !tree.clip_paths().is_empty() {
+            return false;
+        }
+        let transform = Transform::from_row(
+            (width / f64::from(tree.size().width())) as f32,
+            0.,
+            0.,
+            (height / f64::from(tree.size().height())) as f32,
+            x as f32,
+            y as f32,
+        );
+        let start = (quads.len(), edges.len());
+        let mut preview = Preview {
+            transform,
+            tint,
+            visible,
+            size,
+            quads,
+            edges,
+            // Bound subdivision memory separately from the area covered by overlapping paths.
+            remaining_items: 32 * 1024,
+            // Outlining dense linework can cost more than reusing a raster preview.
+            remaining_stroke_segments: 96,
+            remaining_edge_samples: 32.
+                * (visible.right - visible.left) as f64
+                * (visible.bottom - visible.top) as f64,
+        };
+        let complete = preview.group(tree.root()).is_some();
+        #[cfg(not(target_arch = "wasm32"))]
+        let complete = if interactive
+            && (preview.remaining_items == 0
+                || preview.remaining_stroke_segments < 0
+                || preview.remaining_edge_samples < 0.
+                || (complete && preview.quads.len() > start.0))
+        {
+            // A dense image can become a few visible paths as the user zooms in.
+            self.pipelines.prepare_path(&self.device) && complete
+        } else {
+            complete
+        };
+        if !complete {
+            quads.truncate(start.0);
+            edges.truncate(start.1);
+        }
+        complete
     }
-    let transform = Transform::from_row(
-        (width / f64::from(tree.size().width())) as f32,
-        0.,
-        0.,
-        (height / f64::from(tree.size().height())) as f32,
-        x as f32,
-        y as f32,
-    );
-    let start = (quads.len(), edges.len());
-    let mut preview = Preview {
-        transform,
-        tint,
-        visible,
-        size,
-        quads,
-        edges,
-        // Bound subdivision memory separately from the area covered by overlapping paths.
-        remaining_items: 32 * 1024,
-        // Outlining dense linework can cost more than reusing a raster preview.
-        remaining_stroke_segments: 96,
-        remaining_edge_samples: 32.
-            * (visible.right - visible.left) as f64
-            * (visible.bottom - visible.top) as f64,
-    };
-    if preview.group(tree.root()).is_some() {
-        return true;
-    }
-    // A late unsupported paint must not leave any part under the raster fallback.
-    quads.truncate(start.0);
-    edges.truncate(start.1);
-    false
 }
 
 struct Preview<'a> {
@@ -72,7 +91,7 @@ struct Preview<'a> {
     quads: &'a mut Vec<[[f32; 4]; 6]>,
     edges: &'a mut Vec<[[f32; 4]; 2]>,
     remaining_items: usize,
-    remaining_stroke_segments: usize,
+    remaining_stroke_segments: isize,
     remaining_edge_samples: f64,
 }
 
@@ -136,9 +155,10 @@ impl Preview<'_> {
         if stroke.dasharray().is_some() {
             return None;
         }
-        self.remaining_stroke_segments = self
-            .remaining_stroke_segments
-            .checked_sub(path.data().len())?;
+        self.remaining_stroke_segments -= path.data().len() as isize;
+        if self.remaining_stroke_segments < 0 {
+            return None;
+        }
         // Build the outline before applying the SVG transform so skew and nonuniform
         // scaling also affect the pen, caps and joins.
         let scale = PathStroker::compute_resolution_scale(&transform);
