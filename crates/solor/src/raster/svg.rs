@@ -60,14 +60,17 @@ impl SvgRegion {
         max_dimension: u32,
     ) -> Result<Self> {
         if asset.zoom_preview
-            && let Some(region) = Self::preview(asset, origin, size, scale, visible)
+            && let Some(region) = Self::preview(
+                asset,
+                (origin, size),
+                scale,
+                visible,
+                target,
+                cache_pixels,
+                max_dimension,
+            )
         {
-            let pixels = region.raster.size();
-            if pixels.width.max(pixels.height) <= max_dimension
-                && u64::from(pixels.width) * u64::from(pixels.height) <= cache_pixels
-            {
-                return Ok(region);
-            }
+            return Ok(region);
         }
         let viewport = SvgRaster::viewport(scale.bounds(origin, size), size, scale);
         let source = SvgRaster::source(
@@ -87,10 +90,12 @@ impl SvgRegion {
 
     fn preview(
         asset: &SvgAsset,
-        origin: Origin,
-        size: Size,
+        (origin, size): (Origin, Size),
         scale: RasterScale,
         visible: Clip,
+        target: DeviceSize,
+        cache_pixels: u64,
+        max_dimension: u32,
     ) -> Option<Self> {
         let tree = asset.tree();
         let width = f64::from(size.width) * scale.0;
@@ -107,35 +112,64 @@ impl SvgRegion {
         } else {
             base
         };
-        let axis = |origin: f64, size: f64, start: i64, end: i64| {
-            let full = (level * size / extent).round() as i64;
+        struct Window {
+            full: f64,
+            span: f64,
+            margin: f64,
+            len: f64,
+        }
+        let window = |size: f64, start: i64, end: i64, limit: u32| {
+            let full = (level * size / extent).round();
+            let span = start.abs_diff(end).min(u64::from(limit));
+            // A moving edge changes the visible span even when the texels stay fixed.
+            let step = (span.next_power_of_two() / 4).max(1);
+            let bucket = (span.div_ceil(step) * step).min(u64::from(limit)) as f64;
+            let margin = (bucket / 16.).ceil().max(4.);
+            let len = full.min((0.75 * bucket + 2. * margin).ceil());
+            Window {
+                full,
+                span: span as f64,
+                margin,
+                len,
+            }
+        };
+        let horizontal = window(width, visible.left, visible.right, target.width);
+        let vertical = window(height, visible.top, visible.bottom, target.height);
+        // Bound the work of a level change to one megapixel, including the pan margin.
+        let (w, h) = (horizontal.len, vertical.len);
+        let pixels = cache_pixels.min(1024 * 1024);
+        let fit = (pixels as f64 / (w * h))
+            .sqrt()
+            .min(f64::from(max_dimension) / w.max(h))
+            .min(1.);
+        let axis = |origin: f64, size: f64, start: i64, window: Window| {
+            let span = window.span;
+            let full = (window.full * fit).floor() as i64;
+            let len = (window.len * fit).floor() as i64;
+            let margin = (window.margin * fit).floor().max(1.);
             let density = full as f64 / size;
-            let span = start.abs_diff(end) as f64;
-            let margin = (span / 16.).ceil().max(4.);
-            let len = full.min((0.75 * span + 2. * margin).ceil() as i64);
+            if len < 1 || (len < full && (len as f64) < span * density + margin + 2.) {
+                return None;
+            }
             let center = (start as f64 + span / 2. - origin) * density;
             let snap = ((center - len as f64 / 2.) / margin).round() * margin;
             let offset = (snap as i64).clamp(0, full - len);
-            (
+            Some((
                 full,
                 offset,
                 offset + len,
                 origin + offset as f64 / density,
                 density,
-            )
+            ))
         };
         let (w, left, right, x, dx) = axis(
             f64::from(origin.x) * scale.0,
             width,
             visible.left,
-            visible.right,
-        );
-        let (h, top, bottom, y, dy) = axis(
-            f64::from(origin.y) * scale.0,
-            height,
-            visible.top,
-            visible.bottom,
-        );
+            horizontal,
+        )?;
+        let (h, top, bottom, y, dy) =
+            axis(f64::from(origin.y) * scale.0, height, visible.top, vertical)?;
         let viewport = Clip {
             left: 0,
             top: 0,

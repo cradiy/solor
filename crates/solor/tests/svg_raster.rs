@@ -4,8 +4,56 @@
 use anyhow::Result;
 use solor::{
     SvgAsset,
-    raster::{Clip, svg::SvgRaster},
+    layout::{Origin, Size},
+    px,
+    raster::{
+        Clip, DeviceSize, RasterScale,
+        svg::{SvgRaster, SvgRegion},
+    },
 };
+
+#[test]
+fn large_zoom_preview_covers_moving_edges_without_rebuilding_the_raster() -> Result<()> {
+    let asset = SvgAsset::from_bytes(
+        br#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="12"><rect width="16" height="12"/></svg>"#,
+    )?.with_zoom_preview(true);
+    let target = DeviceSize {
+        width: 3840,
+        height: 2160,
+    };
+    let scale = RasterScale(2.);
+    let select = |zoom: f32, right: f32| {
+        let size = Size {
+            width: px(16. * zoom),
+            height: px(12. * zoom),
+        };
+        let origin = Origin {
+            x: px(right / 2.) - size.width,
+            y: px(1080.) - size.height,
+        };
+        let visible = scale.bounds(origin, size).intersect(Clip::canvas(target));
+        SvgRegion::select(
+            &asset,
+            (origin, size),
+            scale,
+            visible,
+            target,
+            512 * 1024,
+            900,
+        )
+    };
+    let a = select(1024., 3840.)?;
+    let b = select(1028., 3824.)?;
+    assert!(a.raster == b.raster);
+    let size = b.raster.size();
+    assert!(size.width.max(size.height) <= 900 && size.width * size.height <= 512 * 1024);
+    for (axis, pixels, edge) in [(0, size.width, 3824.), (1, size.height, 2160.)] {
+        assert!(b.origin[axis] <= 0.);
+        let end = b.origin[axis] + f64::from(pixels) / b.density[axis];
+        assert!((end - edge).abs() < 0.001);
+    }
+    Ok(())
+}
 
 #[test]
 fn zoomed_region_preserves_nested_opacity_clip_and_horizontal_strokes() -> Result<()> {
