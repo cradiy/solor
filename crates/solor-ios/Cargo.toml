@@ -1,0 +1,92 @@
+[package]
+name = "solor-ios"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "iOS and iPadOS platform implementation for Solor using UIKit, Core Animation, and Metal"
+
+[features]
+gpu = ["dep:solor-render-gpu", "dep:wgpu", "dep:pollster"]
+
+[lints]
+workspace = true
+
+[dependencies]
+solor.workspace = true
+
+[target.'cfg(target_os = "ios")'.dependencies]
+anyhow.workspace = true
+block2 = "0.6.2"
+dispatch2 = "0.3.1"
+log.workspace = true
+objc2 = "0.6.5"
+objc2-core-foundation = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "CFBase",
+    "CFCGTypes",
+    "CFData",
+    "CFString",
+] }
+objc2-core-graphics = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "CGColorSpace",
+    "CGDataProvider",
+    "CGImage",
+] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "NSArray",
+    "NSDictionary",
+    "NSEnumerator",
+    "NSNotification",
+    "NSObjCRuntime",
+    "NSObject",
+    "NSOperation",
+    "NSRunLoop",
+    "NSSet",
+    "NSString",
+    "NSTimer",
+    "NSURL",
+    "block2",
+    "objc2-core-foundation",
+] }
+objc2-quartz-core = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "CADisplayLink",
+    "CAFrameRateRange",
+    "CALayer",
+    "CAMetalLayer",
+    "CATransaction",
+    "objc2-core-foundation",
+] }
+objc2-ui-kit = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "UIAccessibility",
+    "UIApplication",
+    "UIColor",
+    "UIEvent",
+    "UIFont",
+    "UIGeometry",
+    "UIInterface",
+    "UIResponder",
+    "UIScene",
+    "UISceneConfiguration",
+    "UISceneDefinitions",
+    "UISceneOptions",
+    "UISceneSession",
+    "UIScreen",
+    "UITouch",
+    "UITraitCollection",
+    "UIView",
+    "UIViewController",
+    "UIWindow",
+    "UIWindowScene",
+    "block2",
+    "objc2-core-foundation",
+    "objc2-quartz-core",
+] }
+pollster = { workspace = true, optional = true }
+solor-render-cpu.workspace = true
+solor-render-gpu = { workspace = true, optional = true }
+wgpu = { workspace = true, optional = true, features = ["metal"] }

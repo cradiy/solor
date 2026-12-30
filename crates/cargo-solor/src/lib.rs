@@ -1,6 +1,7 @@
 //! Command-line tools for Solor applications.
 
 mod android;
+mod ios;
 mod server;
 mod skills;
 mod toolchain;
@@ -33,6 +34,8 @@ enum Action {
     Doctor(Doctor),
     /// List Android devices or start an Android Virtual Device.
     Android(Android),
+    /// List iOS Simulator runtimes and devices.
+    Ios(Ios),
     /// List or install embedded Solor agent skills.
     Skills(Skills),
 }
@@ -47,6 +50,12 @@ struct Skills {
 struct Android {
     #[command(subcommand)]
     action: android::Action,
+}
+
+#[derive(Args)]
+struct Ios {
+    #[command(subcommand)]
+    action: ios::Action,
 }
 
 #[derive(Args)]
@@ -72,9 +81,15 @@ struct Run {
     /// Start an Android Virtual Device without a window.
     #[arg(long, conflicts_with = "device")]
     headless: bool,
-    /// Follow logcat for the launched Android activity's process.
+    /// Follow application logs (Android logcat or iOS Simulator console).
     #[arg(long)]
     log: bool,
+    /// Select an iOS / iPadOS Simulator by name or UDID.
+    #[arg(long, value_name = "NAME_OR_UDID")]
+    sim: Option<String>,
+    /// Override the iOS CFBundleIdentifier declared in Cargo.toml.
+    #[arg(long, value_name = "ID")]
+    bundle_id: Option<String>,
 }
 
 #[derive(Args)]
@@ -202,6 +217,7 @@ enum DoctorPlatform {
     Web,
     Desktop,
     Android,
+    Ios,
 }
 
 #[derive(Args, Clone)]
@@ -283,6 +299,7 @@ enum Platform {
     Web,
     Desktop,
     Android,
+    Ios,
 }
 
 impl Platform {
@@ -291,6 +308,7 @@ impl Platform {
             Self::Web => "Web",
             Self::Desktop => "Desktop",
             Self::Android => "Android",
+            Self::Ios => "iOS",
         }
     }
 }
@@ -331,16 +349,19 @@ pub fn run_cli() -> Result<()> {
         }) => build_android(options),
         Action::Doctor(options) => doctor(options),
         Action::Android(options) => android::run(options.action),
+        Action::Ios(options) => ios::run(options.action),
         Action::Skills(options) => skills::run(options.action),
     }
 }
 
 fn run(options: Run) -> Result<()> {
-    let android_flags = options.device.is_some()
+    let ios_flags = options.sim.is_some() || options.bundle_id.is_some();
+    let android_only_flags = options.device.is_some()
         || options.avd.is_some()
         || options.headless
-        || options.log
         || options.android.is_specified();
+    let android_flags = android_only_flags
+        || (options.log && options.platform != Some(Platform::Ios) && !ios_flags);
     let web_flags = options.build.renderer.is_some()
         || options.build.split_pages
         || options.port.is_some()
@@ -350,7 +371,13 @@ fn run(options: Run) -> Result<()> {
         !(android_flags && web_flags),
         "Android flags cannot be combined with Web flags"
     );
-    let implied = if android_flags {
+    ensure!(
+        !(ios_flags && (android_only_flags || web_flags)),
+        "iOS flags cannot be combined with Android or Web flags"
+    );
+    let implied = if ios_flags {
+        Some(Platform::Ios)
+    } else if android_flags {
         Some(Platform::Android)
     } else if web_flags {
         Some(Platform::Web)
@@ -378,6 +405,7 @@ fn run(options: Run) -> Result<()> {
             metadata.target_directory.as_std_path(),
         ),
         Platform::Android => android::run_app(&options, choice, &metadata),
+        Platform::Ios => ios::run_app(&options, choice, &metadata),
         Platform::Desktop => {
             let mut command = options.build.cargo("run", choice.package);
             if let Some(id) = configured_application_id(choice.package)? {
@@ -489,6 +517,10 @@ fn doctor(options: Doctor) -> Result<()> {
         DoctorPlatform::Web => Platform::Web,
         DoctorPlatform::Desktop => Platform::Desktop,
         DoctorPlatform::Android => return android::doctor(&options.abi),
+        DoctorPlatform::Ios => {
+            ensure!(options.abi.is_empty(), "--abi requires doctor android");
+            return ios::doctor();
+        }
     };
     ensure!(options.abi.is_empty(), "--abi requires doctor android");
     let metadata = options
@@ -580,10 +612,16 @@ fn discover<'a>(
                 || dependencies
                     .clone()
                     .any(|dependency| dependency.name.as_str() == "solor-platform");
+            let ios = (cfg!(target_os = "macos") || selected == Some(Platform::Ios))
+                && ((target.is_example() && package.name.as_str() == "solor-platform")
+                    || dependencies.clone().any(|dependency| {
+                        matches!(dependency.name.as_str(), "solor-platform" | "solor-ios")
+                    }));
             for (platform, available) in [
                 (Platform::Web, web),
                 (Platform::Desktop, desktop),
                 (Platform::Android, android),
+                (Platform::Ios, ios),
             ] {
                 if available && selected.is_none_or(|selected| selected == platform) {
                     choices.push(Choice {

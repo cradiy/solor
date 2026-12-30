@@ -2841,6 +2841,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "objc2-ui-kit"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d87d638e33c06f577498cbcc50491496a3ed4246998a7fbba7ccb98b1e7eab22"
+dependencies = [
+ "bitflags",
+ "block2",
+ "objc2",
+ "objc2-core-foundation",
+ "objc2-foundation",
+ "objc2-quartz-core",
+]
+
+[[package]]
 name = "objc2-uniform-type-identifiers"
 version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3867,6 +3881,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "solor-ios"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "block2",
+ "dispatch2",
+ "log",
+ "objc2",
+ "objc2-core-foundation",
+ "objc2-core-graphics",
+ "objc2-foundation",
+ "objc2-quartz-core",
+ "objc2-ui-kit",
+ "pollster",
+ "solor",
+ "solor-render-cpu",
+ "solor-render-gpu",
+ "wgpu",
+]
+
+[[package]]
 name = "solor-linux"
 version = "0.1.0"
 dependencies = [
@@ -4064,6 +4099,7 @@ dependencies = [
  "solor",
  "solor-android",
  "solor-io",
+ "solor-ios",
  "solor-linux",
  "solor-macos",
  "solor-macros",

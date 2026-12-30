@@ -25,8 +25,14 @@ pub(super) async fn open_url(url: &str) -> Result<()> {
     solor_android::open_url(url)
 }
 
+#[cfg(target_os = "ios")]
+pub(super) async fn open_url(url: &str) -> Result<()> {
+    solor_ios::open_url(url)
+}
+
 #[cfg(not(any(
     target_os = "android",
+    target_os = "ios",
     all(target_arch = "wasm32", target_os = "unknown")
 )))]
 pub(super) async fn open_url(_: &str) -> Result<()> {
@@ -39,6 +45,7 @@ pub(super) async fn open_url(_: &str) -> Result<()> {
 
 #[cfg(any(
     target_os = "android",
+    target_os = "ios",
     all(target_arch = "wasm32", target_os = "unknown")
 ))]
 pub(super) fn select() -> Result<Host> {
@@ -47,6 +54,7 @@ pub(super) fn select() -> Result<Host> {
 
 #[cfg(not(any(
     target_os = "android",
+    target_os = "ios",
     all(target_arch = "wasm32", target_os = "unknown")
 )))]
 pub(super) fn select() -> Result<Host> {
@@ -93,7 +101,7 @@ impl Host {
     pub(super) fn run(&self, _: impl FnOnce(Windows) -> Result<()>) -> Result<()> {
         Err(Error::new(
             ErrorKind::Unsupported,
-            "the application event loop is available on desktop; use run_window on Android and Web",
+            "the application event loop is available on desktop; use run_window on Android, iOS and Web",
         )
         .into())
     }

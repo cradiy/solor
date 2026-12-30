@@ -430,6 +430,7 @@ fn default_renderer() -> Renderer {
         feature = "gpu",
         any(
             target_os = "android",
+            target_os = "ios",
             all(target_arch = "wasm32", target_os = "unknown")
         )
     )) {
@@ -439,6 +440,7 @@ fn default_renderer() -> Renderer {
         feature = "gpu",
         not(any(
             target_os = "android",
+            target_os = "ios",
             all(target_arch = "wasm32", target_os = "unknown")
         ))
     ))]
@@ -827,8 +829,35 @@ impl SystemPlatform {
             let result = solor_android::run_window(options, ui, root);
             result
         }
+        #[cfg(target_os = "ios")]
+        {
+            anyhow::ensure!(
+                options.parent.is_none() && !options.modal,
+                "iOS windows cannot have a native parent or be modal"
+            );
+            let renderer = options.renderer.unwrap_or(self.renderer);
+            #[cfg(not(feature = "gpu"))]
+            anyhow::ensure!(
+                renderer != Renderer::Gpu,
+                "GPU rendering requires enabling the `gpu` feature on `solor-platform`"
+            );
+            let options = options.renderer(renderer);
+            let mut ui = configured_ui(ui, &self.assets);
+            ui.set_system_font_provider(solor_ios::system_ui_font);
+            #[cfg(feature = "gpu")]
+            let result = solor_ios::run_with_gpu_requirements(
+                options,
+                ui,
+                root,
+                self.host.gpu_requirements.clone(),
+            );
+            #[cfg(not(feature = "gpu"))]
+            let result = solor_ios::run_window(options, ui, root);
+            result
+        }
         #[cfg(not(any(
             target_os = "android",
+            target_os = "ios",
             all(target_arch = "wasm32", target_os = "unknown")
         )))]
         {
