@@ -56,6 +56,44 @@ fn large_zoom_preview_covers_moving_edges_without_rebuilding_the_raster() -> Res
 }
 
 #[test]
+fn cropped_gradient_preserves_a_one_pixel_hole_and_foreground_paint() -> Result<()> {
+    let asset = SvgAsset::from_bytes(
+        br##"
+        <svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024">
+          <defs><linearGradient id="g">
+            <stop stop-color="red"/><stop offset="1" stop-color="blue"/>
+          </linearGradient></defs>
+          <rect width="1024" height="1024" fill="lime"/>
+          <path fill="url(#g)" fill-rule="evenodd" d="M0 0H1024V1024H0Z M265 267h1v1h-1Z"/>
+          <rect y="300" width="1024" height="3" fill="white"/>
+        </svg>"##,
+    )?;
+    let viewport = Clip {
+        left: 0,
+        top: 0,
+        right: 1024,
+        bottom: 1024,
+    };
+    let full = SvgRaster::new(&asset, viewport, viewport)?.rgba()?;
+    for left in [256, 512] {
+        let crop = Clip {
+            left,
+            top: 256,
+            right: left + 256,
+            bottom: 512,
+        };
+        let rgba = SvgRaster::new(&asset, viewport, crop)?.rgba()?;
+        for (i, pixel) in rgba.as_chunks::<4>().0.iter().enumerate() {
+            let x = left as usize + i % 256;
+            let y = 256 + i / 256;
+            let start = (y * 1024 + x) * 4;
+            assert_eq!(pixel, &full[start..start + 4], "at ({x}, {y})");
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn zoomed_region_preserves_nested_opacity_clip_and_horizontal_strokes() -> Result<()> {
     let asset = SvgAsset::from_bytes(
         br##"

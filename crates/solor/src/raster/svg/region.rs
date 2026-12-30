@@ -5,18 +5,79 @@ use resvg::tiny_skia::{
 use usvg::{Group, Node};
 
 pub(super) fn render(tree: &usvg::Tree, transform: Transform, target: &mut Pixmap) {
-    if children(tree.root(), transform, target).is_none() {
+    let nodes = tree.root().children();
+    let first = draw_covering_gradient(tree, transform, target);
+    if children(&nodes[first..], transform, target).is_none() {
         target.data_mut().fill(0);
         resvg::render(tree, transform, &mut target.as_mut());
     }
 }
 
+// Probe the topmost likely cover on the empty destination. A coarse mask only
+// rules out candidates. Even a single partially covered pixel needs the layers below.
+fn draw_covering_gradient(tree: &usvg::Tree, transform: Transform, target: &mut Pixmap) -> usize {
+    if tree.linear_gradients().is_empty() && tree.radial_gradients().is_empty() {
+        return 0;
+    }
+    let width = target.width() as f32;
+    let height = target.height() as f32;
+    for (index, node) in tree.root().children().iter().enumerate().skip(1).rev() {
+        let Node::Path(path) = node else { continue };
+        let Some(fill) = path.fill() else { continue };
+        let stops = match fill.paint() {
+            usvg::Paint::LinearGradient(g) => g.stops(),
+            usvg::Paint::RadialGradient(g) => g.stops(),
+            _ => continue,
+        };
+        if !path.is_visible() || path.stroke().is_some() || fill.opacity().get() != 1. {
+            continue;
+        }
+        let Some(bounds) = path.bounding_box().transform(transform) else {
+            continue;
+        };
+        if bounds.left() > 0.
+            || bounds.top() > 0.
+            || bounds.right() < width
+            || bounds.bottom() < height
+            || stops.iter().any(|stop| stop.opacity().get() != 1.)
+        {
+            continue;
+        }
+        let Some(mut mask) = Mask::new(8, 8) else {
+            break;
+        };
+        mask.fill_path(
+            path.data(),
+            fill_rule(fill),
+            true,
+            transform.post_scale(8. / width, 8. / height),
+        );
+        if !uniform(mask.data(), 255) {
+            continue;
+        }
+        if draw_node(node, transform, target).is_some()
+            && target
+                .data()
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .fold(255, |a, pixel| a & pixel[3])
+                == 255
+        {
+            return index + 1;
+        }
+        target.data_mut().fill(0);
+        break;
+    }
+    0
+}
+
 // Each isolated group is clipped in its parent's coordinates before rebasing the children.
 // Reusing a root-relative limit in a nested layer can discard visible descendants.
-fn children(parent: &Group, transform: Transform, target: &mut Pixmap) -> Option<()> {
+fn children(nodes: &[Node], transform: Transform, target: &mut Pixmap) -> Option<()> {
     let extent = Rect::from_xywh(0., 0., target.width() as f32, target.height() as f32)?;
     let visible = extent.outset(2., 2.)?;
-    for node in parent.children() {
+    for node in nodes {
         if let Node::Group(group) = node {
             let local = transform.pre_concat(group.transform());
             let bounds = group.layer_bounding_box().transform(local)?.to_rect();
@@ -31,7 +92,7 @@ fn children(parent: &Group, transform: Transform, target: &mut Pixmap) -> Option
                     composite(group, local, area, target)?;
                 }
             } else {
-                children(group, local, target)?;
+                children(group.children(), local, target)?;
             }
         } else if node
             .stroke_bounding_box()
@@ -76,7 +137,7 @@ fn composite(group: &Group, transform: Transform, area: Rect, target: &mut Pixma
     let rect = area.round_out()?;
     let transform = transform.post_translate(-rect.x() as f32, -rect.y() as f32);
     let mut layer = Pixmap::new(rect.width(), rect.height())?;
-    children(group, transform, &mut layer)?;
+    children(group.children(), transform, &mut layer)?;
     let Some(bounds) = painted_bounds(&layer, rect.x(), rect.y()) else {
         return Some(());
     };
@@ -146,6 +207,13 @@ fn uniform(bytes: &[u8], value: u8) -> bool {
     blocks.iter().all(|block| block == &[value; 128]) && tail.iter().all(|&b| b == value)
 }
 
+fn fill_rule(fill: &usvg::Fill) -> FillRule {
+    match fill.rule() {
+        usvg::FillRule::EvenOdd => FillRule::EvenOdd,
+        usvg::FillRule::NonZero => FillRule::Winding,
+    }
+}
+
 fn clip_paths(parent: &Group, transform: Transform, mask: &mut Mask) -> Option<()> {
     for node in parent.children() {
         match node {
@@ -153,13 +221,9 @@ fn clip_paths(parent: &Group, transform: Transform, mask: &mut Mask) -> Option<(
                 if !path.is_visible() {
                     continue;
                 }
-                let rule = match path.fill()?.rule() {
-                    usvg::FillRule::EvenOdd => FillRule::EvenOdd,
-                    usvg::FillRule::NonZero => FillRule::Winding,
-                };
                 mask.fill_path(
                     path.data(),
-                    rule,
+                    fill_rule(path.fill()?),
                     path.rendering_mode().use_shape_antialiasing(),
                     transform,
                 );
