@@ -3581,22 +3581,30 @@ fn compare_scrolling_svg(
         assert_eq!(misses, *warm.get_or_insert(misses), "SVG re-upload at {y}");
     }
     // The blue band crosses the viewport while the cached source stays fixed.
-    let mut warm = None;
-    for y in [-2401., -2402., -2404., -2407.] {
-        ui.context().set(placement, (px(y), px(4096.)))?;
-        ui.flush()?;
-        let frame = ui.record_frame(view)?;
-        let gpu = pixels(device, queue, renderer, &frame, size, scale)?;
-        assert!(gpu == Surface::draw_view(&frame, size, scale)?.rgba);
-        let bottom = scale.edge(f64::from(y) + 4096.) as usize;
-        let edge = bottom - scale.edge(4096.) as usize * 8 / 20;
-        let row = |y: usize| y * size.width as usize * 4;
-        assert_eq!(&gpu[row(edge - 1)..][..4], &[255; 4]);
-        assert_eq!(&gpu[row(edge)..][..4], &[0, 0, 255, 255]);
-        assert_eq!(&gpu[row(edge) + 25 * 4..][..4], &[0, 136, 0, 255]);
-        let stats = renderer.cache_stats();
-        let misses = (stats.images.misses, stats.masks.misses);
-        assert_eq!(misses, *warm.get_or_insert(misses), "SVG re-upload at {y}");
+    for (start, offsets) in [(-2400., [1., 2., 4., 7.]), (-4000., [1., 2., 3., 4.])] {
+        let mut warm = None;
+        for offset in offsets {
+            let y = start - offset;
+            ui.context().set(placement, (px(y), px(4096.)))?;
+            ui.flush()?;
+            let frame = ui.record_frame(view)?;
+            let gpu = pixels(device, queue, renderer, &frame, size, scale)?;
+            assert!(gpu == Surface::draw_view(&frame, size, scale)?.rgba);
+            let bottom = scale.edge(f64::from(y) + 4096.) as usize;
+            let (blue, white) = if bottom < size.height as usize {
+                (bottom - 1, bottom)
+            } else {
+                let top = bottom - scale.edge(4096.) as usize * 8 / 20;
+                (top, top - 1)
+            };
+            let row = |y: usize| y * size.width as usize * 4;
+            assert_eq!(&gpu[row(white)..][..4], &[255; 4]);
+            assert_eq!(&gpu[row(blue)..][..4], &[0, 0, 255, 255]);
+            assert_eq!(&gpu[row(blue) + 25 * 4..][..4], &[0, 136, 0, 255]);
+            let stats = renderer.cache_stats();
+            let misses = (stats.images.misses, stats.masks.misses);
+            assert_eq!(misses, *warm.get_or_insert(misses), "SVG re-upload at {y}");
+        }
     }
     // Pin the blue edge to the middle of the viewport, then release without resizing.
     let mut preview_misses = None;

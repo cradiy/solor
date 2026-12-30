@@ -48,6 +48,13 @@ pub struct SvgRegion {
     pub density: [f64; 2],
 }
 
+// Moving one edge changes the visible span even when the texels stay fixed.
+fn crop_span(span: u64, limit: u32, divisions: u64) -> u64 {
+    let span = span.min(u64::from(limit));
+    let step = span.div_ceil(divisions).next_power_of_two();
+    span.next_multiple_of(step).min(u64::from(limit))
+}
+
 impl SvgRegion {
     /// Selects a region for a draw, including a stable sampling margin for panning.
     pub fn select(
@@ -120,10 +127,8 @@ impl SvgRegion {
         }
         let window = |size: f64, start: i64, end: i64, limit: u32| {
             let full = (level * size / extent).round();
-            let span = start.abs_diff(end).min(u64::from(limit));
-            // A moving edge changes the visible span even when the texels stay fixed.
-            let step = (span.next_power_of_two() / 4).max(1);
-            let bucket = (span.div_ceil(step) * step).min(u64::from(limit)) as f64;
+            let span = start.abs_diff(end);
+            let bucket = crop_span(span, limit, 4) as f64;
             let margin = (bucket / 16.).ceil().max(4.);
             let len = full.min((0.75 * bucket + 2. * margin).ceil());
             Window {
@@ -240,16 +245,38 @@ impl SvgRaster {
         if area(viewport) <= target_pixels.saturating_mul(2) && fits(viewport) {
             return viewport;
         }
-        let axis = |start: i64, end: i64, origin: i64| {
-            let step = (start.abs_diff(end) / 16).max(1);
+        let axis = |start: i64, end: i64, origin: i64, far: i64, limit: u32| {
+            let span = start.abs_diff(end);
+            // Anchor a partially visible edge to the artwork, rounding only the crop.
+            if start == origin || end == far {
+                let extra = crop_span(span, limit, 8).saturating_sub(span) as i64;
+                return if start == origin {
+                    (start, end.saturating_add(extra))
+                } else {
+                    (start.saturating_sub(extra), end)
+                };
+            }
+            let step = (span / 16).max(1);
             let shift = start.abs_diff(origin) % step;
             (
                 start.saturating_sub(shift as i64),
                 end.saturating_add((step - 1 - shift) as i64),
             )
         };
-        let (left, right) = axis(visible.left, visible.right, viewport.left);
-        let (top, bottom) = axis(visible.top, visible.bottom, viewport.top);
+        let (left, right) = axis(
+            visible.left,
+            visible.right,
+            viewport.left,
+            viewport.right,
+            target.width,
+        );
+        let (top, bottom) = axis(
+            visible.top,
+            visible.bottom,
+            viewport.top,
+            viewport.bottom,
+            target.height,
+        );
         let window = viewport.intersect(Clip {
             left,
             top,
