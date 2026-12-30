@@ -684,6 +684,10 @@ impl<R: ViewRenderer> WindowHandler<R::Target> for UiWindow<R> {
     }
 
     fn trim_idle(&mut self) {
+        #[cfg(all(feature = "svg-raster", not(target_arch = "wasm32")))]
+        if let Some(zoom) = &mut self.zoom {
+            zoom.trim_idle();
+        }
         self.ui.trim_idle_caches();
         self.renderer.trim_idle();
     }

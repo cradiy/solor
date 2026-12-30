@@ -1,11 +1,10 @@
-use super::{PreparedSvg, Ready, SvgRaster, SvgRasterLimits, SvgRegion, Tree};
+use super::{Feedback, PreparedSvg, Ready, Request, SvgRegion, Tree};
 use crate::{
-    Draw, ViewFrame,
+    Draw, Instant, SvgAsset, ViewFrame,
     raster::{Clip, DeviceSize, RasterScale, clip_to_content},
 };
 use rustc_hash::FxHashMap;
 use std::{
-    cell::Cell,
     future::Future,
     io,
     pin::Pin,
@@ -14,10 +13,77 @@ use std::{
     task::{Context, Poll, Waker},
 };
 
-#[derive(Clone, PartialEq)]
-struct Request {
-    raster: SvgRaster,
+struct Preview {
+    tree: Tree,
+    bounds: [f64; 4],
+    sampled: Instant,
+}
+
+enum Prediction {
+    Matched,
+    Upcoming(Request),
+}
+
+struct Sampling<'a> {
+    asset: &'a SvgAsset,
+    clip: Clip,
+    size: DeviceSize,
+    pixels: u64,
+    dimension: u32,
     mask: bool,
+}
+
+impl Sampling<'_> {
+    fn preview(&self, bounds: [f64; 4]) -> Option<Request> {
+        let [x, y, w, h] = bounds;
+        let visible = self.clip.intersect(Clip {
+            left: x.round() as i64,
+            top: y.round() as i64,
+            right: (x + w).round() as i64,
+            bottom: (y + h).round() as i64,
+        });
+        if visible.empty() {
+            return None;
+        }
+        let region = SvgRegion::preview(
+            self.asset,
+            bounds,
+            visible,
+            self.size,
+            self.pixels,
+            self.dimension,
+        )?;
+        Some(Request {
+            raster: region.raster,
+            mask: self.mask,
+        })
+    }
+
+    fn upcoming(
+        &self,
+        old: [f64; 4],
+        mut now: [f64; 4],
+        current: &Request,
+    ) -> Option<(Request, u32)> {
+        if now == old {
+            return None;
+        }
+        // Extrapolate anchored scaling and panning for a few input samples.
+        // Only the first different crop is worth preparing.
+        let ratio = now[2].max(now[3]) / old[2].max(old[3]);
+        let mut step: [f64; 4] = std::array::from_fn(|i| now[i] - old[i]);
+        for advance in 1..=4 {
+            for (value, delta) in now.iter_mut().zip(&mut step) {
+                *delta *= ratio;
+                *value += *delta;
+            }
+            let next = self.preview(now)?;
+            if &next != current {
+                return Some((next, advance));
+            }
+        }
+        None
+    }
 }
 
 impl Request {
@@ -36,8 +102,9 @@ type RasterTask = Pin<Box<dyn Future<Output = io::Result<Vec<u8>>>>>;
 // Recheck the destination on both completion and presentation.
 #[derive(Default)]
 pub(crate) struct Zoom {
-    previews: FxHashMap<usize, Tree>,
-    limits: Rc<Cell<SvgRasterLimits>>,
+    previews: FxHashMap<usize, Preview>,
+    feedback: Rc<Feedback>,
+    preloading: bool,
     running: Option<(Request, RasterTask)>,
     wanted: Option<Request>,
     ready: Option<io::Result<Vec<u8>>>,
@@ -45,7 +112,7 @@ pub(crate) struct Zoom {
 
 impl Zoom {
     pub(crate) fn ready(&self) -> bool {
-        self.ready.is_some()
+        !self.preloading && self.ready.is_some()
     }
 
     pub(crate) fn idle(&self) -> bool {
@@ -75,6 +142,48 @@ impl Zoom {
         }
     }
 
+    pub(crate) fn trim_idle(&mut self) {
+        if self.preloading {
+            self.ready = None;
+            self.wanted = None;
+            self.preloading = false;
+        }
+    }
+
+    fn predict(
+        &self,
+        sampling: &Sampling<'_>,
+        previous: Preview,
+        bounds: [f64; 4],
+        now: Instant,
+    ) -> Option<Prediction> {
+        if previous.tree.0.as_ptr() != Arc::as_ptr(sampling.asset.tree()) {
+            return None;
+        }
+        // Direct GPU paths never request a raster. Only speculate on a crop
+        // that actually went through the renderer's raster cache.
+        let last = self.feedback.last.borrow();
+        let (last, finished_at) = last.as_ref()?;
+        if last.raster.tree != previous.tree {
+            return None;
+        }
+        let current = sampling.preview(bounds)?;
+        if self.preloading && self.wanted.as_ref() == Some(&current) && self.ready.is_some() {
+            return Some(Prediction::Matched);
+        }
+        if last != &current {
+            return None;
+        }
+        let (upcoming, steps) = sampling.upcoming(previous.bounds, bounds, &current)?;
+        // A synchronous miss stretches that frame. Don't mistake its raster
+        // time for spare time before the next sample.
+        let gap = now.saturating_duration_since(previous.sampled.max(*finished_at));
+        if self.wanted.as_ref() != Some(&upcoming) && self.feedback.cost.get() > gap * steps {
+            return None;
+        }
+        Some(Prediction::Upcoming(upcoming))
+    }
+
     pub(crate) fn prepare(
         &mut self,
         frame: &mut ViewFrame,
@@ -82,10 +191,11 @@ impl Zoom {
         scale: RasterScale,
         waker: Option<&Waker>,
     ) {
-        let limits = self.limits.get();
-        frame.zoom.limits = Some(self.limits.clone());
+        let now = Instant::now();
+        let limits = self.feedback.limits.get();
+        let mut preload = None;
         let mut next = None;
-        let mut finished = None;
+        let mut finished = false;
         let mut count = 0;
         for draw in frame.draws_mut() {
             let Draw::Svg {
@@ -103,24 +213,49 @@ impl Zoom {
             let slot = count;
             count += 1;
             let bounds = (*origin, *extent);
+            let mask = tint.is_some();
+            let pixels = if mask { limits.mask } else { limits.color };
+            let clip = clip_to_content(Clip::canvas(size), clip.as_deref(), scale);
             if asset.zoom_preview {
-                if SvgRegion::preview_bounds(asset, bounds, scale).is_some() {
-                    self.previews
-                        .insert(slot, Tree(Arc::downgrade(asset.tree())));
-                } else {
+                let Some(rect) = SvgRegion::preview_bounds(asset, bounds, scale) else {
                     self.previews.remove(&slot);
+                    continue;
+                };
+                let prev = self.previews.insert(
+                    slot,
+                    Preview {
+                        tree: Tree(Arc::downgrade(asset.tree())),
+                        bounds: rect,
+                        sampled: now,
+                    },
+                );
+                if let Some(prev) = prev
+                    && waker.is_some()
+                {
+                    let sampling = Sampling {
+                        asset,
+                        clip,
+                        size,
+                        pixels,
+                        dimension: limits.dimension,
+                        mask,
+                    };
+                    match self.predict(&sampling, prev, rect, now) {
+                        Some(Prediction::Matched) => finished = true,
+                        Some(Prediction::Upcoming(request)) => preload = Some(request),
+                        None => {}
+                    }
                 }
                 continue;
             }
-            let Some(tree) = self.previews.get(&slot) else {
+            let Some(prev) = self.previews.get(&slot) else {
                 continue;
             };
-            if waker.is_none() || tree.0.as_ptr() != Arc::as_ptr(asset.tree()) {
+            if waker.is_none() || prev.tree.0.as_ptr() != Arc::as_ptr(asset.tree()) {
                 self.previews.remove(&slot);
                 continue;
             }
-            let visible = clip_to_content(scale.bounds(*origin, *extent), clip.as_deref(), scale)
-                .intersect(Clip::canvas(size));
+            let visible = scale.bounds(*origin, *extent).intersect(clip);
             if visible.empty() {
                 self.previews.remove(&slot);
                 continue;
@@ -131,11 +266,7 @@ impl Zoom {
                 scale,
                 visible,
                 size,
-                if tint.is_some() {
-                    limits.mask
-                } else {
-                    limits.color
-                },
+                pixels,
                 limits.dimension,
             ) else {
                 self.previews.remove(&slot);
@@ -143,10 +274,10 @@ impl Zoom {
             };
             let request = Request {
                 raster: region.raster,
-                mask: tint.is_some(),
+                mask,
             };
             if self.wanted.as_ref() == Some(&request) && self.ready.is_some() {
-                finished = Some(request);
+                finished = true;
                 self.previews.remove(&slot);
                 continue;
             }
@@ -156,15 +287,29 @@ impl Zoom {
             asset.zoom_preview = true;
         }
         self.previews.retain(|slot, _| *slot < count);
-        if let (Some(Request { raster, mask }), Some(result)) = (finished, self.ready.take()) {
+        let mut prepared = PreparedSvg {
+            feedback: Some(Rc::clone(&self.feedback)),
+            ready: None,
+        };
+        if finished
+            && let Some(request) = self.wanted.take()
+            && let Some(result) = self.ready.take()
+        {
             match result {
-                Ok(pixels) => frame.zoom.pixels.set(PreparedSvg(Some(Box::new(Ready {
-                    raster,
-                    mask,
-                    pixels: Rc::new(pixels),
-                })))),
+                Ok(pixels) => {
+                    prepared.ready = Some(Box::new(Ready {
+                        request,
+                        pixels: Rc::new(pixels),
+                    }))
+                }
                 Err(error) => log::warn!("refining SVG after zoom: {error}"),
             }
+        }
+        frame.zoom.set(prepared);
+        self.preloading = next.is_none() && preload.is_some();
+        let next = next.or(preload);
+        if next != self.wanted {
+            self.ready = None;
         }
         self.wanted = next;
         if let Some(waker) = waker {

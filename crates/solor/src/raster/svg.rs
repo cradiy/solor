@@ -12,7 +12,7 @@ use crate::{
 };
 use resvg::tiny_skia::{Pixmap, Transform};
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
     hash::{Hash, Hasher},
     io::{Error, Result},
     rc::Rc,
@@ -44,18 +44,27 @@ impl Default for SvgRasterLimits {
 }
 
 #[derive(Default)]
-pub(crate) struct ZoomFrame {
-    limits: Option<Rc<Cell<SvgRasterLimits>>>,
-    pixels: Cell<PreparedSvg>,
+struct Feedback {
+    limits: Cell<SvgRasterLimits>,
+    last: RefCell<Option<(Request, crate::Instant)>>,
+    cost: Cell<std::time::Duration>,
 }
 
-/// A completed window raster, transferred once to the renderer's ordinary cache.
-#[derive(Default)]
-pub struct PreparedSvg(Option<Box<Ready>>);
-
-struct Ready {
+#[derive(Clone, PartialEq)]
+struct Request {
     raster: SvgRaster,
     mask: bool,
+}
+
+/// Window raster state for a single presentation.
+#[derive(Default)]
+pub struct PreparedSvg {
+    feedback: Option<Rc<Feedback>>,
+    ready: Option<Box<Ready>>,
+}
+
+struct Ready {
+    request: Request,
     pixels: Rc<Vec<u8>>,
 }
 
@@ -63,23 +72,37 @@ impl PreparedSvg {
     /// A frame may replay the same crop into several damage rectangles, even when
     /// the raster is too large for the persistent cache.
     pub fn resolve(&self, raster: &SvgRaster, mask: bool) -> Result<Rc<Vec<u8>>> {
-        if let Some(ready) = &self.0
-            && ready.mask == mask
-            && ready.raster == *raster
+        let render = || if mask { raster.mask() } else { raster.rgba() }.map(Rc::new);
+        let Some(feedback) = &self.feedback else {
+            return render();
+        };
+        let request = Request {
+            raster: raster.clone(),
+            mask,
+        };
+        let pixels = if let Some(ready) = &self.ready
+            && ready.request == request
         {
-            return Ok(Rc::clone(&ready.pixels));
-        }
-        if mask { raster.mask() } else { raster.rgba() }.map(Rc::new)
+            Rc::clone(&ready.pixels)
+        } else {
+            let start = crate::Instant::now();
+            let pixels = render()?;
+            feedback.cost.set(start.elapsed());
+            pixels
+        };
+        *feedback.last.borrow_mut() = Some((request, crate::Instant::now()));
+        Ok(pixels)
     }
 }
 
 impl crate::ViewFrame {
     /// Reports the active preview's raster limits and takes any matching background result.
     pub fn take_prepared_svg(&self, limits: impl FnOnce() -> SvgRasterLimits) -> PreparedSvg {
-        if let Some(target) = &self.zoom.limits {
-            target.set(limits());
+        let prepared = self.zoom.take();
+        if let Some(feedback) = &prepared.feedback {
+            feedback.limits.set(limits());
         }
-        self.zoom.pixels.take()
+        prepared
     }
 }
 

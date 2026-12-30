@@ -262,7 +262,7 @@ impl FixedDraw {
 /// Commands in view-local logical coordinates and the matching pointer geometry.
 pub struct ViewFrame {
     #[cfg(feature = "svg-raster")]
-    pub(crate) zoom: crate::raster::svg::ZoomFrame,
+    pub(crate) zoom: Cell<crate::raster::svg::PreparedSvg>,
     pub(crate) sequence: Option<std::num::NonZeroU64>,
     pub(crate) submission: Option<Rc<Cell<Option<crate::platform::SubmissionTiming>>>>,
     draws: Vec<Draw>,
