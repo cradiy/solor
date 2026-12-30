@@ -162,10 +162,23 @@ impl<'a> Path<'a> {
                         let start = ((left - clip.left) / strip_width) as usize;
                         let end = ((right - 1 - clip.left) / strip_width) as usize;
                         let edge = [a[0] as f32, a[1] as f32, b[0] as f32, b[1] as f32];
+                        let (lo, hi) = (a[1].min(b[1]), a[1].max(b[1]));
+                        // A diagonal may span the entire viewport, but only a few rows per strip.
+                        let slope =
+                            (reach == 0. && start < end).then(|| (b[1] - a[1]) / (b[0] - a[0]));
+                        let mut x = clip.left + start as i64 * strip_width;
                         for strip in &mut strips[start..=end] {
                             strip.edges.push(edge);
-                            strip.top = strip.top.min((a[1].min(b[1]) - reach).floor() as i64);
-                            strip.bottom = strip.bottom.max((a[1].max(b[1]) + reach).ceil() as i64);
+                            let (top, bottom) = if let Some(slope) = slope {
+                                let y = a[1] + (x as f64 - a[0]) * slope;
+                                let next = y + strip_width as f64 * slope;
+                                (lo.max(y.min(next)), hi.min(y.max(next)))
+                            } else {
+                                (lo - reach, hi + reach)
+                            };
+                            strip.top = strip.top.min(top.floor() as i64);
+                            strip.bottom = strip.bottom.max(bottom.ceil() as i64);
+                            x += strip_width;
                         }
                     }
                 }
