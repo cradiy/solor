@@ -3701,6 +3701,41 @@ fn check_svg_path_preview(
             .all(|(a, b)| a.abs_diff(*b) <= 2)
     );
 
+    for offset in [-64, 0] {
+        let doc = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="64" height="32">
+              <rect width="64" height="32" fill="red"/>
+              <clipPath id="left"><rect width="16" height="32"/></clipPath>
+              <g transform="translate({offset} 0)" opacity=".4" clip-path="url(#left)">
+                <rect width="32" height="32" fill="blue"/>
+                <rect width="32" height="32" fill="lime"/>
+                <rect x="144" width="16" height="32"/>
+              </g>
+            </svg>"#
+        );
+        let asset = solor::SvgAsset::from_bytes(doc.as_bytes())?.with_zoom_preview(true);
+        ui.context().set(art, asset)?;
+        ui.flush()?;
+        ui.layout(view, logical)?;
+        let before = renderer.cache_stats().images.misses;
+        let gpu = pixels(
+            device,
+            queue,
+            renderer,
+            &ui.record_frame(view)?,
+            buffer,
+            scale,
+        )?;
+        let pixel = |x: usize| &gpu[(40 * buffer.width as usize + x) * 4..][..4];
+        assert_eq!(pixel(60), [255, 0, 0, 255]);
+        if offset == 0 {
+            assert_eq!(pixel(20), [153, 102, 0, 255]);
+        } else {
+            assert_eq!(pixel(20), [255, 0, 0, 255]);
+            assert_eq!(renderer.cache_stats().images.misses, before);
+        }
+    }
+
     for (stroke, tint) in [
         ("", None),
         (

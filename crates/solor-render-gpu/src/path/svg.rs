@@ -35,9 +35,6 @@ impl super::Renderer {
             _ => return false,
         };
         let tree = asset.tree();
-        if !tree.patterns().is_empty() || !tree.clip_paths().is_empty() {
-            return false;
-        }
         let transform = Transform::from_row(
             (width / f64::from(tree.size().width())) as f32,
             0.,
@@ -97,17 +94,19 @@ struct Preview<'a> {
 
 impl Preview<'_> {
     fn group(&mut self, group: &usvg::Group) -> Option<()> {
-        if group.should_isolate() {
-            return None;
-        }
+        let isolated = group.should_isolate();
+        let start = self.quads.len();
         for node in group.children() {
             match node {
                 Node::Group(child) => self.group(child)?,
                 Node::Path(path) if !path.is_visible() => continue,
-                Node::Path(path) if path.rendering_mode().use_shape_antialiasing() => {
-                    self.path(path)?
-                }
+                Node::Path(path) => self.path(path)?,
                 _ => return None,
+            }
+            // Widely separated children may surround the viewport without painting it.
+            // Any visible paint in an isolated group needs the full SVG compositor.
+            if isolated && self.quads.len() != start {
+                return None;
             }
         }
         Some(())
@@ -124,6 +123,9 @@ impl Preview<'_> {
         });
         if clip.empty() {
             return Some(());
+        }
+        if !path.rendering_mode().use_shape_antialiasing() {
+            return None;
         }
         if path.paint_order() == PaintOrder::StrokeAndFill {
             self.stroke(path, transform, clip)?;
