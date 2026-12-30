@@ -121,6 +121,18 @@ fn vertical(a: u16, b: u16, wy: u32) -> u8 {
 }
 
 fn filter_row(dst: &mut [u8], top: &[u16], bottom: &[u16], wy: u32) {
+    // SSE2 can multiply eight 16-bit lanes at once. Recover the carry and
+    // rounding bit from the low halves to match the full Q16 sum exactly.
+    if cfg!(all(target_feature = "sse2", not(target_feature = "avx2"))) && dst.len() >= 128 {
+        let w = wy as u16;
+        for ((d, &a), &b) in dst.iter_mut().zip(top).zip(bottom) {
+            let x = u32::from(a) * u32::from(256 - w);
+            let y = u32::from(b) * u32::from(w);
+            let (lo, carry) = (x as u16).overflowing_add(y as u16);
+            *d = ((x >> 16) as u16 + (y >> 16) as u16 + u16::from(carry) + (lo >> 15)) as u8;
+        }
+        return;
+    }
     for ((d, &a), &b) in dst.iter_mut().zip(top).zip(bottom) {
         *d = vertical(a, b, wy);
     }
