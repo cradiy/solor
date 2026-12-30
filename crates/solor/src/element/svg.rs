@@ -48,7 +48,7 @@ impl SvgAsset {
         }
     }
 
-    /// Allows lower-resolution raster reuse while interactively resizing the SVG.
+    /// Allows direct GPU paths or lower-resolution raster reuse during interactive zoom.
     /// Disable this when the gesture ends to redraw at the exact display resolution.
     /// Explicit `rasterize` calls always use the requested dimensions.
     pub fn with_zoom_preview(mut self, enabled: bool) -> Self {

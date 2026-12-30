@@ -19,6 +19,8 @@ naga.workspace = true
 wgpu.workspace = true
 bytemuck = "1"
 color.workspace = true
+kurbo.workspace = true
+usvg.workspace = true
 solor-shader.workspace = true
 solor-io.workspace = true
 

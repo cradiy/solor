@@ -1,0 +1,230 @@
+use super::{Kind, Paint, Path};
+use kurbo::{CubicBez, ParamCurve, Point, QuadBez};
+use solor::{
+    FillRule, Ink, Rgba, SvgAsset,
+    layout::Origin,
+    px,
+    raster::{Clip, DeviceSize, RasterScale},
+};
+use std::rc::Rc;
+use usvg::{Node, Transform, tiny_skia_path::PathSegment};
+
+pub(crate) fn record_svg(
+    asset: &SvgAsset,
+    ink: Option<&Ink>,
+    viewport: Clip,
+    visible: Clip,
+    size: DeviceSize,
+    quads: &mut Vec<[[f32; 4]; 6]>,
+    edges: &mut Vec<[[f32; 4]; 2]>,
+) -> bool {
+    // Translucent tints must be applied once to the combined silhouette.
+    let tint = match ink {
+        None => None,
+        Some(Ink::Solid(c)) if c.alpha == 255 => Some(*c),
+        _ => return false,
+    };
+    let tree = asset.tree();
+    if !tree.linear_gradients().is_empty()
+        || !tree.radial_gradients().is_empty()
+        || !tree.patterns().is_empty()
+        || !tree.clip_paths().is_empty()
+    {
+        return false;
+    }
+    let transform = Transform::from_row(
+        viewport.left.abs_diff(viewport.right) as f32 / tree.size().width(),
+        0.,
+        0.,
+        viewport.top.abs_diff(viewport.bottom) as f32 / tree.size().height(),
+        viewport.left as f32,
+        viewport.top as f32,
+    );
+    let start = (quads.len(), edges.len());
+    let mut preview = Preview {
+        transform,
+        tint,
+        visible,
+        size,
+        quads,
+        edges,
+        // Bound subdivision memory separately from the area covered by overlapping paths.
+        remaining_vertices: 32 * 1024,
+        remaining_edge_samples: 32.
+            * (visible.right - visible.left) as f64
+            * (visible.bottom - visible.top) as f64,
+    };
+    if preview.group(tree.root()).is_some() {
+        return true;
+    }
+    // A late unsupported paint must not leave any part under the raster fallback.
+    quads.truncate(start.0);
+    edges.truncate(start.1);
+    false
+}
+
+struct Preview<'a> {
+    transform: Transform,
+    tint: Option<Rgba>,
+    visible: Clip,
+    size: DeviceSize,
+    quads: &'a mut Vec<[[f32; 4]; 6]>,
+    edges: &'a mut Vec<[[f32; 4]; 2]>,
+    remaining_vertices: usize,
+    remaining_edge_samples: f64,
+}
+
+impl Preview<'_> {
+    fn group(&mut self, group: &usvg::Group) -> Option<()> {
+        if group.should_isolate() {
+            return None;
+        }
+        for node in group.children() {
+            match node {
+                Node::Group(child) => self.group(child)?,
+                Node::Path(path) if !path.is_visible() => continue,
+                Node::Path(path)
+                    if path.stroke().is_none()
+                        && path.rendering_mode().use_shape_antialiasing() =>
+                {
+                    self.path(path)?
+                }
+                _ => return None,
+            }
+        }
+        Some(())
+    }
+
+    fn path(&mut self, path: &usvg::Path) -> Option<()> {
+        let Some(fill) = path.fill() else {
+            return Some(());
+        };
+        let usvg::Paint::Color(color) = fill.paint() else {
+            return None;
+        };
+        let b = path.abs_bounding_box().transform(self.transform)?;
+        let clip = self.visible.intersect(Clip {
+            left: b.left().floor() as i64,
+            top: b.top().floor() as i64,
+            right: b.right().ceil() as i64,
+            bottom: b.bottom().ceil() as i64,
+        });
+        if clip.empty() {
+            return Some(());
+        }
+        let transform = self.transform.pre_concat(path.abs_transform());
+        let contours = contours(path, transform, clip, &mut self.remaining_vertices)?;
+        let first = self.quads.len();
+        let color = self
+            .tint
+            .unwrap_or(Rgba::new(color.red, color.green, color.blue, 255));
+        let paint = Rgba {
+            alpha: fill.opacity().to_u8(),
+            ..color
+        };
+        let rule = match fill.rule() {
+            usvg::FillRule::NonZero => FillRule::NonZero,
+            usvg::FillRule::EvenOdd => FillRule::EvenOdd,
+        };
+        Path {
+            origin: Origin::default(),
+            contours: &contours,
+            clip: None,
+            paint: Paint::Solid(paint),
+            kind: Kind::Fill(rule),
+        }
+        .record_clipped(clip, self.size, RasterScale::ONE, self.quads, self.edges)
+        .ok()?;
+        // The fragment shader scans each strip's edge list at every covered pixel.
+        for quad in &self.quads[first..] {
+            self.remaining_edge_samples -= f64::from(quad[0][2] * quad[0][3] * quad[5][1].max(1.));
+        }
+        (self.remaining_edge_samples >= 0.).then_some(())
+    }
+}
+
+fn contours(
+    path: &usvg::Path,
+    transform: Transform,
+    clip: Clip,
+    vertices: &mut usize,
+) -> Option<Vec<Rc<[Origin]>>> {
+    // Keep subpixel precision and bound the subdivision of each individual curve.
+    let b = path.data().bounds().transform(transform)?;
+    if [b.left(), b.top(), b.right(), b.bottom()]
+        .iter()
+        .any(|v| v.abs() >= (1 << 20) as f32)
+    {
+        return None;
+    }
+    let map = |mut p| {
+        transform.map_point(&mut p);
+        kurbo::Point::new(f64::from(p.x), f64::from(p.y))
+    };
+    let mut contours = Vec::new();
+    let mut points = Vec::new();
+    let mut from = Point::ZERO;
+    for segment in path.data().segments() {
+        let to = match segment {
+            PathSegment::MoveTo(p) => {
+                if !points.is_empty() {
+                    contours.push(Rc::from(std::mem::take(&mut points)));
+                }
+                map(p)
+            }
+            PathSegment::LineTo(p) => map(p),
+            PathSegment::QuadTo(c, p) => {
+                let curve = QuadBez::new(from, map(c), map(p)).raise();
+                flatten(curve, clip, &mut points, vertices)?;
+                from = curve.p3;
+                continue;
+            }
+            PathSegment::CubicTo(a, b, p) => {
+                let curve = CubicBez::new(from, map(a), map(b), map(p));
+                flatten(curve, clip, &mut points, vertices)?;
+                from = curve.p3;
+                continue;
+            }
+            PathSegment::Close => continue,
+        };
+        *vertices = vertices.checked_sub(1)?;
+        points.push(origin(to));
+        from = to;
+    }
+    contours.push(Rc::from(points));
+    Some(contours)
+}
+
+fn origin(p: Point) -> Origin {
+    Origin {
+        x: px(p.x as f32),
+        y: px(p.y as f32),
+    }
+}
+
+fn flatten(
+    curve: CubicBez,
+    clip: Clip,
+    points: &mut Vec<Origin>,
+    vertices: &mut usize,
+) -> Option<()> {
+    let CubicBez { p0, p1, p2, p3 } = curve;
+    let hull = [p0, p1, p2, p3];
+    // Outside one clip edge, replacing the curve with its chord preserves winding.
+    let outside = hull.iter().all(|p| p.x <= clip.left as f64)
+        || hull.iter().all(|p| p.x >= clip.right as f64)
+        || hull.iter().all(|p| p.y <= clip.top as f64)
+        || hull.iter().all(|p| p.y >= clip.bottom as f64);
+    let chord = p3 - p0;
+    let d1 = (p1 - p0) * 3. - chord;
+    let d2 = (p2 - p3) * 3. + chord;
+    // The deviation from the chord is at most max(|d1|, |d2|) / 4.
+    if outside || d1.hypot2().max(d2.hypot2()) <= (4. * 0.125_f64).powi(2) {
+        *vertices = vertices.checked_sub(1)?;
+        points.push(origin(p3));
+        return Some(());
+    }
+    let (left, right) = curve.subdivide();
+    flatten(left, clip, points, vertices)?;
+    flatten(right, clip, points, vertices)
+}

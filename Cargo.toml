@@ -37,6 +37,8 @@ solor-render-gpu = { path = "crates/solor-render-gpu" }
 naga = { version = "30", default-features = false, features = ["wgsl-in"] }
 wgpu = { version = "30", default-features = false, features = ["std", "wgsl"] }
 color = "=0.3.3"
+kurbo = "0.13"
+usvg = { version = "=0.48.1", default-features = false }
 jiff = "0.2"
 pollster = "0.4"
 bytes = "1"

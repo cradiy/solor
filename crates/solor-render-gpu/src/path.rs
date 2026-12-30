@@ -1,3 +1,7 @@
+mod svg;
+
+pub(super) use svg::record_svg;
+
 use super::{FrameImages, Material, Renderer, TextureSource, brush::Brush, effect};
 use anyhow::{Result, ensure};
 use solor::{
@@ -111,6 +115,17 @@ impl<'a> Path<'a> {
                 clip.bottom = clip.bottom.min(scale.edge(y.end.into()));
             }
         }
+        self.record_clipped(clip, size, scale, quads, edges)
+    }
+
+    fn record_clipped(
+        &self,
+        clip: Clip,
+        size: DeviceSize,
+        scale: RasterScale,
+        quads: &mut Vec<[[f32; 4]; 6]>,
+        edges: &mut Vec<[[f32; 4]; 2]>,
+    ) -> Result<()> {
         if clip.empty() || matches!(self.paint, Paint::Solid(c) if c.alpha == 0) {
             return Ok(());
         }
@@ -209,7 +224,7 @@ impl<'a> Path<'a> {
             }
             Paint::Shader(fill) => (fill.params, scale.0 as f32),
         };
-        for (i, strip) in strips.into_iter().enumerate() {
+        for (i, mut strip) in strips.into_iter().enumerate() {
             let top = strip.top.max(clip.top);
             let bottom = strip.bottom.min(clip.bottom);
             if top >= bottom {
@@ -217,6 +232,14 @@ impl<'a> Path<'a> {
             }
             let left = clip.left + i as i64 * strip_width;
             let right = (left + strip_width).min(clip.right);
+            if let Kind::Fill(rule) = self.kind
+                && let Some(winding) = strip.uniform_winding(left, top, right, bottom)
+            {
+                if winding == 0 || (rule == FillRule::EvenOdd && winding % 2 == 0) {
+                    continue;
+                }
+                strip.edges.clear();
+            }
             let base = edges.len();
             // The quad stores exact integer indices as f32.
             ensure!(
@@ -253,6 +276,33 @@ struct Strip {
     edges: Vec<[f32; 4]>,
     top: i64,
     bottom: i64,
+}
+
+impl Strip {
+    fn uniform_winding(&self, left: i64, top: i64, right: i64, bottom: i64) -> Option<i32> {
+        let mut winding = 0;
+        for &[x, y, u, v] in &self.edges {
+            if y.min(v) >= bottom as f32 {
+                continue;
+            }
+            if x.min(u) > left as f32 || x.max(u) < right as f32 {
+                return None;
+            }
+            if y.max(v) > top as f32 {
+                let slope = (f64::from(v) - f64::from(y)) / (f64::from(u) - f64::from(x));
+                let at = |t: i64| f64::from(y) + (t as f64 - f64::from(x)) * slope;
+                let (a, b) = (at(left), at(right));
+                if a.min(b) >= bottom as f64 {
+                    continue;
+                }
+                if a.max(b) > top as f64 {
+                    return None;
+                }
+            }
+            winding += if x < u { 1 } else { -1 };
+        }
+        Some(winding)
+    }
 }
 
 impl Default for Strip {

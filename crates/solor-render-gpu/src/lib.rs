@@ -984,6 +984,29 @@ impl Renderer {
                             self.svg_cache_pixels(ink.is_some()),
                             self.device.limits().max_texture_dimension_2d,
                         )?;
+                        let first = quads.len();
+                        if region.density != [1.; 2]
+                            && rounded_clip.is_none()
+                            && path::record_svg(
+                                asset,
+                                ink,
+                                solor::raster::svg::SvgRaster::viewport(viewport, *extent, scale),
+                                bounds,
+                                size,
+                                quads,
+                                stops,
+                            )
+                        {
+                            if quads.len() > first {
+                                batch(
+                                    batches,
+                                    Material::Path,
+                                    clip_id,
+                                    first as u32..quads.len() as u32,
+                                );
+                            }
+                            return Ok(());
+                        }
                         let region_size = region.raster.size();
                         let width = region_size.width as f32;
                         let height = region_size.height as f32;
