@@ -111,7 +111,7 @@ impl SvgCache {
         let pixels = self.resolve(region.raster, monochrome)?;
         let width = (damage.right - damage.left) as usize;
         let mut masked = Vec::new();
-        let mut paint = |y, src: &[u8]| {
+        let mut paint = |y, src: &[u8], opaque| {
             let dest = (y as usize * surface.size.width as usize + damage.left as usize) * 4;
             let row = surface.rgba[dest..dest + width * 4].as_chunks_mut::<4>().0;
             let full = damage.left..damage.right;
@@ -145,14 +145,16 @@ impl SvgCache {
                     paint.paint_row(dest, alpha, span.start, y)?;
                 } else {
                     let src = src[from * 4..to * 4].as_chunks::<4>().0;
-                    for ((dst, &src), x) in dest.iter_mut().zip(src).zip(span) {
-                        let src = if let Some(mask) = mask {
+                    if let Some(mask) = mask {
+                        for ((dst, &src), x) in dest.iter_mut().zip(src).zip(span) {
                             let alpha = mask.coverage(x, y);
-                            src.map(|v| multiply_alpha(v, alpha))
-                        } else {
-                            src
-                        };
-                        crate::pixels::blend_premultiplied(dst, src);
+                            crate::pixels::blend_premultiplied(
+                                dst,
+                                src.map(|v| multiply_alpha(v, alpha)),
+                            );
+                        }
+                    } else {
+                        crate::bitmap::blend_image_row(dest, src, opaque);
                     }
                 }
             }
@@ -170,7 +172,10 @@ impl SvgCache {
         let channels = if monochrome { 1 } else { 4 };
         for y in damage.top..damage.bottom {
             let start = (y - top) as usize * size.width as usize + (damage.left - left) as usize;
-            paint(y, &pixels[start * channels..(start + width) * channels])?;
+            let row = &pixels[start * channels..(start + width) * channels];
+            if !crate::bitmap::empty_row(row) {
+                paint(y, row, false)?;
+            }
         }
         Ok(())
     }

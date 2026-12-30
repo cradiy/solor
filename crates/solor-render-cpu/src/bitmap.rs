@@ -95,17 +95,40 @@ impl<const N: usize> HorizontalRow<N> {
             let a = source[col.left];
             let b = source[col.right];
             let t = col.weight as u16;
-            let sample = std::array::from_fn(|i| u16::from(a[i]) * (256 - t) + u16::from(b[i]) * t);
+            let sample = if N == 4 {
+                // Keep channel order here so the vertical pass can filter a contiguous row.
+                let lanes = |v: [u8; N]| {
+                    let word = u64::from(u32::from_le_bytes([v[0], v[1], v[2], v[3]]));
+                    let pair = (word | (word << 16)) & 0x0000_ffff_0000_ffff;
+                    (pair | (pair << 8)) & 0x00ff_00ff_00ff_00ff
+                };
+                let t = u64::from(t);
+                let mixed = lanes(a) * (256 - t) + lanes(b) * t;
+                std::array::from_fn(|i| (mixed >> (16 * i)) as u16)
+            } else {
+                std::array::from_fn(|i| u16::from(a[i]) * (256 - t) + u16::from(b[i]) * t)
+            };
             self.opaque &= sample[N - 1] == 255 * 256;
             sample
         }));
     }
 }
 
-fn mix_rows<const N: usize>((a, b): (&[u16; N], &[u16; N]), wy: u32) -> [u8; N] {
-    std::array::from_fn(|i| {
-        ((u32::from(a[i]) * (256 - wy) + u32::from(b[i]) * wy + 32768) >> 16) as u8
-    })
+#[inline]
+fn vertical(a: u16, b: u16, wy: u32) -> u8 {
+    let a = i32::from(a);
+    ((a * 256 + (i32::from(b) - a) * wy as i32 + 32768) >> 16) as u8
+}
+
+fn filter_row(dst: &mut [u8], top: &[u16], bottom: &[u16], wy: u32) {
+    for ((d, &a), &b) in dst.iter_mut().zip(top).zip(bottom) {
+        *d = vertical(a, b, wy);
+    }
+}
+
+pub(super) fn empty_row(bytes: &[u8]) -> bool {
+    let (blocks, tail) = bytes.as_chunks::<128>();
+    blocks.iter().all(|chunk| chunk == &[0; 128]) && tail.iter().all(|&b| b == 0)
 }
 
 pub(super) fn scaled_rows<const N: usize>(
@@ -114,7 +137,7 @@ pub(super) fn scaled_rows<const N: usize>(
     origin: [f64; 2],
     density: [f64; 2],
     bounds: Clip,
-    mut paint: impl FnMut(i64, &[u8]) -> Result<()>,
+    mut paint: impl FnMut(i64, &[u8], bool) -> Result<()>,
 ) -> Result<()> {
     let width = size.width as usize;
     let src = pixels.as_chunks::<N>().0;
@@ -131,19 +154,31 @@ pub(super) fn scaled_rows<const N: usize>(
         })
         .collect();
     let mut rows = [HorizontalRow::default(), HorizontalRow::default()];
-    let mut line = Vec::with_capacity(columns.len());
+    let mut line = vec![0; columns.len() * N];
     for y in bounds.top..bounds.bottom {
         let (top, bottom, wy) = linear_coordinate(
             (y as f64 + 0.5 - origin[1]) * density[1],
             size.height as usize,
         );
+        if empty_row(src[top * width..][..width].as_flattened())
+            && (top == bottom
+                || wy == 0
+                || empty_row(src[bottom * width..][..width].as_flattened()))
+        {
+            continue;
+        }
         for i in [top, bottom] {
             rows[i % 2].prepare(i, &src[i * width..][..width], &columns);
         }
-        let pairs = rows[top % 2].samples.iter().zip(&rows[bottom % 2].samples);
-        line.clear();
-        line.extend(pairs.map(|pair| mix_rows(pair, wy)));
-        paint(y, line.as_flattened())?;
+        let a = &rows[top % 2];
+        let b = &rows[bottom % 2];
+        filter_row(
+            &mut line,
+            a.samples.as_flattened(),
+            b.samples.as_flattened(),
+            wy,
+        );
+        paint(y, &line, a.opaque && b.opaque)?;
     }
     Ok(())
 }
@@ -427,15 +462,20 @@ impl<'a> ImageSampler<'a> {
                     let upper = &rows[top % 2];
                     let lower = &rows[bottom % 2];
                     let offset = (x - *first) as usize;
-                    let pairs = upper.samples[offset..].iter().zip(&lower.samples[offset..]);
-                    let filter = |pair| mix_rows(pair, wy);
+                    let upper_pixels = &upper.samples[offset..];
+                    let lower_pixels = &lower.samples[offset..];
                     if upper.opaque && lower.opaque {
-                        for (dst, pair) in dst.iter_mut().zip(pairs) {
-                            *dst = filter(pair);
-                        }
+                        filter_row(
+                            dst.as_flattened_mut(),
+                            upper_pixels.as_flattened(),
+                            lower_pixels.as_flattened(),
+                            wy,
+                        );
                     } else {
-                        for (dst, pair) in dst.iter_mut().zip(pairs) {
-                            crate::pixels::blend_premultiplied(dst, filter(pair));
+                        let pairs = upper_pixels.iter().zip(lower_pixels);
+                        for (dst, (a, b)) in dst.iter_mut().zip(pairs) {
+                            let src = std::array::from_fn(|i| vertical(a[i], b[i], wy));
+                            crate::pixels::blend_premultiplied(dst, src);
                         }
                     }
                     return;
