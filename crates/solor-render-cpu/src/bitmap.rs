@@ -151,6 +151,7 @@ pub(super) fn scaled_rows<const N: usize>(
 enum RowSampling {
     Scalar,
     Native(Clip),
+    Vertical(i64),
     Nearest {
         first: i64,
         columns: Vec<usize>,
@@ -162,6 +163,7 @@ enum RowSampling {
         first: i64,
         columns: Vec<Column>,
         all_covered: bool,
+        translated: bool,
     },
 }
 
@@ -178,12 +180,38 @@ pub(super) struct ImageSampler<'a> {
 }
 
 #[inline]
-pub(super) fn blend_image_row(dst: &mut [[u8; 4]], src: &[[u8; 4]]) {
+pub(super) fn blend_image_row(dst: &mut [[u8; 4]], src: &[[u8; 4]], opaque: bool) {
+    if opaque {
+        dst.copy_from_slice(src);
+        return;
+    }
     for (pixel, &texel) in dst.iter_mut().zip(src) {
         if texel[3] == 255 {
             *pixel = texel;
         } else {
             crate::pixels::blend_premultiplied(pixel, texel);
+        }
+    }
+}
+
+fn interpolate_rows(dst: &mut [[u8; 4]], a: &[[u8; 4]], b: &[[u8; 4]], weight: u32, opaque: bool) {
+    if weight == 0 || weight == 256 {
+        return blend_image_row(dst, if weight == 0 { a } else { b }, opaque);
+    }
+    let w = weight as u16;
+    let mix = |a, b| ((u16::from(a) * (256 - w) + u16::from(b) * w + 128) >> 8) as u8;
+    if opaque {
+        for ((d, &a), &b) in dst
+            .as_flattened_mut()
+            .iter_mut()
+            .zip(a.as_flattened())
+            .zip(b.as_flattened())
+        {
+            *d = mix(a, b);
+        }
+    } else {
+        for ((d, a), b) in dst.iter_mut().zip(a).zip(b) {
+            crate::pixels::blend_premultiplied(d, std::array::from_fn(|i| mix(a[i], b[i])));
         }
     }
 }
@@ -246,6 +274,16 @@ impl<'a> ImageSampler<'a> {
             self.rows = RowSampling::Native(rect);
             return;
         }
+        let left = origin[0] + self.x.start * scale.0;
+        if self.x.density == scale.0
+            && left.fract() == 0.
+            && clip.left as f64 >= left
+            && clip.right as f64 <= left + self.x.texels as f64
+            && self.y.covers_target()
+        {
+            self.rows = RowSampling::Vertical(left as i64);
+            return;
+        }
         // Amortize a column table across rows of this repair, with bounded scratch
         // even for an extremely wide, shallow surface.
         if clip.bottom - clip.top < 2 || clip.right - clip.left > 8192 {
@@ -284,6 +322,17 @@ impl<'a> ImageSampler<'a> {
             })
             .collect();
         let all_covered = columns.iter().all(|c| c.coverage == 1.);
+        // Clamping to the sprite can change the first and last sample.
+        let translated = self.x.density == scale.0
+            && columns.len() >= 3
+            && columns[1..columns.len() - 1]
+                .iter()
+                .enumerate()
+                .all(|(i, c)| {
+                    c.left == columns[1].left + i
+                        && c.right == c.left + 1
+                        && c.weight == columns[1].weight
+                });
         if self.sampling == ImageSampling::Linear && self.y.density < scale.0 && all_covered {
             self.upscale = Some(Box::default());
         }
@@ -291,6 +340,7 @@ impl<'a> ImageSampler<'a> {
             first: clip.left,
             columns,
             all_covered,
+            translated,
         };
     }
 
@@ -308,6 +358,18 @@ impl<'a> ImageSampler<'a> {
             &self.image.pixels()[start..start + self.x.texels]
         };
         match &mut self.rows {
+            RowSampling::Vertical(left) => {
+                let (top, bottom, wy) = self.y.coordinate(center_y, self.sampling);
+                let start = (x - *left) as usize;
+                let range = start..start + dst.len();
+                interpolate_rows(
+                    dst,
+                    &source_row(top)[range.clone()],
+                    &source_row(bottom)[range],
+                    wy,
+                    self.image.is_opaque(),
+                );
+            }
             RowSampling::Nearest {
                 first,
                 columns,
@@ -329,11 +391,7 @@ impl<'a> ImageSampler<'a> {
                 }
                 let offset = (x - *first) as usize;
                 let src = &samples[offset..offset + dst.len()];
-                if *opaque {
-                    dst.copy_from_slice(src);
-                } else {
-                    blend_image_row(dst, src);
-                }
+                blend_image_row(dst, src, *opaque);
             }
             RowSampling::Native(rect) => {
                 let rect = *rect;
@@ -353,6 +411,7 @@ impl<'a> ImageSampler<'a> {
                 first,
                 columns,
                 all_covered,
+                translated,
             } => {
                 let y_coverage = self.y.coverage(center_y, self.half_pixel);
                 if y_coverage == 0.0 {
@@ -383,7 +442,27 @@ impl<'a> ImageSampler<'a> {
                 }
                 let (upper, lower) = (source_row(top), source_row(bottom));
                 if y_coverage == 1.0 && *all_covered {
-                    for (pixel, column) in dst.iter_mut().zip(&columns[(x - *first) as usize..]) {
+                    let cols = &columns[(x - *first) as usize..][..dst.len()];
+                    if *translated && dst.len() >= 3 {
+                        let end = dst.len() - 1;
+                        for i in [0, end] {
+                            let c = &cols[i];
+                            let texel = bilinear(upper, lower, c.left, c.right, c.weight, wy);
+                            crate::pixels::blend_premultiplied(&mut dst[i], texel);
+                        }
+                        let start = cols[1].left;
+                        let range = start..start + end;
+                        translate_row(
+                            &mut dst[1..end],
+                            &upper[range.clone()],
+                            &lower[range],
+                            cols[1].weight,
+                            wy,
+                            self.image.is_opaque(),
+                        );
+                        return;
+                    }
+                    for (pixel, column) in dst.iter_mut().zip(cols) {
                         let src =
                             bilinear(upper, lower, column.left, column.right, column.weight, wy);
                         if src[3] == 255 {
@@ -425,7 +504,11 @@ impl<'a> ImageSampler<'a> {
             self.first + (y - image.top) as usize * self.stride + (left - image.left) as usize;
         let count = (right - left) as usize;
         let output = &mut dst[(left - x) as usize..(right - x) as usize];
-        blend_image_row(output, &self.image.pixels()[source..source + count]);
+        blend_image_row(
+            output,
+            &self.image.pixels()[source..source + count],
+            self.image.is_opaque(),
+        );
     }
 
     #[inline]
@@ -493,6 +576,36 @@ fn sample_image(
     ))
 }
 
+fn translate_row(
+    dst: &mut [[u8; 4]],
+    top: &[[u8; 4]],
+    bottom: &[[u8; 4]],
+    wx: u32,
+    wy: u32,
+    opaque: bool,
+) {
+    if wy == 0 || wy == 256 {
+        let row = if wy == 0 { top } else { bottom };
+        return interpolate_rows(dst, &row[..dst.len()], &row[1..], wx, opaque);
+    }
+    if opaque {
+        let mix = |a, b| u32::from(a) * (256 - wx) + u32::from(b) * wx;
+        let top = top.as_flattened();
+        let bottom = bottom.as_flattened();
+        let dst = dst.as_flattened_mut();
+        let n = dst.len().min(top.len() - 4).min(bottom.len() - 4);
+        for i in 0..n {
+            let a = mix(top[i], top[i + 4]);
+            let b = mix(bottom[i], bottom[i + 4]);
+            dst[i] = ((a * (256 - wy) + b * wy + 32768) >> 16) as u8;
+        }
+    } else {
+        for (i, dst) in dst.iter_mut().enumerate() {
+            crate::pixels::blend_premultiplied(dst, bilinear(top, bottom, i, i + 1, wx, wy));
+        }
+    }
+}
+
 #[inline]
 fn bilinear(
     upper_row: &[[u8; 4]],
@@ -509,11 +622,23 @@ fn bilinear(
         let b = upper_row[right];
         let c = lower_row[left];
         let d = lower_row[right];
-        std::array::from_fn(|i| {
-            let upper = u32::from(a[i]) * (256 - wx) + u32::from(b[i]) * wx;
-            let lower = u32::from(c[i]) * (256 - wx) + u32::from(d[i]) * wx;
-            ((upper * (256 - wy) + lower * wy + 32768) >> 16) as u8
-        })
+        // Horizontal products fit four 16-bit lanes. Widen to pairs of 32-bit
+        // lanes before the second interpolation to round only once.
+        let pack = |pixel| {
+            let word = u64::from(u32::from_le_bytes(pixel));
+            (word & 0x00ff_00ff) | ((word & 0xff00_ff00) << 24)
+        };
+        let wx = u64::from(wx);
+        let upper = pack(a) * (256 - wx) + pack(b) * wx;
+        let lower = pack(c) * (256 - wx) + pack(d) * wx;
+        let wy = u64::from(wy);
+        let mix = |u: u64, l: u64| {
+            const MASK: u64 = 0x0000_ffff_0000_ffff;
+            ((u & MASK) * (256 - wy) + (l & MASK) * wy + 0x8000_0000_8000) >> 16
+        };
+        let rg = mix(upper, lower);
+        let ba = mix(upper >> 16, lower >> 16);
+        [rg as u8, (rg >> 32) as u8, ba as u8, (ba >> 32) as u8]
     }
 }
 

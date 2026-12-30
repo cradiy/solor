@@ -358,7 +358,7 @@ fn clipped_scaled_bitmap_matches_individual_scanlines() -> Result<()> {
         .flat_map(|i| [i * 7, 255 - i, i * 3, [0, 128, 255][usize::from(i % 3)]])
         .collect();
     let asset = ImageAsset::from_rgba8(7, 5, pixels)?;
-    let draw = |rows: usize| -> Result<Surface> {
+    let draw = |rows: usize, asset: &ImageAsset, origin: Origin, extent: Size| -> Result<Surface> {
         let mut ui = Ui::new();
         let source = asset.clone();
         let view = ui.mount(component(move |_| {
@@ -370,15 +370,7 @@ fn clipped_scaled_bitmap_matches_individual_scanlines() -> Result<()> {
                         y: px(y as f32 / 1.5),
                     };
                     cx.with_clip(at, size(18., rows.min(22 - y) as f32 / 1.5), |cx| {
-                        cx.fill_rounded_rect(
-                            Origin {
-                                x: px(1.25),
-                                y: px(0.5),
-                            },
-                            size(20.5, 15.25),
-                            px(2.75),
-                            source.clone(),
-                        )
+                        cx.fill_rounded_rect(origin, extent, px(2.75), source.clone())
                     })?;
                 }
                 Ok(())
@@ -391,10 +383,26 @@ fn clipped_scaled_bitmap_matches_individual_scanlines() -> Result<()> {
             scale,
         )?)
     };
-    let whole = draw(20)?;
+    let origin = Origin {
+        x: px(1.25),
+        y: px(0.5),
+    };
+    let draw_rows = |rows| draw(rows, &asset, origin, size(20.5, 15.25));
+    let whole = draw_rows(20)?;
     assert_ne!(pixel(&whole, 10, 10), [0x27, 0x38, 0x51, 255]);
-    assert_eq!(whole.rgba, draw(1)?.rgba);
-    assert_eq!(whole.rgba, draw(4)?.rgba);
+    assert_eq!(whole.rgba, draw_rows(1)?.rgba);
+    assert_eq!(whole.rgba, draw_rows(4)?.rgba);
+    for alpha in [128, 255] {
+        let pixels = (0..30 * 21)
+            .flat_map(|i| [i as u8, (i * 19) as u8, (i * 71) as u8, alpha])
+            .collect();
+        let asset = ImageAsset::from_rgba8(30, 21, pixels)?;
+        for (x, y) in [(0., 0.5), (1.25, 0.), (1.25, 0.5)] {
+            let origin = Origin { x: px(x), y: px(y) };
+            let draw_rows = |rows| draw(rows, &asset, origin, size(20., 14.));
+            assert!(draw_rows(20)?.rgba == draw_rows(1)?.rgba);
+        }
+    }
     Ok(())
 }
 

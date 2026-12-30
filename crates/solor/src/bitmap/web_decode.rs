@@ -154,8 +154,10 @@ fn unpack_frame(width: u32, height: u32, frame: JsValue) -> Result<(Duration, Im
         .dyn_into::<Uint8Array>()
         .map_err(|_| anyhow!("invalid decoded pixels"))?;
     ImageAsset::check_size(width, height, pixels.length() as usize)?;
+    let bytes = pixels.to_vec();
+    let opaque = super::is_opaque_rgba8(&bytes);
     Ok((
         end,
-        ImageAsset::with_pixels(width, height, PixelStorage::Owned(pixels.to_vec())),
+        ImageAsset::with_pixels(width, height, PixelStorage::Owned(bytes), opaque),
     ))
 }
