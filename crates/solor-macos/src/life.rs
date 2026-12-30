@@ -9,19 +9,22 @@ use futures_channel::oneshot;
 use objc2::{MainThreadMarker, rc::Retained};
 use objc2_app_kit::{
     NSAppearance, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSApplication, NSColor,
-    NSColorSpace, NSEvent, NSView, NSWindow, NSWindowStyleMask, NSWorkspace,
+    NSColorSpace, NSEvent, NSHapticFeedbackManager, NSHapticFeedbackPattern,
+    NSHapticFeedbackPerformanceTime, NSHapticFeedbackPerformer, NSView, NSWindow,
+    NSWindowStyleMask, NSWorkspace,
 };
 use objc2_core_foundation::CGFloat;
 use objc2_foundation::{NSArray, NSRect};
 use solor::{
-    Instant, Rgba,
+    Instant, Pixels, Rgba,
     layout::Size,
     platform::{
-        AppMenu, AppMenuPresentation, ColorScheme, DisplayInfo, FileDrag, FrameStats,
-        PlatformWindow, SurfaceRect, SystemDragEvent, SystemDragResponse, TitleBarControls,
-        WindowControl, WindowHandle, WindowListeners, WindowPlacement, WindowState,
-        WindowSubscription,
+        AppMenu, AppMenuPresentation, BackdropCapabilities, BackdropFallback, BackdropRegion,
+        ColorScheme, DisplayInfo, FileDrag, FrameStats, HapticFeedback, PlatformWindow,
+        SurfaceRect, SystemDragEvent, SystemDragResponse, TitleBarControls, WindowControl,
+        WindowHandle, WindowListeners, WindowPlacement, WindowState, WindowSubscription,
     },
+    style::Corners,
 };
 use std::{
     cell::{Cell, RefCell},
@@ -30,6 +33,70 @@ use std::{
     path::PathBuf,
     rc::{Rc, Weak},
 };
+
+pub(crate) const MAX_BACKDROP_REGIONS: usize = 32;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct BlurRegionEntry {
+    pub(crate) rect: SurfaceRect,
+    pub(crate) radii: Corners<Pixels>,
+}
+
+pub(crate) fn validate_backdrop_region(region: &BackdropRegion) -> io::Result<()> {
+    let invalid = |msg| io::Error::new(io::ErrorKind::InvalidInput, msg);
+    let bounds = region.bounds;
+    if !bounds.origin.x.get().is_finite()
+        || !bounds.origin.y.get().is_finite()
+        || !bounds.size.width.get().is_finite()
+        || !bounds.size.height.get().is_finite()
+        || bounds.size.width.get() <= 0.0
+        || bounds.size.height.get() <= 0.0
+    {
+        return Err(invalid("invalid backdrop rectangle"));
+    }
+    let r = region.radii;
+    if ![r.top_left, r.top_right, r.bottom_right, r.bottom_left]
+        .iter()
+        .all(|v| v.is_extent())
+        || !region.corner_exponent.is_finite()
+        || region.corner_exponent < 2.0
+    {
+        return Err(invalid("invalid backdrop corner radius or exponent"));
+    }
+    let m = region.material;
+    let unit = |x: f32| (0.0..=1.0).contains(&x);
+    if ![m.blur_radius, m.bevel_width, m.dispersion, m.rim_width]
+        .iter()
+        .all(|v| v.is_extent())
+        || !m.refraction.get().is_finite()
+        || !m.bevel_power.is_finite()
+        || m.bevel_power <= 0.0
+        || !unit(m.frost)
+        || !unit(m.edge_frost)
+        || !m.contrast.is_finite()
+        || m.contrast < 0.0
+        || !m.saturation.is_finite()
+        || m.saturation < 0.0
+        || !(-1.0..=1.0).contains(&m.brightness)
+        || !unit(m.sheen)
+        || !unit(m.caustic)
+        || !m.light_angle.is_finite()
+        || !(0.0..=0.25).contains(&m.noise)
+    {
+        return Err(invalid("invalid backdrop material parameters"));
+    }
+    Ok(())
+}
+
+pub(crate) fn map_haptic_pattern(feedback: HapticFeedback) -> NSHapticFeedbackPattern {
+    match feedback {
+        HapticFeedback::Selection | HapticFeedback::GestureStart | HapticFeedback::GestureEnd => {
+            NSHapticFeedbackPattern::Alignment
+        }
+        HapticFeedback::Confirm | HapticFeedback::Reject => NSHapticFeedbackPattern::LevelChange,
+        HapticFeedback::LongPress => NSHapticFeedbackPattern::Generic,
+    }
+}
 
 pub(crate) struct PendingFileDrag {
     pub(crate) paths: Vec<PathBuf>,
@@ -94,7 +161,7 @@ pub struct WindowLife {
     relative_pointer_listeners: WindowListeners<[f64; 2]>,
     rendered_frames: Cell<u64>,
     submitted_frames: Cell<u64>,
-    blur_region: RefCell<Option<Vec<SurfaceRect>>>,
+    blur_region: RefCell<Option<Vec<BlurRegionEntry>>>,
     app_menu: RefCell<Option<AppMenu>>,
     app_menu_generation: Cell<u64>,
     app_menu_presentation: Cell<AppMenuPresentation>,
@@ -543,8 +610,8 @@ impl WindowLife {
         }
     }
 
-    /// Consumes pending background blur rectangles requested for this window.
-    pub fn take_blur_region(&self) -> Option<Vec<SurfaceRect>> {
+    /// Consumes pending background blur regions requested for this window.
+    pub(crate) fn take_blur_region(&self) -> Option<Vec<BlurRegionEntry>> {
         self.blur_region.borrow_mut().take()
     }
 
@@ -765,9 +832,64 @@ impl PlatformWindow for WindowLife {
         }
     }
 
+    fn perform_haptic_feedback(&self, feedback: HapticFeedback) -> bool {
+        if !self.is_open() {
+            return false;
+        }
+        let pattern = map_haptic_pattern(feedback);
+        let performer = NSHapticFeedbackManager::defaultPerformer();
+        performer.performFeedbackPattern_performanceTime(
+            pattern,
+            NSHapticFeedbackPerformanceTime::Default,
+        );
+        true
+    }
+
+    fn backdrop_capabilities(&self) -> BackdropCapabilities {
+        if !self.is_open() {
+            return BackdropCapabilities::default();
+        }
+        BackdropCapabilities {
+            standard_blur: true,
+            ..BackdropCapabilities::default()
+        }
+    }
+
+    fn set_backdrop_regions(&self, regions: &[BackdropRegion]) -> io::Result<()> {
+        self.require_open()?;
+        if regions.len() > MAX_BACKDROP_REGIONS {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "too many backdrop regions (maximum 32)",
+            ));
+        }
+        for region in regions {
+            validate_backdrop_region(region)?;
+        }
+        let entries = regions
+            .iter()
+            .filter(|region| region.fallback == BackdropFallback::Blur)
+            .map(|region| BlurRegionEntry {
+                rect: region.bounds,
+                radii: region.radii,
+            })
+            .collect();
+        *self.blur_region.borrow_mut() = Some(entries);
+        self.mark_revisit();
+        Ok(())
+    }
+
     fn set_background_blur_region(&self, rects: &[SurfaceRect]) -> std::io::Result<()> {
         if self.is_open() {
-            *self.blur_region.borrow_mut() = Some(rects.to_vec());
+            let entries = rects
+                .iter()
+                .copied()
+                .map(|rect| BlurRegionEntry {
+                    rect,
+                    radii: Corners::default(),
+                })
+                .collect();
+            *self.blur_region.borrow_mut() = Some(entries);
             self.mark_revisit();
         }
         Ok(())

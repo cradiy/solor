@@ -101,11 +101,81 @@ fn blur_region_updates_mark_revisit_and_drain_once() {
     );
     handle.set_background_blur_region(&[rect]).unwrap();
     assert!(revisit.get());
-    assert_eq!(life.take_blur_region(), Some(vec![rect]));
+    assert_eq!(
+        life.take_blur_region(),
+        Some(vec![BlurRegionEntry {
+            rect,
+            radii: Corners::default(),
+        }])
+    );
     assert_eq!(life.take_blur_region(), None);
 
     handle.set_background_blur_region(&[]).unwrap();
     assert_eq!(life.take_blur_region(), Some(Vec::new()));
+}
+
+#[test]
+fn backdrop_regions_advertise_standard_blur_validate_and_filter_fallback() {
+    use solor::platform::{BackdropFallback, BackdropMaterial, BackdropRegion};
+
+    let revisit = Rc::new(Cell::new(false));
+    let life = make_life(revisit.clone(), Weak::new());
+    let handle = life.handle();
+
+    assert!(handle.backdrop_capabilities().standard_blur);
+    assert!(!handle.backdrop_capabilities().refraction);
+
+    let blur_region = BackdropRegion::new(
+        SurfaceRect::new(
+            solor::px(10.0),
+            solor::px(20.0),
+            solor::px(100.0),
+            solor::px(50.0),
+        ),
+        BackdropMaterial::default(),
+    )
+    .rounded(solor::px(12.0));
+    let mut skipped_region = blur_region;
+    skipped_region.fallback = BackdropFallback::None;
+
+    handle
+        .set_backdrop_regions(&[blur_region, skipped_region])
+        .unwrap();
+    assert!(revisit.replace(false));
+    assert_eq!(
+        life.take_blur_region(),
+        Some(vec![BlurRegionEntry {
+            rect: blur_region.bounds,
+            radii: blur_region.radii,
+        }])
+    );
+
+    let mut invalid = blur_region;
+    invalid.bounds.size.width = solor::px(0.0);
+    assert_eq!(
+        handle.set_backdrop_regions(&[invalid]).unwrap_err().kind(),
+        std::io::ErrorKind::InvalidInput
+    );
+    assert_eq!(
+        handle
+            .set_backdrop_regions(&[blur_region; MAX_BACKDROP_REGIONS + 1])
+            .unwrap_err()
+            .kind(),
+        std::io::ErrorKind::InvalidInput
+    );
+
+    assert_eq!(
+        map_haptic_pattern(HapticFeedback::Selection),
+        NSHapticFeedbackPattern::Alignment
+    );
+    assert_eq!(
+        map_haptic_pattern(HapticFeedback::Confirm),
+        NSHapticFeedbackPattern::LevelChange
+    );
+    assert_eq!(
+        map_haptic_pattern(HapticFeedback::LongPress),
+        NSHapticFeedbackPattern::Generic
+    );
 }
 
 #[test]

@@ -97,3 +97,33 @@ pub fn open_file_with_system(path: &std::path::Path) -> anyhow::Result<()> {
     );
     Ok(())
 }
+
+/// Reports an opened local file to macOS Recent Documents (`NSDocumentController`).
+pub fn add_recent_document(path: &std::path::Path) -> anyhow::Result<()> {
+    use anyhow::{Context as _, ensure};
+    use dispatch2::DispatchQueue;
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::NSDocumentController;
+    use objc2_foundation::NSURL;
+
+    let path = std::path::absolute(path)?;
+    ensure!(path.metadata()?.is_file(), "expected a file");
+    let _ = NSURL::from_file_path(&path).context("invalid local file path")?;
+
+    let record = move |mtm: MainThreadMarker| {
+        if let Some(url) = NSURL::from_file_path(&path) {
+            NSDocumentController::sharedDocumentController(mtm).noteNewRecentDocumentURL(&url);
+        }
+    };
+
+    if let Some(mtm) = MainThreadMarker::new() {
+        record(mtm);
+    } else {
+        DispatchQueue::main().exec_async(move || {
+            if let Some(mtm) = MainThreadMarker::new() {
+                record(mtm);
+            }
+        });
+    }
+    Ok(())
+}

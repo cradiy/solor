@@ -15,7 +15,7 @@ use crate::{
         view_point_to_solor,
     },
     ime::Document,
-    life::WindowLife,
+    life::{BlurRegionEntry, WindowLife},
     placement,
     pointer::PointerLockLease,
     popup::{InputRegion, compute_popup_frame, validate_popup_size},
@@ -32,7 +32,7 @@ use objc2_app_kit::{
     NSAccessibilityGroupRole, NSAccessibilityRole, NSAppearanceCustomization, NSApplication,
     NSAutoresizingMaskOptions, NSBackingStoreType, NSButton, NSColor, NSDragOperation,
     NSDraggingDestination, NSDraggingInfo, NSDraggingSession, NSDraggingSource, NSEvent,
-    NSFloatingWindowLevel, NSNormalWindowLevel, NSPasteboardReadingOptionKey,
+    NSFloatingWindowLevel, NSImage, NSNormalWindowLevel, NSPasteboardReadingOptionKey,
     NSPasteboardTypeFileURL, NSPopUpMenuWindowLevel, NSScreen, NSTextInputClient, NSTrackingArea,
     NSTrackingAreaOptions, NSView, NSViewLayerContentsRedrawPolicy, NSVisualEffectBlendingMode,
     NSVisualEffectMaterial, NSVisualEffectState, NSVisualEffectView, NSWindow, NSWindowButton,
@@ -302,7 +302,7 @@ pub(crate) struct WindowRecord {
     marked_input: Option<(u64, Preedit)>,
     resize_drag: Option<ResizeDrag>,
     traffic_light_frames: Option<TrafficLightFrames>,
-    blur_rects: Vec<SurfaceRect>,
+    blur_rects: Vec<BlurRegionEntry>,
     blur_dirty: bool,
     blur_views: Vec<Retained<NSVisualEffectView>>,
     file_drop_hover: Option<solor::NodeId>,
@@ -2801,8 +2801,8 @@ impl WindowRecord {
             return;
         };
         let view_height = f64::from(self.size.height);
-        for rect in &self.blur_rects {
-            let Some(frame) = blur_rect_to_view_frame(*rect, view_height) else {
+        for entry in &self.blur_rects {
+            let Some(frame) = blur_rect_to_view_frame(entry.rect, view_height) else {
                 continue;
             };
             let effect_view =
@@ -2810,6 +2810,9 @@ impl WindowRecord {
             effect_view.setMaterial(NSVisualEffectMaterial::UnderWindowBackground);
             effect_view.setBlendingMode(NSVisualEffectBlendingMode::BehindWindow);
             effect_view.setState(NSVisualEffectState::FollowsWindowActiveState);
+            if let Some(mask) = create_rounded_mask_image(frame.size, entry.radii, self.scale) {
+                effect_view.setMaskImage(Some(&mask));
+            }
             content_view.addSubview_positioned_relativeTo(
                 &effect_view,
                 NSWindowOrderingMode::Below,
@@ -3145,7 +3148,7 @@ impl WindowRecord {
         let new_size = view_size(&self.ns_view);
         let new_scale = window_scale(&self.ns_window);
         if new_size != self.size || new_scale != self.scale {
-            if new_size != self.size && !self.blur_rects.is_empty() {
+            if !self.blur_rects.is_empty() {
                 self.blur_dirty = true;
             }
             self.size = new_size;
@@ -3411,6 +3414,97 @@ fn blur_rect_to_view_frame(rect: SurfaceRect, view_height: f64) -> Option<NSRect
     let x = f64::from(rect.origin.x);
     let y = view_height - f64::from(rect.origin.y) - height;
     Some(NSRect::new(NSPoint::new(x, y), NSSize::new(width, height)))
+}
+
+fn has_rounded_corners(radii: solor::style::Corners<solor::Pixels>) -> bool {
+    radii.top_left.get() > 0.0
+        || radii.top_right.get() > 0.0
+        || radii.bottom_right.get() > 0.0
+        || radii.bottom_left.get() > 0.0
+}
+
+fn render_rounded_mask_rgba(
+    width_pt: f64,
+    height_pt: f64,
+    radii: solor::style::Corners<solor::Pixels>,
+    scale: RasterScale,
+) -> Option<(DeviceSize, Vec<u8>)> {
+    if !has_rounded_corners(radii) || width_pt <= 0.0 || height_pt <= 0.0 {
+        return None;
+    }
+    let scale_f = scale.0.clamp(1.0, 4.0);
+    let w = (width_pt * scale_f).round().clamp(1.0, 4096.0) as u32;
+    let h = (height_pt * scale_f).round().clamp(1.0, 4096.0) as u32;
+    let wf = width_pt as f32;
+    let hf = height_pt as f32;
+    let mut tl = radii.top_left.get().max(0.0);
+    let mut tr = radii.top_right.get().max(0.0);
+    let mut br = radii.bottom_right.get().max(0.0);
+    let mut bl = radii.bottom_left.get().max(0.0);
+    let factor = [
+        if tl + tr > 0.0 { wf / (tl + tr) } else { 1.0 },
+        if bl + br > 0.0 { wf / (bl + br) } else { 1.0 },
+        if tl + bl > 0.0 { hf / (tl + bl) } else { 1.0 },
+        if tr + br > 0.0 { hf / (tr + br) } else { 1.0 },
+    ]
+    .into_iter()
+    .fold(1.0_f32, f32::min);
+    tl *= factor;
+    tr *= factor;
+    br *= factor;
+    bl *= factor;
+
+    let half_w = wf * 0.5;
+    let half_h = hf * 0.5;
+    let inv_scale = 1.0 / (scale_f as f32);
+    let aa_scale = scale_f as f32;
+    let mut rgba = vec![0u8; (w as usize) * (h as usize) * 4];
+    for py in 0..h {
+        let ly = (py as f32 + 0.5) * inv_scale - half_h;
+        let row = (py as usize) * (w as usize) * 4;
+        for px_i in 0..w {
+            let lx = (px_i as f32 + 0.5) * inv_scale - half_w;
+            let r = match (lx >= 0.0, ly >= 0.0) {
+                (false, false) => tl,
+                (true, false) => tr,
+                (true, true) => br,
+                (false, true) => bl,
+            };
+            let qx = lx.abs() - (half_w - r);
+            let qy = ly.abs() - (half_h - r);
+            let outside = qx.max(0.0).hypot(qy.max(0.0));
+            let inside = qx.max(qy).min(0.0);
+            let sdf = outside + inside - r;
+            let alpha = ((0.5 - sdf * aa_scale).clamp(0.0, 1.0) * 255.0).round() as u8;
+            let idx = row + (px_i as usize) * 4;
+            rgba[idx] = alpha;
+            rgba[idx + 1] = alpha;
+            rgba[idx + 2] = alpha;
+            rgba[idx + 3] = alpha;
+        }
+    }
+    Some((
+        DeviceSize {
+            width: w,
+            height: h,
+        },
+        rgba,
+    ))
+}
+
+fn create_rounded_mask_image(
+    size: NSSize,
+    radii: solor::style::Corners<solor::Pixels>,
+    scale: RasterScale,
+) -> Option<Retained<NSImage>> {
+    let (physical, rgba) = render_rounded_mask_rgba(size.width, size.height, radii, scale)?;
+    let cg_image =
+        crate::buffer::create_cg_image(&rgba, physical, WindowBackground::Transparent).ok()?;
+    Some(NSImage::initWithCGImage_size(
+        NSImage::alloc(),
+        &cg_image,
+        size,
+    ))
 }
 
 fn style_mask_for(native_decorations: bool, resizable: bool) -> NSWindowStyleMask {

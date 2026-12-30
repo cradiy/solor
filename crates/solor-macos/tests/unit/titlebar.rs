@@ -1,6 +1,6 @@
 use super::{
     anchor_frame_top, blur_rect_to_view_frame, budgeted_raster_target,
-    compute_traffic_light_layout, style_mask_for,
+    compute_traffic_light_layout, render_rounded_mask_rgba, style_mask_for,
 };
 use objc2_app_kit::NSWindowStyleMask;
 use objc2_foundation::{NSPoint, NSRect, NSSize};
@@ -123,4 +123,23 @@ fn blur_rect_to_view_frame_flips_y_and_skips_empty_rects() {
         ),
         None
     );
+}
+
+#[test]
+fn rounded_mask_rgba_clips_corners_and_keeps_center_opaque() {
+    use solor::style::Corners;
+
+    assert!(render_rounded_mask_rgba(80.0, 40.0, Corners::default(), RasterScale(2.0)).is_none());
+
+    let radii = Corners::all(px(16.0));
+    let (size, rgba) =
+        render_rounded_mask_rgba(64.0, 40.0, radii, RasterScale(1.0)).expect("rounded mask");
+    assert_eq!((size.width, size.height), (64, 40));
+
+    // Extreme corner pixel (0, 0) is outside the 16pt arc and transparent.
+    assert_eq!(rgba[3], 0);
+
+    // Center pixel is solidly inside and opaque.
+    let center_idx = ((20 * 64) + 32) * 4;
+    assert_eq!(rgba[center_idx + 3], 255);
 }
