@@ -225,7 +225,7 @@ impl<'a> Path<'a> {
                     return Ok(());
                 };
                 let index = edges.len();
-                edges.push([params.source, [scale.0 as f32, params.nearest, 0., 0.]]);
+                edges.push([params.source, [scale.0 as f32, params.sampling, 0., 0.]]);
                 (params.fit, index as f32)
             }
             Paint::Shader(fill) => (fill.params, scale.0 as f32),

@@ -52,6 +52,6 @@ fn brush_color(local: vec2f, size: vec2f, pixel: vec2f, params: vec4f, ramp: vec
     return gradient_color(local, size, params, ramp, kind != 0.);
 }
 
-fn solor_paint(local: vec2f, size: vec2f, q: solor_Quad) -> vec4f {
-    return brush_color(local, size, local * q.viewport.z - 0.5, q.params, q.ramp, q.viewport.w);
+fn solor_paint(local: vec2f, point: vec2f, q: solor_Quad) -> vec4f {
+    return brush_color(local, q.rect.zw, local * q.viewport.z - 0.5, q.params, q.ramp, q.viewport.w);
 }

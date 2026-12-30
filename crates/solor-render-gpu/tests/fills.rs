@@ -2919,9 +2919,15 @@ fn compare_magnified_fills(
     let mut ui = Ui::new();
     let image =
         solor::ImageFill::from(solor::ImageAsset::from_rgba8(1, 1, vec![36, 170, 20, 255])?);
+    let split = solor::ImageFill::from(solor::ImageAsset::from_rgba8(
+        2,
+        1,
+        vec![220, 35, 15, 255, 14, 77, 194, 255],
+    )?)
+    .with_sampling(solor::ImageSampling::Nearest);
     let logical = Size {
         width: px(32.),
-        height: px(16.),
+        height: px(24.),
     };
     let view = ui.mount(component(move |_| {
         div().w_full().h_full().paint(move |cx| {
@@ -2934,7 +2940,19 @@ fn compare_magnified_fills(
                 y: px(y),
             };
             cx.fill_rect(at(0.), size, rgb(0xe8aa14))?;
-            cx.paint_image(at(8.), size, &image, solor::style::ObjectFit::Fill)
+            cx.paint_image(at(8.), size, &image, solor::style::ObjectFit::Fill)?;
+            cx.paint_image(
+                Origin {
+                    x: px(-134_217_712.),
+                    y: px(16.),
+                },
+                Size {
+                    width: px(268_435_456.),
+                    height: px(8.),
+                },
+                &split,
+                solor::style::ObjectFit::Fill,
+            )
         })
     }))?;
     ui.layout(view, logical)?;

@@ -1356,10 +1356,11 @@ impl Renderer {
                         let Some(params) = images::ImageParams::new(image, *extent)? else {
                             return Ok(());
                         };
+                        let params = params.for_quad(*origin, *extent);
                         material = Material::Image(
                             frame_images.index(TextureSource::Bitmap(image.asset().clone())),
                         );
-                        (params.fit, params.source, params.nearest)
+                        (params.fit, params.source, params.sampling)
                     }
                     other => {
                         let brush = brush::Brush::from_fill(other)

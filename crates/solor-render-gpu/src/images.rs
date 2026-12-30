@@ -12,7 +12,7 @@ mod browser_upload;
 pub(super) struct ImageParams {
     pub fit: [f32; 4],
     pub source: [f32; 4],
-    pub nearest: f32,
+    pub sampling: f32,
 }
 
 impl ImageParams {
@@ -35,8 +35,30 @@ impl ImageParams {
                 src.right as f32,
                 src.bottom as f32,
             ],
-            nearest: f32::from(image.sampling() == solor::ImageSampling::Nearest),
+            sampling: f32::from(image.sampling() == solor::ImageSampling::Nearest),
         }))
+    }
+
+    // At large magnifications, subtracting the image origin can lose entire screen pixels.
+    // Anchor nearest sampling at the far edge of the first visible texel on each axis.
+    pub fn for_quad(mut self, at: solor::layout::Origin, size: solor::layout::Size) -> Self {
+        let [w, h] = [size.width.get(), size.height.get()];
+        let [x, y, fw, fh] = self.fit;
+        let covers_quad = x <= 0. && y <= 0. && fw + x >= w && fh + y >= h;
+        if self.sampling == 0. || fw.max(fh) * f32::EPSILON < 1. || !covers_quad {
+            return self;
+        }
+        for (i, origin) in [at.x.get(), at.y.get()].into_iter().enumerate() {
+            let count = f64::from(self.source[i + 2] - self.source[i]);
+            let pitch = f64::from(self.fit[i + 2]) / count;
+            let start = f64::from(origin) + f64::from(self.fit[i]);
+            let skip = (-start / pitch).floor().max(0.);
+            self.source[i] += skip as f32;
+            self.fit[i] = (start + (skip + 1.) * pitch) as f32;
+            self.fit[i + 2] = pitch as f32;
+        }
+        self.sampling = 2.;
+        self
     }
 }
 
@@ -49,30 +71,31 @@ pub(super) fn append_instances(
     scale: solor::raster::RasterScale,
 ) {
     let sampling = f32::from(batch.sampling() == solor::ImageSampling::Nearest);
-    let viewport = [
-        size.width as f32,
-        size.height as f32,
-        scale.0 as f32,
-        sampling,
-    ];
-    let bounds = super::clip_to_logical(clip, viewport[0] / viewport[2], viewport[1] / viewport[2]);
+    let [width, height, factor] = [size.width as f32, size.height as f32, scale.0 as f32];
+    let bounds = super::clip_to_logical(clip, width / factor, height / factor);
     for (at, extent, src) in batch.instances(origin, scale) {
         if !super::intersects_bounds(at, extent, bounds) {
             continue;
         }
         let [w, h] = [extent.width.get(), extent.height.get()];
-        quads.push([
-            [at.x.get(), at.y.get(), w, h],
-            [0.; 4],
-            bounds,
-            [0., 0., w, h],
-            viewport,
-            [
+        let params = ImageParams {
+            fit: [0., 0., w, h],
+            source: [
                 src.left as f32,
                 src.top as f32,
                 src.right as f32,
                 src.bottom as f32,
             ],
+            sampling,
+        }
+        .for_quad(at, extent);
+        quads.push([
+            [at.x.get(), at.y.get(), w, h],
+            [0.; 4],
+            bounds,
+            params.fit,
+            [width, height, factor, params.sampling],
+            params.source,
         ]);
     }
 }

@@ -1,4 +1,4 @@
-fn solor_paint(local: vec2f, size: vec2f, q: solor_Quad) -> vec4f {
+fn solor_paint(local: vec2f, point: vec2f, q: solor_Quad) -> vec4f {
     var coverage: f32;
     if q.ramp.w < 0. {
         // A scaled mask stores a texel transform and clamp bounds within its atlas page.
@@ -13,8 +13,8 @@ fn solor_paint(local: vec2f, size: vec2f, q: solor_Quad) -> vec4f {
     if q.ramp.z != 0. {
         let paint_box = solor_stops[u32(q.ramp.z)];
         let bounds = paint_box.color;
-        let point = (q.rect.xy + local) / abs(q.ramp.w) - bounds.xy;
-        ink = solor_foreground(point, bounds.zw, q, paint_box.segment);
+        let uv = point / abs(q.ramp.w) - bounds.xy;
+        ink = solor_foreground(uv, bounds.zw, q, paint_box.segment);
     }
     return vec4f(ink.rgb, clamp(ink.a, 0., 1.) * coverage);
 }

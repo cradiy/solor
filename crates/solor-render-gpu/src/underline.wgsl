@@ -23,6 +23,6 @@
         let bottom = min(point.y + 0.5, center + half);
         coverage += max(bottom - top, 0.) * step;
     }
-    let ink = clamp(solor_paint(point / scale, q.rect.zw, q), vec4f(0.), vec4f(1.));
+    let ink = clamp(solor_paint(point / scale, frame_point / scale, q), vec4f(0.), vec4f(1.));
     return vec4f(ink.rgb, ink.a * coverage * solor_clip_coverage(frame_point, v.clip));
 }
