@@ -1,10 +1,11 @@
-//! iOS and iPadOS Simulator discovery, doctor checks, `.app` bundle assembly, and launching.
-use crate::{Choice, Run, cargo_target_args};
+//! iOS and iPadOS Simulator/device discovery, doctor checks, `.app`/`.ipa` assembly, signing, and launching.
+use crate::{BuildOptions, Choice, IosBuild, Run, cargo_target_args};
 use anyhow::{Context, Result, bail, ensure};
 use cargo_metadata::{Metadata, Package, Target};
-use clap::Subcommand;
+use clap::{Subcommand, ValueEnum};
 use serde_json::Value;
 use std::{
+    env,
     fmt::Write as _,
     fs,
     io::{BufRead, BufReader},
@@ -26,8 +27,33 @@ const DEFAULT_ORIENTATIONS: [&str; 4] = [
 
 #[derive(Subcommand)]
 pub(crate) enum Action {
-    /// List installed iOS Simulator runtimes and available iPhone / iPad simulators.
+    /// List installed iOS Simulator runtimes, available simulators, and connected physical devices.
     Devices,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]
+pub(crate) enum Format {
+    /// Assemble an `.app` bundle.
+    App,
+    /// Assemble and sign a `.ipa` archive (`Payload/<App>.app`) for physical iOS devices.
+    Ipa,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]
+pub(crate) enum Destination {
+    /// Build for the local iOS Simulator (`aarch64-apple-ios-sim` / `x86_64-apple-ios`).
+    Simulator,
+    /// Build for physical iPhone / iPad hardware (`aarch64-apple-ios`).
+    Device,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct PhysicalDevice {
+    pub(crate) udid: String,
+    pub(crate) core_device_id: String,
+    pub(crate) name: String,
+    pub(crate) model: String,
+    pub(crate) state: String,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -93,6 +119,19 @@ pub(crate) fn run(action: Action) -> Result<()> {
                     );
                 }
             }
+            println!("Connected Physical iOS Devices");
+            match list_physical_devices() {
+                Ok(physical) if !physical.is_empty() => {
+                    for device in &physical {
+                        println!(
+                            "  {} | {} | {} | {}",
+                            device.udid, device.name, device.model, device.state
+                        );
+                    }
+                }
+                Ok(_) => println!("  None connected"),
+                Err(error) => println!("  Unavailable ({error:#})"),
+            }
             Ok(())
         }
     }
@@ -113,6 +152,10 @@ pub(crate) fn doctor() -> Result<()> {
     ready &= report_check(
         "Rust simulator target",
         crate::toolchain::check_rust_target(sim_target).map(|()| sim_target),
+    );
+    report_check(
+        "xcrun devicectl (optional for simulator)",
+        check_devicectl(),
     );
     report_check(
         "Rust device target (optional for simulator)",
@@ -144,13 +187,143 @@ pub(crate) fn doctor() -> Result<()> {
     Ok(())
 }
 
+pub(crate) fn effective_destination(
+    format: Format,
+    destination: Option<Destination>,
+    signed: bool,
+) -> Destination {
+    destination.unwrap_or(if format == Format::Ipa || signed {
+        Destination::Device
+    } else {
+        Destination::Simulator
+    })
+}
+
+pub(crate) fn validate_build_options(options: &IosBuild) -> Result<()> {
+    let signed = options.sign_identity.is_some() || options.provisioning_profile.is_some();
+    let destination = effective_destination(options.format, options.destination, signed);
+    if options.format == Format::Ipa {
+        ensure!(
+            destination == Destination::Device,
+            "iOS `.ipa` archives target physical devices (`--destination device`); use `--format app` for Simulator bundles"
+        );
+        ensure!(
+            options
+                .sign_identity
+                .as_deref()
+                .is_some_and(|s| !s.trim().is_empty()),
+            "building a `.ipa` archive requires `--sign-identity <IDENTITY>`"
+        );
+        ensure!(
+            options.provisioning_profile.is_some(),
+            "building a `.ipa` archive requires `--provisioning-profile <PATH>`"
+        );
+    }
+    if options.entitlements.is_some() {
+        ensure!(
+            options
+                .sign_identity
+                .as_deref()
+                .is_some_and(|s| !s.trim().is_empty()),
+            "`--entitlements` requires `--sign-identity <IDENTITY>`"
+        );
+    }
+    if let Some(profile) = &options.provisioning_profile {
+        ensure!(
+            profile.is_file(),
+            "provisioning profile not found at {}",
+            profile.display()
+        );
+    }
+    if let Some(entitlements) = &options.entitlements {
+        ensure!(
+            entitlements.is_file(),
+            "entitlements file not found at {}",
+            entitlements.display()
+        );
+    }
+    Ok(())
+}
+
+pub(crate) fn build_app(
+    options: &IosBuild,
+    choice: Choice<'_>,
+    metadata: &Metadata,
+) -> Result<PathBuf> {
+    ensure_macos_host()?;
+    validate_build_options(options)?;
+
+    let signed = options.sign_identity.is_some() || options.provisioning_profile.is_some();
+    let destination = effective_destination(options.format, options.destination, signed);
+    let rust_target = match destination {
+        Destination::Simulator => simulator_target(),
+        Destination::Device => DEVICE_TARGET,
+    };
+    crate::toolchain::check_rust_target(rust_target)?;
+
+    let config = resolve_app_config(choice.package, choice.target, options.bundle_id.as_deref())?;
+    let binary = build_ios_binary(
+        &options.options,
+        choice,
+        rust_target,
+        &config.deployment_target,
+    )?;
+
+    let kind = if choice.target.is_example() {
+        "example"
+    } else {
+        "bin"
+    };
+    let out_root = match &options.out_dir {
+        Some(dir) => env::current_dir()?.join(dir),
+        None => metadata
+            .target_directory
+            .as_std_path()
+            .join("solor/ios")
+            .join(choice.package.name.as_str())
+            .join(kind)
+            .join(&choice.target.name)
+            .join(match destination {
+                Destination::Simulator => "simulator",
+                Destination::Device => "device",
+            }),
+    };
+    let safe_name = sanitize_filename(&config.app_name);
+    let bundle_dir = out_root.join(format!("{safe_name}.app"));
+
+    write_app_bundle(&bundle_dir, &binary, &config)?;
+    if let Some(profile) = &options.provisioning_profile {
+        embed_provisioning_profile(&bundle_dir, profile)?;
+    }
+    if let Some(identity) = options.sign_identity.as_deref() {
+        codesign_app_bundle(&bundle_dir, identity, options.entitlements.as_deref())?;
+    }
+
+    match options.format {
+        Format::App => Ok(bundle_dir),
+        Format::Ipa => {
+            let ipa_path = out_root.join(format!("{safe_name}.ipa"));
+            package_ipa(&bundle_dir, &ipa_path)?;
+            Ok(ipa_path)
+        }
+    }
+}
+
 pub(crate) fn run_app(options: &Run, choice: Choice<'_>, metadata: &Metadata) -> Result<()> {
     ensure_macos_host()?;
+    if let Some(device_query) = options.device.as_deref() {
+        return run_on_physical_device(options, choice, metadata, device_query);
+    }
     let sim_target = simulator_target();
     crate::toolchain::check_rust_target(sim_target)?;
 
     let config = resolve_app_config(choice.package, choice.target, options.bundle_id.as_deref())?;
-    let binary = build_simulator_binary(options, choice, sim_target, &config.deployment_target)?;
+    let binary = build_ios_binary(
+        &options.build,
+        choice,
+        sim_target,
+        &config.deployment_target,
+    )?;
 
     let kind = if choice.target.is_example() {
         "example"
@@ -202,6 +375,103 @@ pub(crate) fn run_app(options: &Run, choice: Choice<'_>, metadata: &Metadata) ->
     ensure!(
         launch_status.success(),
         "xcrun simctl launch failed with {launch_status}"
+    );
+    Ok(())
+}
+
+fn run_on_physical_device(
+    options: &Run,
+    choice: Choice<'_>,
+    metadata: &Metadata,
+    device_query: &str,
+) -> Result<()> {
+    let sign_identity = options
+        .sign_identity
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .context(
+            "deploying to a physical iOS device requires `--sign-identity <IDENTITY>` (for example from `security find-identity -v -p codesigning`)",
+        )?;
+    let profile = options.provisioning_profile.as_deref().context(
+        "deploying to a physical iOS device requires `--provisioning-profile <PATH>` (`.mobileprovision`)",
+    )?;
+    ensure!(
+        profile.is_file(),
+        "provisioning profile not found at {}",
+        profile.display()
+    );
+    if let Some(entitlements) = options.entitlements.as_deref() {
+        ensure!(
+            entitlements.is_file(),
+            "entitlements file not found at {}",
+            entitlements.display()
+        );
+    }
+
+    crate::toolchain::check_rust_target(DEVICE_TARGET)?;
+    let devices = list_physical_devices()?;
+    let device = select_physical_device(&devices, device_query)?;
+
+    let config = resolve_app_config(choice.package, choice.target, options.bundle_id.as_deref())?;
+    let binary = build_ios_binary(
+        &options.build,
+        choice,
+        DEVICE_TARGET,
+        &config.deployment_target,
+    )?;
+
+    let kind = if choice.target.is_example() {
+        "example"
+    } else {
+        "bin"
+    };
+    let bundle_dir = metadata
+        .target_directory
+        .as_std_path()
+        .join("solor/ios")
+        .join(choice.package.name.as_str())
+        .join(kind)
+        .join(&choice.target.name)
+        .join("device")
+        .join(format!("{}.app", sanitize_filename(&config.app_name)));
+
+    write_app_bundle(&bundle_dir, &binary, &config)?;
+    embed_provisioning_profile(&bundle_dir, profile)?;
+    codesign_app_bundle(&bundle_dir, sign_identity, options.entitlements.as_deref())?;
+
+    println!(
+        "Installing and launching {} ({}) on {} ({})",
+        config.app_name, config.bundle_id, device.name, device.udid
+    );
+    let install_status = Command::new("xcrun")
+        .args([
+            "devicectl",
+            "device",
+            "install",
+            "app",
+            "--device",
+            &device.udid,
+        ])
+        .arg(&bundle_dir)
+        .status()
+        .context("installing iOS app bundle onto physical device via xcrun devicectl")?;
+    ensure!(
+        install_status.success(),
+        "xcrun devicectl device install app failed with {install_status}"
+    );
+
+    let mut launch = Command::new("xcrun");
+    launch.args(["devicectl", "device", "process", "launch"]);
+    if options.log {
+        launch.arg("--console");
+    }
+    launch.args(["--device", &device.udid, &config.bundle_id]);
+    let launch_status = launch
+        .status()
+        .context("launching iOS app on physical device via xcrun devicectl")?;
+    ensure!(
+        launch_status.success(),
+        "xcrun devicectl device process launch failed with {launch_status}"
     );
     Ok(())
 }
@@ -259,6 +529,40 @@ fn check_simctl() -> Result<String> {
         String::from_utf8_lossy(&output.stderr).trim()
     );
     Ok("available".into())
+}
+
+fn check_devicectl() -> Result<String> {
+    let output = Command::new("xcrun")
+        .args(["devicectl", "--version"])
+        .output()
+        .context("running xcrun devicectl --version")?;
+    ensure!(
+        output.status.success(),
+        "xcrun devicectl failed: {}",
+        String::from_utf8_lossy(&output.stderr).trim()
+    );
+    let version = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+    Ok(if version.is_empty() {
+        "available".into()
+    } else {
+        version
+    })
+}
+
+fn list_physical_devices() -> Result<Vec<PhysicalDevice>> {
+    let temp = tempfile::NamedTempFile::new().context("creating temporary devicectl output")?;
+    let output = Command::new("xcrun")
+        .args(["devicectl", "list", "devices", "--json-output"])
+        .arg(temp.path())
+        .output()
+        .context("listing connected iOS devices via xcrun devicectl")?;
+    ensure!(
+        output.status.success(),
+        "xcrun devicectl list devices failed: {}",
+        String::from_utf8_lossy(&output.stderr).trim()
+    );
+    let bytes = fs::read(temp.path()).context("reading devicectl JSON output")?;
+    parse_physical_devices(&bytes)
 }
 
 fn list_runtimes() -> Result<Vec<IosRuntimeInfo>> {
@@ -332,15 +636,15 @@ fn boot_simulator(udid: &str) -> Result<()> {
     Ok(())
 }
 
-fn build_simulator_binary(
-    options: &Run,
+fn build_ios_binary(
+    options: &BuildOptions,
     choice: Choice<'_>,
-    sim_target: &str,
+    rust_target: &str,
     deployment_target: &str,
 ) -> Result<PathBuf> {
-    let mut cargo = options.build.cargo("build", choice.package);
+    let mut cargo = options.cargo("build", choice.package);
     cargo
-        .args(["--target", sim_target])
+        .args(["--target", rust_target])
         .args(cargo_target_args(choice.target))
         .arg("--message-format=json-render-diagnostics")
         .env("IPHONEOS_DEPLOYMENT_TARGET", deployment_target)
@@ -349,7 +653,7 @@ fn build_simulator_binary(
 
     let mut child = cargo
         .spawn()
-        .with_context(|| format!("building iOS simulator target {sim_target}"))?;
+        .with_context(|| format!("building iOS target {rust_target}"))?;
     let stdout = child
         .stdout
         .take()
@@ -378,6 +682,200 @@ fn build_simulator_binary(
             choice.target.name
         )
     })
+}
+
+pub(crate) fn parse_physical_devices(json_bytes: &[u8]) -> Result<Vec<PhysicalDevice>> {
+    let root: Value =
+        serde_json::from_slice(json_bytes).context("parsing devicectl devices JSON")?;
+    let devices = root
+        .pointer("/result/devices")
+        .and_then(Value::as_array)
+        .context("devicectl JSON missing `result.devices` array")?;
+    let mut result = Vec::new();
+    for entry in devices {
+        let reality = entry
+            .pointer("/properties/hardware/reality")
+            .or_else(|| entry.pointer("/hardwareProperties/reality"))
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        if reality != "physical" {
+            continue;
+        }
+        let platform = entry
+            .pointer("/properties/hardware/platform")
+            .or_else(|| entry.pointer("/hardwareProperties/platform"))
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        if !platform.eq_ignore_ascii_case("iOS") {
+            continue;
+        }
+        let core_device_id = entry
+            .get("identifier")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        let udid = entry
+            .pointer("/properties/hardware/udid")
+            .or_else(|| entry.pointer("/hardwareProperties/udid"))
+            .and_then(Value::as_str)
+            .unwrap_or(core_device_id.as_str())
+            .to_owned();
+        if udid.is_empty() {
+            continue;
+        }
+        let model = entry
+            .pointer("/properties/hardware/marketingName")
+            .or_else(|| entry.pointer("/hardwareProperties/marketingName"))
+            .or_else(|| entry.pointer("/properties/hardware/deviceType"))
+            .or_else(|| entry.pointer("/hardwareProperties/deviceType"))
+            .and_then(Value::as_str)
+            .unwrap_or("iOS Device")
+            .to_owned();
+        let name = entry
+            .pointer("/properties/device/name")
+            .or_else(|| entry.pointer("/deviceProperties/name"))
+            .and_then(Value::as_str)
+            .unwrap_or(model.as_str())
+            .to_owned();
+        let state = entry
+            .pointer("/properties/connection/tunnelState")
+            .or_else(|| entry.pointer("/properties/connection/state"))
+            .or_else(|| entry.pointer("/connectionProperties/tunnelState"))
+            .or_else(|| entry.pointer("/connectionProperties/pairingState"))
+            .and_then(Value::as_str)
+            .unwrap_or("unknown")
+            .to_owned();
+        result.push(PhysicalDevice {
+            udid,
+            core_device_id,
+            name,
+            model,
+            state,
+        });
+    }
+    result.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.udid.cmp(&b.udid)));
+    Ok(result)
+}
+
+pub(crate) fn select_physical_device<'a>(
+    devices: &'a [PhysicalDevice],
+    query: &str,
+) -> Result<&'a PhysicalDevice> {
+    ensure!(
+        !devices.is_empty(),
+        "no connected physical iOS devices found via `xcrun devicectl`"
+    );
+    let trimmed = query.trim();
+    if let Some(exact) = devices.iter().find(|d| {
+        d.udid.eq_ignore_ascii_case(trimmed) || d.core_device_id.eq_ignore_ascii_case(trimmed)
+    }) {
+        return Ok(exact);
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if let Some(exact_name) = devices
+        .iter()
+        .find(|d| d.name.to_ascii_lowercase() == lower)
+    {
+        return Ok(exact_name);
+    }
+    let partial: Vec<_> = devices
+        .iter()
+        .filter(|d| d.name.to_ascii_lowercase().contains(&lower))
+        .collect();
+    match partial.as_slice() {
+        [single] => Ok(*single),
+        [] => {
+            let available = devices
+                .iter()
+                .map(|d| format!("{} ({})", d.name, d.udid))
+                .collect::<Vec<_>>()
+                .join(", ");
+            bail!("no physical iOS device matched `{query}`. Connected: {available}");
+        }
+        many => {
+            let matches = many
+                .iter()
+                .map(|d| format!("{} ({})", d.name, d.udid))
+                .collect::<Vec<_>>()
+                .join(", ");
+            bail!("multiple physical iOS devices matched `{query}`: {matches}");
+        }
+    }
+}
+
+fn embed_provisioning_profile(bundle_dir: &Path, profile_src: &Path) -> Result<()> {
+    let dest = bundle_dir.join("embedded.mobileprovision");
+    fs::copy(profile_src, &dest).with_context(|| {
+        format!(
+            "embedding provisioning profile from {} to {}",
+            profile_src.display(),
+            dest.display()
+        )
+    })?;
+    Ok(())
+}
+
+fn codesign_app_bundle(
+    bundle_dir: &Path,
+    identity: &str,
+    entitlements: Option<&Path>,
+) -> Result<()> {
+    let mut cmd = Command::new("codesign");
+    cmd.args(["--force", "--sign", identity, "--timestamp=none"]);
+    if let Some(entitlements) = entitlements {
+        cmd.arg("--entitlements").arg(entitlements);
+    }
+    cmd.arg(bundle_dir);
+    let output = cmd.output().context("running codesign on iOS app bundle")?;
+    ensure!(
+        output.status.success(),
+        "codesign failed: {}",
+        String::from_utf8_lossy(&output.stderr).trim()
+    );
+    Ok(())
+}
+
+pub(crate) fn package_ipa(bundle_dir: &Path, ipa_path: &Path) -> Result<()> {
+    ensure!(
+        bundle_dir.is_dir(),
+        "iOS app bundle directory does not exist: {}",
+        bundle_dir.display()
+    );
+    let bundle_name = bundle_dir
+        .file_name()
+        .context("iOS app bundle path has no directory name")?;
+    let staging = tempfile::tempdir().context("creating temporary Payload staging directory")?;
+    let payload_app = staging.path().join("Payload").join(bundle_name);
+    fs::create_dir_all(payload_app.parent().unwrap())
+        .context("creating Payload directory for .ipa")?;
+
+    let copy_status = Command::new("/usr/bin/ditto")
+        .arg(bundle_dir)
+        .arg(&payload_app)
+        .status()
+        .context("copying .app bundle into Payload via ditto")?;
+    ensure!(
+        copy_status.success(),
+        "ditto failed while staging Payload with {copy_status}"
+    );
+
+    if let Some(parent) = ipa_path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    if ipa_path.exists() {
+        fs::remove_file(ipa_path)?;
+    }
+    let zip_status = Command::new("/usr/bin/ditto")
+        .args(["-c", "-k", "--sequesterRsrc", "--keepParent"])
+        .arg(staging.path().join("Payload"))
+        .arg(ipa_path)
+        .status()
+        .context("archiving Payload into .ipa via ditto")?;
+    ensure!(
+        zip_status.success(),
+        "ditto failed while creating .ipa archive with {zip_status}"
+    );
+    Ok(())
 }
 
 pub(crate) fn parse_runtimes(json_bytes: &[u8]) -> Result<Vec<IosRuntimeInfo>> {

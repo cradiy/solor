@@ -194,4 +194,170 @@ fn renders_info_plist_and_writes_app_bundle() {
     assert!(bundle.join("Info.plist").is_file());
     assert_eq!(fs::read(bundle.join("PkgInfo")).unwrap(), b"APPL????");
     assert!(bundle.join("demo").is_file());
+
+    #[cfg(target_os = "macos")]
+    {
+        let ipa = temp.path().join("SolorDemo.ipa");
+        package_ipa(&bundle, &ipa).expect("package .ipa via ditto");
+        assert!(ipa.is_file());
+        assert!(fs::metadata(&ipa).unwrap().len() > 0);
+    }
+}
+
+#[test]
+fn parses_and_selects_physical_devices_from_devicectl_json() {
+    let raw = br#"{
+      "result": {
+        "devices": [
+          {
+            "identifier": "CORE-SIM-1",
+            "properties": {
+              "hardware": {
+                "reality": "simulated",
+                "platform": "iOS",
+                "udid": "SIM-UDID-1",
+                "marketingName": "iPhone 16"
+              }
+            }
+          },
+          {
+            "identifier": "CORE-PHYS-1",
+            "properties": {
+              "device": { "name": "Alice iPhone" },
+              "hardware": {
+                "reality": "physical",
+                "platform": "iOS",
+                "udid": "00008140-AAA",
+                "marketingName": "iPhone 16 Pro"
+              },
+              "connection": { "tunnelState": "connected" }
+            }
+          },
+          {
+            "identifier": "CORE-PHYS-2",
+            "deviceProperties": { "name": "Work iPad" },
+            "hardwareProperties": {
+              "reality": "physical",
+              "platform": "iOS",
+              "udid": "00008140-BBB",
+              "marketingName": "iPad Pro"
+            },
+            "connectionProperties": { "pairingState": "paired" }
+          },
+          {
+            "identifier": "CORE-WATCH-1",
+            "properties": {
+              "hardware": {
+                "reality": "physical",
+                "platform": "watchOS",
+                "udid": "WATCH-1"
+              }
+            }
+          }
+        ]
+      }
+    }"#;
+
+    let devices = parse_physical_devices(raw).expect("parse physical devices");
+    assert_eq!(devices.len(), 2);
+    assert_eq!(devices[0].name, "Alice iPhone");
+    assert_eq!(devices[0].udid, "00008140-AAA");
+    assert_eq!(devices[0].state, "connected");
+    assert_eq!(devices[1].name, "Work iPad");
+    assert_eq!(devices[1].udid, "00008140-BBB");
+
+    assert_eq!(
+        select_physical_device(&devices, "00008140-bbb")
+            .unwrap()
+            .name,
+        "Work iPad"
+    );
+    assert_eq!(
+        select_physical_device(&devices, "CORE-PHYS-1")
+            .unwrap()
+            .name,
+        "Alice iPhone"
+    );
+    assert_eq!(
+        select_physical_device(&devices, "Alice").unwrap().udid,
+        "00008140-AAA"
+    );
+    assert!(select_physical_device(&devices, "missing").is_err());
+}
+
+#[test]
+fn validates_ios_build_destination_and_signing_requirements() {
+    assert_eq!(
+        effective_destination(Format::App, None, false),
+        Destination::Simulator
+    );
+    assert_eq!(
+        effective_destination(Format::App, None, true),
+        Destination::Device
+    );
+    assert_eq!(
+        effective_destination(Format::Ipa, None, false),
+        Destination::Device
+    );
+
+    let temp = tempfile::tempdir().expect("tempdir");
+    let profile = temp.path().join("dev.mobileprovision");
+    fs::write(&profile, b"fake profile").expect("write profile");
+
+    let base_project = crate::Project {
+        package: None,
+        bin: None,
+        example: None,
+        manifest_path: None,
+        features: Vec::new(),
+        offline: false,
+        locked: false,
+    };
+    let base_opts = crate::BuildOptions {
+        project: base_project,
+        release: false,
+        profile: None,
+        renderer: None,
+        wasm_bindgen: None,
+        split_pages: false,
+    };
+
+    // Simulator `.ipa` is rejected.
+    let sim_ipa = crate::IosBuild {
+        options: base_opts.clone(),
+        format: Format::Ipa,
+        destination: Some(Destination::Simulator),
+        bundle_id: None,
+        sign_identity: Some("Apple Development".into()),
+        provisioning_profile: Some(profile.clone()),
+        entitlements: None,
+        out_dir: None,
+    };
+    assert!(validate_build_options(&sim_ipa).is_err());
+
+    // Unsigned `.ipa` is rejected.
+    let unsigned_ipa = crate::IosBuild {
+        options: base_opts.clone(),
+        format: Format::Ipa,
+        destination: Some(Destination::Device),
+        bundle_id: None,
+        sign_identity: None,
+        provisioning_profile: Some(profile.clone()),
+        entitlements: None,
+        out_dir: None,
+    };
+    assert!(validate_build_options(&unsigned_ipa).is_err());
+
+    // Signed `.ipa` with existing profile is valid.
+    let valid_ipa = crate::IosBuild {
+        options: base_opts,
+        format: Format::Ipa,
+        destination: None,
+        bundle_id: None,
+        sign_identity: Some("Apple Development".into()),
+        provisioning_profile: Some(profile),
+        entitlements: None,
+        out_dir: None,
+    };
+    validate_build_options(&valid_ipa).expect("valid signed .ipa config");
 }

@@ -72,8 +72,8 @@ struct Run {
     /// Serve the Web application without opening the default browser.
     #[arg(long)]
     no_open: bool,
-    /// Use this connected Android device by ADB serial.
-    #[arg(long, conflicts_with = "avd")]
+    /// Use this connected Android device (ADB serial) or iOS device (UDID/name).
+    #[arg(long, conflicts_with_all = ["avd", "sim"])]
     device: Option<String>,
     /// Start or reuse this Android Virtual Device.
     #[arg(long)]
@@ -81,7 +81,7 @@ struct Run {
     /// Start an Android Virtual Device without a window.
     #[arg(long, conflicts_with = "device")]
     headless: bool,
-    /// Follow application logs (Android logcat or iOS Simulator console).
+    /// Follow application logs (Android logcat or iOS console).
     #[arg(long)]
     log: bool,
     /// Select an iOS / iPadOS Simulator by name or UDID.
@@ -90,6 +90,15 @@ struct Run {
     /// Override the iOS CFBundleIdentifier declared in Cargo.toml.
     #[arg(long, value_name = "ID")]
     bundle_id: Option<String>,
+    /// Code signing identity for physical iOS device deployment (e.g. "Apple Development: ...").
+    #[arg(long, value_name = "IDENTITY")]
+    sign_identity: Option<String>,
+    /// Path to a `.mobileprovision` profile embedded for physical iOS device deployment.
+    #[arg(long, value_name = "PATH")]
+    provisioning_profile: Option<PathBuf>,
+    /// Optional `.entitlements` plist passed to `codesign` for iOS signing.
+    #[arg(long, value_name = "PATH")]
+    entitlements: Option<PathBuf>,
 }
 
 #[derive(Args)]
@@ -104,6 +113,35 @@ enum BuildPlatform {
     Web(WebBuild),
     /// Build an Android APK or App Bundle without connecting a device.
     Android(AndroidBuild),
+    /// Build an iOS / iPadOS `.app` bundle or signed `.ipa` archive.
+    Ios(IosBuild),
+}
+
+#[derive(Args)]
+struct IosBuild {
+    #[command(flatten)]
+    options: BuildOptions,
+    /// Output format (`.app` bundle or signed `.ipa` archive for physical devices).
+    #[arg(long, value_enum, default_value = "app")]
+    format: ios::Format,
+    /// Target destination (defaults to `device` for `.ipa` or signed builds, otherwise `simulator`).
+    #[arg(long, value_enum)]
+    destination: Option<ios::Destination>,
+    /// Override the iOS CFBundleIdentifier declared in Cargo.toml.
+    #[arg(long, value_name = "ID")]
+    bundle_id: Option<String>,
+    /// Code signing identity passed to `codesign` (required for `.ipa`).
+    #[arg(long, value_name = "IDENTITY")]
+    sign_identity: Option<String>,
+    /// Path to a `.mobileprovision` profile copied into the `.app` bundle (required for `.ipa`).
+    #[arg(long, value_name = "PATH")]
+    provisioning_profile: Option<PathBuf>,
+    /// Optional `.entitlements` plist passed to `codesign`.
+    #[arg(long, value_name = "PATH")]
+    entitlements: Option<PathBuf>,
+    /// Destination directory for the built `.app` or `.ipa`.
+    #[arg(long, value_name = "PATH")]
+    out_dir: Option<PathBuf>,
 }
 
 #[derive(Args)]
@@ -347,6 +385,9 @@ pub fn run_cli() -> Result<()> {
         Action::Build(Build {
             platform: BuildPlatform::Android(options),
         }) => build_android(options),
+        Action::Build(Build {
+            platform: BuildPlatform::Ios(options),
+        }) => build_ios(options),
         Action::Doctor(options) => doctor(options),
         Action::Android(options) => android::run(options.action),
         Action::Ios(options) => ios::run(options.action),
@@ -355,13 +396,17 @@ pub fn run_cli() -> Result<()> {
 }
 
 fn run(options: Run) -> Result<()> {
-    let ios_flags = options.sim.is_some() || options.bundle_id.is_some();
-    let android_only_flags = options.device.is_some()
-        || options.avd.is_some()
-        || options.headless
-        || options.android.is_specified();
+    let ios_flags = options.sim.is_some()
+        || options.bundle_id.is_some()
+        || options.sign_identity.is_some()
+        || options.provisioning_profile.is_some()
+        || options.entitlements.is_some();
+    let android_only_flags =
+        options.avd.is_some() || options.headless || options.android.is_specified();
+    let is_ios_target = options.platform == Some(Platform::Ios) || ios_flags;
     let android_flags = android_only_flags
-        || (options.log && options.platform != Some(Platform::Ios) && !ios_flags);
+        || (options.device.is_some() && !is_ios_target)
+        || (options.log && !is_ios_target);
     let web_flags = options.build.renderer.is_some()
         || options.build.split_pages
         || options.port.is_some()
@@ -492,6 +537,27 @@ fn build_android(options: AndroidBuild) -> Result<()> {
         .context("reading Cargo workspace")?;
     let choice = select(&metadata, &options.options.project, Some(Platform::Android))?;
     android::export_app(&options, choice, &metadata)
+}
+
+fn build_ios(options: IosBuild) -> Result<()> {
+    anyhow::ensure!(
+        options.options.renderer.is_none()
+            && options.options.wasm_bindgen.is_none()
+            && !options.options.split_pages,
+        "iOS builds do not accept Web options"
+    );
+    ios::validate_build_options(&options)?;
+    let metadata = options
+        .options
+        .project
+        .metadata(None)
+        .no_deps()
+        .exec()
+        .context("reading Cargo workspace")?;
+    let choice = select(&metadata, &options.options.project, Some(Platform::Ios))?;
+    let artifact = ios::build_app(&options, choice, &metadata)?;
+    println!("iOS artifact built at {}", artifact.display());
+    Ok(())
 }
 
 fn select<'a>(
