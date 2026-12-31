@@ -124,6 +124,8 @@ pub(crate) struct MacVideoSession {
     _legible_delegate: Option<SendObject>,
     _legible_queue: Option<DispatchRetained<DispatchQueue>>,
     observers: Vec<SendObject>,
+    #[cfg(target_os = "ios")]
+    _audio_suspension: crate::ios_audio_session::AudioSuspensionGuard,
     notify: VideoObserver,
     iosurface_present: Option<IoSurfacePresenter>,
     metadata: Option<Arc<TrackMetadata>>,
@@ -332,6 +334,28 @@ impl MacVideoSession {
             pump.clone(),
         );
 
+        #[cfg(target_os = "ios")]
+        let _audio_suspension = {
+            let player_ref = SendObject(player.clone());
+            let playing_ref = playing.clone();
+            let pump_ref = pump.clone();
+            let notify_ref = notify.clone();
+            crate::ios_audio_session::AudioSuspensionGuard::new(move || {
+                if playing_ref.swap(false, Ordering::AcqRel) {
+                    #[allow(unsafe_code)]
+                    // SAFETY: Pauses `AVPlayer` when iOS interrupts audio or unplugs headphones.
+                    unsafe {
+                        let _: () = msg_send![player_ref.as_ref(), pause];
+                    }
+                    if let Ok(mut ctrl) = pump_ref.lock.lock() {
+                        ctrl.playing = false;
+                        pump_ref.cvar.notify_all();
+                    }
+                    notify_ref(VideoEvent::Suspended);
+                }
+            })
+        };
+
         notify(VideoEvent::State(PlaybackState::Paused));
 
         Ok(Self {
@@ -342,6 +366,8 @@ impl MacVideoSession {
             _legible_delegate: legible_delegate,
             _legible_queue: legible_queue,
             observers,
+            #[cfg(target_os = "ios")]
+            _audio_suspension,
             notify,
             iosurface_present,
             metadata,

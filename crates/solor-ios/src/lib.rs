@@ -6,6 +6,8 @@ mod accessibility;
 mod accessibility_model;
 #[cfg(target_os = "ios")]
 mod app;
+#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+mod audio_outputs;
 #[cfg(target_os = "ios")]
 mod buffer;
 #[cfg(target_os = "ios")]
@@ -50,6 +52,10 @@ mod wake;
 pub use app::run_with_gpu_requirements;
 #[cfg(target_os = "ios")]
 pub use app::{open_url, run_window};
+#[cfg(target_os = "ios")]
+pub use audio_outputs::{
+    AudioOutputUpdates, authorize_audio_outputs, observe_audio_outputs, request_audio_output,
+};
 #[cfg(target_os = "ios")]
 pub use clipboard::IosClipboard;
 #[cfg(target_os = "ios")]

@@ -67,19 +67,42 @@ impl AudioBackend for SystemAudioBackend {
             audio.seekable,
             audio.clock.clone(),
         );
-        let player = queue(
+        let player = Arc::new(Mutex::new(queue(
             &device,
             audio.samples,
             audio.failure,
             &transport,
             0,
             &notify,
-        );
+        )));
+        #[cfg(target_os = "ios")]
+        let _audio_suspension = {
+            let player = player.clone();
+            let transport = transport.clone();
+            let notify = notify.clone();
+            crate::ios_audio_session::AudioSuspensionGuard::new(move || {
+                let mut should_notify = false;
+                if let Ok(mut guard) = transport.lock()
+                    && guard.state == PlaybackState::Playing
+                {
+                    if let Ok(player) = player.lock() {
+                        player.pause();
+                    }
+                    guard.state = PlaybackState::Paused;
+                    should_notify = true;
+                }
+                if should_notify {
+                    notify(PlaybackState::Paused);
+                }
+            })
+        };
         notify(PlaybackState::Paused);
         Ok(Box::new(Session {
             source: source.clone(),
             #[cfg(feature = "network")]
             stream: audio.stream,
+            #[cfg(target_os = "ios")]
+            _audio_suspension,
             cancel,
             metadata: Arc::new(metadata),
             seekable,
@@ -177,12 +200,14 @@ struct Transport {
 struct Session {
     #[cfg(feature = "network")]
     stream: Option<buffer::Stream>,
+    #[cfg(target_os = "ios")]
+    _audio_suspension: crate::ios_audio_session::AudioSuspensionGuard,
     metadata: Arc<TrackMetadata>,
     source: MediaSource,
     cancel: Arc<MediaOpenCancellation>,
     seekable: bool,
     clock: AudioClock,
-    player: Player,
+    player: Arc<Mutex<Player>>,
     duration: Option<Duration>,
     offset: Duration,
     device: MixerDeviceSink,
@@ -248,12 +273,12 @@ impl AudioSession for Session {
             self.playback_rate_range().contains(&rate),
             "unsupported playback rate {rate}"
         );
-        self.player.set_speed(rate as f32);
+        self.player.lock().unwrap().set_speed(rate as f32);
         Ok(())
     }
 
     fn set_volume(&mut self, volume: f32) {
-        self.player.set_volume(volume);
+        self.player.lock().unwrap().set_volume(volume);
     }
 
     fn play(&mut self) -> Result<()> {
@@ -264,7 +289,7 @@ impl AudioSession for Session {
             self.reset(Duration::ZERO)?;
         }
         let mut transport = self.transport.lock().unwrap();
-        self.player.play();
+        self.player.lock().unwrap().play();
         transport.state = PlaybackState::Playing;
         (self.notify)(PlaybackState::Playing);
         Ok(())
@@ -272,7 +297,7 @@ impl AudioSession for Session {
 
     fn pause(&mut self) -> Result<()> {
         let mut transport = self.transport.lock().unwrap();
-        self.player.pause();
+        self.player.lock().unwrap().pause();
         if !matches!(
             transport.state,
             PlaybackState::Ended | PlaybackState::Stopped
@@ -302,7 +327,7 @@ impl Session {
         {
             let mut transport = self.transport.lock().unwrap();
             transport.revision += 1;
-            self.player.stop();
+            self.player.lock().unwrap().stop();
             transport.state = state.clone();
             (self.notify)(state);
         }
@@ -329,15 +354,18 @@ impl Session {
         self.duration = duration;
         self.clock = audio.clock.clone();
         self.seekable = audio.seekable;
-        let volume = self.player.volume();
-        let speed = self.player.speed();
+        let (volume, speed) = {
+            let player = self.player.lock().unwrap();
+            let values = (player.volume(), player.speed());
+            player.stop();
+            values
+        };
         self.offset = position;
-        self.player.stop();
         #[cfg(feature = "network")]
         {
             self.stream = audio.stream;
         }
-        self.player = queue(
+        let next_player = queue(
             &self.device,
             audio.samples,
             audio.failure,
@@ -345,11 +373,12 @@ impl Session {
             revision,
             &self.notify,
         );
-        self.player.set_volume(volume);
-        self.player.set_speed(speed);
+        next_player.set_volume(volume);
+        next_player.set_speed(speed);
         if playing {
-            self.player.play();
+            next_player.play();
         }
+        *self.player.lock().unwrap() = next_player;
         Ok(())
     }
 }

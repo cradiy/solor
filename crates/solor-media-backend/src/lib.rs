@@ -5,7 +5,10 @@
 ))]
 const MAX_COVER_BYTES: usize = 16 * 1024 * 1024;
 
-#[cfg(all(target_os = "ios", any(feature = "audio", feature = "video")))]
+#[cfg(all(
+    any(target_os = "ios", test),
+    any(feature = "audio", feature = "video")
+))]
 mod ios_audio_session;
 
 #[cfg(all(
