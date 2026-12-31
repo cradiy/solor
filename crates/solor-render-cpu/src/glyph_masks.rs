@@ -1,4 +1,4 @@
-//! A FIFO of grayscale outline masks keyed by face, device size, glyph and vertical subpixel position.
+//! A FIFO of rasterized glyph masks and color glyphs keyed by face, device size, glyph and vertical subpixel position.
 use std::collections::{HashMap, VecDeque};
 use std::io::Result;
 

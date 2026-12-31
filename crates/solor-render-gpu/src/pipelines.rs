@@ -38,6 +38,7 @@ struct SharedPipelinesInner {
     brush: wgpu::RenderPipeline,
     image_pipeline: wgpu::RenderPipeline,
     mask_pipeline: wgpu::RenderPipeline,
+    color_mask_pipeline: OnceCell<wgpu::RenderPipeline>,
     border: [OnceCell<wgpu::RenderPipeline>; 2],
     shadow: OnceCell<wgpu::RenderPipeline>,
     path: OnceCell<wgpu::RenderPipeline>,
@@ -133,6 +134,7 @@ impl SharedPipelines {
             brush,
             image_pipeline,
             mask_pipeline,
+            color_mask_pipeline: OnceCell::new(),
             border: Default::default(),
             shadow: OnceCell::new(),
             path: OnceCell::new(),
@@ -183,6 +185,18 @@ impl SharedPipelines {
 
     pub(super) fn mask_pipeline(&self) -> &wgpu::RenderPipeline {
         &self.0.mask_pipeline
+    }
+
+    pub(super) fn color_mask(&self, device: &wgpu::Device) -> &wgpu::RenderPipeline {
+        self.0.color_mask_pipeline.get_or_init(|| {
+            pipeline(
+                device,
+                &self.0.texture_layout,
+                self.0.format,
+                include_str!("color_mask.wgsl"),
+                effect::Target::Fill,
+            )
+        })
     }
 
     pub(super) fn canvas_clear(&self) -> &OnceCell<wgpu::RenderPipeline> {

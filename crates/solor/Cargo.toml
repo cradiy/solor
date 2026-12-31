@@ -12,7 +12,7 @@ web-image-worker = true
 [features]
 rich-clipboard = ["dep:serde", "dep:serde_json", "smol_str/serde"]
 svg-raster = ["dep:resvg", "solor-io/wait-for-capacity", "dep:js-sys", "dep:wasm-bindgen", "dep:wasm-bindgen-futures"]
-glyph-raster = ["dep:swash", "dep:zeno"]
+glyph-raster = ["dep:swash", "dep:zeno", "dep:skrifa", "dep:tiny-skia"]
 shader = ["dep:solor-shader"]
 default = ["png", "jpeg"]
 image-full = ["png", "jpeg", "webp", "gif", "bmp", "ico", "tiff"]
@@ -37,6 +37,8 @@ solor-macros = { path = "../solor-macros" }
 resvg = { version = "=0.48.1", default-features = false, optional = true }
 swash = { version = "=0.2.10", default-features = false, features = ["std", "scale"], optional = true }
 zeno = { version = "0.3.3", optional = true }
+skrifa = { version = "0.40", default-features = false, features = ["std"], optional = true }
+tiny-skia = { version = "0.12", default-features = false, features = ["std", "simd"], optional = true }
 solor-shader = { workspace = true, optional = true }
 url = { version = "2.5", optional = true }
 log.workspace = true

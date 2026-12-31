@@ -2,7 +2,7 @@ use solor::{
     layout::Origin,
     raster::{
         Clip, DeviceSize, RasterScale,
-        glyphs::{GlyphKey, GlyphMask},
+        glyphs::{GlyphContent, GlyphKey, GlyphMask},
         svg::{SvgRaster, SvgRegion},
     },
     text::PlatformTextRaster,
@@ -20,6 +20,7 @@ pub(super) struct Tile {
     pub uv: [u32; 2],
     pub size: [u32; 2],
     pub offset: [i32; 2],
+    pub color: bool,
 }
 
 struct Page {
@@ -86,14 +87,28 @@ impl Page {
     }
 }
 
-#[derive(Default)]
 pub(super) struct Atlas {
     entries: HashMap<GlyphKey, Option<Tile>>,
     svgs: HashMap<SvgRaster, Tile>,
     preview: Option<SvgRaster>,
     platform_text: HashMap<TextKey, Vec<(Clip, Tile)>>,
     storage: Pages,
+    color_storage: Pages,
     scratch: GlyphMask,
+}
+
+impl Default for Atlas {
+    fn default() -> Self {
+        Self {
+            entries: HashMap::new(),
+            svgs: HashMap::new(),
+            preview: None,
+            platform_text: HashMap::new(),
+            storage: Pages::new(wgpu::TextureFormat::R8Unorm),
+            color_storage: Pages::new(wgpu::TextureFormat::Rgba8Unorm),
+            scratch: GlyphMask::default(),
+        }
+    }
 }
 
 #[derive(PartialEq, Eq, Hash)]
@@ -104,13 +119,46 @@ struct TextKey {
     clip: Clip,
 }
 
-#[derive(Default)]
 struct Pages {
+    format: wgpu::TextureFormat,
     activity: super::cache::Activity,
     pages: VecDeque<Page>,
     pending: UploadRegion,
     first_page: usize,
     bytes: u64,
+}
+
+impl Pages {
+    fn new(format: wgpu::TextureFormat) -> Self {
+        Self {
+            format,
+            activity: super::cache::Activity::default(),
+            pages: VecDeque::new(),
+            pending: UploadRegion::default(),
+            first_page: 0,
+            bytes: 0,
+        }
+    }
+
+    fn bpp(&self) -> u32 {
+        match self.format {
+            wgpu::TextureFormat::Rgba8Unorm => 4,
+            _ => 1,
+        }
+    }
+
+    fn tile_count(&self) -> usize {
+        self.pages.iter().map(|page| page.tile_count).sum()
+    }
+
+    fn evict_oldest(&mut self) {
+        if let Some(page) = self.pages.pop_front() {
+            self.bytes -= u64::from(page.texture.width())
+                * u64::from(page.texture.height())
+                * u64::from(self.bpp());
+            self.first_page += 1;
+        }
+    }
 }
 
 #[derive(Default)]
@@ -121,14 +169,16 @@ struct UploadRegion {
 }
 
 impl UploadRegion {
-    fn append(&mut self, uv: [u32; 2], size: DeviceSize, pixels: &[u8]) {
+    fn append(&mut self, uv: [u32; 2], size: DeviceSize, bpp: u32, pixels: &[u8]) {
         if self.width == 0 {
             self.origin = uv;
         }
-        let stride = PAGE_SIDE as usize;
-        let left = (uv[0] - self.origin[0]) as usize;
+        let bpp = bpp as usize;
+        let stride = PAGE_SIDE as usize * bpp;
+        let left_texels = uv[0] - self.origin[0];
+        let left = left_texels as usize * bpp;
         let top = (uv[1] - self.origin[1]) as usize;
-        let width = size.width as usize;
+        let width_bytes = size.width as usize * bpp;
         let len = stride * (top + size.height as usize);
         if self.pixels.capacity() < len {
             self.pixels
@@ -139,11 +189,11 @@ impl UploadRegion {
         }
         for (dest, src) in self.pixels[top * stride..]
             .chunks_exact_mut(stride)
-            .zip(pixels.chunks_exact(width))
+            .zip(pixels.chunks_exact(width_bytes))
         {
-            dest[left..left + width].copy_from_slice(src);
+            dest[left..left + width_bytes].copy_from_slice(src);
         }
-        self.width = self.width.max((left + width) as u32);
+        self.width = self.width.max(left_texels + size.width);
     }
 }
 
@@ -154,29 +204,35 @@ impl Atlas {
 
     pub(super) fn flush(&mut self, queue: &wgpu::Queue) {
         self.storage.flush(queue);
+        self.color_storage.flush(queue);
     }
 
     pub(super) fn stats(&self) -> (super::GpuTextureStats, usize) {
-        (
-            super::GpuTextureStats {
-                count: self.storage.pages.len(),
-                bytes: self.storage.bytes,
-                ..self.storage.activity.stats()
-            },
-            self.entries.len(),
-        )
+        let mut stats = self.storage.activity.stats();
+        let color = self.color_storage.activity.stats();
+        stats.hits += color.hits;
+        stats.misses += color.misses;
+        stats.allocations += color.allocations;
+        stats.count = self.storage.pages.len() + self.color_storage.pages.len();
+        stats.bytes = self.storage.bytes + self.color_storage.bytes;
+        (stats, self.entries.len())
     }
 
     pub(super) fn clear(&mut self) {
         let activity = std::mem::take(&mut self.storage.activity);
+        let color_activity = std::mem::take(&mut self.color_storage.activity);
         *self = Self::default();
         self.storage.activity = activity;
+        self.color_storage.activity = color_activity;
     }
 
     pub(super) fn trim_scratch(&mut self) {
         self.scratch = GlyphMask::default();
         if self.storage.pending.width == 0 {
             self.storage.pending.pixels = Vec::new();
+        }
+        if self.color_storage.pending.width == 0 {
+            self.color_storage.pending.pixels = Vec::new();
         }
     }
 
@@ -187,6 +243,7 @@ impl Atlas {
         self.svgs.shrink_to_fit();
         self.platform_text.shrink_to_fit();
         self.storage.pages.shrink_to_fit();
+        self.color_storage.pages.shrink_to_fit();
     }
 
     pub(super) fn trim(&mut self, budget: u64) {
@@ -195,22 +252,38 @@ impl Atlas {
         if self.scratch.data.capacity() as u64 > SCRATCH_BUDGET {
             self.scratch = GlyphMask::default();
         }
-        if self.storage.bytes <= budget
+        if self.storage.bytes + self.color_storage.bytes <= budget
             && self.entries.len() + self.svgs.len() + self.platform_text.len() <= ENTRY_BUDGET
         {
             return;
         }
-        let mut count: usize = self.storage.pages.iter().map(|page| page.tile_count).sum();
-        while self.storage.bytes > budget || count > ENTRY_BUDGET {
-            let page = self.storage.pages.pop_front().unwrap();
-            self.storage.bytes -=
-                u64::from(page.texture.width()) * u64::from(page.texture.height());
-            count -= page.tile_count;
-            self.storage.first_page += 1;
+        while (self.storage.bytes + self.color_storage.bytes > budget
+            || self.storage.tile_count() + self.color_storage.tile_count() > ENTRY_BUDGET)
+            && (!self.storage.pages.is_empty() || !self.color_storage.pages.is_empty())
+        {
+            let evict_color = if self.storage.pages.is_empty() {
+                true
+            } else if self.color_storage.pages.is_empty() {
+                false
+            } else {
+                self.color_storage.bytes > self.storage.bytes
+            };
+            if evict_color {
+                self.color_storage.evict_oldest();
+            } else {
+                self.storage.evict_oldest();
+            }
         }
         self.svgs.retain(|_, t| t.page >= self.storage.first_page);
-        self.entries
-            .retain(|_, tile| tile.is_some_and(|t| t.page >= self.storage.first_page));
+        self.entries.retain(|_, tile| {
+            tile.is_some_and(|t| {
+                if t.color {
+                    t.page >= self.color_storage.first_page
+                } else {
+                    t.page >= self.storage.first_page
+                }
+            })
+        });
         self.platform_text.retain(|_, masks| {
             masks
                 .iter()
@@ -220,6 +293,10 @@ impl Atlas {
 
     pub(super) fn group(&self, page: usize) -> &wgpu::BindGroup {
         &self.storage.pages[page - self.storage.first_page].group
+    }
+
+    pub(super) fn color_group(&self, page: usize) -> &wgpu::BindGroup {
+        &self.color_storage.pages[page - self.color_storage.first_page].group
     }
 
     pub(super) fn resolve(
@@ -241,16 +318,15 @@ impl Atlas {
             self.entries.insert(key, None);
             return Ok(None);
         }
-        let mut tile = self.storage.upload(
-            device,
-            queue,
-            images,
-            DeviceSize {
-                width: p.width,
-                height: p.height,
-            },
-            &self.scratch.data,
-        )?;
+        let size = DeviceSize {
+            width: p.width,
+            height: p.height,
+        };
+        let storage = match self.scratch.content {
+            GlyphContent::Color => &mut self.color_storage,
+            _ => &mut self.storage,
+        };
+        let mut tile = storage.upload(device, queue, images, size, &self.scratch.data)?;
         tile.offset = [p.left, -p.top];
         self.entries.insert(key, Some(tile));
         Ok(Some(tile))
@@ -344,18 +420,20 @@ impl Atlas {
 
 impl Pages {
     fn flush(&mut self, queue: &wgpu::Queue) {
+        let bpp = self.bpp();
         let region = &mut self.pending;
         if region.width == 0 {
             return;
         }
+        let stride = PAGE_SIDE * bpp;
         let size = DeviceSize {
             width: region.width,
-            height: region.pixels.len() as u32 / PAGE_SIDE,
+            height: region.pixels.len() as u32 / stride,
         };
         self.pages
             .back()
             .unwrap()
-            .write(queue, region.origin, size, PAGE_SIDE, &region.pixels);
+            .write(queue, region.origin, size, stride, &region.pixels);
         region.width = 0;
         region.pixels.clear();
     }
@@ -368,6 +446,18 @@ impl Pages {
         size: DeviceSize,
         pixels: &[u8],
     ) -> Result<Tile> {
+        let bpp = self.bpp();
+        let expected = usize::try_from(size.width)
+            .ok()
+            .and_then(|w| {
+                usize::try_from(size.height)
+                    .ok()
+                    .and_then(|h| w.checked_mul(h))
+            })
+            .and_then(|n| n.checked_mul(bpp as usize));
+        if expected != Some(pixels.len()) {
+            return Err(Error::other("invalid atlas upload buffer length"));
+        }
         if size.width.max(size.height) > device.limits().max_texture_dimension_2d {
             return Err(Error::other("mask exceeds GPU texture dimensions"));
         }
@@ -386,7 +476,11 @@ impl Pages {
                 let width = size.width.max(PAGE_SIDE);
                 let height = size.height.max(PAGE_SIDE);
                 let texture = device.create_texture(&wgpu::TextureDescriptor {
-                    label: Some("Solor mask atlas"),
+                    label: Some(if bpp == 4 {
+                        "Solor color glyph atlas"
+                    } else {
+                        "Solor mask atlas"
+                    }),
                     size: wgpu::Extent3d {
                         width,
                         height,
@@ -395,7 +489,7 @@ impl Pages {
                     mip_level_count: 1,
                     sample_count: 1,
                     dimension: wgpu::TextureDimension::D2,
-                    format: wgpu::TextureFormat::R8Unorm,
+                    format: self.format,
                     usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
                     view_formats: &[],
                 });
@@ -409,22 +503,23 @@ impl Pages {
                     row_height: size.height,
                     tile_count: 0,
                 });
-                self.bytes += u64::from(width) * u64::from(height);
+                self.bytes += u64::from(width) * u64::from(height) * u64::from(bpp);
                 [0, 0]
             }
         };
         let page = self.pages.back_mut().unwrap();
         page.tile_count += 1;
         if page.texture.width() == PAGE_SIDE && page.texture.height() == PAGE_SIDE {
-            self.pending.append(uv, size, pixels);
+            self.pending.append(uv, size, bpp, pixels);
         } else {
-            page.write(queue, uv, size, size.width, pixels);
+            page.write(queue, uv, size, size.width * bpp, pixels);
         }
         Ok(Tile {
             page: self.first_page + self.pages.len() - 1,
             uv,
             size: [size.width, size.height],
             offset: [0, 0],
+            color: bpp == 4,
         })
     }
 }

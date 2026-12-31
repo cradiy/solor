@@ -102,6 +102,9 @@ enum Material {
         page: usize,
         effect: Option<usize>,
     },
+    ColorMask {
+        page: usize,
+    },
 }
 
 struct Batch {
@@ -1104,24 +1107,45 @@ impl Renderer {
                         ]);
                         index as f32
                     });
+                    let color_opacity = match ink {
+                        Some(solor::Ink::Solid(color)) => f32::from(color.alpha) / 255.,
+                        _ => 1.,
+                    };
                     let filtered = svg.as_ref().is_some_and(|(r, ..)| r.density != [1.; 2]);
                     let mask_scale = if filtered { -scale.0 } else { scale.0 } as f32;
-                    let mut emit = |page, rect: [f32; 4], radii, uv: [f32; 2]| {
+                    let mut emit = |page, color, rect: [f32; 4], radii, uv: [f32; 2]| {
                         let index = quads.len() as u32;
-                        quads.push([
-                            rect,
-                            radii,
-                            clip_edges,
-                            params,
-                            [size.width as f32, size.height as f32, 1., oklab],
-                            [uv[0], uv[1], paint_box, mask_scale],
-                        ]);
-                        batch(
-                            batches,
-                            Material::Mask { page, effect },
-                            clip_id,
-                            index..index + 1,
-                        );
+                        if color {
+                            quads.push([
+                                rect,
+                                radii,
+                                clip_edges,
+                                [1., 1., 1., color_opacity],
+                                [size.width as f32, size.height as f32, 1., 0.],
+                                [uv[0], uv[1], 0., 0.],
+                            ]);
+                            batch(
+                                batches,
+                                Material::ColorMask { page },
+                                clip_id,
+                                index..index + 1,
+                            );
+                        } else {
+                            quads.push([
+                                rect,
+                                radii,
+                                clip_edges,
+                                params,
+                                [size.width as f32, size.height as f32, 1., oklab],
+                                [uv[0], uv[1], paint_box, mask_scale],
+                            ]);
+                            batch(
+                                batches,
+                                Material::Mask { page, effect },
+                                clip_id,
+                                index..index + 1,
+                            );
+                        }
                     };
                     if let Some((region, rect, radii)) = svg {
                         let tile = self.masks.svg(
@@ -1145,7 +1169,7 @@ impl Renderer {
                         } else {
                             [x, y]
                         };
-                        emit(tile.page, rect, radii, uv);
+                        emit(tile.page, false, rect, radii, uv);
                     } else if let Draw::Text {
                         paragraph, span, ..
                     } = cmd
@@ -1167,6 +1191,7 @@ impl Renderer {
                             for (extent, tile) in masks {
                                 emit(
                                     tile.page,
+                                    false,
                                     [
                                         extent.left as f32,
                                         extent.top as f32,
@@ -1182,6 +1207,7 @@ impl Renderer {
                         #[derive(Clone, Copy, Default)]
                         struct GlyphQuad {
                             page: usize,
+                            color: bool,
                             rect: [f32; 4],
                             uv: [f32; 2],
                         }
@@ -1189,9 +1215,9 @@ impl Renderer {
                         let mut len = 0;
                         let mut right = i64::MIN;
                         let mut flush = |glyphs: &mut [GlyphQuad]| {
-                            glyphs.sort_unstable_by_key(|g| g.page);
+                            glyphs.sort_unstable_by_key(|g| (g.color, g.page));
                             for g in glyphs {
-                                emit(g.page, g.rect, [0.; 4], g.uv);
+                                emit(g.page, g.color, g.rect, [0.; 4], g.uv);
                             }
                         };
                         self.rasterizer.visit(
@@ -1233,6 +1259,7 @@ impl Renderer {
                                 right = left.saturating_add(i64::from(tile.size[0]));
                                 pending[len] = GlyphQuad {
                                     page: tile.page,
+                                    color: tile.color,
                                     rect: [
                                         left as f32,
                                         top as f32,
@@ -1950,6 +1977,10 @@ impl Renderer {
                             &self.effects[i].pipeline
                         }));
                         pass.set_bind_group(1, self.masks.group(page), &[]);
+                    }
+                    Material::ColorMask { page } => {
+                        pass.set_pipeline(self.pipelines.color_mask(&self.device));
+                        pass.set_bind_group(1, self.masks.color_group(page), &[]);
                     }
                     Material::ImagePath(i) => {
                         let Some(group) = &image_groups[i] else {

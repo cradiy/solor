@@ -338,11 +338,13 @@ impl FontFace {
             0.3,
         );
         let horizontal_bounds = parsed.and_then(|face| {
-            // The head box covers outlines at the default variation coordinates.
-            if face
-                .raw_face()
-                .table(ttf_parser::Tag::from_bytes(b"fvar"))
-                .is_some()
+            // The head box covers outlines at the default variation coordinates,
+            // and color glyphs can draw transformed layers or bitmaps outside it.
+            let raw = face.raw_face();
+            if raw.table(ttf_parser::Tag::from_bytes(b"fvar")).is_some()
+                || raw.table(ttf_parser::Tag::from_bytes(b"COLR")).is_some()
+                || raw.table(ttf_parser::Tag::from_bytes(b"CBDT")).is_some()
+                || raw.table(ttf_parser::Tag::from_bytes(b"sbix")).is_some()
             {
                 return None;
             }

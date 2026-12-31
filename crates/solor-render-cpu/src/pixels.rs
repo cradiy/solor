@@ -1,7 +1,7 @@
 use std::io::{Error, Result};
 
 use solor::raster::DEFAULT_CPU_PIXEL_BUDGET;
-use solor::raster::glyphs::{GlyphMask as Image, GlyphRasterizer};
+use solor::raster::glyphs::{GlyphContent, GlyphMask as Image, GlyphRasterizer};
 
 use crate::frame::Frame;
 use crate::glyph_masks::GlyphMasks;
@@ -170,6 +170,49 @@ impl Surface {
             clip,
             paint,
         )
+    }
+
+    fn composite_color(
+        &mut self,
+        rgba: &[u8],
+        extent: Clip,
+        clip: Clip,
+        opacity: u8,
+    ) -> Result<()> {
+        let area = clip.intersect(extent);
+        if area.empty() || opacity == 0 {
+            return Ok(());
+        }
+        let pitch = (extent.right - extent.left) as usize;
+        let expected = pitch
+            .checked_mul((extent.bottom - extent.top) as usize)
+            .and_then(|pixels| pixels.checked_mul(4));
+        if expected != Some(rgba.len()) {
+            return Err(Error::other("invalid color glyph buffer length"));
+        }
+        for py in area.top..area.bottom {
+            let src_offset =
+                ((py - extent.top) as usize * pitch + (area.left - extent.left) as usize) * 4;
+            let len = (area.right - area.left) as usize;
+            let dst_offset = (py as usize * self.size.width as usize + area.left as usize) * 4;
+            let dst_row = self.rgba[dst_offset..dst_offset + len * 4]
+                .as_chunks_mut::<4>()
+                .0;
+            let src_row = rgba[src_offset..src_offset + len * 4].as_chunks::<4>().0;
+            if opacity == 255 {
+                for (dst, &src) in dst_row.iter_mut().zip(src_row) {
+                    blend_premultiplied(dst, src);
+                }
+            } else {
+                let alpha = u32::from(opacity);
+                for (dst, &src) in dst_row.iter_mut().zip(src_row) {
+                    if src[3] != 0 {
+                        *dst = source_over(*dst, scale_pixel(src, alpha));
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 
     fn composite_mask(
@@ -365,6 +408,10 @@ impl<'a> TextRaster<'a> {
                 )
             });
         }
+        let color_opacity = match color {
+            solor::Ink::Solid(c) => c.alpha,
+            _ => 255,
+        };
         self.glyphs.visit(
             paragraph,
             span,
@@ -379,15 +426,26 @@ impl<'a> TextRaster<'a> {
                         &self.scratch
                     }
                 };
-                surface.composite(
-                    mask,
-                    x.saturating_sub(origin.0)
-                        .saturating_add(i64::from(mask.placement.left)),
-                    y.saturating_sub(origin.1)
-                        .saturating_sub(i64::from(mask.placement.top)),
-                    bounds,
-                    &mut paint,
-                )
+                let left = x
+                    .saturating_sub(origin.0)
+                    .saturating_add(i64::from(mask.placement.left));
+                let top = y
+                    .saturating_sub(origin.1)
+                    .saturating_sub(i64::from(mask.placement.top));
+                match mask.content {
+                    GlyphContent::Color => surface.composite_color(
+                        &mask.data,
+                        Clip {
+                            left,
+                            top,
+                            right: left.saturating_add(i64::from(mask.placement.width)),
+                            bottom: top.saturating_add(i64::from(mask.placement.height)),
+                        },
+                        bounds,
+                        color_opacity,
+                    ),
+                    _ => surface.composite(mask, left, top, bounds, &mut paint),
+                }
             },
         )
     }

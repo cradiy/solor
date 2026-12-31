@@ -1,9 +1,10 @@
-//! Device-pixel outline masks shared by text renderers.
-use super::{Clip, RasterScale};
+//! Device-pixel outline masks and premultiplied RGBA8 color glyphs shared by text renderers.
+use super::{Clip, RasterScale, colr::ColrFace};
 use crate::{layout::Origin, text::Paragraph};
 use std::collections::{HashMap, VecDeque};
 use std::io::{Error, Result};
-/// Grayscale outline coverage and its offset from the glyph baseline.
+/// Rasterized glyph image (grayscale coverage mask or premultiplied RGBA8 color glyph)
+/// and its offset from the glyph baseline.
 pub use swash::scale::image::{Content as GlyphContent, Image as GlyphMask};
 use swash::{
     FontRef,
@@ -176,6 +177,8 @@ impl GlyphRasterizer {
                     .variations([("wght", f32::from(face.weight()))])
                     .hint(false)
                     .build();
+                let colr = ColrFace::new(face.data(), face.index(), face.weight());
+                let has_color_bitmaps = scaler.has_color_bitmaps();
                 // Invert the clip using the full outline box, including overhang and
                 // a device pixel of raster rounding on either edge.
                 let visible_origins = face.horizontal_outline_bounds().map(|(left, right)| {
@@ -213,27 +216,40 @@ impl GlyphRasterizer {
                     };
                     let mut rasterize = |mask: &mut GlyphMask| {
                         mask.clear();
-                        let outline_key = GlyphKey { y_phase: 0, ..key };
-                        let (points, verbs, bounds) = if let Some(path) =
-                            self.outlines.entries.get(&outline_key)
+                        if let Some(colr) = &colr
+                            && colr.rasterize(
+                                glyph.id,
+                                device_em,
+                                f32::from(y_phase) / Y_PHASES as f32,
+                                mask,
+                            )?
                         {
-                            (&*path.points, &*path.verbs, path.bounds)
-                        } else if scaler.scale_outline_into(glyph.id, &mut self.outline) {
-                            let points = self.outline.points();
-                            let verbs = self.outline.verbs();
-                            let bounds = self.outline.bounds();
-                            self.outlines.insert(outline_key, points, verbs, bounds);
-                            (points, verbs, bounds)
-                        } else {
-                            if scaler.scale_color_bitmap_into(glyph.id, StrikeWith::BestFit, mask)
-                                || scaler.scale_bitmap_into(glyph.id, StrikeWith::BestFit, mask)
-                            {
-                                normalize_bitmap_mask(mask);
-                            } else {
-                                mask.clear();
-                            }
                             return Ok(());
-                        };
+                        }
+                        if has_color_bitmaps
+                            && scaler.scale_color_bitmap_into(glyph.id, StrikeWith::BestFit, mask)
+                        {
+                            normalize_bitmap_mask(mask);
+                            return Ok(());
+                        }
+                        let outline_key = GlyphKey { y_phase: 0, ..key };
+                        let (points, verbs, bounds) =
+                            if let Some(path) = self.outlines.entries.get(&outline_key) {
+                                (&*path.points, &*path.verbs, path.bounds)
+                            } else if scaler.scale_outline_into(glyph.id, &mut self.outline) {
+                                let points = self.outline.points();
+                                let verbs = self.outline.verbs();
+                                let bounds = self.outline.bounds();
+                                self.outlines.insert(outline_key, points, verbs, bounds);
+                                (points, verbs, bounds)
+                            } else {
+                                if scaler.scale_bitmap_into(glyph.id, StrikeWith::BestFit, mask) {
+                                    normalize_bitmap_mask(mask);
+                                } else {
+                                    mask.clear();
+                                }
+                                return Ok(());
+                            };
                         // Outline coordinates grow upward from the baseline.
                         let offset = Vector::new(0., -f32::from(y_phase) / Y_PHASES as f32);
                         let (shift, placement) =
@@ -282,11 +298,19 @@ fn normalize_bitmap_mask(mask: &mut GlyphMask) {
                 mask.clear();
                 return;
             }
-            for i in 0..pixels {
-                mask.data[i] = mask.data[i * 4 + 3];
+            // Bitmap strikes decode to straight RGBA8; premultiply to match COLR and renderers.
+            for px in mask.data.as_chunks_mut::<4>().0 {
+                let a = u16::from(px[3]);
+                if a == 0 {
+                    px[0] = 0;
+                    px[1] = 0;
+                    px[2] = 0;
+                } else if a < 255 {
+                    px[0] = ((u16::from(px[0]) * a + 127) / 255) as u8;
+                    px[1] = ((u16::from(px[1]) * a + 127) / 255) as u8;
+                    px[2] = ((u16::from(px[2]) * a + 127) / 255) as u8;
+                }
             }
-            mask.data.truncate(pixels);
-            mask.content = GlyphContent::Mask;
         }
         GlyphContent::SubpixelMask => {
             if mask.data.len() != pixels.saturating_mul(3) {

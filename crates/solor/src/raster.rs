@@ -4,6 +4,8 @@ mod box_shadow;
 pub use border_marks::BorderMarks;
 pub use box_shadow::{BoxShadowGeometry, RoundedBox};
 #[cfg(feature = "glyph-raster")]
+mod colr;
+#[cfg(feature = "glyph-raster")]
 pub mod glyphs;
 #[cfg(feature = "svg-raster")]
 pub mod svg;
