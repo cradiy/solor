@@ -124,10 +124,9 @@ fn ns_role_and_subrole_maps_controls_accurately() {
             ns_role_and_subrole(Role::ComboBox),
             (NSAccessibilityComboBoxRole, None)
         );
-        assert_eq!(
-            ns_role_and_subrole(Role::Heading),
-            (NSAccessibilityHeadingRole, None)
-        );
+        let (heading, subrole) = ns_role_and_subrole(Role::Heading);
+        assert_eq!(heading.to_string(), "AXHeading");
+        assert!(subrole.is_none());
         assert_eq!(
             ns_role_and_subrole(Role::Label),
             (NSAccessibilityStaticTextRole, None)

@@ -10,12 +10,12 @@ use objc2_app_kit::{
     NSAccessibilityButtonRole, NSAccessibilityCellRole, NSAccessibilityCheckBoxRole,
     NSAccessibilityComboBoxRole, NSAccessibilityDialogSubrole, NSAccessibilityElement,
     NSAccessibilityFocusedUIElementChangedNotification, NSAccessibilityGroupRole,
-    NSAccessibilityHeadingRole, NSAccessibilityHelpTagRole, NSAccessibilityImageRole,
-    NSAccessibilityIncrementorRole, NSAccessibilityLayoutChangedNotification,
-    NSAccessibilityListRole, NSAccessibilityMenuItemRole, NSAccessibilityMenuRole,
-    NSAccessibilityOrientation, NSAccessibilityOutlineRole, NSAccessibilityOutlineRowSubrole,
-    NSAccessibilityPostNotification, NSAccessibilityPostNotificationWithUserInfo,
-    NSAccessibilityPriorityKey, NSAccessibilityPriorityLevel, NSAccessibilityProgressIndicatorRole,
+    NSAccessibilityHelpTagRole, NSAccessibilityImageRole, NSAccessibilityIncrementorRole,
+    NSAccessibilityLayoutChangedNotification, NSAccessibilityListRole, NSAccessibilityMenuItemRole,
+    NSAccessibilityMenuRole, NSAccessibilityOrientation, NSAccessibilityOutlineRole,
+    NSAccessibilityOutlineRowSubrole, NSAccessibilityPostNotification,
+    NSAccessibilityPostNotificationWithUserInfo, NSAccessibilityPriorityKey,
+    NSAccessibilityPriorityLevel, NSAccessibilityProgressIndicatorRole,
     NSAccessibilityRadioButtonRole, NSAccessibilityRole, NSAccessibilityRowRole,
     NSAccessibilityScrollAreaRole, NSAccessibilitySecureTextFieldSubrole,
     NSAccessibilitySelectedTextChangedNotification, NSAccessibilitySliderRole,
@@ -75,7 +75,8 @@ pub(crate) fn ns_role_and_subrole(
             | Role::Region
             | Role::TabPanel
             | Role::ListItem => (NSAccessibilityGroupRole, None),
-            Role::Heading => (NSAccessibilityHeadingRole, None),
+            // AppKit only exports NSAccessibilityHeadingRole on macOS 26 and later.
+            Role::Heading => (objc2_foundation::ns_string!("AXHeading"), None),
             Role::Button | Role::ColumnHeader => (NSAccessibilityButtonRole, None),
             Role::CheckBox => (NSAccessibilityCheckBoxRole, None),
             Role::Switch => (
