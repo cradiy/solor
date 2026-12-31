@@ -17,13 +17,13 @@ workspace = true
 anyhow.workspace = true
 futures-channel = "0.3"
 futures-core = "0.3"
+log.workspace = true
 solor = { workspace = true, features = ["rich-clipboard"] }
 
 [target.'cfg(target_os = "ios")'.dependencies]
 async-channel = { version = "2", optional = true }
 block2 = "0.6.2"
 dispatch2 = "0.3.1"
-log.workspace = true
 objc2 = "0.6.5"
 objc2-core-foundation = { version = "0.3.2", default-features = false, features = [
     "std",
@@ -47,17 +47,20 @@ objc2-foundation = { version = "0.3.2", default-features = false, features = [
     "NSDictionary",
     "NSEnumerator",
     "NSError",
+    "NSItemProvider",
     "NSNotification",
     "NSObjCRuntime",
     "NSObject",
     "NSOperation",
     "NSProcessInfo",
+    "NSProgress",
     "NSRange",
     "NSRunLoop",
     "NSSet",
     "NSString",
     "NSTimer",
     "NSURL",
+    "NSUserActivity",
     "NSValue",
     "block2",
     "objc2-core-foundation",
@@ -85,13 +88,18 @@ objc2-ui-kit = { version = "0.3.2", default-features = false, features = [
     "UIColor",
     "UICommand",
     "UIDocumentPickerViewController",
+    "UIDragItem",
+    "UIDragSession",
+    "UIDropInteraction",
     "UIEvent",
     "UIFeedbackGenerator",
     "UIFont",
     "UIGeometry",
     "UIGestureRecognizer",
     "UIHoverGestureRecognizer",
+    "UIHoverStyle",
     "UIImpactFeedbackGenerator",
+    "UIInteraction",
     "UIInterface",
     "UIKey",
     "UIKeyConstants",
@@ -101,6 +109,9 @@ objc2-ui-kit = { version = "0.3.2", default-features = false, features = [
     "UIPanGestureRecognizer",
     "UIPasteboard",
     "UIPinchGestureRecognizer",
+    "UIPointerInteraction",
+    "UIPointerRegion",
+    "UIPointerStyle",
     "UIPopoverPresentationController",
     "UIPopoverSupport",
     "UIPresentationController",

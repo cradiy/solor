@@ -12,8 +12,12 @@ mod audio_outputs;
 mod buffer;
 #[cfg(target_os = "ios")]
 mod clipboard;
+#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+mod cursor;
 #[cfg(target_os = "ios")]
 mod display_link;
+#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+mod drop;
 #[cfg_attr(not(target_os = "ios"), allow(dead_code))]
 mod events;
 #[cfg(target_os = "ios")]
@@ -34,6 +38,8 @@ mod insets;
 mod keyboard;
 #[cfg_attr(not(target_os = "ios"), allow(dead_code))]
 mod life;
+#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+mod native_view;
 #[cfg_attr(
     not(all(target_os = "ios", feature = "notifications")),
     allow(dead_code)
@@ -41,6 +47,8 @@ mod life;
 mod notifications;
 #[cfg_attr(not(target_os = "ios"), allow(dead_code))]
 mod resources;
+#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+mod saved_state;
 #[cfg(target_os = "ios")]
 mod sharing;
 #[cfg_attr(not(target_os = "ios"), allow(dead_code))]
@@ -62,12 +70,15 @@ pub use clipboard::IosClipboard;
 pub use file_picker::{export_file, select_directory, select_files};
 #[cfg(target_os = "ios")]
 pub use font::system_ui_font;
+#[cfg(target_os = "ios")]
+pub use native_view::{NativeView, native_view};
 #[cfg(all(target_os = "ios", feature = "notifications"))]
 pub use notifications::NotificationCenter;
 #[cfg(target_os = "ios")]
 pub use resources::{
     app_lifecycle, observe_app_lifecycle, observe_memory_trim, observe_thermal_state, thermal_state,
 };
+pub use saved_state::{on_save_state, take_saved_state};
 #[cfg(target_os = "ios")]
 pub use sharing::share;
 #[cfg(target_os = "ios")]

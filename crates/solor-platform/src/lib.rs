@@ -96,6 +96,12 @@ pub mod android {
     };
 }
 
+/// Access to application-owned iOS and iPadOS APIs and callbacks.
+#[cfg(target_os = "ios")]
+pub mod ios {
+    pub use solor_ios::{NativeView, native_view, on_save_state, take_saved_state};
+}
+
 #[cfg_attr(target_os = "linux", path = "linux.rs")]
 #[cfg_attr(target_os = "macos", path = "macos.rs")]
 #[cfg_attr(target_os = "windows", path = "windows.rs")]

@@ -3,9 +3,11 @@ use crate::{
     accessibility::{SemanticActionDispatcher, VoiceOverBridge},
     buffer::CpuLayerPresenter,
     clipboard::IosClipboard,
+    cursor::PointerCursorBridge,
     display_link::DisplayLink,
+    drop::{FileDropBridge, FileDropCallbacks},
     events::{TouchKind, TouchPhase, TouchTracker},
-    gestures::GestureReceivers,
+    gestures::{GestureReceivers, INDIRECT_POINTER_ID},
     ime::{
         ImeDocument, SolorTextPosition, SolorTextRange, keyboard_type_code, return_key_type_code,
         utf16_range_to_utf8,
@@ -16,6 +18,7 @@ use crate::{
     },
     keyboard::key_event_from_press,
     life::WindowLife,
+    native_view, saved_state,
     url_requests::{close_url_requests, deliver_open_urls},
     wake::{IosWake, RedrawTimer, TickGuard},
 };
@@ -30,7 +33,8 @@ use objc2::{
 use objc2_core_foundation::{CGFloat, CGPoint, CGRect, CGSize};
 use objc2_foundation::{
     NSArray, NSAttributedStringKey, NSComparisonResult, NSDictionary, NSInteger, NSNotification,
-    NSNotificationCenter, NSObjectProtocol, NSRange, NSSet, NSString, NSURL, NSValue,
+    NSNotificationCenter, NSObjectProtocol, NSRange, NSSet, NSString, NSURL, NSUserActivity,
+    NSValue,
 };
 use objc2_quartz_core::{CALayer, CATransaction};
 use objc2_ui_kit::{
@@ -407,6 +411,8 @@ struct IosRuntime {
     a11y_dispatch: SemanticActionDispatcher,
     a11y_resolve_activate: Rc<dyn Fn(solor::SemanticNodeId) -> Option<solor::SemanticAction>>,
     gestures: GestureReceivers,
+    cursor: PointerCursorBridge,
+    _file_drop: FileDropBridge,
     _tick_guard: TickGuard,
     observers: Vec<Retained<ProtocolObject<dyn NSObjectProtocol>>>,
 }
@@ -421,6 +427,8 @@ impl Drop for IosRuntime {
                 center.removeObserver((*observer).as_ref());
             }
         }
+        native_view::clear_all();
+        saved_state::clear_store();
         self.life.mark_closed();
     }
 }
@@ -592,6 +600,9 @@ fn sync_host_controls(runtime: &mut IosRuntime, mtm: MainThreadMarker) {
 
     let handles_back = runtime.window.handles_back().unwrap_or(false);
     runtime.gestures.set_back_gesture_enabled(handles_back);
+    runtime
+        .cursor
+        .sync(runtime.window.pointer_cursor(INDIRECT_POINTER_ID));
 
     let current_session = runtime.window.text_input_session();
     let session_changed = current_session != runtime.active_text_session;
@@ -644,6 +655,10 @@ fn tick_runtime(frame_time: Option<Duration>, mtm: MainThreadMarker) {
 
         if needs_draw && !runtime.in_background {
             render_one_frame(runtime);
+            native_view::sync(
+                |anchor| runtime.window.anchor_bounds(anchor),
+                runtime.viewport,
+            );
             sync_accessibility_updates(runtime, mtm);
         }
 
@@ -1573,6 +1588,14 @@ impl SolorViewController {
     }
 }
 
+fn build_scene_restoration_activity() -> Option<Retained<NSUserActivity>> {
+    with_runtime(|runtime| {
+        let cx = runtime.window.context();
+        saved_state::build_restoration_activity(&cx)
+    })
+    .flatten()
+}
+
 define_class!(
     #[unsafe(super(UIResponder))]
     #[thread_kind = MainThreadOnly]
@@ -1586,10 +1609,13 @@ define_class!(
         fn scene_will_connect(
             &self,
             scene: &UIScene,
-            _session: &UISceneSession,
+            session: &UISceneSession,
             connection_options: &UISceneConnectionOptions,
         ) {
             let mtm = MainThreadMarker::from(self);
+            if let Some(activity) = session.stateRestorationActivity() {
+                saved_state::load_from_restoration_activity(&activity);
+            }
             #[allow(unsafe_code)]
             // SAFETY: UIKit's header annotates `URLContexts` as nonnull, but iOS can return `nil`
             // on normal launches without deep links, so receive it as `Option<Retained<_>>`.
@@ -1610,6 +1636,11 @@ define_class!(
             if let Err(err) = setup_window_scene(window_scene, pending, mtm) {
                 log::error!("failed to initialize iOS window scene: {err:#}");
             }
+        }
+
+        #[unsafe(method_id(stateRestorationActivityForScene:))]
+        fn state_restoration_activity(&self, _scene: &UIScene) -> Option<Retained<NSUserActivity>> {
+            build_scene_restoration_activity()
         }
 
         #[unsafe(method(scene:openURLContexts:))]
@@ -1799,6 +1830,7 @@ fn setup_window_scene(
     let ui_window = UIWindow::initWithWindowScene(mtm.alloc(), window_scene);
     let view_controller = SolorViewController::new(mtm);
     let view = SolorView::new(bounds, background, mtm);
+    native_view::attach_host_view(&view);
     view_controller.setView(Some(&view));
     ui_window.setRootViewController(Some(&view_controller));
     ui_window.makeKeyAndVisible();
@@ -1948,6 +1980,9 @@ fn setup_window_scene(
             with_runtime(
                 |runtime| match runtime.window.event(WindowEvent::Pointer(input)) {
                     Ok(response) => {
+                        runtime
+                            .cursor
+                            .sync(runtime.window.pointer_cursor(INDIRECT_POINTER_ID));
                         if response.redraw {
                             runtime.life.request_redraw();
                         }
@@ -1981,6 +2016,56 @@ fn setup_window_scene(
                 tick_runtime(None, mtm);
             }
         }),
+        mtm,
+    );
+
+    let cursor = PointerCursorBridge::attach(&view, mtm);
+    let file_drop = FileDropBridge::attach(
+        &view,
+        FileDropCallbacks {
+            target_at: Rc::new(|origin| {
+                with_runtime(|runtime| runtime.window.file_drop_target(origin)).flatten()
+            }),
+            on_hover: Rc::new(|target, hovered| {
+                let mut should_tick = false;
+                with_runtime(|runtime| {
+                    match runtime
+                        .window
+                        .event(WindowEvent::FileDropHover { target, hovered })
+                    {
+                        Ok(response) => {
+                            if response.redraw {
+                                runtime.life.request_redraw();
+                            }
+                            should_tick = true;
+                        }
+                        Err(err) => {
+                            log::warn!("iOS file drop hover failed: {err:#}");
+                        }
+                    }
+                });
+                if should_tick && let Some(mtm) = MainThreadMarker::new() {
+                    tick_runtime(None, mtm);
+                }
+            }),
+            on_drop: Rc::new(|target, paths| {
+                let mut should_tick = false;
+                with_runtime(|runtime| match runtime.window.drop_files(target, &paths) {
+                    Ok(handled) => {
+                        if handled {
+                            runtime.life.request_redraw();
+                        }
+                        should_tick = true;
+                    }
+                    Err(err) => {
+                        log::warn!("iOS file drop delivery failed: {err:#}");
+                    }
+                });
+                if should_tick && let Some(mtm) = MainThreadMarker::new() {
+                    tick_runtime(None, mtm);
+                }
+            }),
+        },
         mtm,
     );
 
@@ -2030,6 +2115,8 @@ fn setup_window_scene(
         a11y_dispatch,
         a11y_resolve_activate,
         gestures,
+        cursor,
+        _file_drop: file_drop,
         _tick_guard: tick_guard,
         observers,
     };
