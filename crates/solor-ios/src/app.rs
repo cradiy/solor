@@ -1,5 +1,6 @@
 //! UIKit application, scene delegate, view host, IME, hardware keyboard, and event loop for iOS.
 use crate::{
+    accessibility::{SemanticActionDispatcher, VoiceOverBridge},
     buffer::CpuLayerPresenter,
     clipboard::IosClipboard,
     display_link::DisplayLink,
@@ -34,7 +35,8 @@ use objc2_foundation::{
 use objc2_quartz_core::{CALayer, CATransaction};
 use objc2_ui_kit::{
     NSValueUIGeometryExtensions, NSWritingDirection, UIAccessibilityIsReduceMotionEnabled,
-    UIAccessibilityReduceMotionStatusDidChangeNotification, UIApplication, UIApplicationDelegate,
+    UIAccessibilityIsVoiceOverRunning, UIAccessibilityReduceMotionStatusDidChangeNotification,
+    UIAccessibilityVoiceOverStatusDidChangeNotification, UIApplication, UIApplicationDelegate,
     UIColor, UIEvent, UIInterfaceOrientationMask, UIKeyInput, UIKeyboardFrameEndUserInfoKey,
     UIKeyboardType, UIKeyboardWillChangeFrameNotification, UIKeyboardWillHideNotification,
     UIOpenURLContext, UIPress, UIPressesEvent, UIResponder, UIReturnKeyType, UIScene,
@@ -396,6 +398,9 @@ struct IosRuntime {
     input_delegate: Option<Retained<ProtocolObject<dyn UITextInputDelegate>>>,
     marked_text_style: Option<Retained<NSDictionary<NSAttributedStringKey, AnyObject>>>,
     tokenizer: Option<Retained<ProtocolObject<dyn UITextInputTokenizer>>>,
+    accessibility: VoiceOverBridge,
+    a11y_dispatch: SemanticActionDispatcher,
+    a11y_resolve_activate: Rc<dyn Fn(solor::SemanticNodeId) -> Option<solor::SemanticAction>>,
     _gestures: GestureReceivers,
     _tick_guard: TickGuard,
     observers: Vec<Retained<ProtocolObject<dyn NSObjectProtocol>>>,
@@ -598,6 +603,7 @@ fn tick_runtime(frame_time: Option<Duration>, mtm: MainThreadMarker) {
 
         if needs_draw && !runtime.in_background {
             render_one_frame(runtime);
+            sync_accessibility_updates(runtime, mtm);
         }
 
         sync_host_controls(runtime, mtm);
@@ -1144,6 +1150,16 @@ define_class!(
             true
         }
 
+        #[unsafe(method(isAccessibilityElement))]
+        fn is_accessibility_element(&self) -> bool {
+            false
+        }
+
+        #[unsafe(method_id(accessibilityElements))]
+        fn accessibility_elements(&self) -> Option<Retained<NSArray>> {
+            view_accessibility_elements(MainThreadMarker::from(self))
+        }
+
         #[unsafe(method(layoutSubviews))]
         fn layout_subviews(&self) {
             #[allow(unsafe_code)]
@@ -1358,6 +1374,62 @@ fn ime_closest_position(mtm: MainThreadMarker) -> Option<Retained<UITextPosition
         with_runtime(|runtime| with_ime_document(runtime, |doc| doc.selected_utf16_range().end))
             .unwrap_or(0);
     Some(Retained::into_super(SolorTextPosition::new(offset, mtm)))
+}
+
+fn sync_accessibility_updates(runtime: &mut IosRuntime, mtm: MainThreadMarker) {
+    if !runtime.accessibility.is_enabled() {
+        return;
+    }
+    match runtime.window.take_semantic_updates() {
+        Ok(Some(update)) => {
+            runtime.accessibility.sync_update(
+                &runtime.view,
+                update,
+                &runtime.a11y_dispatch,
+                &runtime.a11y_resolve_activate,
+                mtm,
+            );
+        }
+        Ok(None) => {}
+        Err(err) => {
+            log::warn!("iOS semantic update sync failed: {err:#}");
+        }
+    }
+}
+
+fn enable_accessibility_and_sync(runtime: &mut IosRuntime, mtm: MainThreadMarker) {
+    if runtime.accessibility.is_enabled() {
+        return;
+    }
+    if let Err(err) = runtime.window.set_semantics_enabled(true) {
+        log::warn!("iOS enabling semantics failed: {err:#}");
+        return;
+    }
+    runtime.accessibility.set_enabled(true);
+    match runtime.window.semantic_tree() {
+        Ok(Some(tree)) => {
+            runtime.accessibility.sync_tree(
+                &runtime.view,
+                tree,
+                &runtime.a11y_dispatch,
+                &runtime.a11y_resolve_activate,
+                mtm,
+            );
+        }
+        Ok(None) => {}
+        Err(err) => {
+            log::warn!("iOS semantic tree snapshot failed: {err:#}");
+        }
+    }
+}
+
+fn view_accessibility_elements(mtm: MainThreadMarker) -> Option<Retained<NSArray>> {
+    with_runtime(|runtime| {
+        if !runtime.accessibility.is_enabled() {
+            enable_accessibility_and_sync(runtime, mtm);
+        }
+        runtime.accessibility.accessibility_elements_array()
+    })
 }
 
 fn caret_rect_from_runtime() -> CGRect {
@@ -1705,7 +1777,31 @@ fn setup_window_scene(
     );
 
     let center = NSNotificationCenter::defaultCenter();
-    let mut observers = Vec::with_capacity(3);
+    let mut observers = Vec::with_capacity(4);
+
+    let voiceover_block = RcBlock::new(|_note: NonNull<NSNotification>| {
+        let running = UIAccessibilityIsVoiceOverRunning();
+        if let Some(mtm) = MainThreadMarker::new() {
+            with_runtime(|runtime| {
+                if running {
+                    enable_accessibility_and_sync(runtime, mtm);
+                } else {
+                    let _ = runtime.window.set_semantics_enabled(false);
+                    runtime.accessibility.set_enabled(false);
+                }
+            });
+        }
+    });
+    #[allow(unsafe_code)]
+    // SAFETY: `UIAccessibilityVoiceOverStatusDidChangeNotification` is a static UIKit constant.
+    observers.push(unsafe {
+        center.addObserverForName_object_queue_usingBlock(
+            Some(UIAccessibilityVoiceOverStatusDidChangeNotification),
+            None,
+            None,
+            &voiceover_block,
+        )
+    });
 
     let motion_block = RcBlock::new(|_note: NonNull<NSNotification>| {
         let reduced = UIAccessibilityIsReduceMotionEnabled();
@@ -1791,6 +1887,29 @@ fn setup_window_scene(
         mtm,
     );
 
+    let a11y_dispatch: SemanticActionDispatcher = Rc::new(|node_id, action| {
+        let handled = with_runtime(|runtime| {
+            let ok = runtime
+                .window
+                .dispatch_semantic_action(node_id, action)
+                .unwrap_or(false);
+            if ok {
+                runtime.life.request_redraw();
+            }
+            ok
+        })
+        .unwrap_or(false);
+        if handled && let Some(mtm) = MainThreadMarker::new() {
+            tick_runtime(None, mtm);
+        }
+        handled
+    });
+    let a11y_resolve_activate: Rc<dyn Fn(solor::SemanticNodeId) -> Option<solor::SemanticAction>> =
+        Rc::new(|node_id| {
+            with_runtime(|runtime| runtime.accessibility.resolve_activation(node_id)).flatten()
+        });
+
+    let voiceover_initially_running = UIAccessibilityIsVoiceOverRunning();
     let viewport = viewport_size_from_bounds(view.bounds().size.width, view.bounds().size.height);
     let runtime = IosRuntime {
         life,
@@ -1810,6 +1929,9 @@ fn setup_window_scene(
         input_delegate: None,
         marked_text_style: None,
         tokenizer: None,
+        accessibility: VoiceOverBridge::default(),
+        a11y_dispatch,
+        a11y_resolve_activate,
         _gestures: gestures,
         _tick_guard: tick_guard,
         observers,
@@ -1817,6 +1939,9 @@ fn setup_window_scene(
     RUNTIME.with(|slot| {
         *slot.borrow_mut() = Some(runtime);
     });
+    if voiceover_initially_running {
+        with_runtime(|runtime| enable_accessibility_and_sync(runtime, mtm));
+    }
     tick_runtime(None, mtm);
     Ok(())
 }

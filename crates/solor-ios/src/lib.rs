@@ -1,6 +1,10 @@
 //! iOS and iPadOS platform implementation for Solor using UIKit, Core Animation, and optional Metal.
 
 #[cfg(target_os = "ios")]
+mod accessibility;
+#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+mod accessibility_model;
+#[cfg(target_os = "ios")]
 mod app;
 #[cfg(target_os = "ios")]
 mod buffer;
