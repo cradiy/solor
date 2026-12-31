@@ -4,6 +4,7 @@ use crate::{
     clipboard::IosClipboard,
     display_link::DisplayLink,
     events::{TouchKind, TouchPhase, TouchTracker},
+    gestures::GestureReceivers,
     ime::{
         ImeDocument, SolorTextPosition, SolorTextRange, keyboard_type_code, return_key_type_code,
         utf16_range_to_utf8,
@@ -14,6 +15,7 @@ use crate::{
     },
     keyboard::key_event_from_press,
     life::WindowLife,
+    url_requests::{close_url_requests, deliver_open_urls},
     wake::{IosWake, RedrawTimer, TickGuard},
 };
 use anyhow::{Context as _, Result, ensure};
@@ -34,14 +36,14 @@ use objc2_ui_kit::{
     NSValueUIGeometryExtensions, NSWritingDirection, UIAccessibilityIsReduceMotionEnabled,
     UIAccessibilityReduceMotionStatusDidChangeNotification, UIApplication, UIApplicationDelegate,
     UIColor, UIEvent, UIInterfaceOrientationMask, UIKeyInput, UIKeyboardFrameEndUserInfoKey,
-    UIKeyboardType, UIKeyboardWillChangeFrameNotification, UIKeyboardWillHideNotification, UIPress,
-    UIPressesEvent, UIResponder, UIReturnKeyType, UIScene, UISceneConfiguration,
-    UISceneConnectionOptions, UISceneDelegate, UISceneSession, UIStatusBarStyle, UITextInput,
-    UITextInputDelegate, UITextInputStringTokenizer, UITextInputTokenizer, UITextInputTraits,
-    UITextLayoutDirection, UITextPosition, UITextRange, UITextSelectionRect,
-    UITextStorageDirection, UITouch, UITouchType, UITraitCollection, UITraitEnvironment,
-    UIUserInterfaceStyle, UIView, UIViewController, UIWindow, UIWindowScene, UIWindowSceneDelegate,
-    UIWindowSceneGeometryPreferencesIOS,
+    UIKeyboardType, UIKeyboardWillChangeFrameNotification, UIKeyboardWillHideNotification,
+    UIOpenURLContext, UIPress, UIPressesEvent, UIResponder, UIReturnKeyType, UIScene,
+    UISceneConfiguration, UISceneConnectionOptions, UISceneDelegate, UISceneSession,
+    UIStatusBarStyle, UITextInput, UITextInputDelegate, UITextInputStringTokenizer,
+    UITextInputTokenizer, UITextInputTraits, UITextLayoutDirection, UITextPosition, UITextRange,
+    UITextSelectionRect, UITextStorageDirection, UITouch, UITouchType, UITraitCollection,
+    UITraitEnvironment, UIUserInterfaceStyle, UIView, UIViewController, UIWindow, UIWindowScene,
+    UIWindowSceneDelegate, UIWindowSceneGeometryPreferencesIOS,
 };
 use solor::{
     Instant, Render, Ui, ViewFrame,
@@ -394,6 +396,7 @@ struct IosRuntime {
     input_delegate: Option<Retained<ProtocolObject<dyn UITextInputDelegate>>>,
     marked_text_style: Option<Retained<NSDictionary<NSAttributedStringKey, AnyObject>>>,
     tokenizer: Option<Retained<ProtocolObject<dyn UITextInputTokenizer>>>,
+    _gestures: GestureReceivers,
     _tick_guard: TickGuard,
     observers: Vec<Retained<ProtocolObject<dyn NSObjectProtocol>>>,
 }
@@ -428,6 +431,26 @@ fn with_runtime<R>(f: impl FnOnce(&mut IosRuntime) -> R) -> Option<R> {
             None
         }
     })
+}
+
+pub(crate) fn active_view_controller_and_view()
+-> Option<(Retained<UIViewController>, Retained<UIView>)> {
+    with_runtime(|runtime| {
+        (
+            Retained::into_super(runtime.view_controller.clone()),
+            Retained::into_super(runtime.view.clone()),
+        )
+    })
+}
+
+fn deliver_url_contexts(contexts: &NSSet<UIOpenURLContext>) {
+    let urls: Vec<String> = contexts
+        .iter()
+        .filter_map(|ctx| ctx.URL().absoluteString().map(|s| s.to_string()))
+        .collect();
+    if !urls.is_empty() {
+        deliver_open_urls(urls);
+    }
 }
 
 fn with_ime_document<R>(runtime: &mut IosRuntime, f: impl FnOnce(ImeDocument<'_>) -> R) -> R {
@@ -1425,9 +1448,17 @@ define_class!(
             &self,
             scene: &UIScene,
             _session: &UISceneSession,
-            _connection_options: &UISceneConnectionOptions,
+            connection_options: &UISceneConnectionOptions,
         ) {
             let mtm = MainThreadMarker::from(self);
+            #[allow(unsafe_code)]
+            // SAFETY: UIKit's header annotates `URLContexts` as nonnull, but iOS can return `nil`
+            // on normal launches without deep links, so receive it as `Option<Retained<_>>`.
+            let launch_urls: Option<Retained<NSSet<UIOpenURLContext>>> =
+                unsafe { msg_send![connection_options, URLContexts] };
+            if let Some(contexts) = launch_urls {
+                deliver_url_contexts(&contexts);
+            }
             let Some(window_scene) = scene.downcast_ref::<UIWindowScene>() else {
                 log::error!("SolorSceneDelegate connected to a non-UIWindowScene");
                 return;
@@ -1439,6 +1470,18 @@ define_class!(
             };
             if let Err(err) = setup_window_scene(window_scene, pending, mtm) {
                 log::error!("failed to initialize iOS window scene: {err:#}");
+            }
+        }
+
+        #[unsafe(method(scene:openURLContexts:))]
+        fn scene_open_url_contexts(
+            &self,
+            _scene: &UIScene,
+            url_contexts: &NSSet<UIOpenURLContext>,
+        ) {
+            deliver_url_contexts(url_contexts);
+            if let Some(mtm) = MainThreadMarker::new() {
+                tick_runtime(None, mtm);
             }
         }
 
@@ -1491,6 +1534,7 @@ define_class!(
 
         #[unsafe(method(sceneDidDisconnect:))]
         fn scene_did_disconnect(&self, _scene: &UIScene) {
+            close_url_requests();
             RUNTIME.with(|slot| {
                 slot.borrow_mut().take();
             });
@@ -1723,6 +1767,30 @@ fn setup_window_scene(
         )
     });
 
+    let gestures = GestureReceivers::attach(
+        &view,
+        Rc::new(move |input| {
+            let mut should_tick = false;
+            with_runtime(
+                |runtime| match runtime.window.event(WindowEvent::Pointer(input)) {
+                    Ok(response) => {
+                        if response.redraw {
+                            runtime.life.request_redraw();
+                        }
+                        should_tick = true;
+                    }
+                    Err(err) => {
+                        log::warn!("iOS gesture dispatch failed: {err:#}");
+                    }
+                },
+            );
+            if should_tick && let Some(mtm) = MainThreadMarker::new() {
+                tick_runtime(None, mtm);
+            }
+        }),
+        mtm,
+    );
+
     let viewport = viewport_size_from_bounds(view.bounds().size.width, view.bounds().size.height);
     let runtime = IosRuntime {
         life,
@@ -1742,6 +1810,7 @@ fn setup_window_scene(
         input_delegate: None,
         marked_text_style: None,
         tokenizer: None,
+        _gestures: gestures,
         _tick_guard: tick_guard,
         observers,
     };

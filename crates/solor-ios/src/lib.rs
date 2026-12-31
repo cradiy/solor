@@ -11,7 +11,11 @@ mod display_link;
 #[cfg_attr(not(target_os = "ios"), allow(dead_code))]
 mod events;
 #[cfg(target_os = "ios")]
+mod file_picker;
+#[cfg(target_os = "ios")]
 mod font;
+#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+mod gestures;
 #[cfg(all(target_os = "ios", feature = "gpu"))]
 mod gpu;
 #[cfg(target_os = "ios")]
@@ -24,8 +28,17 @@ mod insets;
 mod keyboard;
 #[cfg_attr(not(target_os = "ios"), allow(dead_code))]
 mod life;
+#[cfg_attr(
+    not(all(target_os = "ios", feature = "notifications")),
+    allow(dead_code)
+)]
+mod notifications;
 #[cfg_attr(not(target_os = "ios"), allow(dead_code))]
 mod resources;
+#[cfg(target_os = "ios")]
+mod sharing;
+#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+mod url_requests;
 #[cfg(target_os = "ios")]
 mod wake;
 
@@ -36,8 +49,16 @@ pub use app::{open_url, run_window};
 #[cfg(target_os = "ios")]
 pub use clipboard::IosClipboard;
 #[cfg(target_os = "ios")]
+pub use file_picker::{export_file, select_directory, select_files};
+#[cfg(target_os = "ios")]
 pub use font::system_ui_font;
+#[cfg(all(target_os = "ios", feature = "notifications"))]
+pub use notifications::NotificationCenter;
 #[cfg(target_os = "ios")]
 pub use resources::{
     app_lifecycle, observe_app_lifecycle, observe_memory_trim, observe_thermal_state, thermal_state,
 };
+#[cfg(target_os = "ios")]
+pub use sharing::share;
+#[cfg(target_os = "ios")]
+pub use url_requests::{UrlRequests, open_url_requests};

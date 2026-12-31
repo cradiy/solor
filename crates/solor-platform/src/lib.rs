@@ -394,27 +394,29 @@ pub async fn open_url(url: &str) -> Result<()> {
 pub struct UrlRequests {
     #[cfg(target_os = "android")]
     inner: solor_android::UrlRequests,
+    #[cfg(target_os = "ios")]
+    inner: solor_ios::UrlRequests,
     #[cfg(target_os = "macos")]
     inner: solor_macos::UrlRequests,
-    #[cfg(not(any(target_os = "android", target_os = "macos")))]
+    #[cfg(not(any(target_os = "android", target_os = "ios", target_os = "macos")))]
     _unavailable: std::convert::Infallible,
 }
 
 impl UrlRequests {
     /// Waits for the next URL in delivery order. Returns `None` when the window closes.
     pub async fn next(&mut self) -> Option<String> {
-        #[cfg(any(target_os = "android", target_os = "macos"))]
+        #[cfg(any(target_os = "android", target_os = "ios", target_os = "macos"))]
         {
             self.inner.next().await
         }
-        #[cfg(not(any(target_os = "android", target_os = "macos")))]
+        #[cfg(not(any(target_os = "android", target_os = "ios", target_os = "macos")))]
         match self._unavailable {}
     }
 }
 
 /// Opens the URL request reader from a UI task. One reader may be active per window.
 ///
-/// Android and macOS deliver incoming URLs through this reader. Other platforms
+/// Android, iOS and macOS deliver incoming URLs through this reader. Other platforms
 /// return an unsupported error.
 pub fn open_url_requests() -> Result<UrlRequests> {
     #[cfg(target_os = "android")]
@@ -423,13 +425,19 @@ pub fn open_url_requests() -> Result<UrlRequests> {
             inner: solor_android::open_url_requests()?,
         })
     }
+    #[cfg(target_os = "ios")]
+    {
+        Ok(UrlRequests {
+            inner: solor_ios::open_url_requests()?,
+        })
+    }
     #[cfg(target_os = "macos")]
     {
         Ok(UrlRequests {
             inner: solor_macos::open_url_requests()?,
         })
     }
-    #[cfg(not(any(target_os = "android", target_os = "macos")))]
+    #[cfg(not(any(target_os = "android", target_os = "ios", target_os = "macos")))]
     {
         Err(std::io::Error::new(
             std::io::ErrorKind::Unsupported,

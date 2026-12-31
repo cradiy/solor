@@ -13,7 +13,7 @@ application-id = "dev.solor.platform.examples"
 workspace = true
 
 [features]
-notifications = ["solor-linux/notifications", "solor-macos/notifications", "solor-android/notifications", "solor-web/notifications", "solor-windows/notifications"]
+notifications = ["solor-linux/notifications", "solor-macos/notifications", "solor-ios/notifications", "solor-android/notifications", "solor-web/notifications", "solor-windows/notifications"]
 tray = ["solor-linux/tray", "solor-macos/tray", "solor-windows/tray"]
 tui = ["dep:solor-tui"]
 system-clipboard = ["solor-linux/wayland-clipboard"]

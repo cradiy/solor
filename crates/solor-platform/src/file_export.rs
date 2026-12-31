@@ -85,11 +85,17 @@ async fn export(suggested_name: &str, contents: Vec<u8>) -> Result<bool> {
     Ok(true)
 }
 
+#[cfg(target_os = "ios")]
+async fn export(suggested_name: &str, contents: Vec<u8>) -> Result<bool> {
+    solor_ios::export_file(suggested_name, contents).await
+}
+
 #[cfg(not(any(
     target_os = "linux",
     target_os = "macos",
     target_os = "windows",
     target_os = "android",
+    target_os = "ios",
     all(target_arch = "wasm32", target_os = "unknown")
 )))]
 async fn export(_: &str, _: Vec<u8>) -> Result<bool> {

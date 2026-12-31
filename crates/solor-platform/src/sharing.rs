@@ -96,6 +96,24 @@ pub async fn share(options: ShareOptions) -> Result<()> {
             .collect::<std::io::Result<Vec<_>>>()?;
         solor_macos::share(options.title, options.text, paths).await
     }
+    #[cfg(target_os = "ios")]
+    {
+        let paths = options
+            .files
+            .iter()
+            .map(|file| {
+                file.path()
+                    .map(std::path::Path::to_path_buf)
+                    .ok_or_else(|| {
+                        std::io::Error::new(
+                            std::io::ErrorKind::Unsupported,
+                            "sharing on iOS requires local file paths",
+                        )
+                    })
+            })
+            .collect::<std::io::Result<Vec<_>>>()?;
+        solor_ios::share(options.title, options.text, paths).await
+    }
     #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
     {
         solor_web::share(options.title, options.text, options.files).await
@@ -103,6 +121,7 @@ pub async fn share(options: ShareOptions) -> Result<()> {
     #[cfg(not(any(
         all(target_os = "android", feature = "sharing"),
         target_os = "macos",
+        target_os = "ios",
         all(target_arch = "wasm32", target_os = "unknown")
     )))]
     {

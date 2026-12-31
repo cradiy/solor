@@ -29,8 +29,16 @@ pub async fn pick_file_for_edit(options: FilePickerOptions) -> Result<Option<Fil
     {
         solor_android::pick_file_for_edit(options).await
     }
+    #[cfg(target_os = "ios")]
+    {
+        Ok(solor_ios::select_files(options, false, false)
+            .await?
+            .pop()
+            .map(FileHandle::from_path))
+    }
     #[cfg(not(any(
         target_os = "android",
+        target_os = "ios",
         all(target_arch = "wasm32", target_os = "unknown")
     )))]
     {
@@ -63,8 +71,17 @@ async fn select_file_handles(
     {
         solor_android::pick_files(options, multiple).await
     }
+    #[cfg(target_os = "ios")]
+    {
+        Ok(solor_ios::select_files(options, multiple, true)
+            .await?
+            .into_iter()
+            .map(FileHandle::from_path)
+            .collect())
+    }
     #[cfg(not(any(
         target_os = "android",
+        target_os = "ios",
         all(target_arch = "wasm32", target_os = "unknown")
     )))]
     {
@@ -126,6 +143,13 @@ async fn select_directory(
     {
         solor_android::pick_directory(options, writable).await
     }
+    #[cfg(target_os = "ios")]
+    {
+        let _ = writable;
+        Ok(solor_ios::select_directory(options)
+            .await?
+            .map(|path| LocationHandle::from_path(path, solor_io::IoExecutor::default())))
+    }
     #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
     {
         let _ = writable;
@@ -136,6 +160,7 @@ async fn select_directory(
         target_os = "macos",
         target_os = "windows",
         target_os = "android",
+        target_os = "ios",
         all(target_arch = "wasm32", target_os = "unknown")
     )))]
     {
