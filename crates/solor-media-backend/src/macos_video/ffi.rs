@@ -73,6 +73,19 @@ unsafe impl RefEncode for CMTime {
 }
 
 #[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct CMTimeRange {
+    pub(crate) start: CMTime,
+    pub(crate) duration: CMTime,
+}
+
+#[allow(unsafe_code)]
+// SAFETY: Matches Apple CoreMedia's `@encode(CMTimeRange)` (`{?={?=qiIq}{?=qiIq}}`).
+unsafe impl objc2::Encode for CMTimeRange {
+    const ENCODING: Encoding = Encoding::Struct("?", &[CMTime::ENCODING, CMTime::ENCODING]);
+}
+
+#[repr(C)]
 pub(crate) struct CVBuffer {
     _private: [u8; 0],
 }
@@ -188,6 +201,17 @@ pub(crate) fn cmtime_to_duration(time: CMTime) -> Option<Duration> {
         return None;
     }
     Duration::try_from_secs_f64(secs).ok()
+}
+
+pub(crate) fn cmtime_range_to_duration_range(
+    range: CMTimeRange,
+) -> Option<std::ops::Range<Duration>> {
+    let start = cmtime_to_duration(range.start)?;
+    let duration = cmtime_to_duration(range.duration)?;
+    if duration.is_zero() {
+        return None;
+    }
+    Some(start..start.saturating_add(duration))
 }
 
 pub(crate) fn bgra_rows_to_rgba(

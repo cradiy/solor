@@ -47,6 +47,7 @@ mod native {
         static AVAudioSessionInterruptionTypeKey: &'static NSString;
         static AVAudioSessionRouteChangeNotification: &'static NSString;
         static AVAudioSessionRouteChangeReasonKey: &'static NSString;
+        static AVAudioSessionMediaServicesWereResetNotification: &'static NSString;
     }
 
     static SESSION_LOCK: Mutex<()> = Mutex::new(());
@@ -125,19 +126,26 @@ mod native {
                 }
             });
 
+            let cb_route = callback.clone();
             let route_block = RcBlock::new(move |notif: NonNull<NSNotification>| {
                 #[allow(unsafe_code)]
                 // SAFETY: Reads `AVAudioSessionRouteChangeReasonKey` from `notif.userInfo`.
                 let reason =
                     unsafe { read_userinfo_uint(notif, AVAudioSessionRouteChangeReasonKey) };
                 if reason.is_some_and(is_old_device_unavailable) {
-                    callback();
+                    cb_route();
                 }
+            });
+
+            let reset_block = RcBlock::new(move |_notif: NonNull<NSNotification>| {
+                log::warn!("iOS AVAudioSession media services were reset; reactivating session");
+                activate_playback_session();
+                callback();
             });
 
             #[allow(unsafe_code)]
             // SAFETY: Registers thread-safe block observers on the shared `AVAudioSession`;
-            // both observer tokens are retained and removed in `Drop`.
+            // all observer tokens are retained and removed in `Drop`.
             let observers = unsafe {
                 let session: Option<Retained<AnyObject>> =
                     msg_send![objc2::class!(AVAudioSession), sharedInstance];
@@ -153,12 +161,20 @@ mod native {
                     None,
                     &route_block,
                 );
+                let reset_obs = center.addObserverForName_object_queue_usingBlock(
+                    Some(AVAudioSessionMediaServicesWereResetNotification),
+                    session.as_deref(),
+                    None,
+                    &reset_block,
+                );
                 let interrupt_any: &AnyObject =
                     &*(std::ptr::from_ref(&*interrupt_obs).cast::<AnyObject>());
                 let route_any: &AnyObject = &*(std::ptr::from_ref(&*route_obs).cast::<AnyObject>());
+                let reset_any: &AnyObject = &*(std::ptr::from_ref(&*reset_obs).cast::<AnyObject>());
                 vec![
                     SendObserver(interrupt_any.retain()),
                     SendObserver(route_any.retain()),
+                    SendObserver(reset_any.retain()),
                 ]
             };
 

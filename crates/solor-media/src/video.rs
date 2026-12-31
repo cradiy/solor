@@ -332,7 +332,7 @@ struct Opening {
 
 enum Command {
     Open(Opening),
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", target_os = "ios"))]
     ReplaceOutput(Arc<dyn solor::platform::VideoOutput>),
     Thumbnail,
     Rate(f64, Option<oneshot::Sender<Result<()>>>),
@@ -483,7 +483,17 @@ impl VideoPlayer {
                 let Some(shared) = shared.upgrade() else {
                     return;
                 };
-                shared.status.lock().unwrap().output = Some(next);
+                let mut status = shared.status.lock().unwrap();
+                status.output = Some(next.clone());
+                if let Some(id) = status.playback.source_id {
+                    status
+                        .commands
+                        .retain(|(_, cmd)| !matches!(cmd, Command::ReplaceOutput(_)));
+                    status
+                        .commands
+                        .push_back((id, Command::ReplaceOutput(next)));
+                    shared.ready.notify_one();
+                }
             });
             let output = window.video_output();
             let mut status = self.0.shared.status.lock().unwrap();
@@ -1045,6 +1055,17 @@ impl Worker {
             #[cfg(target_os = "windows")]
             (Command::ReplaceOutput(output), Some(s)) => {
                 s.set_dx12_output(output.clone(), dx12_presenter(shared.clone(), id, output))
+            }
+            #[cfg(target_os = "ios")]
+            (Command::ReplaceOutput(output), Some(s)) => {
+                let sink = output;
+                let target = shared.clone();
+                s.set_iosurface_output(Arc::new(move |frame| {
+                    let timestamp = frame.timestamp;
+                    let image = sink.import(frame)?;
+                    target.present(id, image, timestamp);
+                    Ok(())
+                }))
             }
             (Command::Rate(rate, reply), Some(s)) => {
                 let result = s.set_playback_rate(rate);

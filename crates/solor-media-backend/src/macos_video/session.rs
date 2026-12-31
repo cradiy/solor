@@ -2,8 +2,9 @@ use super::ffi::{
     AVMediaCharacteristicAudible, AVMediaCharacteristicLegible, AVMetadataCommonKeyAlbumName,
     AVMetadataCommonKeyArtist, AVMetadataCommonKeyArtwork, AVMetadataCommonKeyTitle,
     AVPlayerItemDidPlayToEndTimeNotification, AVPlayerItemFailedToPlayToEndTimeNotification,
-    CACurrentMediaTime, CMTime, CVPixelBufferRef, DecodedPixelBuffer, K_CV_PIXEL_FORMAT_32_BGRA,
-    SendObject, build_url_asset, cg_image_to_video_frame, cmtime_to_duration, duration_to_cmtime,
+    CACurrentMediaTime, CMTime, CMTimeRange, CVPixelBufferRef, DecodedPixelBuffer,
+    K_CV_PIXEL_FORMAT_32_BGRA, SendObject, build_url_asset, cg_image_to_video_frame,
+    cmtime_range_to_duration_range, cmtime_to_duration, duration_to_cmtime,
     kCMTimePositiveInfinity, kCMTimeZero, kCVPixelBufferIOSurfacePropertiesKey,
     kCVPixelBufferMetalCompatibilityKey, kCVPixelBufferPixelFormatTypeKey, load_asset_duration,
     opt_nserror_message, pixel_buffer_to_frame,
@@ -33,7 +34,7 @@ use std::{
     ops::RangeInclusive,
     ptr::NonNull,
     sync::{
-        Arc, Condvar, Mutex,
+        Arc, Condvar, Mutex, RwLock,
         atomic::{AtomicBool, Ordering},
     },
     thread::{self, JoinHandle},
@@ -127,7 +128,7 @@ pub(crate) struct MacVideoSession {
     #[cfg(target_os = "ios")]
     _audio_suspension: crate::ios_audio_session::AudioSuspensionGuard,
     notify: VideoObserver,
-    iosurface_present: Option<IoSurfacePresenter>,
+    iosurface_present: Arc<RwLock<Option<IoSurfacePresenter>>>,
     metadata: Option<Arc<TrackMetadata>>,
     duration: Option<Duration>,
     seekable: bool,
@@ -161,22 +162,19 @@ impl MacVideoSession {
         let pix_fmt = NSNumber::numberWithUnsignedInt(K_CV_PIXEL_FORMAT_32_BGRA);
         let metal_compat = NSNumber::numberWithBool(true);
         let iosurface_props = NSDictionary::<NSString, AnyObject>::new();
+        // Always request Metal-compatible IOSurface backing on Apple platforms so a later
+        // `set_iosurface_output` (e.g. after iOS scene attach or GPU recovery) can import frames
+        // without recreating `AVPlayerItemVideoOutput`.
         #[allow(unsafe_code)]
         // SAFETY: CoreVideo pixel buffer attribute keys are immutable static `CFString`/`NSString` constants.
         let attrs = unsafe {
-            if iosurface_present.is_some() {
-                let keys = [
-                    kCVPixelBufferPixelFormatTypeKey,
-                    kCVPixelBufferMetalCompatibilityKey,
-                    kCVPixelBufferIOSurfacePropertiesKey,
-                ];
-                let vals: [&AnyObject; 3] = [&pix_fmt, &metal_compat, &iosurface_props];
-                NSDictionary::from_slices(&keys, &vals)
-            } else {
-                let key = kCVPixelBufferPixelFormatTypeKey;
-                let val: &AnyObject = &pix_fmt;
-                NSDictionary::from_slices(&[key], &[val])
-            }
+            let keys = [
+                kCVPixelBufferPixelFormatTypeKey,
+                kCVPixelBufferMetalCompatibilityKey,
+                kCVPixelBufferIOSurfacePropertiesKey,
+            ];
+            let vals: [&AnyObject; 3] = [&pix_fmt, &metal_compat, &iosurface_props];
+            NSDictionary::from_slices(&keys, &vals)
         };
         #[allow(unsafe_code)]
         // SAFETY: `AVPlayerItemVideoOutput` accepts `kCVPixelBufferPixelFormatTypeKey: BGRA`.
@@ -315,6 +313,8 @@ impl MacVideoSession {
             duration,
         }));
 
+        let iosurface_slot = Arc::new(RwLock::new(iosurface_present));
+
         // Deliver initial frame synchronously while paused so `open` respects the contract.
         deliver_initial_frame(
             &player,
@@ -322,7 +322,7 @@ impl MacVideoSession {
             &video_output,
             &asset,
             &notify,
-            iosurface_present.as_ref(),
+            &iosurface_slot,
         )?;
 
         let pump_thread = spawn_pump_thread(
@@ -330,7 +330,7 @@ impl MacVideoSession {
             SendObject(item.clone()),
             SendObject(video_output.clone()),
             notify.clone(),
-            iosurface_present.clone(),
+            iosurface_slot.clone(),
             pump.clone(),
         );
 
@@ -369,7 +369,7 @@ impl MacVideoSession {
             #[cfg(target_os = "ios")]
             _audio_suspension,
             notify,
-            iosurface_present,
+            iosurface_present: iosurface_slot,
             metadata,
             duration,
             seekable,
@@ -438,7 +438,7 @@ impl MacVideoSession {
             self.player.as_ref(),
             self.video_output.as_ref(),
             &self.notify,
-            self.iosurface_present.as_ref(),
+            &self.iosurface_present,
             Duration::from_millis(120),
         );
         self.wake_pump_for_frame();
@@ -447,6 +447,14 @@ impl MacVideoSession {
 }
 
 impl VideoSession for MacVideoSession {
+    fn set_iosurface_output(&mut self, present: IoSurfacePresenter) -> Result<()> {
+        if let Ok(mut slot) = self.iosurface_present.write() {
+            *slot = Some(present);
+        }
+        self.wake_pump_for_frame();
+        Ok(())
+    }
+
     fn timeline_ready(&self) -> bool {
         true
     }
@@ -464,6 +472,26 @@ impl VideoSession for MacVideoSession {
         // SAFETY: `currentTime` returns `CMTime` from `AVPlayer`.
         let time: CMTime = unsafe { msg_send![self.player.as_ref(), currentTime] };
         cmtime_to_duration(time)
+    }
+
+    fn buffered_ranges(&self) -> Option<Vec<std::ops::Range<Duration>>> {
+        #[allow(unsafe_code)]
+        // SAFETY: `AVPlayerItem.loadedTimeRanges` returns `NSArray<NSValue*>` where each value
+        // wraps a `CMTimeRange` readable via `CMTimeRangeValue`.
+        let ranges = unsafe {
+            let loaded: Retained<NSArray> = msg_send![self.item.as_ref(), loadedTimeRanges];
+            let count = loaded.count();
+            let mut out = Vec::with_capacity(count);
+            for idx in 0..count {
+                let value = loaded.objectAtIndex(idx);
+                let range: CMTimeRange = msg_send![&*value, CMTimeRangeValue];
+                if let Some(span) = cmtime_range_to_duration_range(range) {
+                    out.push(span);
+                }
+            }
+            out
+        };
+        Some(ranges)
     }
 
     fn metadata(&self) -> Option<Arc<TrackMetadata>> {
@@ -596,7 +624,7 @@ impl VideoSession for MacVideoSession {
             self.player.as_ref(),
             self.video_output.as_ref(),
             &self.notify,
-            self.iosurface_present.as_ref(),
+            &self.iosurface_present,
             Duration::from_millis(120),
         );
         self.wake_pump_for_frame();
@@ -914,7 +942,7 @@ fn deliver_initial_frame(
     video_output: &AnyObject,
     asset: &AnyObject,
     notify: &VideoObserver,
-    iosurface_present: Option<&IoSurfacePresenter>,
+    iosurface_present: &RwLock<Option<IoSurfacePresenter>>,
 ) -> Result<()> {
     if pump_latest_frame_with_retry(
         player,
@@ -1035,7 +1063,7 @@ fn pump_latest_frame_with_retry(
     player: &AnyObject,
     video_output: &AnyObject,
     notify: &VideoObserver,
-    iosurface_present: Option<&IoSurfacePresenter>,
+    iosurface_present: &RwLock<Option<IoSurfacePresenter>>,
     timeout: Duration,
 ) -> bool {
     let start = Instant::now();
@@ -1054,9 +1082,13 @@ fn try_copy_current_frame(
     player: &AnyObject,
     video_output: &AnyObject,
     notify: &VideoObserver,
-    iosurface_present: Option<&IoSurfacePresenter>,
+    iosurface_present: &RwLock<Option<IoSurfacePresenter>>,
     allow_unflagged: bool,
 ) -> bool {
+    let presenter = iosurface_present
+        .read()
+        .ok()
+        .and_then(|guard| guard.clone());
     #[allow(unsafe_code)]
     // SAFETY: Queries host-aligned item time during playback (or `player.currentTime` when paused)
     // and copies any available `CVPixelBufferRef` from `AVPlayerItemVideoOutput`.
@@ -1088,9 +1120,9 @@ fn try_copy_current_frame(
         let ts = cmtime_to_duration(display_time).or_else(|| cmtime_to_duration(item_time));
         (pb, ts)
     };
-    match pixel_buffer_to_frame(pb, ts, iosurface_present.is_some()) {
+    match pixel_buffer_to_frame(pb, ts, presenter.is_some()) {
         Ok(DecodedPixelBuffer::IoSurface(frame)) => {
-            if let Some(present) = iosurface_present {
+            if let Some(present) = presenter {
                 if let Err(error) = present(frame) {
                     log::warn!("Could not import Apple IOSurface video frame: {error:#}");
                     return false;
@@ -1116,7 +1148,7 @@ fn spawn_pump_thread(
     item: SendObject,
     video_output: SendObject,
     notify: VideoObserver,
-    iosurface_present: Option<IoSurfacePresenter>,
+    iosurface_present: Arc<RwLock<Option<IoSurfacePresenter>>>,
     pump: Arc<PumpSignal>,
 ) -> JoinHandle<()> {
     const PUMP_INTERVAL: Duration = Duration::from_micros(8_333);
@@ -1151,7 +1183,7 @@ fn spawn_pump_thread(
                     player.as_ref(),
                     video_output.as_ref(),
                     &notify,
-                    iosurface_present.as_ref(),
+                    &iosurface_present,
                     force_frame,
                 );
                 if playing {

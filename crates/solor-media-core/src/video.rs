@@ -187,6 +187,15 @@ pub trait VideoSession {
         Ok(())
     }
 
+    /// Replaces or attaches a Metal `IOSurface` presenter while preserving the playback timeline.
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    fn set_iosurface_output(
+        &mut self,
+        _present: Arc<dyn Fn(crate::frame::IoSurfaceVideoFrame) -> Result<()> + Send + Sync>,
+    ) -> Result<()> {
+        Ok(())
+    }
+
     /// Whether the session can report its initial timeline immediately.
     fn timeline_ready(&self) -> bool {
         true
