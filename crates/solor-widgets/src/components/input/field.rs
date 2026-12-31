@@ -81,6 +81,7 @@ impl InputValidation {
 struct KeyHandlerConfig {
     state: Signal<TextInputState>,
     multiline: bool,
+    allow_newlines: bool,
     disabled_prop: Property<bool>,
     read_only_prop: Property<bool>,
     edit_blocked: Signal<bool>,
@@ -142,7 +143,7 @@ fn insert_text(
     raw: &str,
     coalesce: bool,
 ) -> Result<()> {
-    let text = sanitize_for_mode(raw, cfg.multiline);
+    let text = sanitize_for_mode(raw, cfg.allow_newlines);
     if text.is_empty() {
         return Ok(());
     }
@@ -209,13 +210,13 @@ fn handle_paste(cx: &mut KeyDownContext<'_>, cfg: &KeyHandlerConfig) -> Result<(
             solor::clipboard::ClipboardText::Plain(text) => insert_text(cx, &cfg, &text, false),
             solor::clipboard::ClipboardText::Styled(fragment) => {
                 let state = cx.read(cfg.state)?;
-                let normalized = sanitize_for_mode(fragment.text(), cfg.multiline);
+                let normalized = sanitize_for_mode(fragment.text(), cfg.allow_newlines);
                 if normalized.is_empty() {
                     return Ok(());
                 }
                 let text =
                     clamp_insertion(state.text(), state.selection(), &normalized, cfg.max_length);
-                let fragment = super::paste::fit(fragment, text, cfg.multiline)?;
+                let fragment = super::paste::fit(fragment, text, cfg.allow_newlines)?;
                 apply_committed_edit(cx, &cfg, false, |s| s.commit_styled(&fragment))
             }
         }
@@ -368,7 +369,7 @@ fn handle_key_down(
             }
         }
         Key::Named(NamedKey::Enter) if !mods.control && !mods.meta && !mods.alt => {
-            if cfg.multiline {
+            if cfg.allow_newlines {
                 if !read_only {
                     cfg.preferred_x.set(None);
                     insert_text(cx, cfg, "\n", false)?;
@@ -623,6 +624,7 @@ pub struct TextArea {
     icons: WidgetIcons,
     leading: Vec<InputAdornment>,
     trailing: Vec<InputAdornment>,
+    allow_newlines: bool,
     scrollbar_auto_hide: bool,
     full_width: bool,
     variant: Option<SharedString>,
@@ -1037,6 +1039,7 @@ impl TextArea {
             icons: WidgetIcons::default(),
             leading: Vec::new(),
             trailing: Vec::new(),
+            allow_newlines: true,
             scrollbar_auto_hide: false,
             full_width: false,
             variant: None,
@@ -1083,8 +1086,19 @@ impl TextArea {
     }
 
     /// Controls whether the vertical scrollbar hides automatically until hovered or dragged.
+    ///
+    /// When enabled, the scrollbar overlays the trailing edge instead of reserving a fixed column.
     pub fn scrollbar_auto_hide(mut self, auto_hide: bool) -> Self {
         self.scrollbar_auto_hide = auto_hide;
+        self
+    }
+
+    /// Controls whether pressing Enter inserts a newline (`true` by default) or triggers submit
+    /// while stripping `\r`/`\n` from typed, pasted, and IME-committed text (`false`).
+    ///
+    /// Soft wrapping and vertical caret navigation across wrapped lines remain enabled either way.
+    pub fn allow_newlines(mut self, allow: bool) -> Self {
+        self.allow_newlines = allow;
         self
     }
 }
@@ -1350,6 +1364,7 @@ impl Render for TextInput {
         let key_cfg = Rc::new(KeyHandlerConfig {
             state: state_sig,
             multiline: false,
+            allow_newlines: false,
             disabled_prop: self.disabled.clone(),
             read_only_prop: self.read_only.clone(),
             edit_blocked,
@@ -1932,6 +1947,7 @@ impl Render for TextArea {
         let key_cfg = Rc::new(KeyHandlerConfig {
             state: state_sig,
             multiline: true,
+            allow_newlines: self.allow_newlines,
             disabled_prop: self.disabled.clone(),
             read_only_prop: self.read_only.clone(),
             edit_blocked,
@@ -1980,9 +1996,13 @@ impl Render for TextArea {
         let textarea_ime_enabled = cx
             .derived(move |r| Ok(!*r.read(edit_blocked)?))
             .expect("textarea ime_enabled");
+        let editable = editable.key_context(key_context::TEXT_AREA);
+        let editable = if self.allow_newlines {
+            editable.multiline_text_input(state_sig)
+        } else {
+            editable.text_input_with_purpose(state_sig, self.purpose)
+        };
         let mut editable = editable
-            .key_context(key_context::TEXT_AREA)
-            .multiline_text_input(state_sig)
             .text_input_ime(textarea_ime_enabled)
             .on_focus(move |cx| {
                 let mut next = *cx.read(interaction)?;
@@ -2208,19 +2228,28 @@ impl Render for TextArea {
                     Ok(())
                 }
             });
+        let scrollbar_child: AnyElement = if self.scrollbar_auto_hide {
+            scrollbar_el
+                .absolute()
+                .top(px(4.0))
+                .right(px(1.0))
+                .bottom(px(if has_resize { 18.0 } else { 4.0 }))
+                .into_element()
+        } else {
+            div()
+                .flex_col()
+                .items_stretch()
+                .w(px(10.0))
+                .flex_shrink(0.0)
+                .pt(px(4.0))
+                .pb(px(if has_resize { 18.0 } else { 4.0 }))
+                .mr(px(1.0))
+                .child(scrollbar_el.flex_1())
+                .into_element()
+        };
         frame = attach_surface_backdrop(frame, visual, |v| v.backdrop.as_ref(), cx)
             .child(body_row)
-            .child(
-                div()
-                    .flex_col()
-                    .items_stretch()
-                    .w(px(10.0))
-                    .flex_shrink(0.0)
-                    .pt(px(4.0))
-                    .pb(px(if has_resize { 18.0 } else { 4.0 }))
-                    .mr(px(1.0))
-                    .child(scrollbar_el.flex_1()),
-            );
+            .child(scrollbar_child);
 
         if !timing_duration.is_zero() {
             frame = frame.transition(

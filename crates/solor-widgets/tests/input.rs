@@ -1714,3 +1714,187 @@ fn masked_password_blocks_stray_ime_commit_and_printable_key_repeats() -> Result
     assert_eq!(ui.context().read(opt_in_state)?.text(), "pin");
     Ok(())
 }
+
+#[test]
+fn textarea_auto_hide_scrollbar_overlays_without_reserving_width() -> Result<()> {
+    let mut ui = Ui::with_font(FONT.to_vec())?;
+    let fixed_state = ui.context().signal(TextInputState::new("short"));
+    let overlay_state = ui.context().signal(TextInputState::new("short"));
+
+    let view = ui.mount(component(move |cx| {
+        let runtime = setup_runtime(cx);
+        provide_widget_theme(
+            runtime,
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(8.0))
+                .p(px(12.0))
+                .child(
+                    TextArea::new(fixed_state)
+                        .accessible_label("Fixed gutter")
+                        .w(px(240.0))
+                        .rows(2)
+                        .scrollbar_auto_hide(false)
+                        .transition_duration(Duration::ZERO),
+                )
+                .child(
+                    TextArea::new(overlay_state)
+                        .accessible_label("Overlay scrollbar")
+                        .w(px(240.0))
+                        .rows(2)
+                        .scrollbar_auto_hide(true)
+                        .transition_duration(Duration::ZERO),
+                ),
+        )
+    }))?;
+    accept(&mut ui, view, 320.0, 260.0)?;
+
+    let inputs = find_nodes(&ui, view, Role::TextInput)?;
+    let fixed_node = inputs
+        .iter()
+        .find(|(_, label)| label == "Fixed gutter")
+        .expect("fixed gutter textarea")
+        .0;
+    let overlay_node = inputs
+        .iter()
+        .find(|(_, label)| label == "Overlay scrollbar")
+        .expect("overlay scrollbar textarea")
+        .0;
+
+    let fixed_geom = ui.geometry(view, fixed_node).expect("fixed geometry");
+    let overlay_geom = ui.geometry(view, overlay_node).expect("overlay geometry");
+    let width_diff = overlay_geom.metrics.size.width.get() - fixed_geom.metrics.size.width.get();
+    assert!(
+        (width_diff - 11.0).abs() < 0.5,
+        "expected scrollbar_auto_hide(true) to reclaim the 11px scrollbar gutter, got diff {width_diff}"
+    );
+
+    // Clicking near the trailing edge of the non-overflowing overlay TextArea still focuses it.
+    let tree = ui.semantic_tree(view)?;
+    let overlay_bounds = tree
+        .get(overlay_node)
+        .expect("overlay semantic node")
+        .bounds
+        .expect("overlay bounds");
+    let trailing_click = Origin {
+        x: px(overlay_bounds.origin.x.get() + overlay_bounds.size.width.get() - 3.0),
+        y: px(overlay_bounds.origin.y.get() + 8.0),
+    };
+    ui.dispatch_pointer(
+        view,
+        PointerInput::Down(sample_with_shift(trailing_click, false), Primary),
+    )?;
+    ui.dispatch_pointer(
+        view,
+        PointerInput::Up(sample_with_shift(trailing_click, false), Primary),
+    )?;
+    assert_eq!(ui.focused(view)?, Some(overlay_node));
+    Ok(())
+}
+
+#[test]
+fn textarea_allow_newlines_false_submits_on_enter_and_strips_newlines() -> Result<()> {
+    let mut ui = Ui::with_font(FONT.to_vec())?;
+    let clipboard = Rc::new(FakeClipboard::default());
+    ui.set_clipboard(clipboard.clone());
+    let submitted: Rc<RefCell<Vec<String>>> = Rc::new(RefCell::new(Vec::new()));
+    let submitted_cb = Rc::clone(&submitted);
+    let url_state = ui
+        .context()
+        .signal(TextInputState::new("https://example.com"));
+    let plain_state = ui.context().signal(TextInputState::new("no-submit"));
+
+    let view = ui.mount(component(move |cx| {
+        let runtime = setup_runtime(cx);
+        let submitted_cb = Rc::clone(&submitted_cb);
+        provide_widget_theme(
+            runtime,
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(8.0))
+                .p(px(12.0))
+                .child(
+                    TextArea::new(url_state)
+                        .accessible_label("URL field")
+                        .w(px(240.0))
+                        .rows(2)
+                        .allow_newlines(false)
+                        .purpose(solor::text::TextInputPurpose::Url)
+                        .on_submit(move |value, _| {
+                            submitted_cb.borrow_mut().push(value.to_owned());
+                            Ok(())
+                        })
+                        .transition_duration(Duration::ZERO),
+                )
+                .child(
+                    TextArea::new(plain_state)
+                        .accessible_label("No submit field")
+                        .w(px(240.0))
+                        .rows(2)
+                        .allow_newlines(false)
+                        .transition_duration(Duration::ZERO),
+                ),
+        )
+    }))?;
+    accept(&mut ui, view, 320.0, 260.0)?;
+
+    let inputs = find_nodes(&ui, view, Role::TextInput)?;
+    let url_node = inputs
+        .iter()
+        .find(|(_, label)| label == "URL field")
+        .expect("url textarea")
+        .0;
+    let plain_node = inputs
+        .iter()
+        .find(|(_, label)| label == "No submit field")
+        .expect("plain textarea")
+        .0;
+
+    ui.focus(view, url_node)?;
+    accept(&mut ui, view, 320.0, 260.0)?;
+    assert_eq!(
+        ui.text_input_mode(view)?,
+        Some(solor::text::TextInputMode::SingleLine)
+    );
+    assert_eq!(
+        ui.text_input_purpose(view)?,
+        Some(solor::text::TextInputPurpose::Url)
+    );
+
+    // Enter submits instead of inserting '\n'.
+    let enter = KeyEvent {
+        key: Key::Named(NamedKey::Enter),
+        physical_key: solor::keyboard::PhysicalKey::Unidentified,
+        state: KeyState::Down,
+        repeat: false,
+        modifiers: Modifiers::default(),
+    };
+    ui.dispatch_key(view, &enter)?;
+    assert_eq!(ui.context().read(url_state)?.text(), "https://example.com");
+    assert_eq!(submitted.borrow().as_slice(), ["https://example.com"]);
+
+    // IME Commit strips CR/LF.
+    assert!(ui.dispatch_text_input(view, TextInputEvent::Commit("/a\r\nb\nc".into()),)?);
+    assert_eq!(
+        ui.context().read(url_state)?.text(),
+        "https://example.com/abc"
+    );
+
+    // Paste strips CR/LF.
+    clipboard.write_text("?x=1\n&y=2\r\n".to_owned())?;
+    ui.dispatch_key(view, &shortcut('v', false))?;
+    ui.flush()?;
+    assert_eq!(
+        ui.context().read(url_state)?.text(),
+        "https://example.com/abc?x=1&y=2"
+    );
+
+    // Without on_submit, Enter still must not fall back to inserting '\n'.
+    ui.focus(view, plain_node)?;
+    accept(&mut ui, view, 320.0, 260.0)?;
+    ui.dispatch_key(view, &enter)?;
+    assert_eq!(ui.context().read(plain_state)?.text(), "no-submit");
+    Ok(())
+}

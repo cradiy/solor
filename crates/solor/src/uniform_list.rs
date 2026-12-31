@@ -23,6 +23,7 @@ use crate::{
     pointer::ScrollDelta,
     px,
     state::{Runtime, SignalId},
+    style::Property,
 };
 
 /// The ordered, unique row keys of a uniform list. A count represents the keys
@@ -182,14 +183,15 @@ impl LayoutNode for RowLayout {
     }
 }
 
-/// Creates a vertical list with a fixed row height in logical pixels. Give the list
-/// a viewport through layout, for example with `.h(px(300.0))` or `.flex_1()`.
-/// The builder runs once when a key enters the visible range or its one-row buffer.
-/// Keys retained across a scroll or reorder keep their nodes and local signals.
-/// Keep state that must survive leaving the buffer in the parent or application.
+/// Creates a vertical list with a uniform row height in logical pixels (fixed or reactive via
+/// [`Property<Pixels>`] / [`Signal<Pixels>`]). Give the list a viewport through layout, for example
+/// with `.h(px(300.0))` or `.flex_1()`. The builder runs once when a key enters the visible range
+/// or its one-row buffer. Keys retained across a scroll, reorder, or row-height change keep their
+/// nodes and local signals. Keep state that must survive leaving the buffer in the parent or
+/// application.
 pub fn uniform_list<K, E>(
     items: impl Into<ListItems<K>>,
-    height: Pixels,
+    height: impl Into<Property<Pixels>>,
     row: impl Fn(K) -> E + 'static,
 ) -> VirtualList<K, impl Fn(K) -> E>
 where
@@ -203,7 +205,7 @@ where
         anchor_to_item: false,
         measured: false,
         items: items.into(),
-        height,
+        height: height.into(),
         row,
         style: StyleRefinement::default(),
         semantics: None,
@@ -215,12 +217,12 @@ where
 }
 
 /// Creates a vertical virtual list whose rows measure their own positive heights at the
-/// available width. Supply a typical height for locating rows outside the mounted window.
-/// Reflow preserves the top row and its within-row distance, subject to the scroll bounds.
-/// Keyed edits retain the top visible key when it is still present.
+/// available width. Supply a typical height (fixed or reactive) for locating rows outside the
+/// mounted window. Reflow preserves the top row and its within-row distance, subject to the
+/// scroll bounds. Keyed edits retain the top visible key when it is still present.
 pub fn variable_list<K, E>(
     items: impl Into<ListItems<K>>,
-    estimated_height: Pixels,
+    estimated_height: impl Into<Property<Pixels>>,
     row: impl Fn(K) -> E + 'static,
 ) -> VirtualList<K, impl Fn(K) -> E>
 where
@@ -233,7 +235,7 @@ where
         follow_tail: false,
         anchor_to_item: true,
         items: items.into(),
-        height: estimated_height,
+        height: estimated_height.into(),
         row,
         measured: true,
         style: StyleRefinement::default(),
@@ -253,7 +255,7 @@ pub struct VirtualList<K, F> {
     anchor_to_item: bool,
     measured: bool,
     items: ListItems<K>,
-    height: Pixels,
+    height: Property<Pixels>,
     row: F,
     style: StyleRefinement,
     semantics: Option<Box<crate::semantics::NodeSemantics>>,
@@ -458,6 +460,7 @@ struct Viewport<K> {
     previous_count: usize,
     anchor_keys: Option<Vec<K>>,
     items: Rc<ListItems<K>>,
+    height_prop: Property<Pixels>,
     height: Pixels,
     offset: Signal<f64>,
     keys_changed: Rc<Cell<bool>>,
@@ -473,7 +476,10 @@ where
 {
     fn into_element(self) -> crate::AnyElement {
         component(move |cx| {
-            let height = self.height;
+            let height_prop = self.height;
+            let initial_height = height_prop.read(cx.state).unwrap_or(px(0.0));
+            let scroll_height = height_prop.clone();
+            let watch_height = height_prop.source_id();
             let offset = cx.signal(0_f64);
             let items = Rc::new(self.items);
             let scroll_items = items.clone();
@@ -485,12 +491,17 @@ where
             let scroll_index = index.clone();
             let mut node = element(RowLayout {
                 measured: self.measured,
-                height,
+                height: initial_height,
                 first_y: px(0.0),
                 total_count: 0,
                 range_start: 0,
             })
             .on_scroll(move |event, cx| {
+                let height = scroll_height.read(cx.state)?;
+                ensure!(
+                    height.is_extent() && height.get() > 0.0,
+                    "row height must be positive and finite"
+                );
                 let count = scroll_items.len(cx.state)?;
                 let extent = scroll_index.as_ref().map_or_else(
                     || count as f64 * f64::from(height),
@@ -528,6 +539,11 @@ where
                 let scrolled = viewport_dirty.clone();
                 cx.state
                     .observe(offset.id(), target, move || scrolled.set(true))?;
+                if let Some(height_signal) = watch_height {
+                    let height_dirty = viewport_dirty.clone();
+                    cx.state
+                        .observe(height_signal, target, move || height_dirty.set(true))?;
+                }
                 if let Some(source) = source {
                     cx.state.observe(source, target, move || {
                         source_changed.set(true);
@@ -548,7 +564,8 @@ where
                     height: px(0.0),
                 }),
                 items,
-                height,
+                height_prop,
+                height: initial_height,
                 offset,
                 keys_changed,
                 range: 0..0,
@@ -703,6 +720,13 @@ impl<K: Clone + Eq + Hash + 'static> Viewport<K> {
                 .metrics
                 .size,
         );
+        let next_height = self.height_prop.read(cx.state)?;
+        ensure!(
+            next_height.is_extent() && next_height.get() > 0.0,
+            "row height must be positive and finite"
+        );
+        let prev_height = self.height;
+        let height_changed = next_height != prev_height;
         let count = self.items.len(cx.state)?;
         let distance = *cx.state.read(self.offset)?;
         let at_tail = self.previous_limit.is_some_and(|limit| distance >= limit);
@@ -715,20 +739,40 @@ impl<K: Clone + Eq + Hash + 'static> Viewport<K> {
             _ => None,
         };
         let (distance, index) = if self.measured.is_some() {
-            let (anchored, index) =
-                self.measured_offset(instance, id, size, edit, count, distance)?;
+            let (anchored, index) = self.measured_offset(
+                instance,
+                id,
+                size,
+                edit,
+                count,
+                distance,
+                prev_height,
+                next_height,
+            )?;
             (anchored, Some(index))
         } else if let Some((previous, keys)) = edit
             && !at_tail
         {
-            let height = f64::from(self.height);
-            let old_row = (distance / height).floor() as usize;
+            let old_h = f64::from(prev_height);
+            let new_h = f64::from(next_height);
+            let old_row = (distance / old_h).floor() as usize;
             let (row, within) =
-                self.relocated_row(old_row, distance - old_row as f64 * height, previous, keys);
-            (row as f64 * height + within, None)
+                self.relocated_row(old_row, distance - old_row as f64 * old_h, previous, keys);
+            let scaled_within = if height_changed {
+                within * (new_h / old_h)
+            } else {
+                within
+            };
+            (row as f64 * new_h + scaled_within, None)
+        } else if height_changed && !at_tail {
+            (
+                distance * (f64::from(next_height) / f64::from(prev_height)),
+                None,
+            )
         } else {
             (distance, None)
         };
+        self.height = next_height;
         let Window {
             offset,
             limit,
@@ -765,10 +809,11 @@ impl<K: Clone + Eq + Hash + 'static> Viewport<K> {
             *previous = limit;
         }
         let metadata_changed = prev_total_count != count || prev_range_start != self.range.start;
-        if moved || refresh_measurements {
+        if moved || refresh_measurements || height_changed {
             instance
                 .scene
                 .edit_layout::<StyledBody<RowLayout>>(id, |body| {
+                    body.content.height = self.height;
                     body.content.first_y = first_y;
                     body.content.total_count = count;
                     body.content.range_start = self.range.start;

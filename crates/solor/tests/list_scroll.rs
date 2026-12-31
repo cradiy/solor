@@ -731,3 +731,86 @@ fn variable_progress_tracks_measurements_and_handles_empty_content() -> Result<(
     assert!(ui.children(view, ui.root(view)?)?.len() < 10);
     Ok(())
 }
+
+#[test]
+fn uniform_list_reactive_row_height_updates_layout_preserves_rows_and_scales_scroll() -> Result<()>
+{
+    let mut ui = Ui::new();
+    let row_height = ui.context().signal(px(40.0));
+    let builds = Rc::new(RefCell::new(
+        std::collections::HashMap::<usize, usize>::new(),
+    ));
+    let builds_for_row = builds.clone();
+    let handle = ListScrollHandle::new();
+    let list = handle.clone();
+    let view = ui.mount(component(move |_| {
+        let builds = builds_for_row.clone();
+        uniform_list(20usize, row_height, move |i: usize| {
+            *builds.borrow_mut().entry(i).or_insert(0) += 1;
+            div()
+        })
+        .scroll_handle(&list)
+    }))?;
+
+    // Initial mount at 40px row height in a 120px viewport.
+    submit(&mut ui, view, 120.0)?;
+    let pos = handle.position().unwrap();
+    assert_eq!(pos.max_offset_px, 680.0);
+    assert_eq!(pos.visible_range(), 0..3);
+    for child in ui.children(view, ui.root(view)?)? {
+        assert_eq!(
+            ui.geometry(view, child).unwrap().metrics.size.height,
+            px(40.0)
+        );
+    }
+
+    // Scroll to row 5 (offset 200px).
+    handle.scroll_to(5, Top);
+    submit(&mut ui, view, 120.0)?;
+    let at_row_5 = handle.position().unwrap();
+    assert_eq!(at_row_5.first_visible_index, 5);
+    assert_eq!(at_row_5.offset_px, 200.0);
+    assert_eq!(builds.borrow().get(&5), Some(&1));
+
+    // Switch to compact 24px row height: row 5 stays anchored at top without remounting retained rows.
+    ui.context().set(row_height, px(24.0))?;
+    submit(&mut ui, view, 120.0)?;
+    let compact = handle.position().unwrap();
+    assert_eq!(compact.max_offset_px, 360.0);
+    assert_eq!(compact.first_visible_index, 5);
+    assert_eq!(compact.offset_px, 120.0);
+    assert_eq!(compact.visible_range(), 5..10);
+    assert_eq!(builds.borrow().get(&5), Some(&1));
+    for child in ui.children(view, ui.root(view)?)? {
+        assert_eq!(
+            ui.geometry(view, child).unwrap().metrics.size.height,
+            px(24.0)
+        );
+    }
+
+    // Switch to relaxed 60px row height: row 5 stays anchored at 300px.
+    ui.context().set(row_height, px(60.0))?;
+    submit(&mut ui, view, 120.0)?;
+    let relaxed = handle.position().unwrap();
+    assert_eq!(relaxed.max_offset_px, 1080.0);
+    assert_eq!(relaxed.first_visible_index, 5);
+    assert_eq!(relaxed.offset_px, 300.0);
+    assert_eq!(builds.borrow().get(&5), Some(&1));
+    for child in ui.children(view, ui.root(view)?)? {
+        assert_eq!(
+            ui.geometry(view, child).unwrap().metrics.size.height,
+            px(60.0)
+        );
+    }
+
+    // Scroll to bottom, then shrink row height to 20px and verify offset clamps and wheel respects new limit.
+    handle.scroll_to_percent(100.0)?;
+    submit(&mut ui, view, 120.0)?;
+    assert_eq!(handle.position().unwrap().offset_px, 1080.0);
+    ui.context().set(row_height, px(20.0))?;
+    submit(&mut ui, view, 120.0)?;
+    let clamped = handle.position().unwrap();
+    assert_eq!(clamped.max_offset_px, 280.0);
+    assert_eq!(clamped.offset_px, 280.0);
+    Ok(())
+}

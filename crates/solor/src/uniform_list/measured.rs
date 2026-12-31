@@ -105,6 +105,7 @@ pub(super) struct MeasuredWindow {
 }
 
 impl<K: Eq + Hash + Clone + 'static> Viewport<K> {
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn measured_offset(
         &self,
         instance: &Instance,
@@ -113,29 +114,33 @@ impl<K: Eq + Hash + Clone + 'static> Viewport<K> {
         edit: Option<(&[K], &[K])>,
         count: usize,
         distance: f64,
+        previous_estimate: Pixels,
+        next_estimate: Pixels,
     ) -> Result<(f64, HeightIndex)> {
         let previous = self.measured.as_ref().expect("measured list");
         let old = previous.index.borrow();
-        let estimate = f64::from(self.height);
+        let old_estimate = f64::from(previous_estimate);
+        let new_estimate = f64::from(next_estimate);
         let old_limit =
-            (old.top(self.previous_count, estimate) - f64::from(previous.height)).max(0.0);
-        let old_row = old.row_at(distance, self.previous_count, estimate);
-        let mut within = distance - old.top(old_row, estimate);
+            (old.top(self.previous_count, old_estimate) - f64::from(previous.height)).max(0.0);
+        let old_row = old.row_at(distance, self.previous_count, old_estimate);
+        let mut within = distance - old.top(old_row, old_estimate);
         let changed = self.keys_changed.get();
         let mut row = old_row.min(count.saturating_sub(1));
-        let mut next = HeightIndex::read(instance, id, self.range.start, changed, estimate)?;
+        let mut next = HeightIndex::read(instance, id, self.range.start, changed, new_estimate)?;
         if let Some((previous_keys, keys)) = edit {
             (row, within) = self.relocated_row(old_row, within, previous_keys, keys);
             // Retain measured heights by key around the anchor, including a tall
             // anchor whose within-row distance exceeds the estimate.
-            next = next.remap(previous_keys, keys, row, estimate);
+            next = next.remap(previous_keys, keys, row, new_estimate);
         }
-        let limit = (next.top(count, estimate) - f64::from(size.height)).max(0.0);
+        let limit = (next.top(count, new_estimate) - f64::from(size.height)).max(0.0);
         let offset = if !changed && old_limit > 0.0 && distance >= old_limit {
             limit
         } else {
-            let top = next.top(row, estimate);
-            (top + within.clamp(0.0, next.top(row.saturating_add(1), estimate) - top)).min(limit)
+            let top = next.top(row, new_estimate);
+            (top + within.clamp(0.0, next.top(row.saturating_add(1), new_estimate) - top))
+                .min(limit)
         };
         Ok((offset, next))
     }
