@@ -114,7 +114,9 @@ fn resolves_ios_metadata_defaults_and_overrides() {
                 "bundle-id": "com.example.glass",
                 "app-name": "Liquid & Glass",
                 "deployment-target": "17.0",
-                "device-family": ["ipad", "iphone"]
+                "device-family": ["ipad", "iphone"],
+                "background-modes": ["audio", "remote-notification", "audio"],
+                "url-schemes": ["SolorApp", "solorapp", "my-scheme+1"]
             }
         }
     });
@@ -124,6 +126,19 @@ fn resolves_ios_metadata_defaults_and_overrides() {
     assert_eq!(resolved.app_name, "Liquid & Glass");
     assert_eq!(resolved.deployment_target, "17.0");
     assert_eq!(resolved.device_families, vec![2, 1]);
+    assert_eq!(
+        resolved.background_modes,
+        vec!["audio", "remote-notification"]
+    );
+    assert_eq!(resolved.url_schemes, vec!["solorapp", "my-scheme+1"]);
+
+    // Reject invalid background modes or URL schemes.
+    let bad_mode = json!({ "solor": { "ios": { "background-modes": ["Audio Play"] } } });
+    assert!(resolve_app_config_from_metadata(&bad_mode, "my_app", "demo", "1.0.0", None).is_err());
+    let bad_scheme = json!({ "solor": { "ios": { "url-schemes": ["123invalid"] } } });
+    assert!(
+        resolve_app_config_from_metadata(&bad_scheme, "my_app", "demo", "1.0.0", None).is_err()
+    );
 
     // CLI override wins over Cargo.toml metadata.
     let overridden = resolve_app_config_from_metadata(
@@ -153,6 +168,8 @@ fn renders_info_plist_and_writes_app_bundle() {
         deployment_target: "16.0".into(),
         device_families: vec![1, 2],
         orientations: vec!["UIInterfaceOrientationPortrait".into()],
+        background_modes: vec!["audio".into()],
+        url_schemes: vec!["solor".into()],
     };
     let plist = render_info_plist(&config);
     assert!(plist.contains("<string>Solor &lt;Demo&gt; &amp; Co</string>"));
@@ -160,6 +177,11 @@ fn renders_info_plist_and_writes_app_bundle() {
     assert!(plist.contains("<key>UIApplicationSceneManifest</key>"));
     assert!(plist.contains("<string>SolorSceneDelegate</string>"));
     assert!(plist.contains("<key>UILaunchScreen</key>"));
+    assert!(plist.contains("<key>UIBackgroundModes</key>"));
+    assert!(plist.contains("<string>audio</string>"));
+    assert!(plist.contains("<key>CFBundleURLTypes</key>"));
+    assert!(plist.contains("<key>CFBundleURLSchemes</key>"));
+    assert!(plist.contains("<string>solor</string>"));
     assert!(plist.contains("<integer>1</integer>"));
     assert!(plist.contains("<integer>2</integer>"));
 

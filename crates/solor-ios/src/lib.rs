@@ -80,6 +80,6 @@ pub use resources::{
 };
 pub use saved_state::{on_save_state, take_saved_state};
 #[cfg(target_os = "ios")]
-pub use sharing::share;
+pub use sharing::{open_file_with_system, share};
 #[cfg(target_os = "ios")]
 pub use url_requests::{UrlRequests, open_url_requests};

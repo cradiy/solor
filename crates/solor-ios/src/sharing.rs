@@ -1,11 +1,23 @@
-//! System share sheet integration via `UIActivityViewController`.
+//! System share sheet (`UIActivityViewController`) and file preview/open-in
+//! (`UIDocumentInteractionController`) integration for iOS / iPadOS.
 use crate::app::active_view_controller_and_view;
 use anyhow::{Context as _, Result, ensure};
-use objc2::{MainThreadMarker, rc::Retained, runtime::AnyObject};
+use objc2::{
+    DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send,
+    rc::Retained,
+    runtime::{AnyObject, ProtocolObject},
+};
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
-use objc2_foundation::{NSArray, NSString, NSURL};
-use objc2_ui_kit::{UIActivityViewController, UIPopoverArrowDirection};
-use std::path::PathBuf;
+use objc2_foundation::{NSArray, NSObject, NSObjectProtocol, NSString, NSURL};
+use objc2_ui_kit::{
+    UIActivityViewController, UIDocumentInteractionController,
+    UIDocumentInteractionControllerDelegate, UIPopoverArrowDirection, UIViewController,
+};
+use std::{
+    cell::RefCell,
+    io::{Error, ErrorKind},
+    path::{Path, PathBuf},
+};
 
 /// Presents the native iOS / iPadOS share sheet (`UIActivityViewController`) for text and files.
 pub async fn share(
@@ -59,5 +71,116 @@ pub async fn share(
     }
 
     vc.presentViewController_animated_completion(&controller, true, None);
+    Ok(())
+}
+
+struct ActiveDocumentInteraction {
+    _delegate: Retained<DocumentInteractionDelegate>,
+    _controller: Retained<UIDocumentInteractionController>,
+}
+
+thread_local! {
+    static ACTIVE_DOCUMENT_INTERACTION: RefCell<Option<ActiveDocumentInteraction>> =
+        const { RefCell::new(None) };
+}
+
+struct DelegateIvars {
+    vc: Retained<UIViewController>,
+}
+
+define_class!(
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[ivars = DelegateIvars]
+    struct DocumentInteractionDelegate;
+
+    unsafe impl NSObjectProtocol for DocumentInteractionDelegate {}
+
+    unsafe impl UIDocumentInteractionControllerDelegate for DocumentInteractionDelegate {
+        #[unsafe(method_id(documentInteractionControllerViewControllerForPreview:))]
+        fn view_controller_for_preview(
+            &self,
+            _controller: &UIDocumentInteractionController,
+        ) -> Retained<UIViewController> {
+            self.ivars().vc.clone()
+        }
+
+        #[unsafe(method(documentInteractionControllerDidEndPreview:))]
+        fn did_end_preview(&self, _controller: &UIDocumentInteractionController) {
+            clear_active_document_interaction();
+        }
+
+        #[unsafe(method(documentInteractionControllerDidDismissOpenInMenu:))]
+        fn did_dismiss_open_in_menu(&self, _controller: &UIDocumentInteractionController) {
+            clear_active_document_interaction();
+        }
+
+        #[unsafe(method(documentInteractionControllerDidDismissOptionsMenu:))]
+        fn did_dismiss_options_menu(&self, _controller: &UIDocumentInteractionController) {
+            clear_active_document_interaction();
+        }
+    }
+);
+
+impl DocumentInteractionDelegate {
+    fn new(vc: Retained<UIViewController>, mtm: MainThreadMarker) -> Retained<Self> {
+        let this = mtm.alloc::<Self>().set_ivars(DelegateIvars { vc });
+        #[allow(unsafe_code)]
+        // SAFETY: `NSObject::init` initializes a freshly allocated delegate on the main thread.
+        unsafe {
+            msg_send![super(this), init]
+        }
+    }
+}
+
+fn clear_active_document_interaction() {
+    ACTIVE_DOCUMENT_INTERACTION.with(|slot| {
+        *slot.borrow_mut() = None;
+    });
+}
+
+/// Opens a local file with iOS Quick Look preview or the system Open-In sheet via
+/// `UIDocumentInteractionController`.
+pub async fn open_file_with_system(path: &Path) -> Result<()> {
+    let mtm = MainThreadMarker::new()
+        .context("opening files with the system must be invoked on the main UI thread")?;
+    let abs = std::path::absolute(path)?;
+    if !abs.exists() {
+        return Err(Error::new(
+            ErrorKind::NotFound,
+            format!("file not found: {}", abs.display()),
+        )
+        .into());
+    }
+    let url = NSURL::from_file_path(&abs).context("invalid local file path to open")?;
+    let (vc, view) = active_view_controller_and_view()
+        .context("no active iOS view controller to present document interaction")?;
+
+    let controller = UIDocumentInteractionController::interactionControllerWithURL(&url, mtm);
+    let delegate = DocumentInteractionDelegate::new(vc, mtm);
+    controller.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
+
+    let bounds = view.bounds();
+    let center_rect = CGRect::new(
+        CGPoint::new(bounds.size.width * 0.5, bounds.size.height * 0.5),
+        CGSize::new(1.0, 1.0),
+    );
+    let presented = controller.presentPreviewAnimated(true)
+        || controller.presentOpenInMenuFromRect_inView_animated(center_rect, &view, true)
+        || controller.presentOptionsMenuFromRect_inView_animated(center_rect, &view, true);
+    if !presented {
+        return Err(Error::new(
+            ErrorKind::Unsupported,
+            "no iOS preview or application handler is available for this file",
+        )
+        .into());
+    }
+
+    ACTIVE_DOCUMENT_INTERACTION.with(|slot| {
+        *slot.borrow_mut() = Some(ActiveDocumentInteraction {
+            _delegate: delegate,
+            _controller: controller,
+        });
+    });
     Ok(())
 }

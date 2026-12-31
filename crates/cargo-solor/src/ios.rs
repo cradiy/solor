@@ -56,6 +56,8 @@ pub(crate) struct IosAppConfig {
     pub(crate) deployment_target: String,
     pub(crate) device_families: Vec<u8>,
     pub(crate) orientations: Vec<String>,
+    pub(crate) background_modes: Vec<String>,
+    pub(crate) url_schemes: Vec<String>,
 }
 
 pub(crate) fn simulator_target() -> &'static str {
@@ -616,6 +618,16 @@ pub(crate) fn resolve_app_config_from_metadata(
             .collect(),
     };
 
+    let background_modes = match ios_table.and_then(|table| table.get("background-modes")) {
+        Some(value) => parse_background_modes(value)?,
+        None => Vec::new(),
+    };
+
+    let url_schemes = match ios_table.and_then(|table| table.get("url-schemes")) {
+        Some(value) => parse_url_schemes(value)?,
+        None => Vec::new(),
+    };
+
     Ok(IosAppConfig {
         bundle_id,
         app_name,
@@ -624,6 +636,8 @@ pub(crate) fn resolve_app_config_from_metadata(
         deployment_target,
         device_families,
         orientations,
+        background_modes,
+        url_schemes,
     })
 }
 
@@ -670,6 +684,55 @@ fn parse_orientations(value: &Value) -> Result<Vec<String>> {
             "iOS orientation `{name}` must be a UIInterfaceOrientation* constant"
         );
         result.push(name.to_owned());
+    }
+    Ok(result)
+}
+
+fn parse_background_modes(value: &Value) -> Result<Vec<String>> {
+    let items = value
+        .as_array()
+        .context("background-modes under [package.metadata.solor.ios] must be an array")?;
+    let mut result = Vec::with_capacity(items.len());
+    for item in items {
+        let mode = item
+            .as_str()
+            .context("iOS background-modes entries must be strings")?;
+        ensure!(
+            !mode.is_empty()
+                && mode
+                    .chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-'),
+            "invalid iOS UIBackgroundModes value `{mode}`; expected lowercase ASCII tokens such as `audio` or `remote-notification`"
+        );
+        if !result.iter().any(|existing| existing == mode) {
+            result.push(mode.to_owned());
+        }
+    }
+    Ok(result)
+}
+
+fn parse_url_schemes(value: &Value) -> Result<Vec<String>> {
+    let items = value
+        .as_array()
+        .context("url-schemes under [package.metadata.solor.ios] must be an array")?;
+    let mut result = Vec::with_capacity(items.len());
+    for item in items {
+        let scheme = item
+            .as_str()
+            .context("iOS url-schemes entries must be strings")?;
+        let mut chars = scheme.chars();
+        let valid = chars
+            .next()
+            .is_some_and(|first| first.is_ascii_alphabetic())
+            && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'));
+        ensure!(
+            valid,
+            "invalid iOS URL scheme `{scheme}`; expected RFC 3986 scheme such as `myapp`"
+        );
+        let lower = scheme.to_ascii_lowercase();
+        if !result.contains(&lower) {
+            result.push(lower);
+        }
     }
     Ok(result)
 }
@@ -823,6 +886,35 @@ pub(crate) fn render_info_plist(config: &IosAppConfig) -> String {
         for orientation in &config.orientations {
             let _ = writeln!(plist, "    <string>{}</string>", xml_escape(orientation));
         }
+        let _ = writeln!(plist, "  </array>");
+    }
+    if !config.background_modes.is_empty() {
+        let _ = writeln!(plist, "  <key>UIBackgroundModes</key>");
+        let _ = writeln!(plist, "  <array>");
+        for mode in &config.background_modes {
+            let _ = writeln!(plist, "    <string>{}</string>", xml_escape(mode));
+        }
+        let _ = writeln!(plist, "  </array>");
+    }
+    if !config.url_schemes.is_empty() {
+        let _ = writeln!(plist, "  <key>CFBundleURLTypes</key>");
+        let _ = writeln!(plist, "  <array>");
+        let _ = writeln!(plist, "    <dict>");
+        let _ = writeln!(plist, "      <key>CFBundleTypeRole</key>");
+        let _ = writeln!(plist, "      <string>Editor</string>");
+        let _ = writeln!(plist, "      <key>CFBundleURLName</key>");
+        let _ = writeln!(
+            plist,
+            "      <string>{}</string>",
+            xml_escape(&config.bundle_id)
+        );
+        let _ = writeln!(plist, "      <key>CFBundleURLSchemes</key>");
+        let _ = writeln!(plist, "      <array>");
+        for scheme in &config.url_schemes {
+            let _ = writeln!(plist, "        <string>{}</string>", xml_escape(scheme));
+        }
+        let _ = writeln!(plist, "      </array>");
+        let _ = writeln!(plist, "    </dict>");
         let _ = writeln!(plist, "  </array>");
     }
     let _ = writeln!(plist, "  <key>UIApplicationSceneManifest</key>");
