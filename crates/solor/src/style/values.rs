@@ -55,6 +55,9 @@ keywords! {
     /// Treatment of whitespace and wrapping.
     #[derive(Hash)]
     WhiteSpace { Normal: "Collapse spaces and wrap.", NoWrap: "Collapse spaces without wrapping.", Pre: "Preserve whitespace without wrapping.", PreWrap: "Preserve whitespace and wrap." }
+    /// Line breaking preference within words when wrapping is enabled.
+    #[derive(Hash)]
+    WordBreak { Normal: "Prefer word boundaries before breaking inside a word.", BreakAll: "Break between any characters to fill each line." }
     /// Presentation of a line that does not fit.
     #[derive(Hash)]
     TextOverflow { Clip: "Clip the line.", Ellipsis: "Ellipsis at the end.", EllipsisStart: "Ellipsis at the start.", EllipsisMiddle: "Ellipsis in the middle." }

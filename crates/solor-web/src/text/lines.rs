@@ -1,7 +1,7 @@
 use super::{BrowserFont, measure, set_property};
 use solor::{
     layout::{LayoutError, Result},
-    style::{TextAlign, TextOverflow, WhiteSpace},
+    style::{TextAlign, TextOverflow, WhiteSpace, WordBreak},
     text::{FontRun, Glyph, Line, PlatformTextRequest, VerticalAlign},
 };
 use std::{borrow::Cow, cell::Cell};
@@ -117,10 +117,15 @@ impl<'a> LineLayout<'a> {
             let rtl = get_base_direction(logical) == Direction::Rtl;
             set_property(self.context, "direction", if rtl { "rtl" } else { "ltr" });
             let wrap_width = width.filter(|_| wrap);
+            let break_all = self.request.word_break == WordBreak::BreakAll;
             let (boundaries, legal) = if wrap_width.is_some() {
                 (
                     boundaries(logical),
-                    linebreaks(logical).map(|(offset, _)| offset).collect(),
+                    if break_all {
+                        Vec::new()
+                    } else {
+                        linebreaks(logical).map(|(offset, _)| offset).collect()
+                    },
                 )
             } else {
                 (vec![0, logical.len()], Vec::new())

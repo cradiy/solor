@@ -3,7 +3,7 @@ use solor::{
     layout::{self, Origin},
     px,
     raster::{Clip, RasterScale},
-    style::{TextAlign, TextOverflow, WhiteSpace},
+    style::{TextAlign, TextOverflow, WhiteSpace, WordBreak},
     text::{
         Glyph, Line, Paragraph, PlatformText, PlatformTextLayout, PlatformTextRaster,
         PlatformTextRequest, TextMaskSink, TextMaskSource, VerticalAlign,
@@ -41,6 +41,7 @@ impl PlatformText for CellText {
         let limit = width.unwrap_or(f32::INFINITY);
         let wrap =
             width.is_some() && matches!(req.white_space, WhiteSpace::Normal | WhiteSpace::PreWrap);
+        let break_all = req.word_break == WordBreak::BreakAll;
         let clamp = req.line_clamp.map_or(usize::MAX, |v| v.get());
         let defer = !req.editable
             && req.white_space == WhiteSpace::Pre
@@ -111,7 +112,7 @@ impl PlatformText for CellText {
             let mut breaks = linebreaks(paragraph).peekable();
             let mut split = 0;
             for (start, cluster) in paragraph.grapheme_indices(true) {
-                if wrap {
+                if wrap && !break_all {
                     while let Some((at, _)) = breaks.next_if(|&(at, _)| at <= start) {
                         if at == start {
                             split = glyphs.len();

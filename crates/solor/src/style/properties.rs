@@ -202,6 +202,8 @@ properties! {
         text_align: TextAlign,
         /// Whitespace and line wrapping policy.
         white_space: WhiteSpace,
+        /// Line breaking preference within words when wrapping is enabled.
+        word_break: WordBreak,
         /// Truncation at an overflowing line.
         text_overflow: TextOverflow,
         /// Maximum visible lines. An explicit inner None removes the limit.

@@ -138,6 +138,7 @@ exact!(
     FontStyle,
     TextAlign,
     WhiteSpace,
+    WordBreak,
     TextOverflow,
     bool,
     usize,

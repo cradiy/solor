@@ -131,3 +131,37 @@ fn indexed_scrolling_matches_unindexed_graphemes_and_tab_stops() {
         }
     }
 }
+
+#[test]
+fn tui_word_break_all_fills_full_row_before_wrapping() -> anyhow::Result<()> {
+    let url = "app/abcdef1234";
+    let mut view = Tui::default().mount(
+        Ui::new(),
+        component(move |_| {
+            div()
+                .flex()
+                .flex_col()
+                .w(solor_tui::cols(10))
+                .child(text(url))
+                .child(text(url).break_all())
+        }),
+    )?;
+    let frame = view.draw_cells(10, 4)?;
+    let rows: Vec<String> = frame
+        .rows()
+        .map(|row| {
+            row.iter()
+                .map(|c| c.text())
+                .collect::<String>()
+                .trim_end()
+                .to_owned()
+        })
+        .collect();
+    // Default WordBreak::Normal breaks after "app/".
+    assert_eq!(rows[0], "app/");
+    assert_eq!(rows[1], "abcdef1234");
+    // WordBreak::BreakAll fills all 10 columns before wrapping.
+    assert_eq!(rows[2], "app/abcdef");
+    assert_eq!(rows[3], "1234");
+    Ok(())
+}

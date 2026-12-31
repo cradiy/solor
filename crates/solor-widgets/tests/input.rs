@@ -1898,3 +1898,58 @@ fn textarea_allow_newlines_false_submits_on_enter_and_strips_newlines() -> Resul
     assert_eq!(ui.context().read(plain_state)?.text(), "no-submit");
     Ok(())
 }
+
+#[test]
+fn textarea_break_all_fills_first_line_for_url_input() -> Result<()> {
+    let url = "https://api.example.com/v1/app/0123456789abcdef0123456789abcdef";
+    let mut ui = Ui::with_font(FONT.to_vec())?;
+    let normal_state = ui.context().signal(TextInputState::new(url));
+    let break_all_state = ui.context().signal(TextInputState::new(url));
+
+    let view = ui.mount(component(move |cx| {
+        let runtime = setup_runtime(cx);
+        provide_widget_theme(
+            runtime,
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(8.0))
+                .p(px(12.0))
+                .child(
+                    TextArea::new(normal_state)
+                        .w(px(360.0))
+                        .rows(2)
+                        .allow_newlines(false)
+                        .scrollbar_auto_hide(true)
+                        .transition_duration(Duration::ZERO),
+                )
+                .child(
+                    TextArea::new(break_all_state)
+                        .w(px(360.0))
+                        .rows(2)
+                        .allow_newlines(false)
+                        .scrollbar_auto_hide(true)
+                        .break_all()
+                        .transition_duration(Duration::ZERO),
+                ),
+        )
+    }))?;
+    accept(&mut ui, view, 420.0, 260.0)?;
+    let frame = ui.record_frame(view)?;
+    let paragraphs: Vec<_> = frame
+        .draws()
+        .iter()
+        .filter_map(|d| match d {
+            Draw::Text { paragraph, .. } => Some(paragraph),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(paragraphs.len(), 2);
+    let normal_first = paragraphs[0].lines[0].width;
+    let break_all_first = paragraphs[1].lines[0].width;
+    assert!(
+        break_all_first > normal_first + 40.0,
+        "expected TextArea::break_all() to fill first line ({break_all_first} vs {normal_first})"
+    );
+    Ok(())
+}

@@ -3,7 +3,7 @@ use crate::{
     Pixels,
     layout::{Origin, Result},
     raster::{Clip, RasterScale},
-    style::{FontFeature, FontStyle, TextAlign, TextOverflow, WhiteSpace},
+    style::{FontFeature, FontStyle, TextAlign, TextOverflow, WhiteSpace, WordBreak},
 };
 use std::{
     fmt,
@@ -42,6 +42,8 @@ pub struct PlatformTextRequest<'a> {
     pub line_clamp: Option<NonZeroUsize>,
     /// Whitespace and wrap behavior.
     pub white_space: WhiteSpace,
+    /// Word breaking preference when wrapping is enabled.
+    pub word_break: WordBreak,
     /// Overflow presentation.
     pub overflow: TextOverflow,
     /// Whether interactive text geometry is needed at each grapheme boundary.

@@ -370,7 +370,7 @@ pub trait Styled: Sized {
     }
     property_setters! { attributes_mut;
         font_weight => font_weight: u16, font_style => font_style: FontStyle, text_align => text_align: TextAlign,
-        white_space => white_space: WhiteSpace, text_overflow => text_overflow: TextOverflow,
+        white_space => white_space: WhiteSpace, word_break => word_break: WordBreak, text_overflow => text_overflow: TextOverflow,
         text_underline => underline: UnderlineStyle,
         text_strikethrough => strikethrough: bool
     }
@@ -441,6 +441,7 @@ pub trait Styled: Sized {
         margin { m_auto: Length::Auto };
         font_style { italic: FontStyle::Italic };
         white_space { whitespace_nowrap: WhiteSpace::NoWrap, whitespace_normal: WhiteSpace::Normal };
+        word_break { break_normal: WordBreak::Normal, break_all: WordBreak::BreakAll };
         text_align { text_start: TextAlign::Start, text_end: TextAlign::End, text_left: TextAlign::Left, text_right: TextAlign::Right, text_center: TextAlign::Center, text_justify: TextAlign::Justify };
         text_overflow { text_ellipsis: TextOverflow::Ellipsis, text_ellipsis_start: TextOverflow::EllipsisStart, text_ellipsis_middle: TextOverflow::EllipsisMiddle };
         cursor {

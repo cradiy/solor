@@ -43,7 +43,9 @@ use std::num::NonZeroUsize;
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
 
-use crate::style::{FontFeature, FontStyle, TextAlign, TextAttributes, TextOverflow, WhiteSpace};
+use crate::style::{
+    FontFeature, FontStyle, TextAlign, TextAttributes, TextOverflow, WhiteSpace, WordBreak,
+};
 use crate::{Pixels, SharedString, px};
 use cosmic_text::{
     Align, Attrs, Buffer, BufferLine, Ellipsize, EllipsizeHeightLimit, FontSystem, LayoutGlyph,
@@ -625,6 +627,7 @@ struct ParagraphStyle {
     alignment: TextAlign,
     line_clamp: Option<NonZeroUsize>,
     white_space: WhiteSpace,
+    word_break: WordBreak,
     overflow: TextOverflow,
 }
 
@@ -672,6 +675,9 @@ impl ParagraphStyle {
             white_space: attrs
                 .and_then(|a| a.white_space)
                 .unwrap_or(WhiteSpace::PreWrap),
+            word_break: attrs
+                .and_then(|a| a.word_break)
+                .unwrap_or(WordBreak::Normal),
             overflow: attrs
                 .and_then(|a| a.text_overflow)
                 .unwrap_or(TextOverflow::Clip),
@@ -788,6 +794,7 @@ struct ShapedKey {
     alignment: TextAlign,
     line_clamp: Option<NonZeroUsize>,
     white_space: WhiteSpace,
+    word_break: WordBreak,
     overflow: TextOverflow,
     runs: Box<[FontRunKey]>,
 }
@@ -827,6 +834,9 @@ impl ShapedKey {
             white_space: attrs
                 .and_then(|a| a.white_space)
                 .unwrap_or(WhiteSpace::PreWrap),
+            word_break: attrs
+                .and_then(|a| a.word_break)
+                .unwrap_or(WordBreak::Normal),
             overflow: attrs
                 .and_then(|a| a.text_overflow)
                 .unwrap_or(TextOverflow::Clip),
@@ -1577,7 +1587,10 @@ impl Engine {
         buffer.set_wrap(if nowrap {
             Wrap::None
         } else {
-            Wrap::WordOrGlyph
+            match paragraph.word_break {
+                WordBreak::Normal => Wrap::WordOrGlyph,
+                WordBreak::BreakAll => Wrap::Glyph,
+            }
         });
         let family = self.preferences.resolve(paragraph.family.as_ref());
         let mut attrs = Attrs::new()
@@ -2277,6 +2290,7 @@ impl Text {
             alignment: style.alignment,
             line_clamp: style.line_clamp,
             white_space: style.white_space,
+            word_break: style.word_break,
             overflow: style.overflow,
             editable: needs_glyph_geometry,
             runs: &mapped_runs,

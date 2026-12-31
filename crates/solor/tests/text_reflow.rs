@@ -513,3 +513,77 @@ fn glyph_rasterizer_clear_cache_resets_outlines_and_rebuilds_identically() -> an
     assert!(rasterizer.outline_cache_usage().0 > 0);
     Ok(())
 }
+
+#[test]
+fn word_break_break_all_fills_first_line_before_wrapping_url() -> anyhow::Result<()> {
+    use solor::{Draw, Styled, Ui, component, div, layout::Size, style::WordBreak};
+
+    let mut ui = Ui::with_font(
+        include_bytes!("../../../fixtures/fonts/NotoSansCJKsc-fixture.otf").to_vec(),
+    )?;
+    let url = "https://api.example.com/v1/app/0123456789abcdef0123456789abcdef";
+    let mode = ui.context().signal(WordBreak::Normal);
+    let view = ui.mount(component(move |_| {
+        div().w(px(360.0)).child(
+            solor::text(url)
+                .w_full()
+                .text_size(px(14.0))
+                .word_break(mode),
+        )
+    }))?;
+    let viewport = Size {
+        width: px(360.0),
+        height: px(120.0),
+    };
+
+    let lines_for = |ui: &mut Ui| -> anyhow::Result<Vec<(f32, usize, usize)>> {
+        ui.flush()?;
+        ui.layout(view, viewport)?;
+        let frame = ui.record_frame(view)?;
+        let paragraph = frame
+            .draws()
+            .iter()
+            .find_map(|d| match d {
+                Draw::Text { paragraph, .. } => Some(paragraph),
+                _ => None,
+            })
+            .expect("paragraph draw");
+        Ok(paragraph
+            .lines
+            .iter()
+            .map(|line| {
+                let start = line
+                    .glyphs
+                    .first()
+                    .map_or(0, |g| line.source_start + g.start);
+                let end = line
+                    .glyphs
+                    .last()
+                    .map_or(start, |g| line.source_start + g.end);
+                (line.width, start, end)
+            })
+            .collect())
+    };
+
+    let normal_lines = lines_for(&mut ui)?;
+    assert_eq!(normal_lines.len(), 2);
+    // WordOrGlyph wraps at a '/' boundary before the long hex token.
+    let normal_first = &url[normal_lines[0].1..normal_lines[0].2];
+    assert!(
+        normal_first.ends_with('/'),
+        "expected WordBreak::Normal to wrap at a '/' boundary, got {normal_first:?}"
+    );
+
+    ui.context().set(mode, WordBreak::BreakAll)?;
+    let break_all_lines = lines_for(&mut ui)?;
+    assert_eq!(break_all_lines.len(), 2);
+    // BreakAll continues filling the first line into the hex token before wrapping.
+    let break_all_first = &url[break_all_lines[0].1..break_all_lines[0].2];
+    assert!(
+        break_all_lines[0].2 > normal_lines[0].2 && !break_all_first.ends_with('/'),
+        "expected BreakAll first line to include token prefix: {break_all_first:?} vs {normal_first:?}"
+    );
+    assert!(break_all_lines[0].0 > normal_lines[0].0 + 40.0);
+    assert_eq!(break_all_lines[1].2, url.len());
+    Ok(())
+}
