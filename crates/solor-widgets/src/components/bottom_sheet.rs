@@ -540,19 +540,24 @@ impl Render for BottomSheet {
                             px(0.0)
                         })
                     });
-                    let safe_bottom_height = Property::from_signal(insets_sig, move |insets| {
-                        let ime = insets.ime.bottom.saturating_sub(insets.consumed.bottom);
-                        let bottom = if avoid_safe_area {
-                            insets
-                                .safe_area
-                                .bottom
-                                .saturating_sub(insets.consumed.bottom)
-                                .saturating_sub(ime)
-                        } else {
-                            px(0.0)
-                        };
-                        Length::from(bottom)
-                    });
+                    let bottom_extension_height = cx
+                        .derived(move |r| {
+                            let insets = *r.read(insets_sig)?;
+                            let pose = *r.read(signals.pose)?;
+                            let ime = insets.ime.bottom.saturating_sub(insets.consumed.bottom);
+                            let safe_bottom = if avoid_safe_area {
+                                insets
+                                    .safe_area
+                                    .bottom
+                                    .saturating_sub(insets.consumed.bottom)
+                                    .saturating_sub(ime)
+                                    .get()
+                            } else {
+                                0.0
+                            };
+                            Ok(Length::from(px(safe_bottom + pose.overpull.max(0.0))))
+                        })
+                        .expect("sheet bottom extension height");
 
                     let dragging_cursor = cx.signal(false);
 
@@ -568,7 +573,6 @@ impl Render for BottomSheet {
                             s.pt(if show_handle { px(0.0) } else { st.padding })
                                 .px(st.padding)
                                 .pb(st.padding)
-                                .gap(st.gap)
                                 .rounded_tl(st.top_radius)
                                 .rounded_tr(st.top_radius)
                                 .rounded_bl(px(0.0))
@@ -968,18 +972,30 @@ impl Render for BottomSheet {
                         }
                         top_section = top_section.child(header_row);
                     }
+                    let mut content_col = div()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_h(px(0.0))
+                        .items_stretch()
+                        .bind_base_style(visual, true, |v, s| s.gap(v.style.gap));
+
                     if show_handle || has_header {
-                        panel = panel.child(top_section);
+                        content_col = content_col.child(top_section);
                     }
 
                     if let (Some(body), Some(body_scroll)) = (body, body_scroll) {
                         let edge_transform = cx
                             .derived(move |r| {
                                 let y = *r.read(signals.edge)?;
-                                Ok(Rc::from([Transform::Translate(
-                                    Length::from(px(0.0)),
-                                    Length::from(px(y)),
-                                )]) as Rc<[Transform]>)
+                                if y.abs() < 0.01 {
+                                    Ok(Rc::from([]) as Rc<[Transform]>)
+                                } else {
+                                    Ok(Rc::from([Transform::Translate(
+                                        Length::from(px(0.0)),
+                                        Length::from(px(y)),
+                                    )]) as Rc<[Transform]>)
+                                }
                             })
                             .expect("sheet edge transform");
                         let body_viewport = div()
@@ -993,7 +1009,7 @@ impl Render for BottomSheet {
                             .track_scroll(&body_scroll)
                             .transform(Property::from_signal(edge_transform, Rc::clone))
                             .child(component(move |cx| body(cx)));
-                        panel = panel.child(
+                        content_col = content_col.child(
                             div()
                                 .relative()
                                 .flex()
@@ -1013,7 +1029,7 @@ impl Render for BottomSheet {
                     }
 
                     if let Some(footer) = footer {
-                        panel = panel.child(
+                        content_col = content_col.child(
                             div()
                                 .flex()
                                 .flex_row()
@@ -1026,9 +1042,15 @@ impl Render for BottomSheet {
                         );
                     }
 
-                    // Bottom safe-area clearance lives inside the sheet so its surface fills
-                    // edge-to-edge behind system gesture bars while content clears them.
-                    panel = panel.child(div().flex_shrink(0.0).h(safe_bottom_height));
+                    // Bottom safe-area clearance and upward overpull skirt live inside the sheet
+                    // surface (outside `content_col`'s gap) so the panel stays flush edge-to-edge
+                    // behind system bottom bars and above the keyboard without phantom gaps.
+                    panel = panel.child(content_col).child(
+                        div()
+                            .flex_shrink(0.0)
+                            .h(Property::from_signal(bottom_extension_height, |&h| h))
+                            .pointer_events(PointerEvents::None),
+                    );
 
                     if let Some(decorator) = decorator {
                         panel = decorator(panel, cx);

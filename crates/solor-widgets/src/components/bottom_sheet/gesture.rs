@@ -24,10 +24,19 @@ const SCROLL_INERTIA_DECAY: f32 = 5.5;
 const SCROLL_INERTIA_STOP_VELOCITY: f32 = 12.0;
 const SCROLL_INERTIA_MIN_LAUNCH_VELOCITY: f32 = 120.0;
 const RUBBER_BAND_EXTENT: f32 = 112.0;
+const OVERPULL_LIMIT: f32 = 48.0;
 
 #[inline]
 pub(super) fn rubber_band(distance: f32) -> f32 {
     RUBBER_BAND_EXTENT * distance / (RUBBER_BAND_EXTENT + distance.abs())
+}
+
+#[inline]
+pub(super) fn rubber_band_overpull(pull_up: f32, max_room: f32) -> f32 {
+    if pull_up <= 0.0 || max_room <= 0.0 {
+        return 0.0;
+    }
+    (OVERPULL_LIMIT * pull_up / (OVERPULL_LIMIT + pull_up)).min(max_room)
 }
 
 /// Cubic ease-out motion (`1 - (1 - t)^3`) stepped deterministically by frame `dt`.
@@ -115,6 +124,7 @@ pub(super) struct SheetController {
     pub sheet_sample: Option<(f32, Instant)>,
     pub slide_motion: Option<SheetMotion>,
     pub resize_motion: Option<SheetMotion>,
+    pub overpull_motion: Option<SheetMotion>,
     pub edge_pull: f32,
     pub edge_motion: Option<SheetMotion>,
     scroll_motion: Option<ScrollMotion>,
@@ -149,6 +159,7 @@ impl SheetController {
             sheet_sample: None,
             slide_motion,
             resize_motion: None,
+            overpull_motion: None,
             edge_pull: 0.0,
             edge_motion: None,
             scroll_motion: None,
@@ -193,6 +204,20 @@ impl SheetController {
             .map_or(if self.closing { 1.0 } else { 0.0 }, |m| m.value().0)
     }
 
+    pub fn current_overpull(&self) -> f32 {
+        if self.expandable || self.closing {
+            return 0.0;
+        }
+        if self.sheet_offset < 0.0 {
+            let m = self.metrics.get();
+            let max_room = (m.max_height - m.collapsed).max(0.0);
+            return rubber_band_overpull(-self.sheet_offset, max_room);
+        }
+        self.overpull_motion
+            .as_ref()
+            .map_or(0.0, |m| m.value().0.max(0.0))
+    }
+
     pub fn edge_visual(&self) -> f32 {
         self.edge_motion
             .as_ref()
@@ -202,8 +227,13 @@ impl SheetController {
     pub fn current_pose(&self) -> SheetPose {
         SheetPose {
             expansion: self.current_expansion(),
-            drag_offset: self.sheet_offset,
-            motion: self.current_motion(),
+            drag_offset: if self.expandable {
+                self.sheet_offset
+            } else {
+                self.sheet_offset.max(0.0)
+            },
+            overpull: self.current_overpull(),
+            motion: self.current_motion().max(0.0),
         }
     }
 
@@ -223,11 +253,16 @@ impl SheetController {
     pub fn needs_animation_frame(&self, animations_enabled: bool) -> bool {
         let slide_active = self.slide_motion.as_ref().is_some_and(|m| m.value().1);
         let resize_active = self.resize_motion.as_ref().is_some_and(|m| m.value().1);
+        let overpull_active = self.overpull_motion.as_ref().is_some_and(|m| m.value().1);
         let edge_active = self.edge_motion.as_ref().is_some_and(|m| m.value().1);
         if !animations_enabled {
             return self.scroll_motion.is_some();
         }
-        slide_active || resize_active || edge_active || self.scroll_motion.is_some()
+        slide_active
+            || resize_active
+            || overpull_active
+            || edge_active
+            || self.scroll_motion.is_some()
     }
 
     /// Starts or updates the slide-out exit animation. Returns `true` if exit is already settled.
@@ -247,6 +282,7 @@ impl SheetController {
         self.surface_touch = None;
         self.scroll_motion = None;
         self.resize_motion = None;
+        self.overpull_motion = None;
         self.edge_pull = 0.0;
         self.edge_motion = None;
         self.closing = true;
@@ -299,6 +335,7 @@ impl SheetController {
         self.sheet_sample = Some((0.0, now));
         self.drag_expansion = self.current_expansion();
         self.resize_motion = None;
+        self.overpull_motion = None;
         self.slide_motion = None;
         self.sheet_offset = 0.0;
         self.handle_drag = Some(HandleDrag {
@@ -445,6 +482,19 @@ impl SheetController {
             return false;
         }
 
+        if !self.expandable && self.sheet_offset < 0.0 {
+            let overpull = self.current_overpull();
+            self.sheet_offset = 0.0;
+            self.slide_motion = None;
+            self.last_frame_time = None;
+            if !dur.is_zero() && overpull > 0.1 {
+                self.overpull_motion = Some(SheetMotion::new(overpull, 0.0, dur));
+            } else {
+                self.overpull_motion = None;
+            }
+            return false;
+        }
+
         if !cancelled
             && self.drag_to_dismiss
             && self.sheet_offset >= DISMISS_DRAG_THRESHOLD
@@ -453,15 +503,23 @@ impl SheetController {
             return true;
         }
 
-        let from = (self.sheet_offset / m.height.max(1.0)).clamp(-0.15, 1.0);
+        let from = (self.sheet_offset / m.height.max(1.0)).clamp(0.0, 1.0);
         self.sheet_offset = 0.0;
+        self.overpull_motion = None;
         self.last_frame_time = None;
-        if !dur.is_zero() && from.abs() > 0.002 {
+        if !dur.is_zero() && from > 0.002 {
             self.slide_motion = Some(SheetMotion::new(from, 0.0, dur));
         } else {
             self.slide_motion = None;
         }
         false
+    }
+
+    fn body_is_scrollable(&self) -> bool {
+        self.body_scroll
+            .as_ref()
+            .and_then(|s| s.metrics())
+            .is_some_and(|m| m.max_offset.height.get() > 0.5)
     }
 
     /// Scrolls the sheet body by `finger_dy` (in finger coordinates: negative = scroll down,
@@ -492,6 +550,7 @@ impl SheetController {
         } else {
             0.0
         };
+        let body_scrollable = self.body_is_scrollable();
 
         if gesture.route == GestureRoute::Sheet {
             if self.expandable {
@@ -540,7 +599,9 @@ impl SheetController {
             delta = remaining;
         }
 
-        // 3) Dragging DOWN after list hits top collapses the sheet and slides toward dismiss.
+        // 3) Dragging DOWN after list hits top collapses the sheet and slides toward dismiss,
+        //    while upward pulls on a non-expandable, non-scrollable sheet drive bottom-anchored
+        //    overpull instead of detaching the body from the sheet floor.
         if gesture.route != GestureRoute::List {
             if delta > 0.0 {
                 if self.expandable {
@@ -550,19 +611,23 @@ impl SheetController {
                     }
                     gesture.last_consumer = GestureRoute::Sheet;
                     delta = 0.0;
-                } else if self.drag_to_dismiss {
-                    self.sheet_offset += delta;
+                } else if self.drag_to_dismiss || self.sheet_offset < 0.0 {
+                    self.sheet_offset = self.clamp_sheet_offset(self.sheet_offset + delta);
                     gesture.last_consumer = GestureRoute::Sheet;
                     delta = 0.0;
                 }
+            } else if delta < 0.0 && !self.expandable && !body_scrollable {
+                self.sheet_offset = self.clamp_sheet_offset(self.sheet_offset + delta);
+                gesture.last_consumer = GestureRoute::Sheet;
+                delta = 0.0;
             }
             if self.expandable {
                 self.sheet_offset = self.drag_expansion * gap - extension;
             }
         }
 
-        // 4) Any leftover delta at list edges becomes elastic rubber-band pull.
-        if self.body_scroll.is_some() && delta.abs() > 0.001 {
+        // 4) Elastic list-edge pull only applies when the body actually overflows and scrolls.
+        if body_scrollable && delta.abs() > 0.001 {
             self.edge_pull += delta;
         }
     }
@@ -592,6 +657,7 @@ impl SheetController {
                         (m.offset.y.get(), m.max_offset.height.get())
                     });
                 self.scroll_motion = None;
+                self.overpull_motion = None;
                 self.edge_motion = None;
                 self.edge_pull = 0.0;
                 self.surface_touch = Some(SurfaceTouch {
@@ -840,6 +906,17 @@ impl SheetController {
             }
         }
 
+        let mut overpull_active = false;
+        if let Some(mut overpull) = self.overpull_motion {
+            let (_, moving) = overpull.step(dt);
+            if moving {
+                self.overpull_motion = Some(overpull);
+                overpull_active = true;
+            } else {
+                self.overpull_motion = None;
+            }
+        }
+
         if !resize_active
             && !self.closing
             && let Some(mut motion) = self.scroll_motion.take()
@@ -849,8 +926,10 @@ impl SheetController {
             let remaining = self.scroll_body_by_finger(delta, None);
             motion.velocity *= decay;
             if remaining.abs() > 0.1 {
-                self.edge_pull = remaining + motion.velocity * 0.025;
-                self.release_edge(animations_enabled);
+                if self.body_is_scrollable() {
+                    self.edge_pull = remaining + motion.velocity * 0.025;
+                    self.release_edge(animations_enabled);
+                }
             } else if motion.velocity.abs() > SCROLL_INERTIA_STOP_VELOCITY {
                 self.scroll_motion = Some(motion);
             }
@@ -867,8 +946,11 @@ impl SheetController {
             }
         }
 
-        let still_animating =
-            slide_active || resize_active || edge_active || self.scroll_motion.is_some();
+        let still_animating = slide_active
+            || resize_active
+            || overpull_active
+            || edge_active
+            || self.scroll_motion.is_some();
         if !still_animating {
             self.last_frame_time = None;
         }

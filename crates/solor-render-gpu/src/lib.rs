@@ -2002,32 +2002,60 @@ fn logical_draw_bounds(draws: &[Draw], scale: RasterScale) -> Option<(Origin, Si
     let mut min_y = f32::INFINITY;
     let mut max_x = f32::NEG_INFINITY;
     let mut max_y = f32::NEG_INFINITY;
-    let mut include = |x0: f32, y0: f32, x1: f32, y1: f32| {
-        if x1 > x0 && y1 > y0 {
-            min_x = min_x.min(x0);
-            min_y = min_y.min(y0);
-            max_x = max_x.max(x1);
-            max_y = max_y.max(y1);
-        }
-    };
+    let mut include =
+        |clip: Option<&solor::ContentClip>, mut x0: f32, mut y0: f32, mut x1: f32, mut y1: f32| {
+            if let Some(c) = clip {
+                if let Some(x) = &c.x {
+                    x0 = x0.max(x.start.get());
+                    x1 = x1.min(x.end.get());
+                }
+                if let Some(y) = &c.y {
+                    y0 = y0.max(y.start.get());
+                    y1 = y1.min(y.end.get());
+                }
+            }
+            if x1 > x0 && y1 > y0 {
+                min_x = min_x.min(x0);
+                min_y = min_y.min(y0);
+                max_x = max_x.max(x1);
+                max_y = max_y.max(y1);
+            }
+        };
     for draw in draws {
         match draw {
-            Draw::ProgressiveBlur { origin, size, .. }
-            | Draw::Pixelate { origin, size, .. }
-            | Draw::Bloom { origin, size, .. }
-            | Draw::LayerPair { origin, size, .. }
-            | Draw::BackdropEffect { origin, size, .. } => include(
+            Draw::ProgressiveBlur {
+                clip, origin, size, ..
+            }
+            | Draw::Pixelate {
+                clip, origin, size, ..
+            }
+            | Draw::Bloom {
+                clip, origin, size, ..
+            }
+            | Draw::LayerPair {
+                clip, origin, size, ..
+            }
+            | Draw::BackdropEffect {
+                clip, origin, size, ..
+            } => include(
+                clip.as_deref(),
                 origin.x.get(),
                 origin.y.get(),
                 (origin.x + size.width).get(),
                 (origin.y + size.height).get(),
             ),
-            Draw::Masked { mask, content, .. } => {
+            Draw::Masked {
+                clip,
+                mask,
+                content,
+                ..
+            } => {
                 if let (Some((m, ms)), Some((c, cs))) = (
                     logical_draw_bounds(mask, scale),
                     logical_draw_bounds(content, scale),
                 ) {
                     include(
+                        clip.as_deref(),
                         m.x.max(c.x).get(),
                         m.y.max(c.y).get(),
                         (m.x + ms.width).min(c.x + cs.width).get(),
@@ -2051,25 +2079,25 @@ fn logical_draw_bounds(draws: &[Draw], scale: RasterScale) -> Option<(Origin, Si
                     Some(t) => t.map_rect(o, s),
                     None => (o, s),
                 };
-                let mut x0 = o.x.get();
-                let mut y0 = o.y.get();
-                let mut x1 = x0 + s.width.get();
-                let mut y1 = y0 + s.height.get();
-                if let Some(c) = clip {
-                    if let Some(x) = &c.x {
-                        x0 = x0.max(x.start.get());
-                        x1 = x1.min(x.end.get());
-                    }
-                    if let Some(y) = &c.y {
-                        y0 = y0.max(y.start.get());
-                        y1 = y1.min(y.end.get());
-                    }
-                }
-                include(x0, y0, x1, y1);
+                let x0 = o.x.get();
+                let y0 = o.y.get();
+                include(
+                    clip.as_deref(),
+                    x0,
+                    y0,
+                    x0 + s.width.get(),
+                    y0 + s.height.get(),
+                );
             }
-            Draw::ImageBatch { origin, batch, .. } => {
+            Draw::ImageBatch {
+                clip,
+                origin,
+                batch,
+                ..
+            } => {
                 for (at, extent, _) in batch.instances(*origin, scale) {
                     include(
+                        clip.as_deref(),
                         at.x.get(),
                         at.y.get(),
                         (at.x + extent.width).get(),
@@ -2077,18 +2105,39 @@ fn logical_draw_bounds(draws: &[Draw], scale: RasterScale) -> Option<(Origin, Si
                     );
                 }
             }
-            Draw::Fill { origin, size, .. }
-            | Draw::Border { origin, size, .. }
-            | Draw::BackdropBlur { origin, size, .. }
-            | Draw::WavyUnderline { origin, size, .. }
-            | Draw::Svg { origin, size, .. }
-            | Draw::Host { origin, size, .. }
-            | Draw::Text { origin, size, .. } => {
+            Draw::Fill {
+                clip, origin, size, ..
+            }
+            | Draw::Border {
+                clip, origin, size, ..
+            }
+            | Draw::BackdropBlur {
+                clip, origin, size, ..
+            }
+            | Draw::WavyUnderline {
+                clip, origin, size, ..
+            }
+            | Draw::Svg {
+                clip, origin, size, ..
+            }
+            | Draw::Host {
+                clip, origin, size, ..
+            }
+            | Draw::Text {
+                clip, origin, size, ..
+            } => {
                 let x0 = origin.x.get();
                 let y0 = origin.y.get();
-                include(x0, y0, x0 + size.width.get(), y0 + size.height.get());
+                include(
+                    clip.as_deref(),
+                    x0,
+                    y0,
+                    x0 + size.width.get(),
+                    y0 + size.height.get(),
+                );
             }
             Draw::Shadow {
+                clip,
                 origin,
                 size,
                 corner_radii,
@@ -2105,6 +2154,7 @@ fn logical_draw_bounds(draws: &[Draw], scale: RasterScale) -> Option<(Origin, Si
                 .bounds();
                 let s = scale.0 as f32;
                 include(
+                    clip.as_deref(),
                     b.left as f32 / s,
                     b.top as f32 / s,
                     b.right as f32 / s,
@@ -2112,30 +2162,50 @@ fn logical_draw_bounds(draws: &[Draw], scale: RasterScale) -> Option<(Origin, Si
                 );
             }
             Draw::Polygon {
-                origin, contours, ..
+                clip,
+                origin,
+                contours,
+                ..
             } => {
+                let mut px0 = f32::INFINITY;
+                let mut py0 = f32::INFINITY;
+                let mut px1 = f32::NEG_INFINITY;
+                let mut py1 = f32::NEG_INFINITY;
                 for contour in contours.iter() {
                     for p in contour.iter() {
                         let x = origin.x.get() + p.x.get();
                         let y = origin.y.get() + p.y.get();
-                        include(x, y, x + 1.0, y + 1.0);
+                        px0 = px0.min(x);
+                        py0 = py0.min(y);
+                        px1 = px1.max(x + 1.0);
+                        py1 = py1.max(y + 1.0);
                     }
                 }
+                include(clip.as_deref(), px0, py0, px1, py1);
             }
             Draw::Polyline {
+                clip,
                 origin,
                 contours,
                 width,
                 ..
             } => {
                 let pad = width.get().max(0.0) * 0.5;
+                let mut px0 = f32::INFINITY;
+                let mut py0 = f32::INFINITY;
+                let mut px1 = f32::NEG_INFINITY;
+                let mut py1 = f32::NEG_INFINITY;
                 for contour in contours.iter() {
                     for p in contour.iter() {
                         let x = origin.x.get() + p.x.get();
                         let y = origin.y.get() + p.y.get();
-                        include(x - pad, y - pad, x + pad, y + pad);
+                        px0 = px0.min(x - pad);
+                        py0 = py0.min(y - pad);
+                        px1 = px1.max(x + pad);
+                        py1 = py1.max(y + pad);
                     }
                 }
+                include(clip.as_deref(), px0, py0, px1, py1);
             }
         }
     }
@@ -2287,4 +2357,63 @@ fn module_pipeline(
         multiview_mask: None,
         cache: None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::logical_draw_bounds;
+    use solor::{
+        ContentClip, Draw, Fill, Rgba,
+        layout::{Origin, Size},
+        px,
+        raster::RasterScale,
+        style::CornerCurve,
+    };
+    use std::sync::Arc;
+
+    #[test]
+    fn logical_draw_bounds_respects_primitive_clips() {
+        let clip = Arc::new(ContentClip {
+            x: Some(px(16.0)..px(304.0)),
+            y: Some(px(16.0)..px(56.0)),
+            rounded: None,
+        });
+        let draws = vec![
+            Draw::Fill {
+                origin: Origin {
+                    x: px(-600.0),
+                    y: px(20.0),
+                },
+                size: Size {
+                    width: px(900.0),
+                    height: px(24.0),
+                },
+                corner_radii: Default::default(),
+                corner_curve: CornerCurve::default(),
+                fill: Fill::Solid(Rgba::new(255, 255, 255, 255)),
+                clip: Some(clip),
+            },
+            Draw::Fill {
+                origin: Origin {
+                    x: px(16.0),
+                    y: px(70.0),
+                },
+                size: Size {
+                    width: px(288.0),
+                    height: px(44.0),
+                },
+                corner_radii: Default::default(),
+                corner_curve: CornerCurve::default(),
+                fill: Fill::Solid(Rgba::new(255, 193, 7, 255)),
+                clip: None,
+            },
+        ];
+
+        let (origin, size) = logical_draw_bounds(&draws, RasterScale(1.0))
+            .expect("clipped draws should produce non-empty bounds");
+        assert!((origin.x.get() - 16.0).abs() < 1e-3, "origin={origin:?}");
+        assert!((origin.y.get() - 20.0).abs() < 1e-3, "origin={origin:?}");
+        assert!((size.width.get() - 288.0).abs() < 1e-3, "size={size:?}");
+        assert!((size.height.get() - 94.0).abs() < 1e-3, "size={size:?}");
+    }
 }

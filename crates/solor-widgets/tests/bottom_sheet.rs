@@ -406,3 +406,201 @@ fn animated_sheet_blocks_input_during_exit_and_reopen_cancels_exit() -> Result<(
 
     Ok(())
 }
+
+#[test]
+fn non_expandable_sheet_upward_pull_and_rebound_stay_anchored_to_bottom_bar() -> Result<()> {
+    let mut ui = Ui::new();
+    let open = ui.context().signal(true);
+    let insets = ui.context().signal(WindowInsets {
+        safe_area: Edges {
+            top: px(32.0),
+            right: px(0.0),
+            bottom: px(48.0),
+            left: px(0.0),
+        },
+        ime: Edges::default(),
+        consumed: Edges::default(),
+    });
+
+    let view = ui.mount(component(move |_| {
+        provide_window_insets(
+            insets,
+            div().w_full().h_full().child(
+                BottomSheet::new(open)
+                    .title("Servers")
+                    .animation_duration(Duration::from_millis(240))
+                    .content(|_| {
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(8.0))
+                            .child(div().h(px(40.0)).child(text("Primary server")))
+                            .child(div().h(px(40.0)).child(text("Backup server")))
+                    })
+                    .footer(|_| {
+                        div()
+                            .h(px(40.0))
+                            .w(px(120.0))
+                            .role(Role::Button)
+                            .label("Continue")
+                            .child(text("Continue"))
+                    }),
+            ),
+        )
+    }))?;
+
+    // Settle entrance animation.
+    present(&mut ui, view, 412.0, 800.0)?;
+    for step in 1..=7_u64 {
+        ui.dispatch_frame(view, Duration::from_millis(step * 45))?;
+        present(&mut ui, view, 412.0, 800.0)?;
+    }
+
+    let rest = sheet_dialog_bounds(&ui, view)?.expect("settled sheet");
+    let rest_footer = button_bounds(&ui, view, "Continue")?.expect("footer button");
+    let rest_bottom = rest.origin.y.get() + rest.size.height.get();
+    assert!(
+        (rest_bottom - 800.0).abs() <= 1.0,
+        "sheet should rest flush with bottom edge behind 48px nav bar: {rest:?}"
+    );
+    // Bottom clearance should be exact (48px safe bar + 20px sheet padding = 68px),
+    // without any phantom extra flex gap from the bottom spacer.
+    let rest_footer_clearance =
+        800.0 - (rest_footer.origin.y.get() + rest_footer.size.height.get());
+    assert!(
+        (rest_footer_clearance - 68.0).abs() <= 1.5,
+        "footer should sit cleanly above 48px nav bar + 20px padding without phantom gap: clearance={rest_footer_clearance}"
+    );
+    let rest_footer_from_top = rest_footer.origin.y.get() - rest.origin.y.get();
+
+    // 1. Pull UP via drag handle: sheet extends upward while bottom edge stays locked at 800px.
+    let handle_y = rest.origin.y.get() + 18.0;
+    ui.dispatch_pointer(view, PointerInput::Down(mouse(1, 206.0, handle_y), Primary))?;
+    ui.dispatch_pointer(view, PointerInput::Move(mouse(1, 206.0, handle_y - 120.0)))?;
+    present(&mut ui, view, 412.0, 800.0)?;
+
+    let pulled = sheet_dialog_bounds(&ui, view)?.expect("overpulled sheet");
+    let pulled_footer = button_bounds(&ui, view, "Continue")?.expect("overpulled footer");
+    let pulled_bottom = pulled.origin.y.get() + pulled.size.height.get();
+    assert!(
+        pulled.origin.y.get() < rest.origin.y.get() - 15.0,
+        "upward pull should provide tactile elastic rise: rest={rest:?}, pulled={pulled:?}"
+    );
+    assert!(
+        (pulled_bottom - 800.0).abs() <= 1.0,
+        "upward pull must keep sheet surface anchored to bottom edge (no bottom blank gap): {pulled:?}"
+    );
+    let pulled_footer_from_top = pulled_footer.origin.y.get() - pulled.origin.y.get();
+    assert!(
+        (pulled_footer_from_top - rest_footer_from_top).abs() <= 1.5,
+        "footer must rise together with body without opening an internal gap: rest={rest_footer_from_top}, pulled={pulled_footer_from_top}"
+    );
+
+    // 2. Release and step through rebound animation: bottom edge stays flush on every frame.
+    ui.dispatch_pointer(
+        view,
+        PointerInput::Up(mouse(1, 206.0, handle_y - 120.0), Primary),
+    )?;
+    present(&mut ui, view, 412.0, 800.0)?;
+    for step in 1..=8_u64 {
+        ui.dispatch_frame(view, Duration::from_millis(400 + step * 40))?;
+        present(&mut ui, view, 412.0, 800.0)?;
+        let rebound = sheet_dialog_bounds(&ui, view)?.expect("rebounding sheet");
+        let rebound_bottom = rebound.origin.y.get() + rebound.size.height.get();
+        assert!(
+            (rebound_bottom - 800.0).abs() <= 1.0,
+            "rebound frame {step} must never detach from bottom edge: {rebound:?}"
+        );
+    }
+    let settled = sheet_dialog_bounds(&ui, view)?.expect("rebounded sheet");
+    assert!(
+        (settled.size.height.get() - rest.size.height.get()).abs() <= 1.0,
+        "sheet should settle back to its resting height: rest={rest:?}, settled={settled:?}"
+    );
+
+    // 3. Touch-dragging UP on a non-scrollable body drives anchored overpull instead of
+    //    detaching the body viewport via elastic list overscroll.
+    let body_y = settled.origin.y.get() + 90.0;
+    ui.dispatch_pointer(view, PointerInput::Down(touch(2, 206.0, body_y), Primary))?;
+    ui.dispatch_pointer(view, PointerInput::Move(touch(2, 206.0, body_y - 100.0)))?;
+    let frame = present(&mut ui, view, 412.0, 800.0)?;
+    let touch_pulled = sheet_dialog_bounds(&ui, view)?.expect("touch-pulled sheet");
+    let touch_bottom = touch_pulled.origin.y.get() + touch_pulled.size.height.get();
+    assert!(
+        touch_pulled.origin.y.get() < settled.origin.y.get() - 10.0,
+        "touch drag up on non-scrollable body should drive anchored overpull: {touch_pulled:?}"
+    );
+    assert!(
+        (touch_bottom - 800.0).abs() <= 1.0,
+        "touch drag up must stay flush with bottom edge: {touch_pulled:?}"
+    );
+    fn has_translated_group(draws: &[solor::Draw]) -> bool {
+        draws.iter().any(|draw| match draw {
+            solor::Draw::Group {
+                transform, draws, ..
+            } => transform.is_some() || has_translated_group(draws),
+            _ => false,
+        })
+    }
+    assert!(
+        !has_translated_group(frame.draws()),
+        "non-scrollable body must not apply an elastic body_viewport translation"
+    );
+    ui.dispatch_pointer(
+        view,
+        PointerInput::Up(touch(2, 206.0, body_y - 100.0), Primary),
+    )?;
+    for step in 1..=8_u64 {
+        ui.dispatch_frame(view, Duration::from_millis(800 + step * 40))?;
+        present(&mut ui, view, 412.0, 800.0)?;
+    }
+
+    // 4. Opening the IME collapses the 48px nav-bar clearance cleanly (leaving only 20px padding)
+    //    and upward pulls above the keyboard stay anchored to y = 540px.
+    ui.context().set(
+        insets,
+        WindowInsets {
+            safe_area: Edges {
+                top: px(32.0),
+                right: px(0.0),
+                bottom: px(48.0),
+                left: px(0.0),
+            },
+            ime: Edges {
+                top: px(0.0),
+                right: px(0.0),
+                bottom: px(260.0),
+                left: px(0.0),
+            },
+            consumed: Edges::default(),
+        },
+    )?;
+    present(&mut ui, view, 412.0, 800.0)?;
+    let ime_rest = sheet_dialog_bounds(&ui, view)?.expect("sheet above ime");
+    let ime_footer = button_bounds(&ui, view, "Continue")?.expect("footer above ime");
+    assert!(
+        ((ime_rest.origin.y.get() + ime_rest.size.height.get()) - 540.0).abs() <= 1.0,
+        "sheet should rest flush on top of 260px IME: {ime_rest:?}"
+    );
+    let ime_footer_clearance = 540.0 - (ime_footer.origin.y.get() + ime_footer.size.height.get());
+    assert!(
+        (ime_footer_clearance - 20.0).abs() <= 1.5,
+        "IME mode should collapse nav-bar clearance to exact 20px padding: clearance={ime_footer_clearance}"
+    );
+
+    let ime_hy = ime_rest.origin.y.get() + 18.0;
+    ui.dispatch_pointer(view, PointerInput::Down(mouse(3, 206.0, ime_hy), Primary))?;
+    ui.dispatch_pointer(view, PointerInput::Move(mouse(3, 206.0, ime_hy - 90.0)))?;
+    present(&mut ui, view, 412.0, 800.0)?;
+    let ime_pulled = sheet_dialog_bounds(&ui, view)?.expect("pulled sheet above ime");
+    assert!(
+        ((ime_pulled.origin.y.get() + ime_pulled.size.height.get()) - 540.0).abs() <= 1.0,
+        "upward pull above IME must stay flush with keyboard top edge: {ime_pulled:?}"
+    );
+    ui.dispatch_pointer(
+        view,
+        PointerInput::Up(mouse(3, 206.0, ime_hy - 90.0), Primary),
+    )?;
+
+    Ok(())
+}

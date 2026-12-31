@@ -17,8 +17,13 @@ use solor::{
 pub(super) struct SheetPose {
     /// Current detent expansion progress (`0.0` = collapsed content-fit, `1.0` = full viewport).
     pub expansion: f32,
-    /// Current vertical drag offset in logical pixels (positive = downward, negative = upward).
+    /// Current vertical drag offset in logical pixels (positive = downward, negative = upward
+    /// for expandable sheets; clamped `>= 0.0` for non-expandable sheets where upward pull is
+    /// expressed through [`Self::overpull`]).
     pub drag_offset: f32,
+    /// Upward elastic overpull extent in logical pixels (`>= 0.0`) added to the bottom of a
+    /// non-expandable sheet so its surface stays anchored flush to the bottom edge / bar.
+    pub overpull: f32,
     /// Slide-in / slide-out progress (`0.0` = open at rest, `1.0` = completely below viewport).
     pub motion: f32,
 }
@@ -82,12 +87,18 @@ impl LayoutNode for SheetFrame {
             });
         }
         let panel_width = assigned.width.min(px(self.max_width));
+        let pose = self.pose.get();
         let natural = cx.measure_child(0, Query::Exact(panel_width))?;
         let max_h = assigned.height.get().max(1.0);
         let cap_ratio = if self.expandable { 0.72 } else { 0.90 };
-        let collapsed = natural.size.height.get().min(max_h * cap_ratio).max(1.0);
+        let measured_overpull = if self.expandable {
+            0.0
+        } else {
+            pose.overpull.max(0.0)
+        };
+        let base_natural = (natural.size.height.get() - measured_overpull).max(1.0);
+        let collapsed = base_natural.min(max_h * cap_ratio).max(1.0);
         let gap = (max_h - collapsed).max(0.0);
-        let pose = self.pose.get();
 
         let (height, offset) = if self.expandable {
             let desired = collapsed + gap * pose.expansion - pose.drag_offset;
@@ -95,12 +106,8 @@ impl LayoutNode for SheetFrame {
             let off = (collapsed - desired).max(0.0);
             (h, off)
         } else {
-            let off = if pose.drag_offset >= 0.0 {
-                pose.drag_offset
-            } else {
-                -(-pose.drag_offset).sqrt() * 2.5
-            };
-            (collapsed, off)
+            let applied_overpull = measured_overpull.min(gap);
+            (collapsed + applied_overpull, pose.drag_offset.max(0.0))
         };
 
         cx.layout_child(
@@ -111,7 +118,8 @@ impl LayoutNode for SheetFrame {
             },
         )?;
         let x = ((assigned.width.get() - panel_width.get()) * 0.5).max(0.0);
-        let y = max_h - height + offset + height * pose.motion;
+        let motion = pose.motion.max(0.0);
+        let y = max_h - height + offset + height * motion;
         cx.place_child(0, Origin { x: px(x), y: px(y) })?;
 
         self.metrics.set(SheetMetrics {
