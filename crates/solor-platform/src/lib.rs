@@ -169,6 +169,7 @@ pub async fn system_font_families() -> Result<Vec<solor::SharedString>> {
     #[cfg(any(
         target_os = "linux",
         target_os = "macos",
+        target_os = "ios",
         target_os = "windows",
         target_os = "android"
     ))]
@@ -182,6 +183,7 @@ pub async fn system_font_families() -> Result<Vec<solor::SharedString>> {
     #[cfg(not(any(
         target_os = "linux",
         target_os = "macos",
+        target_os = "ios",
         target_os = "windows",
         target_os = "android",
         all(target_arch = "wasm32", target_os = "unknown")
@@ -219,13 +221,19 @@ pub async fn rasterize_svg(svg: &str, width: u32, height: u32) -> Result<solor::
     {
         solor_web::rasterize_svg(svg, width, height).await
     }
-    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "android"))]
+    #[cfg(any(
+        target_os = "linux",
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "android"
+    ))]
     {
         solor::SvgAsset::from_bytes(svg.as_bytes())?.rasterize(width, height)
     }
     #[cfg(not(any(
         target_os = "linux",
         target_os = "macos",
+        target_os = "ios",
         target_os = "android",
         all(target_arch = "wasm32", target_os = "unknown")
     )))]

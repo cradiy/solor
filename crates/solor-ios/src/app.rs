@@ -11,8 +11,8 @@ use crate::{
         utf16_range_to_utf8,
     },
     insets::{
-        compute_keyboard_overlap, scale_from_screen, viewport_size_from_bounds,
-        window_insets_from_safe_area,
+        compute_keyboard_overlap, display_info_from_screen, rgba_from_srgb_components,
+        scale_from_screen, viewport_size_from_bounds, window_insets_from_safe_area,
     },
     keyboard::key_event_from_press,
     life::WindowLife,
@@ -27,7 +27,7 @@ use objc2::{
     rc::Retained,
     runtime::{AnyObject, ProtocolObject},
 };
-use objc2_core_foundation::{CGPoint, CGRect, CGSize};
+use objc2_core_foundation::{CGFloat, CGPoint, CGRect, CGSize};
 use objc2_foundation::{
     NSArray, NSAttributedStringKey, NSComparisonResult, NSDictionary, NSInteger, NSNotification,
     NSNotificationCenter, NSObjectProtocol, NSRange, NSSet, NSString, NSURL, NSValue,
@@ -502,6 +502,21 @@ fn read_color_scheme(traits: &UITraitCollection) -> Option<ColorScheme> {
     }
 }
 
+fn read_accent_color(view: &UIView) -> Option<solor::Rgba> {
+    let color = view.tintColor()?;
+    let resolved = color.resolvedColorWithTraitCollection(&view.traitCollection());
+    let (mut r, mut g, mut b, mut a): (CGFloat, CGFloat, CGFloat, CGFloat) = (0.0, 0.0, 0.0, 0.0);
+    #[allow(unsafe_code)]
+    // SAFETY: `r`, `g`, `b`, `a` are valid stack-allocated `CGFloat` out-parameters for
+    // `-[UIColor getRed:green:blue:alpha:]` on a resolved `UIColor`.
+    let ok = unsafe { resolved.getRed_green_blue_alpha(&mut r, &mut g, &mut b, &mut a) };
+    if ok {
+        rgba_from_srgb_components(r, g, b, a)
+    } else {
+        None
+    }
+}
+
 fn orientation_mask(orientation: ScreenOrientation) -> UIInterfaceOrientationMask {
     match orientation {
         ScreenOrientation::Automatic => UIInterfaceOrientationMask::All,
@@ -515,12 +530,20 @@ fn orientation_mask(orientation: ScreenOrientation) -> UIInterfaceOrientationMas
 
 fn refresh_view_geometry(runtime: &mut IosRuntime) {
     let bounds = runtime.view.bounds();
-    let scale = runtime
+    let screen = runtime
         .view
         .window()
         .and_then(|win| win.windowScene())
-        .map(|scene| scale_from_screen(scene.screen().scale()))
+        .map(|scene| scene.screen());
+    let scale = screen
+        .as_deref()
+        .map(|s| scale_from_screen(s.scale()))
         .unwrap_or(runtime.scale);
+    let max_fps = screen
+        .as_deref()
+        .and_then(|s| u32::try_from(s.maximumFramesPerSecond()).ok())
+        .filter(|&hz| hz > 0);
+    let screen_bounds = screen.as_deref().map(|s| s.bounds()).unwrap_or(bounds);
     let viewport = viewport_size_from_bounds(bounds.size.width, bounds.size.height);
     runtime.window.renderer().sync_layer_geometry(bounds, scale);
 
@@ -537,6 +560,16 @@ fn refresh_view_geometry(runtime: &mut IosRuntime) {
     if runtime.life.set_insets(insets) {
         runtime.life.request_redraw();
     }
+    runtime.life.set_display(display_info_from_screen(
+        screen_bounds.size.width,
+        screen_bounds.size.height,
+        safe.top,
+        safe.left,
+        safe.bottom,
+        safe.right,
+        scale.0,
+        max_fps,
+    ));
 }
 
 fn sync_host_controls(runtime: &mut IosRuntime, mtm: MainThreadMarker) {
@@ -1213,8 +1246,34 @@ define_class!(
             }
             let mtm = MainThreadMarker::from(self);
             let scheme = read_color_scheme(&self.traitCollection());
+            let accent = read_accent_color(self);
             let changed = with_runtime(|runtime| {
-                if runtime.life.set_color_scheme(scheme) {
+                let scheme_changed = runtime.life.set_color_scheme(scheme);
+                let accent_changed = runtime.life.set_accent_color(accent);
+                if scheme_changed || accent_changed {
+                    runtime.life.request_redraw();
+                    true
+                } else {
+                    false
+                }
+            })
+            .unwrap_or(false);
+            if changed {
+                tick_runtime(None, mtm);
+            }
+        }
+
+        #[unsafe(method(tintColorDidChange))]
+        fn tint_color_did_change(&self) {
+            #[allow(unsafe_code)]
+            // SAFETY: Forwarding `tintColorDidChange` to `UIView` superclass on the main thread.
+            unsafe {
+                let _: () = msg_send![super(self), tintColorDidChange];
+            }
+            let mtm = MainThreadMarker::from(self);
+            let accent = read_accent_color(self);
+            let changed = with_runtime(|runtime| {
+                if runtime.life.set_accent_color(accent) {
                     runtime.life.request_redraw();
                     true
                 } else {
@@ -1750,6 +1809,7 @@ fn setup_window_scene(
     let waker = Waker::from(wake.clone());
     let initial_scheme = read_color_scheme(&view.traitCollection());
     life.set_color_scheme(initial_scheme);
+    life.set_accent_color(read_accent_color(&view));
     life.set_reduced_motion(UIAccessibilityIsReduceMotionEnabled());
     let safe = view.safeAreaInsets();
     life.set_insets(window_insets_from_safe_area(
@@ -1757,6 +1817,16 @@ fn setup_window_scene(
         safe.left,
         safe.bottom,
         safe.right,
+    ));
+    life.set_display(display_info_from_screen(
+        bounds.size.width,
+        bounds.size.height,
+        safe.top,
+        safe.left,
+        safe.bottom,
+        safe.right,
+        scale.0,
+        Some(max_fps),
     ));
 
     window

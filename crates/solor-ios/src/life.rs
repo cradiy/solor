@@ -1,9 +1,12 @@
 //! UI-thread lifecycle, insets, appearance, orientation, haptics, and frame statistics for iOS.
 use crate::insets::with_ime_bottom;
-use solor::platform::{
-    ColorScheme, FrameSchedule, FrameStats, HapticFeedback, PlatformWindow, ScreenOrientation,
-    SystemBarAppearance, TitleBarControls, WindowHandle, WindowInsets, WindowListeners,
-    WindowState, WindowSubscription,
+use solor::{
+    Rgba,
+    platform::{
+        ColorScheme, DisplayInfo, FrameSchedule, FrameStats, HapticFeedback, PlatformWindow,
+        ScreenOrientation, SystemBarAppearance, TitleBarControls, WindowHandle, WindowInsets,
+        WindowListeners, WindowState, WindowSubscription,
+    },
 };
 use std::{
     cell::{Cell, OnceCell, RefCell},
@@ -33,6 +36,9 @@ pub(crate) struct WindowLife {
     motion_listeners: WindowListeners<bool>,
     color_scheme: Cell<Option<ColorScheme>>,
     color_scheme_listeners: WindowListeners<Option<ColorScheme>>,
+    accent_color: Cell<Option<Rgba>>,
+    accent_color_listeners: WindowListeners<Option<Rgba>>,
+    display: RefCell<Option<DisplayInfo>>,
     system_bar_appearance: Cell<SystemBarAppearance>,
     system_bar_dirty: Cell<bool>,
     screen_orientation: Cell<ScreenOrientation>,
@@ -72,6 +78,9 @@ impl WindowLife {
             motion_listeners: WindowListeners::default(),
             color_scheme: Cell::new(None),
             color_scheme_listeners: WindowListeners::default(),
+            accent_color: Cell::new(None),
+            accent_color_listeners: WindowListeners::default(),
+            display: RefCell::new(None),
             system_bar_appearance: Cell::new(SystemBarAppearance::default()),
             system_bar_dirty: Cell::new(false),
             screen_orientation: Cell::new(ScreenOrientation::Automatic),
@@ -199,6 +208,21 @@ impl WindowLife {
         }
     }
 
+    /// Updates the system/view accent tint color and notifies observers when changed.
+    pub(crate) fn set_accent_color(&self, color: Option<Rgba>) -> bool {
+        if self.accent_color.replace(color) != color {
+            self.accent_color_listeners.notify(color);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Updates the current screen [`DisplayInfo`] snapshot.
+    pub(crate) fn set_display(&self, display: DisplayInfo) {
+        self.display.replace(Some(display));
+    }
+
     /// Updates the reduced-motion preference and notifies observers when changed.
     pub(crate) fn set_reduced_motion(&self, reduced: bool) -> bool {
         if self.reduced_motion.replace(reduced) != reduced {
@@ -230,6 +254,8 @@ impl WindowLife {
         self.inset_listeners.clear();
         self.motion_listeners.clear();
         self.color_scheme_listeners.clear();
+        self.accent_color_listeners.clear();
+        self.display.replace(None);
         *self.close_guard.borrow_mut() = None;
         #[cfg(target_os = "ios")]
         {
@@ -284,6 +310,16 @@ impl PlatformWindow for WindowLife {
 
     fn is_open(&self) -> bool {
         self.open.get()
+    }
+
+    fn display(&self) -> io::Result<DisplayInfo> {
+        if !self.open.get() {
+            return Err(io::Error::new(io::ErrorKind::BrokenPipe, "window closed"));
+        }
+        self.display
+            .borrow()
+            .clone()
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "display unavailable"))
     }
 
     fn set_system_bar_appearance(&self, appearance: SystemBarAppearance) -> io::Result<()> {
@@ -393,6 +429,17 @@ impl PlatformWindow for WindowLife {
             return WindowSubscription::default();
         }
         self.color_scheme_listeners.observe(listener)
+    }
+
+    fn accent_color(&self) -> Option<Rgba> {
+        self.is_open().then(|| self.accent_color.get()).flatten()
+    }
+
+    fn observe_accent_color(&self, listener: Box<dyn FnMut(Option<Rgba>)>) -> WindowSubscription {
+        if !self.is_open() {
+            return WindowSubscription::default();
+        }
+        self.accent_color_listeners.observe(listener)
     }
 
     fn set_close_guard(&self, handler: Rc<dyn Fn() -> bool>) {

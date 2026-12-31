@@ -1,9 +1,11 @@
-//! Safe area inset, viewport size, and display scale conversions for UIKit views.
+//! Safe area inset, viewport size, display metadata, and color conversions for UIKit views.
 use solor::{
+    Rgba,
     layout::{Edges, Size},
-    platform::WindowInsets,
+    platform::{DisplayInfo, WindowInsets},
     px,
-    raster::RasterScale,
+    raster::{Clip, RasterScale},
+    rgba,
 };
 
 fn sanitize_extent(value: f64) -> f32 {
@@ -92,6 +94,66 @@ pub(crate) fn scale_from_screen(scale: f64) -> RasterScale {
         1.0
     };
     RasterScale(clamped)
+}
+
+/// Builds [`DisplayInfo`] from UIKit screen dimensions, safe-area insets (in logical points),
+/// display scale factor, and maximum refresh rate.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn display_info_from_screen(
+    width: f64,
+    height: f64,
+    safe_top: f64,
+    safe_left: f64,
+    safe_bottom: f64,
+    safe_right: f64,
+    scale_factor: f64,
+    refresh_rate_hz: Option<u32>,
+) -> DisplayInfo {
+    let scale = scale_from_screen(scale_factor).0;
+    let logical_w = f64::from(sanitize_extent(width));
+    let logical_h = f64::from(sanitize_extent(height));
+    let phys_w = (logical_w * scale).round() as i64;
+    let phys_h = (logical_h * scale).round() as i64;
+    let left = (f64::from(sanitize_extent(safe_left)) * scale).round() as i64;
+    let top = (f64::from(sanitize_extent(safe_top)) * scale).round() as i64;
+    let right_inset = (f64::from(sanitize_extent(safe_right)) * scale).round() as i64;
+    let bottom_inset = (f64::from(sanitize_extent(safe_bottom)) * scale).round() as i64;
+    let work_left = left.clamp(0, phys_w);
+    let work_top = top.clamp(0, phys_h);
+    let work_right = (phys_w - right_inset).clamp(work_left, phys_w);
+    let work_bottom = (phys_h - bottom_inset).clamp(work_top, phys_h);
+    DisplayInfo {
+        id: "ios-main".to_owned(),
+        name: "Built-in Display".to_owned(),
+        primary: true,
+        bounds: Clip {
+            left: 0,
+            top: 0,
+            right: phys_w,
+            bottom: phys_h,
+        },
+        work_area: Clip {
+            left: work_left,
+            top: work_top,
+            right: work_right,
+            bottom: work_bottom,
+        },
+        scale_factor: scale,
+        refresh_rate_hz: refresh_rate_hz.filter(|&hz| hz > 0),
+    }
+}
+
+/// Converts UIKit extended sRGB floating-point components into a Solor [`Rgba`].
+pub(crate) fn rgba_from_srgb_components(r: f64, g: f64, b: f64, a: f64) -> Option<Rgba> {
+    if ![r, g, b, a].iter().all(|v| v.is_finite()) {
+        return None;
+    }
+    let to_u8 = |v: f64| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+    let packed = (u32::from(to_u8(r)) << 24)
+        | (u32::from(to_u8(g)) << 16)
+        | (u32::from(to_u8(b)) << 8)
+        | u32::from(to_u8(a));
+    Some(rgba(packed))
 }
 
 #[cfg(test)]

@@ -81,7 +81,37 @@ fn deduplicates_insets_scheme_motion_and_tracks_frame_stats() {
     assert_eq!(life.take_soft_keyboard_request(), Some(true));
     assert_eq!(life.take_soft_keyboard_request(), None);
 
+    // DisplayInfo and accent color reporting + observer deduplication.
+    assert!(life.display().is_err());
+    let display =
+        crate::insets::display_info_from_screen(393.0, 852.0, 59.0, 0.0, 34.0, 0.0, 3.0, Some(120));
+    assert_eq!(display.bounds.right, 1179);
+    assert_eq!(display.bounds.bottom, 2556);
+    assert_eq!(display.work_area.top, 177);
+    assert_eq!(display.work_area.bottom, 2454);
+    assert_eq!(display.scale_factor, 3.0);
+    assert_eq!(display.refresh_rate_hz, Some(120));
+    life.set_display(display.clone());
+    assert_eq!(life.display().expect("display"), display);
+
+    let accent_updates = Rc::new(Cell::new(0u32));
+    let accent_cb = accent_updates.clone();
+    let _sub_accent =
+        life.observe_accent_color(Box::new(move |_| accent_cb.set(accent_cb.get() + 1)));
+    let ios_blue = crate::insets::rgba_from_srgb_components(0.0, 0.478431, 1.0, 1.0).unwrap();
+    assert_eq!(ios_blue, solor::rgba(0x007affff));
+    assert_eq!(
+        crate::insets::rgba_from_srgb_components(f64::NAN, 0.0, 0.0, 1.0),
+        None
+    );
+    assert!(life.set_accent_color(Some(ios_blue)));
+    assert!(!life.set_accent_color(Some(ios_blue)));
+    assert_eq!(accent_updates.get(), 1);
+    assert_eq!(life.accent_color(), Some(ios_blue));
+
     life.close();
     assert!(!life.is_open());
     assert_eq!(life.insets(), None);
+    assert_eq!(life.accent_color(), None);
+    assert!(life.display().is_err());
 }
