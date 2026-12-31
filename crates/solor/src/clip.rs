@@ -3,9 +3,9 @@ use std::{ops::Range, sync::Arc};
 
 pub(crate) use crate::layout::OverflowClip;
 use crate::{
-    Pixels, Result,
+    Edges, Pixels, Result,
     layout::{Origin, Size},
-    style::{LayoutProperties, Overflow},
+    style::{Corners, LayoutProperties, Overflow},
 };
 use anyhow::Context as _;
 
@@ -144,6 +144,15 @@ impl ContentClip {
     }
 }
 
+pub(crate) struct ClipBox {
+    pub(crate) origin: Origin,
+    pub(crate) viewport: Size,
+    pub(crate) size: Size,
+    pub(crate) border: Edges,
+    pub(crate) radii: Corners<Pixels>,
+    pub(crate) corner_curve: crate::CornerCurve,
+}
+
 impl OverflowClip {
     pub(crate) fn from_layout(layout: Option<&LayoutProperties>, gutter: Size) -> Self {
         let clips = |policy| {
@@ -161,36 +170,98 @@ impl OverflowClip {
     pub(crate) fn resolve(
         &self,
         inherited: Option<Arc<ContentClip>>,
-        origin: Origin,
-        viewport: Size,
-        size: Size,
-        radii: crate::style::Corners<Pixels>,
-        corner_curve: crate::CornerCurve,
+        box_area: ClipBox,
     ) -> Result<NodeClips> {
+        let ClipBox {
+            origin,
+            viewport,
+            size,
+            border,
+            radii,
+            corner_curve,
+        } = box_area;
+        let fitted_outer = radii.fit_to(size);
+        let hit_rounded =
+            (self.x && self.y && fitted_outer != Default::default()).then_some(RoundedClip {
+                origin,
+                size,
+                radii: fitted_outer,
+                corner_curve,
+            });
         let content = if self.x || self.y {
             let mut clip = inherited.as_deref().cloned().unwrap_or_default();
+            let pad_origin = Origin {
+                x: origin
+                    .x
+                    .checked_add(border.left)
+                    .context("clip padding origin x outside layout range")?,
+                y: origin
+                    .y
+                    .checked_add(border.top)
+                    .context("clip padding origin y outside layout range")?,
+            };
+            let border_h = border
+                .left
+                .checked_add(border.right)
+                .context("horizontal border width outside layout range")?;
+            let border_v = border
+                .top
+                .checked_add(border.bottom)
+                .context("vertical border width outside layout range")?;
+            let pad_viewport = Size {
+                width: viewport.width.saturating_sub(border_h),
+                height: viewport.height.saturating_sub(border_v),
+            };
+            let pad_size = Size {
+                width: size.width.saturating_sub(border_h),
+                height: size.height.saturating_sub(border_v),
+            };
             if self.x {
-                intersect_axis(&mut clip.x, origin.x, viewport.width)?;
+                intersect_axis(&mut clip.x, pad_origin.x, pad_viewport.width)?;
             }
             if self.y {
-                intersect_axis(&mut clip.y, origin.y, viewport.height)?;
+                intersect_axis(&mut clip.y, pad_origin.y, pad_viewport.height)?;
             }
-            if self.x && self.y && radii != Default::default() {
-                clip.rounded = Some(Arc::new(RoundedClips {
-                    shape: RoundedClip {
-                        origin,
-                        size,
-                        radii: radii.fit_to(size),
-                        corner_curve,
-                    },
-                    parent: clip.rounded,
-                }));
+            if self.x && self.y && fitted_outer != Default::default() {
+                let inner_corner = |outer: Pixels, bx: Pixels, by: Pixels| {
+                    if outer <= bx || outer <= by {
+                        crate::px(0.0)
+                    } else {
+                        outer.saturating_sub(bx.min(by))
+                    }
+                };
+                let inner_radii = Corners {
+                    top_left: inner_corner(fitted_outer.top_left, border.left, border.top),
+                    top_right: inner_corner(fitted_outer.top_right, border.right, border.top),
+                    bottom_right: inner_corner(
+                        fitted_outer.bottom_right,
+                        border.right,
+                        border.bottom,
+                    ),
+                    bottom_left: inner_corner(fitted_outer.bottom_left, border.left, border.bottom),
+                }
+                .fit_to(pad_size);
+                if inner_radii != Default::default() {
+                    clip.rounded = Some(Arc::new(RoundedClips {
+                        shape: RoundedClip {
+                            origin: pad_origin,
+                            size: pad_size,
+                            radii: inner_radii,
+                            corner_curve,
+                        },
+                        parent: clip.rounded,
+                    }));
+                }
             }
             Some(Arc::new(clip))
         } else {
             inherited.clone()
         };
-        Ok(NodeClips { inherited, content })
+        Ok(NodeClips {
+            inherited,
+            content,
+            hit_rounded,
+        })
     }
 }
 
@@ -209,6 +280,7 @@ fn intersect_axis(axis: &mut Option<Range<Pixels>>, start: Pixels, length: Pixel
 pub(crate) struct NodeClips {
     pub(crate) inherited: Option<Arc<ContentClip>>,
     pub(crate) content: Option<Arc<ContentClip>>,
+    pub(crate) hit_rounded: Option<RoundedClip>,
 }
 
 impl NodeClips {
@@ -216,12 +288,11 @@ impl NodeClips {
         let within_parent = self.inherited.as_ref().is_none_or(|clip| {
             clip.x.as_ref().is_none_or(|x| x.contains(&point.x))
                 && clip.y.as_ref().is_none_or(|y| y.contains(&point.y))
+                && clip
+                    .rounded
+                    .as_deref()
+                    .is_none_or(|shapes| shapes.iter().all(|shape| shape.contains(point)))
         });
-        within_parent
-            && self
-                .content
-                .as_ref()
-                .and_then(|clip| clip.rounded.as_deref())
-                .is_none_or(|shapes| shapes.iter().all(|shape| shape.contains(point)))
+        within_parent && self.hit_rounded.is_none_or(|shape| shape.contains(point))
     }
 }

@@ -761,13 +761,16 @@ impl crate::Instance {
                 self.transitions.lengths.remove(key);
             }
         }
+        let old_border_widths = node.border_widths();
         node.background = background;
         node.border = border;
         node.outline = outline;
         node.text_color = style.text.color;
-        let rounded_clip_changed = clip.x
-            && clip.y
-            && (node.corner_radii != radii || node.corner_curve != style.corner_curve);
+        let rounded_clip_changed = (clip.x || clip.y)
+            && (old_border_widths != node.border_widths()
+                || (clip.x
+                    && clip.y
+                    && (node.corner_radii != radii || node.corner_curve != style.corner_curve)));
         node.corner_curve = style.corner_curve;
         node.corner_radii = style.corner_radii;
         node.set_corner_radii(radii);

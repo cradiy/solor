@@ -17,7 +17,7 @@ pub(crate) mod svg;
 
 use crate::{
     ContentClip,
-    clip::{NodeClips, OverflowClip},
+    clip::{ClipBox, NodeClips, OverflowClip},
 };
 use anyhow::Context as _;
 use std::{
@@ -2146,6 +2146,12 @@ impl MountedNode {
                 .is_none_or(|pred| pred())
     }
 
+    pub(crate) fn border_widths(&self) -> crate::Edges {
+        self.border
+            .as_deref()
+            .map_or(crate::Edges::default(), |border| border.widths)
+    }
+
     pub(super) fn set_border_widths(&mut self, widths: crate::Edges) {
         if let Some(border) = &mut self.border
             && border.widths != widths
@@ -2660,11 +2666,14 @@ impl MountedNode {
             None => {
                 local_clips = self.overflow_clip.resolve(
                     None,
-                    Origin::default(),
-                    self.scroll_axes.viewport(size),
-                    size,
-                    self.corner_radii,
-                    self.corner_curve,
+                    ClipBox {
+                        origin: Origin::default(),
+                        viewport: self.scroll_axes.viewport(size),
+                        size,
+                        border: self.border_widths(),
+                        radii: self.corner_radii,
+                        corner_curve: self.corner_curve,
+                    },
                 )?;
                 (&local_clips, Origin::default())
             }

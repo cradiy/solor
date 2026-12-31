@@ -8,7 +8,7 @@ use super::{
     PointerButton, PointerEvent, PointerKind, PointerSample,
     scroll_rows::{PlacedRowTargets, RowBatch, RowWindow},
 };
-use crate::clip::{NodeClips, OverflowClip};
+use crate::clip::{ClipBox, NodeClips, OverflowClip};
 use crate::{
     ContentClip, Instance, NodeId, Result, Transform2D, Ui, ViewId,
     element::{FramePaint, MountedNode},
@@ -174,6 +174,7 @@ impl ClipPair {
         let children = NodeClips {
             inherited: owner.content.clone(),
             content: owner.content.clone(),
+            hit_rounded: None,
         };
         Self { owner, children }
     }
@@ -1806,11 +1807,14 @@ impl CachedGeometry {
             let body = &bodies[&entry.node];
             pairs[index] = ClipPair::new(body.overflow_clip.resolve(
                 inherited,
-                area.origin,
-                body.scroll_axes.viewport(area.size),
-                area.size,
-                body.corner_radii,
-                body.corner_curve,
+                ClipBox {
+                    origin: area.origin,
+                    viewport: body.scroll_axes.viewport(area.size),
+                    size: area.size,
+                    border: body.border_widths(),
+                    radii: body.corner_radii,
+                    corner_curve: body.corner_curve,
+                },
             )?);
         }
         for owner in &mut self.clip_owners[first..] {
@@ -2392,11 +2396,14 @@ impl ClipBuilder {
     ) -> Result<(ClipSlot, ClipSlot)> {
         let owner = body.overflow_clip.resolve(
             self.get(inherited).content.clone(),
-            area.origin,
-            body.scroll_axes.viewport(area.size),
-            area.size,
-            body.corner_radii,
-            body.corner_curve,
+            ClipBox {
+                origin: area.origin,
+                viewport: body.scroll_axes.viewport(area.size),
+                size: area.size,
+                border: body.border_widths(),
+                radii: body.corner_radii,
+                corner_curve: body.corner_curve,
+            },
         )?;
         let parent = match inherited {
             ClipSlot::Child(index) if !self.owners[index].blocked => Some(index),
