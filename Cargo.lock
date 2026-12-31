@@ -4177,6 +4177,7 @@ dependencies = [
  "log",
  "smallvec",
  "solor",
+ "solor-effects",
  "solor-neutral",
  "solor-platform",
  "solor-render-cpu",

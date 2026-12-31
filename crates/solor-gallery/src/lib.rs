@@ -6,6 +6,7 @@ mod files;
 mod lists;
 mod markets;
 mod notes;
+pub mod page_curl;
 mod specimens;
 mod tone_sheet;
 mod transitions;
@@ -40,7 +41,7 @@ const INK: Rgba = rgb(0x232339);
 const MUTED: Rgba = rgb(0x64637a);
 const LINE: Rgba = rgb(0xdedee8);
 const LILAC: Rgba = rgb(0xdad3ff);
-const PAGES: [(&str, &str); 8] = [
+const PAGES: [(&str, &str); 9] = [
     ("files", "Files"),
     ("lists", "Lists"),
     ("markets", "Markets"),
@@ -49,6 +50,7 @@ const PAGES: [(&str, &str); 8] = [
     ("paint", "Paint"),
     ("layout", "Layout"),
     ("design", "Design systems"),
+    ("curl", "Page curl"),
 ];
 
 fn label(value: &'static str, size: f32, leading: f32) -> impl IntoElement + Styled {
@@ -826,7 +828,8 @@ fn build_root(gallery: Gallery, window: Option<WindowHandle>) -> impl Render {
                         .child_when(pages.choices[7].selected, {
                             let design = design.clone();
                             move || specimen_view(design::page(design.clone(), compact))
-                        });
+                        })
+                        .child_when(pages.choices[8].selected, move || page_curl::page(compact));
                     let mut body = div().flex_row().flex_1().min_h(px(0.)).items_stretch();
                     if compact && let Some(insets) = insets {
                         body = body

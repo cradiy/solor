@@ -31,6 +31,7 @@ pub mod menu;
 pub mod navigation_bar;
 pub mod navigation_rail;
 pub mod number_input;
+pub mod page_curl_view;
 pub mod pagination;
 pub(crate) mod picker;
 pub mod popover;
@@ -116,6 +117,9 @@ pub use menu::{ContextMenu, DropdownMenu, MenuAction, MenuItem, MenuTrigger};
 pub use navigation_bar::{NavigationBar, NavigationBarItem};
 pub use navigation_rail::{NavigationRail, NavigationRailItem};
 pub use number_input::{NumberInput, NumberInputAction, NumberInputHandle, NumberStepperStyle};
+pub use page_curl_view::{
+    PageCurlBack, PageCurlController, PageCurlDirection, PageCurlLayout, PageCurlProp, PageCurlView,
+};
 pub use pagination::{Pagination, PaginationBinding, PaginationSummary};
 pub use popover::{Popover, PopoverTrigger};
 pub use progress::{IntoProgressValue, Progress, ProgressShape, ProgressValue};

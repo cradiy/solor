@@ -1,7 +1,8 @@
 //! WGSL validation tests for built-in snapshot transition shaders.
 use super::validate_composition_source;
 use solor_effects::{
-    BlindsWipe, CircularReveal, CrossFade, DirectionalWipe, LiquidGlass, PortalZoom, WaveReveal,
+    BlindsWipe, CircularReveal, CrossFade, DirectionalWipe, LiquidGlass, PageCurl, PortalZoom,
+    WaveReveal,
 };
 
 #[test]
@@ -39,6 +40,7 @@ fn builtin_transition_shaders_validate_against_pair_wgsl() {
         ("blinds_wipe", BlindsWipe::new().into_spec()),
         ("directional_wipe", DirectionalWipe::new().into_spec()),
         ("cross_fade", CrossFade::new().into_spec()),
+        ("page_curl", PageCurl::next().into_spec()),
     ];
     for (name, spec) in effects {
         let mut count = 0usize;

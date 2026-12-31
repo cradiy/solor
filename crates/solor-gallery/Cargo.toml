@@ -71,6 +71,10 @@ name = "layer_transition"
 required-features = ["gpu"]
 
 [[example]]
+name = "page_curl"
+required-features = ["gpu"]
+
+[[example]]
 name = "backdrop_glass"
 required-features = ["gpu"]
 

@@ -5,6 +5,10 @@
 //! (compatible with `solor-render-cpu`).
 use std::{sync::OnceLock, time::Duration};
 
+mod page_curl;
+pub use page_curl::{
+    PageCurl, PageCurlBack, PageCurlDirection, PageCurlHandle, PageCurlLayout, PageCurlPose,
+};
 mod page_slide;
 pub use page_slide::{page_slide, page_slide_with_radius};
 
