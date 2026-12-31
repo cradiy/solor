@@ -1,36 +1,59 @@
-//! UIKit application, scene delegate, view host, and event loop integration for iOS / iPadOS.
+//! UIKit application, scene delegate, view host, IME, hardware keyboard, and event loop for iOS.
 use crate::{
     buffer::CpuLayerPresenter,
+    clipboard::IosClipboard,
     display_link::DisplayLink,
     events::{TouchKind, TouchPhase, TouchTracker},
-    insets::{scale_from_screen, viewport_size_from_bounds, window_insets_from_safe_area},
+    ime::{
+        ImeDocument, SolorTextPosition, SolorTextRange, keyboard_type_code, return_key_type_code,
+        utf16_range_to_utf8,
+    },
+    insets::{
+        compute_keyboard_overlap, scale_from_screen, viewport_size_from_bounds,
+        window_insets_from_safe_area,
+    },
+    keyboard::key_event_from_press,
     life::WindowLife,
     wake::{IosWake, RedrawTimer, TickGuard},
 };
 use anyhow::{Context as _, Result, ensure};
 use block2::RcBlock;
 use dispatch2::DispatchQueue;
-use objc2::{ClassType, MainThreadMarker, MainThreadOnly, define_class, msg_send, rc::Retained};
-use objc2_core_foundation::CGRect;
+use objc2::{
+    ClassType, MainThreadMarker, MainThreadOnly, define_class, msg_send,
+    rc::Retained,
+    runtime::{AnyObject, ProtocolObject},
+};
+use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use objc2_foundation::{
-    NSDictionary, NSNotification, NSNotificationCenter, NSObjectProtocol, NSSet, NSString, NSURL,
+    NSArray, NSAttributedStringKey, NSComparisonResult, NSDictionary, NSInteger, NSNotification,
+    NSNotificationCenter, NSObjectProtocol, NSRange, NSSet, NSString, NSURL, NSValue,
 };
 use objc2_quartz_core::{CALayer, CATransaction};
 use objc2_ui_kit::{
-    UIAccessibilityIsReduceMotionEnabled, UIAccessibilityReduceMotionStatusDidChangeNotification,
-    UIApplication, UIApplicationDelegate, UIColor, UIEvent, UIResponder, UIScene,
-    UISceneConfiguration, UISceneConnectionOptions, UISceneDelegate, UISceneSession, UITouch,
-    UITouchType, UITraitCollection, UITraitEnvironment, UIUserInterfaceStyle, UIView,
-    UIViewController, UIWindow, UIWindowScene, UIWindowSceneDelegate,
+    NSValueUIGeometryExtensions, NSWritingDirection, UIAccessibilityIsReduceMotionEnabled,
+    UIAccessibilityReduceMotionStatusDidChangeNotification, UIApplication, UIApplicationDelegate,
+    UIColor, UIEvent, UIInterfaceOrientationMask, UIKeyInput, UIKeyboardFrameEndUserInfoKey,
+    UIKeyboardType, UIKeyboardWillChangeFrameNotification, UIKeyboardWillHideNotification, UIPress,
+    UIPressesEvent, UIResponder, UIReturnKeyType, UIScene, UISceneConfiguration,
+    UISceneConnectionOptions, UISceneDelegate, UISceneSession, UIStatusBarStyle, UITextInput,
+    UITextInputDelegate, UITextInputStringTokenizer, UITextInputTokenizer, UITextInputTraits,
+    UITextLayoutDirection, UITextPosition, UITextRange, UITextSelectionRect,
+    UITextStorageDirection, UITouch, UITouchType, UITraitCollection, UITraitEnvironment,
+    UIUserInterfaceStyle, UIView, UIViewController, UIWindow, UIWindowScene, UIWindowSceneDelegate,
+    UIWindowSceneGeometryPreferencesIOS,
 };
 use solor::{
     Instant, Render, Ui, ViewFrame,
+    keyboard::{Key, KeyEvent, KeyState, NamedKey},
     layout::Size,
     platform::{
-        ColorScheme, PlatformWindow, Presentation, Renderer, UiWindow, ViewRenderer,
-        WindowBackground, WindowEvent, WindowHandle, WindowHandler, WindowOptions,
+        ColorScheme, PlatformWindow, Presentation, Renderer, ScreenOrientation, SystemBarStyle,
+        UiWindow, ViewRenderer, WindowBackground, WindowEvent, WindowHandle, WindowHandler,
+        WindowOptions,
     },
     raster::RasterScale,
+    text::{Preedit, TextInputEvent, TextInputMode, TextSelection},
 };
 use solor_render_cpu::CpuRenderer;
 use std::{cell::RefCell, ptr::NonNull, rc::Rc, sync::Arc, task::Waker, time::Duration};
@@ -358,6 +381,7 @@ struct IosRuntime {
     wake: Arc<IosWake>,
     waker: Waker,
     window: Box<UiWindow<IosRenderer>>,
+    view_controller: Retained<SolorViewController>,
     view: Retained<SolorView>,
     display_link: DisplayLink,
     redraw_timer: RedrawTimer,
@@ -366,17 +390,22 @@ struct IosRuntime {
     scale: RasterScale,
     wants_animation: bool,
     in_background: bool,
+    active_text_session: Option<u64>,
+    input_delegate: Option<Retained<ProtocolObject<dyn UITextInputDelegate>>>,
+    marked_text_style: Option<Retained<NSDictionary<NSAttributedStringKey, AnyObject>>>,
+    tokenizer: Option<Retained<ProtocolObject<dyn UITextInputTokenizer>>>,
     _tick_guard: TickGuard,
-    motion_observer: Option<Retained<objc2::runtime::ProtocolObject<dyn NSObjectProtocol>>>,
+    observers: Vec<Retained<ProtocolObject<dyn NSObjectProtocol>>>,
 }
 
 impl Drop for IosRuntime {
     fn drop(&mut self) {
-        if let Some(observer) = self.motion_observer.take() {
+        let center = NSNotificationCenter::defaultCenter();
+        for observer in self.observers.drain(..) {
             #[allow(unsafe_code)]
-            // SAFETY: Removes the notification center observer registered when `IosRuntime` was created.
+            // SAFETY: Removes notification center observers registered when `IosRuntime` was created.
             unsafe {
-                NSNotificationCenter::defaultCenter().removeObserver((*observer).as_ref());
+                center.removeObserver((*observer).as_ref());
             }
         }
         self.life.mark_closed();
@@ -389,14 +418,44 @@ thread_local! {
     static SCENE_WINDOW: RefCell<Option<Retained<UIWindow>>> = const { RefCell::new(None) };
 }
 
-fn with_runtime(f: impl FnOnce(&mut IosRuntime)) {
+fn with_runtime<R>(f: impl FnOnce(&mut IosRuntime) -> R) -> Option<R> {
     RUNTIME.with(|slot| {
         if let Ok(mut guard) = slot.try_borrow_mut()
             && let Some(runtime) = guard.as_mut()
         {
-            f(runtime);
+            Some(f(runtime))
+        } else {
+            None
         }
-    });
+    })
+}
+
+fn with_ime_document<R>(runtime: &mut IosRuntime, f: impl FnOnce(ImeDocument<'_>) -> R) -> R {
+    if let Some(state) = runtime.window.input_method_state() {
+        let text = state.text();
+        let sel = state.selection().range();
+        if let Some(preedit) = state.preedit() {
+            let prefix = &text[..sel.start];
+            let suffix = &text[sel.end..];
+            let pre_sel = preedit
+                .selection
+                .map_or(preedit.text.len()..preedit.text.len(), |s| s.range());
+            let doc = ImeDocument {
+                parts: [prefix, &preedit.text, suffix],
+                selection: (prefix.len() + pre_sel.start)..(prefix.len() + pre_sel.end),
+            };
+            return f(doc);
+        }
+        let doc = ImeDocument {
+            parts: [text, "", ""],
+            selection: sel,
+        };
+        return f(doc);
+    }
+    f(ImeDocument {
+        parts: ["", "", ""],
+        selection: 0..0,
+    })
 }
 
 fn read_color_scheme(traits: &UITraitCollection) -> Option<ColorScheme> {
@@ -407,6 +466,17 @@ fn read_color_scheme(traits: &UITraitCollection) -> Option<ColorScheme> {
         UIUserInterfaceStyle::Dark => Some(ColorScheme::Dark),
         UIUserInterfaceStyle::Light => Some(ColorScheme::Light),
         _ => None,
+    }
+}
+
+fn orientation_mask(orientation: ScreenOrientation) -> UIInterfaceOrientationMask {
+    match orientation {
+        ScreenOrientation::Automatic => UIInterfaceOrientationMask::All,
+        ScreenOrientation::Portrait => UIInterfaceOrientationMask::Portrait,
+        ScreenOrientation::Landscape => UIInterfaceOrientationMask::Landscape,
+        ScreenOrientation::ReversePortrait => UIInterfaceOrientationMask::PortraitUpsideDown,
+        ScreenOrientation::ReverseLandscape => UIInterfaceOrientationMask::LandscapeLeft,
+        ScreenOrientation::Locked => UIInterfaceOrientationMask::All,
     }
 }
 
@@ -433,6 +503,46 @@ fn refresh_view_geometry(runtime: &mut IosRuntime) {
     let insets = window_insets_from_safe_area(safe.top, safe.left, safe.bottom, safe.right);
     if runtime.life.set_insets(insets) {
         runtime.life.request_redraw();
+    }
+}
+
+fn sync_host_controls(runtime: &mut IosRuntime, mtm: MainThreadMarker) {
+    if runtime.life.take_system_bar_dirty() {
+        runtime.view_controller.setNeedsStatusBarAppearanceUpdate();
+    }
+    if runtime.life.take_orientation_dirty() {
+        let mask = orientation_mask(runtime.life.screen_orientation());
+        runtime
+            .view_controller
+            .setNeedsUpdateOfSupportedInterfaceOrientations();
+        if let Some(scene) = runtime.view.window().and_then(|win| win.windowScene()) {
+            let prefs = UIWindowSceneGeometryPreferencesIOS::initWithInterfaceOrientations(
+                mtm.alloc(),
+                mask,
+            );
+            scene.requestGeometryUpdateWithPreferences_errorHandler(&prefs, None);
+        }
+    }
+
+    let current_session = runtime.window.text_input_session();
+    let session_changed = current_session != runtime.active_text_session;
+    runtime.active_text_session = current_session;
+
+    let explicit_keyboard = runtime.life.take_soft_keyboard_request();
+    if let Some(show) = explicit_keyboard {
+        if show {
+            let _ = runtime.view.becomeFirstResponder();
+            runtime.view.reloadInputViews();
+        } else {
+            let _ = runtime.view.resignFirstResponder();
+        }
+    } else if session_changed {
+        if current_session.is_some() {
+            let _ = runtime.view.becomeFirstResponder();
+            runtime.view.reloadInputViews();
+        } else {
+            let _ = runtime.view.resignFirstResponder();
+        }
     }
 }
 
@@ -466,6 +576,8 @@ fn tick_runtime(frame_time: Option<Duration>, mtm: MainThreadMarker) {
         if needs_draw && !runtime.in_background {
             render_one_frame(runtime);
         }
+
+        sync_host_controls(runtime, mtm);
 
         let after_deadline = runtime.window.next_redraw();
         let redraw_pending = runtime.life.take_redraw_requested();
@@ -561,13 +673,454 @@ fn dispatch_touches(view: &SolorView, touches: &NSSet<UITouch>, phase: TouchPhas
     }
 }
 
+fn dispatch_presses(view: &SolorView, presses: &NSSet<UIPress>, state: KeyState) -> bool {
+    let mtm = MainThreadMarker::from(view);
+    let mut any_consumed = false;
+    let mut should_tick = false;
+    with_runtime(|runtime| {
+        for press in presses.iter() {
+            if let Some(key_event) = key_event_from_press(&press, state, mtm) {
+                match runtime.window.event(WindowEvent::Key(key_event)) {
+                    Ok(response) => {
+                        any_consumed |= response.consumed;
+                        if response.redraw {
+                            runtime.life.request_redraw();
+                        }
+                        should_tick = true;
+                    }
+                    Err(err) => {
+                        log::warn!("iOS hardware key dispatch failed: {err:#}");
+                    }
+                }
+            }
+        }
+    });
+    if should_tick {
+        tick_runtime(None, mtm);
+    }
+    any_consumed
+}
+
 define_class!(
     #[unsafe(super(UIView))]
     #[thread_kind = MainThreadOnly]
     #[name = "SolorView"]
     struct SolorView;
 
+    unsafe impl NSObjectProtocol for SolorView {}
+
+    unsafe impl UITextInputTraits for SolorView {
+        #[unsafe(method(keyboardType))]
+        fn keyboard_type(&self) -> UIKeyboardType {
+            let code = with_runtime(|runtime| {
+                keyboard_type_code(runtime.window.text_input_purpose())
+            })
+            .unwrap_or(0);
+            UIKeyboardType(code)
+        }
+
+        #[unsafe(method(returnKeyType))]
+        fn return_key_type(&self) -> UIReturnKeyType {
+            let code = with_runtime(|runtime| {
+                let session = runtime.window.text_input_session();
+                let action = session.and_then(|s| runtime.window.text_input_action(s));
+                let mode = runtime.window.text_input_mode();
+                return_key_type_code(action, mode)
+            })
+            .unwrap_or(0);
+            UIReturnKeyType(code)
+        }
+
+        #[unsafe(method(isSecureTextEntry))]
+        fn is_secure_text_entry(&self) -> bool {
+            with_runtime(|runtime| runtime.window.text_input_mode() == TextInputMode::Password)
+                .unwrap_or(false)
+        }
+    }
+
+    unsafe impl UIKeyInput for SolorView {
+        #[unsafe(method(hasText))]
+        fn has_text(&self) -> bool {
+            with_runtime(|runtime| {
+                runtime
+                    .window
+                    .input_method_state()
+                    .is_some_and(|state| !state.text().is_empty())
+            })
+            .unwrap_or(false)
+        }
+
+        #[unsafe(method(insertText:))]
+        fn insert_text(&self, text: &NSString) {
+            let mtm = MainThreadMarker::from(self);
+            let value = text.to_string();
+            with_runtime(|runtime| {
+                if value == "\n" {
+                    let mode = runtime.window.text_input_mode();
+                    if mode != TextInputMode::Multiline {
+                        if let Some(session) = runtime.window.text_input_session()
+                            && let Some(action) = runtime.window.text_input_action(session)
+                        {
+                            let _ = runtime.window.dispatch_text_input_action(session, action);
+                        } else {
+                            let _ = runtime.window.event(WindowEvent::Key(KeyEvent::new(
+                                Key::Named(NamedKey::Enter),
+                                KeyState::Down,
+                            )));
+                        }
+                        runtime.life.request_redraw();
+                        return;
+                    }
+                }
+                let _ = runtime
+                    .window
+                    .event(WindowEvent::TextInput(TextInputEvent::Commit(value)));
+                runtime.life.request_redraw();
+            });
+            tick_runtime(None, mtm);
+        }
+
+        #[unsafe(method(deleteBackward))]
+        fn delete_backward(&self) {
+            let mtm = MainThreadMarker::from(self);
+            with_runtime(|runtime| {
+                let _ = runtime.window.event(WindowEvent::Key(KeyEvent::new(
+                    Key::Named(NamedKey::Backspace),
+                    KeyState::Down,
+                )));
+                runtime.life.request_redraw();
+            });
+            tick_runtime(None, mtm);
+        }
+    }
+
+    unsafe impl UITextInput for SolorView {
+        #[unsafe(method_id(textInRange:))]
+        fn text_in_range(&self, range: &UITextRange) -> Option<Retained<NSString>> {
+            ime_text_in_range(range)
+        }
+
+        #[unsafe(method(replaceRange:withText:))]
+        fn replace_range_with_text(&self, range: &UITextRange, text: &NSString) {
+            let mtm = MainThreadMarker::from(self);
+            let replacement = text.to_string();
+            let offsets = range
+                .downcast_ref::<SolorTextRange>()
+                .map(SolorTextRange::offsets);
+            with_runtime(|runtime| {
+                if let Some((start_u16, end_u16)) = offsets
+                    && let Some(session) = runtime.window.text_input_session()
+                {
+                    let (start_byte, end_byte) = with_ime_document(runtime, |doc| {
+                        (
+                            doc.utf16_to_utf8_offset(start_u16),
+                            doc.utf16_to_utf8_offset(end_u16),
+                        )
+                    });
+                    let _ = runtime.window.edit_text_input(session, |state| {
+                        let len = state.text().len();
+                        let s = start_byte.min(len);
+                        let e = end_byte.min(len).max(s);
+                        state.select(TextSelection { anchor: s, head: e })?;
+                        Ok(true)
+                    });
+                }
+                let _ = runtime
+                    .window
+                    .event(WindowEvent::TextInput(TextInputEvent::Commit(replacement)));
+                runtime.life.request_redraw();
+            });
+            tick_runtime(None, mtm);
+        }
+
+        #[unsafe(method_id(selectedTextRange))]
+        fn selected_text_range(&self) -> Option<Retained<UITextRange>> {
+            ime_selected_text_range(MainThreadMarker::from(self))
+        }
+
+        #[unsafe(method(setSelectedTextRange:))]
+        fn set_selected_text_range(&self, selected_text_range: Option<&UITextRange>) {
+            let mtm = MainThreadMarker::from(self);
+            let Some(range) = selected_text_range.and_then(|r| r.downcast_ref::<SolorTextRange>())
+            else {
+                return;
+            };
+            let (start_u16, end_u16) = range.offsets();
+            with_runtime(|runtime| {
+                if let Some(session) = runtime.window.text_input_session() {
+                    let (s, e) = with_ime_document(runtime, |doc| {
+                        (
+                            doc.utf16_to_utf8_offset(start_u16),
+                            doc.utf16_to_utf8_offset(end_u16),
+                        )
+                    });
+                    let _ = runtime.window.edit_text_input(session, |state| {
+                        let len = state.text().len();
+                        let s = s.min(len);
+                        let e = e.min(len).max(s);
+                        state.select(TextSelection { anchor: s, head: e })?;
+                        Ok(true)
+                    });
+                    runtime.life.request_redraw();
+                }
+            });
+            tick_runtime(None, mtm);
+        }
+
+        #[unsafe(method_id(markedTextRange))]
+        fn marked_text_range(&self) -> Option<Retained<UITextRange>> {
+            ime_marked_text_range(MainThreadMarker::from(self))
+        }
+
+        #[unsafe(method_id(markedTextStyle))]
+        fn marked_text_style(
+            &self,
+        ) -> Option<Retained<NSDictionary<NSAttributedStringKey, AnyObject>>> {
+            with_runtime(|runtime| runtime.marked_text_style.clone()).flatten()
+        }
+
+        #[unsafe(method(setMarkedTextStyle:))]
+        unsafe fn set_marked_text_style(
+            &self,
+            marked_text_style: Option<&NSDictionary<NSAttributedStringKey, AnyObject>>,
+        ) {
+            with_runtime(|runtime| {
+                runtime.marked_text_style = marked_text_style.map(Retained::from);
+            });
+        }
+
+        #[unsafe(method(setMarkedText:selectedRange:))]
+        fn set_marked_text(&self, marked_text: Option<&NSString>, selected_range: NSRange) {
+            let mtm = MainThreadMarker::from(self);
+            let text = marked_text.map(|s| s.to_string()).unwrap_or_default();
+            let selection = if text.is_empty() {
+                None
+            } else {
+                let bytes = utf16_range_to_utf8(&text, selected_range.location, selected_range.length);
+                Some(TextSelection {
+                    anchor: bytes.start,
+                    head: bytes.end,
+                })
+            };
+            with_runtime(|runtime| {
+                let _ = runtime
+                    .window
+                    .event(WindowEvent::TextInput(TextInputEvent::Preedit(Preedit {
+                        text,
+                        selection,
+                    })));
+                runtime.life.request_redraw();
+            });
+            tick_runtime(None, mtm);
+        }
+
+        #[unsafe(method(unmarkText))]
+        fn unmark_text(&self) {
+            let mtm = MainThreadMarker::from(self);
+            with_runtime(|runtime| {
+                let committed = runtime
+                    .window
+                    .input_method_state()
+                    .and_then(|state| state.preedit())
+                    .map(|p| p.text.clone());
+                if let Some(text) = committed
+                    && !text.is_empty()
+                {
+                    let _ = runtime
+                        .window
+                        .event(WindowEvent::TextInput(TextInputEvent::Commit(text)));
+                } else {
+                    let _ = runtime
+                        .window
+                        .event(WindowEvent::TextInput(TextInputEvent::Preedit(Preedit {
+                            text: String::new(),
+                            selection: None,
+                        })));
+                }
+                runtime.life.request_redraw();
+            });
+            tick_runtime(None, mtm);
+        }
+
+        #[unsafe(method_id(beginningOfDocument))]
+        fn beginning_of_document(&self) -> Retained<UITextPosition> {
+            Retained::into_super(SolorTextPosition::new(0, MainThreadMarker::from(self)))
+        }
+
+        #[unsafe(method_id(endOfDocument))]
+        fn end_of_document(&self) -> Retained<UITextPosition> {
+            let len = with_runtime(|runtime| {
+                with_ime_document(runtime, |doc| doc.utf16_len_total())
+            })
+            .unwrap_or(0);
+            Retained::into_super(SolorTextPosition::new(len, MainThreadMarker::from(self)))
+        }
+
+        #[unsafe(method_id(textRangeFromPosition:toPosition:))]
+        fn text_range_from_position_to_position(
+            &self,
+            from_position: &UITextPosition,
+            to_position: &UITextPosition,
+        ) -> Option<Retained<UITextRange>> {
+            ime_range_from_positions(from_position, to_position, MainThreadMarker::from(self))
+        }
+
+        #[unsafe(method_id(positionFromPosition:offset:))]
+        fn position_from_position_offset(
+            &self,
+            position: &UITextPosition,
+            offset: NSInteger,
+        ) -> Option<Retained<UITextPosition>> {
+            ime_position_offset(position, offset, MainThreadMarker::from(self))
+        }
+
+        #[unsafe(method_id(positionFromPosition:inDirection:offset:))]
+        fn position_from_position_in_direction_offset(
+            &self,
+            position: &UITextPosition,
+            direction: UITextLayoutDirection,
+            offset: NSInteger,
+        ) -> Option<Retained<UITextPosition>> {
+            let signed = match direction {
+                UITextLayoutDirection::Left | UITextLayoutDirection::Up => -offset,
+                _ => offset,
+            };
+            ime_position_offset(position, signed, MainThreadMarker::from(self))
+        }
+
+        #[unsafe(method(comparePosition:toPosition:))]
+        fn compare_position_to_position(
+            &self,
+            position: &UITextPosition,
+            other: &UITextPosition,
+        ) -> NSComparisonResult {
+            let a = position
+                .downcast_ref::<SolorTextPosition>()
+                .map_or(0, SolorTextPosition::offset);
+            let b = other
+                .downcast_ref::<SolorTextPosition>()
+                .map_or(0, SolorTextPosition::offset);
+            match a.cmp(&b) {
+                std::cmp::Ordering::Less => NSComparisonResult::Ascending,
+                std::cmp::Ordering::Equal => NSComparisonResult::Same,
+                std::cmp::Ordering::Greater => NSComparisonResult::Descending,
+            }
+        }
+
+        #[unsafe(method(offsetFromPosition:toPosition:))]
+        fn offset_from_position_to_position(
+            &self,
+            from: &UITextPosition,
+            to_position: &UITextPosition,
+        ) -> NSInteger {
+            let a = from
+                .downcast_ref::<SolorTextPosition>()
+                .map_or(0, SolorTextPosition::offset) as isize;
+            let b = to_position
+                .downcast_ref::<SolorTextPosition>()
+                .map_or(0, SolorTextPosition::offset) as isize;
+            b.saturating_sub(a)
+        }
+
+        #[unsafe(method_id(inputDelegate))]
+        fn input_delegate(&self) -> Option<Retained<ProtocolObject<dyn UITextInputDelegate>>> {
+            with_runtime(|runtime| runtime.input_delegate.clone()).flatten()
+        }
+
+        #[unsafe(method(setInputDelegate:))]
+        fn set_input_delegate(
+            &self,
+            input_delegate: Option<&ProtocolObject<dyn UITextInputDelegate>>,
+        ) {
+            with_runtime(|runtime| {
+                runtime.input_delegate = input_delegate.map(Retained::from);
+            });
+        }
+
+        #[unsafe(method_id(tokenizer))]
+        fn tokenizer(&self) -> Retained<ProtocolObject<dyn UITextInputTokenizer>> {
+            ime_tokenizer(self, MainThreadMarker::from(self))
+        }
+
+        #[unsafe(method_id(positionWithinRange:farthestInDirection:))]
+        fn position_within_range_farthest_in_direction(
+            &self,
+            range: &UITextRange,
+            direction: UITextLayoutDirection,
+        ) -> Option<Retained<UITextPosition>> {
+            ime_position_in_range(range, direction, MainThreadMarker::from(self))
+        }
+
+        #[unsafe(method_id(characterRangeByExtendingPosition:inDirection:))]
+        fn character_range_by_extending_position_in_direction(
+            &self,
+            position: &UITextPosition,
+            direction: UITextLayoutDirection,
+        ) -> Option<Retained<UITextRange>> {
+            ime_extend_position(position, direction, MainThreadMarker::from(self))
+        }
+
+        #[unsafe(method(baseWritingDirectionForPosition:inDirection:))]
+        fn base_writing_direction(
+            &self,
+            _position: &UITextPosition,
+            _direction: UITextStorageDirection,
+        ) -> NSWritingDirection {
+            NSWritingDirection::LeftToRight
+        }
+
+        #[unsafe(method(setBaseWritingDirection:forRange:))]
+        fn set_base_writing_direction(
+            &self,
+            _writing_direction: NSWritingDirection,
+            _range: &UITextRange,
+        ) {
+        }
+
+        #[unsafe(method(firstRectForRange:))]
+        fn first_rect_for_range(&self, _range: &UITextRange) -> CGRect {
+            caret_rect_from_runtime()
+        }
+
+        #[unsafe(method(caretRectForPosition:))]
+        fn caret_rect_for_position(&self, _position: &UITextPosition) -> CGRect {
+            caret_rect_from_runtime()
+        }
+
+        #[unsafe(method_id(selectionRectsForRange:))]
+        fn selection_rects_for_range(
+            &self,
+            _range: &UITextRange,
+        ) -> Retained<NSArray<UITextSelectionRect>> {
+            NSArray::new()
+        }
+
+        #[unsafe(method_id(closestPositionToPoint:))]
+        fn closest_position_to_point(&self, _point: CGPoint) -> Option<Retained<UITextPosition>> {
+            ime_closest_position(MainThreadMarker::from(self))
+        }
+
+        #[unsafe(method_id(closestPositionToPoint:withinRange:))]
+        fn closest_position_to_point_within_range(
+            &self,
+            _point: CGPoint,
+            _range: &UITextRange,
+        ) -> Option<Retained<UITextPosition>> {
+            ime_closest_position(MainThreadMarker::from(self))
+        }
+
+        #[unsafe(method_id(characterRangeAtPoint:))]
+        fn character_range_at_point(&self, _point: CGPoint) -> Option<Retained<UITextRange>> {
+            ime_selected_text_range(MainThreadMarker::from(self))
+        }
+    }
+
     impl SolorView {
+        #[unsafe(method(canBecomeFirstResponder))]
+        fn can_become_first_responder(&self) -> bool {
+            true
+        }
+
         #[unsafe(method(layoutSubviews))]
         fn layout_subviews(&self) {
             #[allow(unsafe_code)]
@@ -590,13 +1143,15 @@ define_class!(
             let mtm = MainThreadMarker::from(self);
             let safe = self.safeAreaInsets();
             let insets = window_insets_from_safe_area(safe.top, safe.left, safe.bottom, safe.right);
-            let mut changed = false;
-            with_runtime(|runtime| {
+            let changed = with_runtime(|runtime| {
                 if runtime.life.set_insets(insets) {
                     runtime.life.request_redraw();
-                    changed = true;
+                    true
+                } else {
+                    false
                 }
-            });
+            })
+            .unwrap_or(false);
             if changed {
                 tick_runtime(None, mtm);
             }
@@ -611,13 +1166,15 @@ define_class!(
             }
             let mtm = MainThreadMarker::from(self);
             let scheme = read_color_scheme(&self.traitCollection());
-            let mut changed = false;
-            with_runtime(|runtime| {
+            let changed = with_runtime(|runtime| {
                 if runtime.life.set_color_scheme(scheme) {
                     runtime.life.request_redraw();
-                    changed = true;
+                    true
+                } else {
+                    false
                 }
-            });
+            })
+            .unwrap_or(false);
             if changed {
                 tick_runtime(None, mtm);
             }
@@ -642,8 +1199,162 @@ define_class!(
         fn touches_cancelled(&self, touches: &NSSet<UITouch>, _event: Option<&UIEvent>) {
             dispatch_touches(self, touches, TouchPhase::Cancelled);
         }
+
+        #[unsafe(method(pressesBegan:withEvent:))]
+        fn presses_began(&self, presses: &NSSet<UIPress>, event: Option<&UIPressesEvent>) {
+            if !dispatch_presses(self, presses, KeyState::Down) {
+                #[allow(unsafe_code)]
+                // SAFETY: Forwarding unhandled hardware key presses to `UIResponder`.
+                unsafe {
+                    let _: () = msg_send![super(self), pressesBegan: presses, withEvent: event];
+                }
+            }
+        }
+
+        #[unsafe(method(pressesEnded:withEvent:))]
+        fn presses_ended(&self, presses: &NSSet<UIPress>, event: Option<&UIPressesEvent>) {
+            if !dispatch_presses(self, presses, KeyState::Up) {
+                #[allow(unsafe_code)]
+                // SAFETY: Forwarding unhandled hardware key releases to `UIResponder`.
+                unsafe {
+                    let _: () = msg_send![super(self), pressesEnded: presses, withEvent: event];
+                }
+            }
+        }
+
+        #[unsafe(method(pressesCancelled:withEvent:))]
+        fn presses_cancelled(&self, presses: &NSSet<UIPress>, event: Option<&UIPressesEvent>) {
+            let _ = dispatch_presses(self, presses, KeyState::Up);
+            #[allow(unsafe_code)]
+            // SAFETY: Forwarding cancelled presses to `UIResponder`.
+            unsafe {
+                let _: () = msg_send![super(self), pressesCancelled: presses, withEvent: event];
+            }
+        }
     }
 );
+
+fn ime_text_in_range(range: &UITextRange) -> Option<Retained<NSString>> {
+    let (start, end) = range.downcast_ref::<SolorTextRange>()?.offsets();
+    let text =
+        with_runtime(|runtime| with_ime_document(runtime, |doc| doc.substring_utf16(start..end)))?;
+    Some(NSString::from_str(&text))
+}
+
+fn ime_selected_text_range(mtm: MainThreadMarker) -> Option<Retained<UITextRange>> {
+    let range =
+        with_runtime(|runtime| with_ime_document(runtime, |doc| doc.selected_utf16_range()))?;
+    Some(Retained::into_super(SolorTextRange::new(
+        range.start,
+        range.end,
+        mtm,
+    )))
+}
+
+fn ime_marked_text_range(mtm: MainThreadMarker) -> Option<Retained<UITextRange>> {
+    let range = with_runtime(|runtime| with_ime_document(runtime, |doc| doc.marked_utf16_range()))
+        .flatten()?;
+    Some(Retained::into_super(SolorTextRange::new(
+        range.start,
+        range.end,
+        mtm,
+    )))
+}
+
+fn ime_range_from_positions(
+    from_position: &UITextPosition,
+    to_position: &UITextPosition,
+    mtm: MainThreadMarker,
+) -> Option<Retained<UITextRange>> {
+    let from = from_position.downcast_ref::<SolorTextPosition>()?.offset();
+    let to = to_position.downcast_ref::<SolorTextPosition>()?.offset();
+    Some(Retained::into_super(SolorTextRange::new(from, to, mtm)))
+}
+
+fn ime_position_offset(
+    position: &UITextPosition,
+    offset: NSInteger,
+    mtm: MainThreadMarker,
+) -> Option<Retained<UITextPosition>> {
+    let base = position.downcast_ref::<SolorTextPosition>()?.offset();
+    let total = with_runtime(|runtime| with_ime_document(runtime, |doc| doc.utf16_len_total()))
+        .unwrap_or(0);
+    let next = base.checked_add_signed(offset)?;
+    (next <= total).then(|| Retained::into_super(SolorTextPosition::new(next, mtm)))
+}
+
+fn ime_tokenizer(
+    view: &SolorView,
+    mtm: MainThreadMarker,
+) -> Retained<ProtocolObject<dyn UITextInputTokenizer>> {
+    if let Some(existing) = with_runtime(|runtime| runtime.tokenizer.clone()).flatten() {
+        return existing;
+    }
+    #[allow(unsafe_code)]
+    // SAFETY: `SolorView` inherits from `UIView` -> `UIResponder` and conforms to `UITextInput`.
+    let created = unsafe { UITextInputStringTokenizer::initWithTextInput(mtm.alloc(), view) };
+    let proto: Retained<ProtocolObject<dyn UITextInputTokenizer>> =
+        ProtocolObject::from_retained(created);
+    let stored = proto.clone();
+    with_runtime(|runtime| {
+        runtime.tokenizer = Some(stored);
+    });
+    proto
+}
+
+fn ime_position_in_range(
+    range: &UITextRange,
+    direction: UITextLayoutDirection,
+    mtm: MainThreadMarker,
+) -> Option<Retained<UITextPosition>> {
+    let (start, end) = range.downcast_ref::<SolorTextRange>()?.offsets();
+    let offset = match direction {
+        UITextLayoutDirection::Left | UITextLayoutDirection::Up => start,
+        _ => end,
+    };
+    Some(Retained::into_super(SolorTextPosition::new(offset, mtm)))
+}
+
+fn ime_extend_position(
+    position: &UITextPosition,
+    direction: UITextLayoutDirection,
+    mtm: MainThreadMarker,
+) -> Option<Retained<UITextRange>> {
+    let offset = position.downcast_ref::<SolorTextPosition>()?.offset();
+    let total = with_runtime(|runtime| with_ime_document(runtime, |doc| doc.utf16_len_total()))
+        .unwrap_or(0);
+    let (start, end) = match direction {
+        UITextLayoutDirection::Left | UITextLayoutDirection::Up => (0, offset),
+        _ => (offset, total),
+    };
+    Some(Retained::into_super(SolorTextRange::new(start, end, mtm)))
+}
+
+fn ime_closest_position(mtm: MainThreadMarker) -> Option<Retained<UITextPosition>> {
+    let offset =
+        with_runtime(|runtime| with_ime_document(runtime, |doc| doc.selected_utf16_range().end))
+            .unwrap_or(0);
+    Some(Retained::into_super(SolorTextPosition::new(offset, mtm)))
+}
+
+fn caret_rect_from_runtime() -> CGRect {
+    with_runtime(|runtime| {
+        runtime
+            .window
+            .caret_bounds()
+            .map(|caret| {
+                CGRect::new(
+                    CGPoint::new(f64::from(caret.origin.x), f64::from(caret.origin.y)),
+                    CGSize::new(
+                        f64::from(caret.size.width).max(1.0),
+                        f64::from(caret.size.height).max(16.0),
+                    ),
+                )
+            })
+            .unwrap_or(CGRect::new(CGPoint::new(0.0, 0.0), CGSize::new(1.0, 18.0)))
+    })
+    .unwrap_or(CGRect::new(CGPoint::new(0.0, 0.0), CGSize::new(1.0, 18.0)))
+}
 
 impl SolorView {
     fn new(frame: CGRect, background: WindowBackground, mtm: MainThreadMarker) -> Retained<Self> {
@@ -667,6 +1378,26 @@ define_class!(
     #[thread_kind = MainThreadOnly]
     #[name = "SolorViewController"]
     struct SolorViewController;
+
+    impl SolorViewController {
+        #[unsafe(method(preferredStatusBarStyle))]
+        fn preferred_status_bar_style(&self) -> UIStatusBarStyle {
+            let style = with_runtime(|runtime| runtime.life.system_bar_appearance().status)
+                .unwrap_or(SystemBarStyle::Automatic);
+            match style {
+                SystemBarStyle::Automatic => UIStatusBarStyle::Default,
+                SystemBarStyle::Light => UIStatusBarStyle::LightContent,
+                SystemBarStyle::Dark => UIStatusBarStyle::DarkContent,
+            }
+        }
+
+        #[unsafe(method(supportedInterfaceOrientations))]
+        fn supported_interface_orientations(&self) -> UIInterfaceOrientationMask {
+            let orientation = with_runtime(|runtime| runtime.life.screen_orientation())
+                .unwrap_or(ScreenOrientation::Automatic);
+            orientation_mask(orientation)
+        }
+    }
 );
 
 impl SolorViewController {
@@ -717,6 +1448,7 @@ define_class!(
             with_runtime(|runtime| {
                 runtime.in_background = false;
                 runtime.life.set_active(true);
+                let _ = runtime.window.event(WindowEvent::KeyboardFocus(true));
                 runtime.life.request_redraw();
             });
             tick_runtime(None, mtm);
@@ -729,6 +1461,7 @@ define_class!(
                 for cancel in runtime.touches.cancel_all() {
                     let _ = runtime.window.event(WindowEvent::Pointer(cancel));
                 }
+                let _ = runtime.window.event(WindowEvent::KeyboardFocus(false));
                 runtime.life.set_active(false);
             });
             tick_runtime(None, mtm);
@@ -813,6 +1546,56 @@ define_class!(
     }
 );
 
+fn handle_keyboard_frame_notification(note: &NSNotification, hiding: bool) {
+    let overlap = if hiding {
+        0.0
+    } else {
+        #[allow(unsafe_code)]
+        // SAFETY: `UIKeyboardFrameEndUserInfoKey` is a static UIKit constant.
+        let key = unsafe { UIKeyboardFrameEndUserInfoKey };
+        note.userInfo()
+            .and_then(|info| info.objectForKey(key))
+            .and_then(|obj| obj.downcast::<NSValue>().ok())
+            .map(|val| {
+                #[allow(unsafe_code)]
+                // SAFETY: `UIKeyboardFrameEndUserInfoKey` holds a boxed `CGRect` `NSValue`.
+                let kb_rect = unsafe { val.CGRectValue() };
+                with_runtime(|runtime| {
+                    let view_rect = runtime.view.convertRect_toView(runtime.view.bounds(), None);
+                    compute_keyboard_overlap(
+                        (
+                            view_rect.origin.x,
+                            view_rect.origin.y,
+                            view_rect.size.width,
+                            view_rect.size.height,
+                        ),
+                        (
+                            kb_rect.origin.x,
+                            kb_rect.origin.y,
+                            kb_rect.size.width,
+                            kb_rect.size.height,
+                        ),
+                    )
+                })
+                .unwrap_or(0.0)
+            })
+            .unwrap_or(0.0)
+    };
+
+    let changed = with_runtime(|runtime| {
+        if runtime.life.set_ime_bottom(overlap) {
+            runtime.life.request_redraw();
+            true
+        } else {
+            false
+        }
+    })
+    .unwrap_or(false);
+    if changed && let Some(mtm) = MainThreadMarker::new() {
+        tick_runtime(None, mtm);
+    }
+}
+
 fn setup_window_scene(
     window_scene: &UIWindowScene,
     pending: PendingApp,
@@ -856,6 +1639,7 @@ fn setup_window_scene(
         .renderer_mut()
         .attach_view(&view, scale, &wake, &life)?;
     window.renderer().sync_layer_geometry(view.bounds(), scale);
+    let _ = window.event(WindowEvent::KeyboardFocus(true));
 
     let tick_guard = TickGuard::install(
         Box::new(move || {
@@ -876,29 +1660,68 @@ fn setup_window_scene(
         mtm,
     );
 
+    let center = NSNotificationCenter::defaultCenter();
+    let mut observers = Vec::with_capacity(3);
+
     let motion_block = RcBlock::new(|_note: NonNull<NSNotification>| {
         let reduced = UIAccessibilityIsReduceMotionEnabled();
-        let mut changed = false;
-        with_runtime(|runtime| {
+        let changed = with_runtime(|runtime| {
             if runtime.life.set_reduced_motion(reduced) {
                 runtime.life.request_redraw();
-                changed = true;
+                true
+            } else {
+                false
             }
-        });
+        })
+        .unwrap_or(false);
         if changed && let Some(mtm) = MainThreadMarker::new() {
             tick_runtime(None, mtm);
         }
     });
     #[allow(unsafe_code)]
     // SAFETY: Notification observer is stored in `IosRuntime` and removed in `Drop`.
-    let motion_observer = unsafe {
-        NSNotificationCenter::defaultCenter().addObserverForName_object_queue_usingBlock(
+    observers.push(unsafe {
+        center.addObserverForName_object_queue_usingBlock(
             Some(UIAccessibilityReduceMotionStatusDidChangeNotification),
             None,
             None,
             &motion_block,
         )
-    };
+    });
+
+    let kb_change_block = RcBlock::new(|note: NonNull<NSNotification>| {
+        #[allow(unsafe_code)]
+        // SAFETY: `note` is a valid `NSNotification` passed by `NSNotificationCenter`.
+        let note = unsafe { note.as_ref() };
+        handle_keyboard_frame_notification(note, false);
+    });
+    #[allow(unsafe_code)]
+    // SAFETY: `UIKeyboardWillChangeFrameNotification` is a static UIKit constant.
+    observers.push(unsafe {
+        center.addObserverForName_object_queue_usingBlock(
+            Some(UIKeyboardWillChangeFrameNotification),
+            None,
+            None,
+            &kb_change_block,
+        )
+    });
+
+    let kb_hide_block = RcBlock::new(|note: NonNull<NSNotification>| {
+        #[allow(unsafe_code)]
+        // SAFETY: `note` is a valid `NSNotification` passed by `NSNotificationCenter`.
+        let note = unsafe { note.as_ref() };
+        handle_keyboard_frame_notification(note, true);
+    });
+    #[allow(unsafe_code)]
+    // SAFETY: `UIKeyboardWillHideNotification` is a static UIKit constant.
+    observers.push(unsafe {
+        center.addObserverForName_object_queue_usingBlock(
+            Some(UIKeyboardWillHideNotification),
+            None,
+            None,
+            &kb_hide_block,
+        )
+    });
 
     let viewport = viewport_size_from_bounds(view.bounds().size.width, view.bounds().size.height);
     let runtime = IosRuntime {
@@ -906,6 +1729,7 @@ fn setup_window_scene(
         wake,
         waker,
         window,
+        view_controller,
         view,
         display_link,
         redraw_timer: RedrawTimer::default(),
@@ -914,8 +1738,12 @@ fn setup_window_scene(
         scale,
         wants_animation: false,
         in_background: false,
+        active_text_session: None,
+        input_delegate: None,
+        marked_text_style: None,
+        tokenizer: None,
         _tick_guard: tick_guard,
-        motion_observer: Some(motion_observer),
+        observers,
     };
     RUNTIME.with(|slot| {
         *slot.borrow_mut() = Some(runtime);
@@ -938,7 +1766,7 @@ fn launch_ui_application(pending: PendingApp) -> Result<()> {
 
 fn mount_and_launch<R: Render>(
     options: WindowOptions<'_>,
-    ui: Ui,
+    mut ui: Ui,
     root: impl FnOnce(WindowHandle) -> R,
     #[cfg(feature = "gpu")] requirements: Option<solor_render_gpu::GpuRequirements>,
 ) -> Result<()> {
@@ -956,6 +1784,10 @@ fn mount_and_launch<R: Render>(
         requested != Renderer::Gpu,
         "GPU rendering requires enabling the `gpu` feature on `solor-ios`"
     );
+
+    if !ui.clipboard().is_available() {
+        ui.set_clipboard(Rc::new(IosClipboard));
+    }
 
     let wake = IosWake::new();
     let wake_for_life = wake.clone();

@@ -55,6 +55,32 @@ fn deduplicates_insets_scheme_motion_and_tracks_frame_stats() {
     assert_eq!(stats.rendered, 2);
     assert_eq!(stats.submitted, 1);
 
+    // IME insets persist across safe-area refreshes.
+    assert!(life.set_ime_bottom(300.0));
+    assert_eq!(life.insets().unwrap().ime.bottom, solor::px(300.0));
+    assert!(life.set_insets(window_insets_from_safe_area(47.0, 0.0, 34.0, 0.0)));
+    assert_eq!(life.insets().unwrap().safe_area.top, solor::px(47.0));
+    assert_eq!(life.insets().unwrap().ime.bottom, solor::px(300.0));
+
+    // System bar, screen orientation, and soft keyboard requests set dirty flags and wake.
+    let bar = SystemBarAppearance {
+        status: solor::platform::SystemBarStyle::Light,
+        navigation: solor::platform::SystemBarStyle::Automatic,
+    };
+    life.set_system_bar_appearance(bar).expect("set bar");
+    assert_eq!(life.system_bar_appearance(), bar);
+    assert!(life.take_system_bar_dirty());
+    assert!(!life.take_system_bar_dirty());
+
+    life.set_screen_orientation(ScreenOrientation::Landscape)
+        .expect("set orientation");
+    assert_eq!(life.screen_orientation(), ScreenOrientation::Landscape);
+    assert!(life.take_orientation_dirty());
+
+    life.set_soft_keyboard_visible(true).expect("show keyboard");
+    assert_eq!(life.take_soft_keyboard_request(), Some(true));
+    assert_eq!(life.take_soft_keyboard_request(), None);
+
     life.close();
     assert!(!life.is_open());
     assert_eq!(life.insets(), None);

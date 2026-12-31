@@ -1,10 +1,13 @@
-//! UI-thread lifecycle, insets, appearance, and frame statistics for an iOS window.
+//! UI-thread lifecycle, insets, appearance, orientation, haptics, and frame statistics for iOS.
+use crate::insets::with_ime_bottom;
 use solor::platform::{
-    ColorScheme, FrameSchedule, FrameStats, PlatformWindow, TitleBarControls, WindowHandle,
-    WindowInsets, WindowListeners, WindowState, WindowSubscription,
+    ColorScheme, FrameSchedule, FrameStats, HapticFeedback, PlatformWindow, ScreenOrientation,
+    SystemBarAppearance, TitleBarControls, WindowHandle, WindowInsets, WindowListeners,
+    WindowState, WindowSubscription,
 };
 use std::{
     cell::{Cell, OnceCell, RefCell},
+    io,
     rc::Rc,
 };
 
@@ -20,11 +23,17 @@ pub(crate) struct WindowLife {
     state: Cell<WindowState>,
     state_listeners: WindowListeners<WindowState>,
     insets: Cell<Option<WindowInsets>>,
+    ime_bottom: Cell<f64>,
     inset_listeners: WindowListeners<WindowInsets>,
     reduced_motion: Cell<bool>,
     motion_listeners: WindowListeners<bool>,
     color_scheme: Cell<Option<ColorScheme>>,
     color_scheme_listeners: WindowListeners<Option<ColorScheme>>,
+    system_bar_appearance: Cell<SystemBarAppearance>,
+    system_bar_dirty: Cell<bool>,
+    screen_orientation: Cell<ScreenOrientation>,
+    orientation_dirty: Cell<bool>,
+    soft_keyboard_request: Cell<Option<bool>>,
     rendered_frames: Cell<u64>,
     submitted_frames: Cell<u64>,
     close_guard: RefCell<Option<Rc<dyn Fn() -> bool>>>,
@@ -49,11 +58,17 @@ impl WindowLife {
             }),
             state_listeners: WindowListeners::default(),
             insets: Cell::new(None),
+            ime_bottom: Cell::new(0.0),
             inset_listeners: WindowListeners::default(),
             reduced_motion: Cell::new(false),
             motion_listeners: WindowListeners::default(),
             color_scheme: Cell::new(None),
             color_scheme_listeners: WindowListeners::default(),
+            system_bar_appearance: Cell::new(SystemBarAppearance::default()),
+            system_bar_dirty: Cell::new(false),
+            screen_orientation: Cell::new(ScreenOrientation::Automatic),
+            orientation_dirty: Cell::new(false),
+            soft_keyboard_request: Cell::new(None),
             rendered_frames: Cell::new(0),
             submitted_frames: Cell::new(0),
             close_guard: RefCell::new(None),
@@ -88,14 +103,58 @@ impl WindowLife {
         }
     }
 
-    /// Updates safe area / host insets and notifies observers when changed.
-    pub(crate) fn set_insets(&self, insets: WindowInsets) -> bool {
-        if self.insets.replace(Some(insets)) != Some(insets) {
-            self.inset_listeners.notify(insets);
+    /// Updates safe area insets while preserving the current software keyboard IME inset.
+    pub(crate) fn set_insets(&self, safe_area_insets: WindowInsets) -> bool {
+        let merged = with_ime_bottom(safe_area_insets, self.ime_bottom.get());
+        if self.insets.replace(Some(merged)) != Some(merged) {
+            self.inset_listeners.notify(merged);
             true
         } else {
             false
         }
+    }
+
+    /// Updates the software keyboard bottom overlap in logical points and notifies observers.
+    pub(crate) fn set_ime_bottom(&self, bottom: f64) -> bool {
+        let clamped = if bottom.is_finite() && bottom > 0.0 {
+            bottom
+        } else {
+            0.0
+        };
+        self.ime_bottom.set(clamped);
+        let base = self.insets.get().unwrap_or_default();
+        let merged = with_ime_bottom(base, clamped);
+        if self.insets.replace(Some(merged)) != Some(merged) {
+            self.inset_listeners.notify(merged);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Returns the currently requested system bar appearance.
+    pub(crate) fn system_bar_appearance(&self) -> SystemBarAppearance {
+        self.system_bar_appearance.get()
+    }
+
+    /// Returns and clears whether system bar appearance changed since last flush.
+    pub(crate) fn take_system_bar_dirty(&self) -> bool {
+        self.system_bar_dirty.replace(false)
+    }
+
+    /// Returns the currently requested screen orientation.
+    pub(crate) fn screen_orientation(&self) -> ScreenOrientation {
+        self.screen_orientation.get()
+    }
+
+    /// Returns and clears whether screen orientation changed since last flush.
+    pub(crate) fn take_orientation_dirty(&self) -> bool {
+        self.orientation_dirty.replace(false)
+    }
+
+    /// Returns and clears any explicit software keyboard show/hide request.
+    pub(crate) fn take_soft_keyboard_request(&self) -> Option<bool> {
+        self.soft_keyboard_request.take()
     }
 
     /// Updates the system color scheme and notifies observers when changed.
@@ -173,6 +232,55 @@ impl PlatformWindow for WindowLife {
 
     fn is_open(&self) -> bool {
         self.open.get()
+    }
+
+    fn set_system_bar_appearance(&self, appearance: SystemBarAppearance) -> io::Result<()> {
+        if !self.open.get() {
+            return Err(io::Error::new(io::ErrorKind::BrokenPipe, "window closed"));
+        }
+        if self.system_bar_appearance.replace(appearance) != appearance {
+            self.system_bar_dirty.set(true);
+            (self.on_wake)();
+        }
+        Ok(())
+    }
+
+    fn set_screen_orientation(&self, orientation: ScreenOrientation) -> io::Result<()> {
+        if !self.open.get() {
+            return Err(io::Error::new(io::ErrorKind::BrokenPipe, "window closed"));
+        }
+        if self.screen_orientation.replace(orientation) != orientation {
+            self.orientation_dirty.set(true);
+            (self.on_wake)();
+        }
+        Ok(())
+    }
+
+    fn set_soft_keyboard_visible(&self, visible: bool) -> io::Result<()> {
+        if !self.open.get() {
+            return Err(io::Error::new(io::ErrorKind::BrokenPipe, "window closed"));
+        }
+        self.soft_keyboard_request.set(Some(visible));
+        (self.on_wake)();
+        Ok(())
+    }
+
+    fn perform_haptic_feedback(&self, feedback: HapticFeedback) -> bool {
+        #[cfg(target_os = "ios")]
+        {
+            if !self.open.get() {
+                return false;
+            }
+            if let Some(mtm) = objc2::MainThreadMarker::new() {
+                return crate::haptics::perform_haptic(feedback, mtm);
+            }
+            false
+        }
+        #[cfg(not(target_os = "ios"))]
+        {
+            let _ = feedback;
+            false
+        }
     }
 
     fn title_bar_controls(&self) -> TitleBarControls {

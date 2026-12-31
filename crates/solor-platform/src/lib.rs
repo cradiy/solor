@@ -70,7 +70,11 @@ pub fn attach_system_clipboard(ui: &mut Ui) {
     if !ui.clipboard().is_available() {
         ui.set_clipboard(std::rc::Rc::new(solor_macos::MacClipboard));
     }
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    #[cfg(target_os = "ios")]
+    if !ui.clipboard().is_available() {
+        ui.set_clipboard(std::rc::Rc::new(solor_ios::IosClipboard));
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "ios")))]
     let _ = ui;
 }
 
@@ -273,6 +277,10 @@ pub fn app_lifecycle() -> Result<AppLifecycle> {
     {
         solor_macos::app_lifecycle()
     }
+    #[cfg(target_os = "ios")]
+    {
+        solor_ios::app_lifecycle()
+    }
     #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
     {
         solor_web::app_lifecycle()
@@ -281,6 +289,7 @@ pub fn app_lifecycle() -> Result<AppLifecycle> {
         target_os = "windows",
         target_os = "android",
         target_os = "macos",
+        target_os = "ios",
         all(target_arch = "wasm32", target_os = "unknown")
     )))]
     {
@@ -308,6 +317,10 @@ pub fn observe_app_lifecycle(
     {
         solor_macos::observe_app_lifecycle(listener)
     }
+    #[cfg(target_os = "ios")]
+    {
+        solor_ios::observe_app_lifecycle(listener)
+    }
     #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
     {
         solor_web::observe_app_lifecycle(listener)
@@ -316,6 +329,7 @@ pub fn observe_app_lifecycle(
         target_os = "windows",
         target_os = "android",
         target_os = "macos",
+        target_os = "ios",
         all(target_arch = "wasm32", target_os = "unknown")
     )))]
     {
