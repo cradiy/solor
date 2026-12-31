@@ -406,7 +406,7 @@ struct IosRuntime {
     accessibility: VoiceOverBridge,
     a11y_dispatch: SemanticActionDispatcher,
     a11y_resolve_activate: Rc<dyn Fn(solor::SemanticNodeId) -> Option<solor::SemanticAction>>,
-    _gestures: GestureReceivers,
+    gestures: GestureReceivers,
     _tick_guard: TickGuard,
     observers: Vec<Retained<ProtocolObject<dyn NSObjectProtocol>>>,
 }
@@ -556,6 +556,9 @@ fn sync_host_controls(runtime: &mut IosRuntime, mtm: MainThreadMarker) {
             scene.requestGeometryUpdateWithPreferences_errorHandler(&prefs, None);
         }
     }
+
+    let handles_back = runtime.window.handles_back().unwrap_or(false);
+    runtime.gestures.set_back_gesture_enabled(handles_back);
 
     let current_session = runtime.window.text_input_session();
     let session_changed = current_session != runtime.active_text_session;
@@ -1889,6 +1892,25 @@ fn setup_window_scene(
                 tick_runtime(None, mtm);
             }
         }),
+        Rc::new(move |event| {
+            let mut should_tick = false;
+            with_runtime(|runtime| match runtime.window.dispatch_back(event) {
+                Ok(handled) => {
+                    if handled {
+                        runtime.life.request_redraw();
+                    }
+                    let enabled = runtime.window.handles_back().unwrap_or(false);
+                    runtime.gestures.set_back_gesture_enabled(enabled);
+                    should_tick = true;
+                }
+                Err(err) => {
+                    log::warn!("iOS back gesture dispatch failed: {err:#}");
+                }
+            });
+            if should_tick && let Some(mtm) = MainThreadMarker::new() {
+                tick_runtime(None, mtm);
+            }
+        }),
         mtm,
     );
 
@@ -1937,7 +1959,7 @@ fn setup_window_scene(
         accessibility: VoiceOverBridge::default(),
         a11y_dispatch,
         a11y_resolve_activate,
-        _gestures: gestures,
+        gestures,
         _tick_guard: tick_guard,
         observers,
     };

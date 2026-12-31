@@ -59,3 +59,61 @@ fn translates_hover_scroll_and_pinch_gestures() {
         }
     );
 }
+
+#[test]
+fn translates_left_edge_back_gesture_phases_and_commit_thresholds() {
+    assert_eq!(
+        edge_back_events(GesturePhase::Began, 0.0, 0.0, 400.0),
+        [
+            Some(BackEvent::Started {
+                edge: Some(BackEdge::Left),
+            }),
+            None,
+        ]
+    );
+    assert_eq!(
+        edge_back_events(GesturePhase::Changed, 100.0, 50.0, 400.0),
+        [Some(BackEvent::Progress { progress: 0.25 }), None]
+    );
+    assert_eq!(edge_back_progress(-20.0, 400.0), 0.0);
+    assert_eq!(edge_back_progress(600.0, 400.0), 1.0);
+    assert_eq!(edge_back_progress(f64::NAN, 400.0), 0.0);
+    assert_eq!(edge_back_progress(100.0, 0.0), 0.0);
+
+    // Past 35% width commits even with zero release velocity.
+    assert_eq!(
+        edge_back_events(GesturePhase::Ended, 140.0, 0.0, 400.0),
+        [
+            Some(BackEvent::Progress { progress: 0.35 }),
+            Some(BackEvent::Committed),
+        ]
+    );
+    // Fast rightward flick past minimum distance commits before 35%.
+    assert_eq!(
+        edge_back_events(GesturePhase::Ended, 40.0, 500.0, 400.0),
+        [
+            Some(BackEvent::Progress { progress: 0.1 }),
+            Some(BackEvent::Committed),
+        ]
+    );
+    // Short slow drag cancels.
+    assert_eq!(
+        edge_back_events(GesturePhase::Ended, 80.0, 100.0, 400.0),
+        [
+            Some(BackEvent::Progress { progress: 0.2 }),
+            Some(BackEvent::Cancelled),
+        ]
+    );
+    // Fast reverse flick back toward left edge cancels even past 35%.
+    assert_eq!(
+        edge_back_events(GesturePhase::Ended, 200.0, -500.0, 400.0),
+        [
+            Some(BackEvent::Progress { progress: 0.5 }),
+            Some(BackEvent::Cancelled),
+        ]
+    );
+    assert_eq!(
+        edge_back_events(GesturePhase::Cancelled, 100.0, 0.0, 400.0),
+        [Some(BackEvent::Cancelled), None]
+    );
+}
