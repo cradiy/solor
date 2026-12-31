@@ -13,8 +13,8 @@ use solor::{
     text,
 };
 use solor_widgets::{
-    Button, ControlSize, PageCurlBack, PageCurlController, PageCurlLayout, PageCurlView, Segment,
-    Segmented,
+    Button, ControlSize, PageCurlBack, PageCurlController, PageCurlLayout, PageCurlView,
+    PageFlipAxis, PageFlipController, PageFlipView, Segment, Segmented,
 };
 
 struct Chapter {
@@ -404,26 +404,47 @@ fn render_book_page(index: usize, layout: PageCurlLayout, compact: bool) -> impl
     }
 }
 
-/// Interactive page-curl showcase mounted in `solor-gallery` and the standalone `page_curl` example.
+/// Interactive page-curl and 3D page-flip showcase mounted in `solor-gallery` and the standalone
+/// `page_curl` example.
 pub fn page(compact: bool) -> impl IntoElement {
     component(move |cx: &mut Context<'_>| {
         let page_sig: Signal<usize> = cx.signal(0);
-        let layout_id: Signal<SharedString> = cx.signal(SharedString::from_static(if compact {
-            "single"
+        let mode_id: Signal<SharedString> = cx.signal(SharedString::from_static(if compact {
+            "curl_single"
         } else {
-            "spread"
+            "curl_spread"
         }));
         let back_id: Signal<SharedString> = cx.signal(SharedString::from_static("translucent"));
 
-        let layout_sig = cx
+        let is_flip = cx
+            .derived(move |r| Ok(r.read(mode_id)?.starts_with("flip_")))
+            .expect("page turn is flip");
+        let curl_layout_sig = cx
             .derived(move |r| {
-                Ok(if r.read(layout_id)?.as_ref() == "spread" {
+                Ok(if r.read(mode_id)?.as_ref() == "curl_spread" {
                     PageCurlLayout::Spread
                 } else {
                     PageCurlLayout::Single
                 })
             })
             .expect("page curl layout");
+        let flip_axis_sig = cx
+            .derived(move |r| {
+                Ok(if r.read(mode_id)?.as_ref() == "flip_v" {
+                    PageFlipAxis::Vertical
+                } else {
+                    PageFlipAxis::Horizontal
+                })
+            })
+            .expect("page flip axis");
+        let content_layout_sig = cx
+            .derived(move |r| {
+                Ok(match r.read(mode_id)?.as_ref() {
+                    "curl_spread" | "flip_h" => PageCurlLayout::Spread,
+                    _ => PageCurlLayout::Single,
+                })
+            })
+            .expect("page content layout");
         let back_sig = cx
             .derived(move |r| {
                 Ok(if r.read(back_id)?.as_ref() == "solid" {
@@ -442,9 +463,35 @@ pub fn page(compact: bool) -> impl IntoElement {
                     CHAPTERS.len()
                 )))
             })
-            .expect("page curl counter");
+            .expect("page turn counter");
 
-        let ctrl = PageCurlController::new(cx);
+        let curl_ctrl = PageCurlController::new(cx);
+        let flip_ctrl = PageFlipController::new(cx);
+
+        let turn_next = {
+            let curl_ctrl = curl_ctrl.clone();
+            let flip_ctrl = flip_ctrl.clone();
+            move |cx: &mut Context<'_>| -> Result<()> {
+                if *cx.read(is_flip)? {
+                    let _ = flip_ctrl.turn_next(cx)?;
+                } else {
+                    let _ = curl_ctrl.turn_next(cx)?;
+                }
+                Ok(())
+            }
+        };
+        let turn_prev = {
+            let curl_ctrl = curl_ctrl.clone();
+            let flip_ctrl = flip_ctrl.clone();
+            move |cx: &mut Context<'_>| -> Result<()> {
+                if *cx.read(is_flip)? {
+                    let _ = flip_ctrl.turn_previous(cx)?;
+                } else {
+                    let _ = curl_ctrl.turn_previous(cx)?;
+                }
+                Ok(())
+            }
+        };
 
         let toolbar = div()
             .flex()
@@ -463,10 +510,12 @@ pub fn page(compact: bool) -> impl IntoElement {
                     .child(
                         Segmented::new(
                             [
-                                Segment::new("single", "Single"),
-                                Segment::new("spread", "Spread"),
+                                Segment::new("curl_single", "Curl"),
+                                Segment::new("curl_spread", "Spread"),
+                                Segment::new("flip_h", "Flip H"),
+                                Segment::new("flip_v", "Flip V"),
                             ],
-                            layout_id,
+                            mode_id,
                         )
                         .size(ControlSize::Sm),
                     )
@@ -491,13 +540,7 @@ pub fn page(compact: bool) -> impl IntoElement {
                         Button::new("Prev")
                             .variant("secondary")
                             .size(ControlSize::Sm)
-                            .on_press({
-                                let ctrl = ctrl.clone();
-                                move |cx| {
-                                    let _ = ctrl.turn_previous(cx)?;
-                                    Ok(())
-                                }
-                            }),
+                            .on_press(turn_prev.clone()),
                     )
                     .child(
                         text(Property::from_signal(page_label, SharedString::clone))
@@ -509,29 +552,49 @@ pub fn page(compact: bool) -> impl IntoElement {
                         Button::new("Next")
                             .variant("primary")
                             .size(ControlSize::Sm)
-                            .on_press({
-                                let ctrl = ctrl.clone();
-                                move |cx| {
-                                    let _ = ctrl.turn_next(cx)?;
-                                    Ok(())
-                                }
-                            }),
+                            .on_press(turn_next.clone()),
                     ),
             );
 
-        let book_view = PageCurlView::new(page_sig, CHAPTERS.len(), move |idx, _| {
-            div()
-                .w_full()
-                .h_full()
-                .child_match(layout_sig, move |&active_layout| {
-                    Some(render_book_page(idx, active_layout, compact))
-                })
-        })
-        .controller(ctrl.clone())
-        .layout(layout_sig)
-        .back(back_sig)
-        .duration(Duration::from_millis(540))
-        .tap_edges_to_turn(false);
+        let book_view = div().w_full().h_full().child_match(is_flip, {
+            let curl_ctrl = curl_ctrl.clone();
+            let flip_ctrl = flip_ctrl.clone();
+            move |&use_flip| {
+                if use_flip {
+                    Some(
+                        PageFlipView::new(page_sig, CHAPTERS.len(), move |idx, _| {
+                            div().w_full().h_full().child_match(
+                                content_layout_sig,
+                                move |&active_layout| {
+                                    Some(render_book_page(idx, active_layout, compact))
+                                },
+                            )
+                        })
+                        .controller(flip_ctrl.clone())
+                        .axis(flip_axis_sig)
+                        .duration(Duration::from_millis(500))
+                        .into_element(),
+                    )
+                } else {
+                    Some(
+                        PageCurlView::new(page_sig, CHAPTERS.len(), move |idx, _| {
+                            div().w_full().h_full().child_match(
+                                content_layout_sig,
+                                move |&active_layout| {
+                                    Some(render_book_page(idx, active_layout, compact))
+                                },
+                            )
+                        })
+                        .controller(curl_ctrl.clone())
+                        .layout(curl_layout_sig)
+                        .back(back_sig)
+                        .duration(Duration::from_millis(540))
+                        .tap_edges_to_turn(false)
+                        .into_element(),
+                    )
+                }
+            }
+        });
 
         div()
             .flex()
@@ -542,20 +605,13 @@ pub fn page(compact: bool) -> impl IntoElement {
             .p(px(if compact { 12.0 } else { 22.0 }))
             .gap(px(14.0))
             .focusable()
-            .on_key_down({
-                let ctrl = ctrl.clone();
-                move |event, cx| {
-                    match event.key {
-                        Key::ArrowRight => {
-                            let _ = ctrl.turn_next(cx)?;
-                        }
-                        Key::ArrowLeft => {
-                            let _ = ctrl.turn_previous(cx)?;
-                        }
-                        _ => {}
-                    }
-                    Ok(())
+            .on_key_down(move |event, cx| {
+                match event.key {
+                    Key::ArrowRight | Key::ArrowDown => turn_next(cx)?,
+                    Key::ArrowLeft | Key::ArrowUp => turn_prev(cx)?,
+                    _ => {}
                 }
+                Ok(())
             })
             .child(toolbar)
             .child(

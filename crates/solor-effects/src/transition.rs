@@ -9,6 +9,8 @@ mod page_curl;
 pub use page_curl::{
     PageCurl, PageCurlBack, PageCurlDirection, PageCurlHandle, PageCurlLayout, PageCurlPose,
 };
+mod page_flip;
+pub use page_flip::{PageFlip, PageFlipAxis, PageFlipDirection};
 mod page_slide;
 pub use page_slide::{page_slide, page_slide_with_radius};
 
