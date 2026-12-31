@@ -44,6 +44,14 @@ internal class AudioPlaybackHost(private val context: Context) {
     }
 
     @Synchronized
+    @Suppress("unused") // Called from Rust.
+    fun openFrameExtractor(location: String, document: Boolean): VideoFrameExtractor? {
+        if (closed) return null
+        check(Build.VERSION.SDK_INT >= 26) { "Android media playback requires API level 26" }
+        return VideoFrameExtractor(context.applicationContext, location, document)
+    }
+
+    @Synchronized
     fun start() {
         foreground = !closed
         sessions.forEach { it.startPendingPlayback() }

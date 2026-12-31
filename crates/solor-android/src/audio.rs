@@ -1,3 +1,7 @@
+#[cfg(feature = "video")]
+#[path = "video_extract.rs"]
+mod video_extract;
+
 use crate::bridge::{call, method, scoped_jni};
 use anyhow::{Context, Result, bail, ensure};
 use jni::{
@@ -7,8 +11,8 @@ use jni::{
 };
 #[cfg(feature = "video")]
 use solor_media_core::{
-    AndroidVideoFrame, SeekMode, VideoBackend, VideoEvent, VideoObserver, VideoOpenCancellation,
-    VideoSession,
+    AndroidVideoFrame, SeekMode, VideoBackend, VideoEvent, VideoFrameExtractor, VideoObserver,
+    VideoOpenCancellation, VideoSession,
 };
 use solor_media_core::{
     AudioBackend, AudioSession, MediaSource, PlaybackObserver, PlaybackState, PlaybackTimeline,
@@ -544,6 +548,15 @@ pub struct SystemVideoBackend {}
 
 #[cfg(feature = "video")]
 impl VideoBackend for SystemVideoBackend {
+    fn open_frame_extractor(
+        &mut self,
+        source: &MediaSource,
+    ) -> Result<Box<dyn VideoFrameExtractor>> {
+        Ok(Box::new(video_extract::AndroidFrameExtractor::open(
+            source,
+        )?))
+    }
+
     fn open(
         &mut self,
         source: &MediaSource,
