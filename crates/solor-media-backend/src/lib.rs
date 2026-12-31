@@ -1,6 +1,12 @@
 //! System media playback backends.
-#[cfg(all(feature = "video", any(target_os = "linux", target_os = "macos")))]
+#[cfg(all(
+    feature = "video",
+    any(target_os = "linux", target_os = "macos", target_os = "ios")
+))]
 const MAX_COVER_BYTES: usize = 16 * 1024 * 1024;
+
+#[cfg(all(target_os = "ios", any(feature = "audio", feature = "video")))]
+mod ios_audio_session;
 
 #[cfg(all(
     feature = "audio",
@@ -28,7 +34,7 @@ pub mod network;
 
 #[cfg(all(feature = "video", target_arch = "wasm32", target_os = "unknown"))]
 mod browser_video;
-#[cfg(all(feature = "video", target_os = "macos"))]
+#[cfg(all(feature = "video", any(target_os = "macos", target_os = "ios")))]
 mod macos_video;
 #[cfg(all(feature = "video", target_os = "linux"))]
 mod video;
@@ -36,11 +42,16 @@ mod video;
 mod windows_video;
 #[cfg(all(feature = "video", target_os = "android"))]
 pub use solor_android::SystemVideoBackend;
-/// Video playback through GStreamer on Linux, AVFoundation on macOS, Media Foundation on Windows, or the browser's media element on Web.
+/// Video playback through GStreamer on Linux, AVFoundation on macOS and iOS, Media Foundation on Windows, or the browser's media element on Web.
 #[cfg(all(feature = "video", not(target_os = "android")))]
 #[derive(Default)]
 pub struct SystemVideoBackend {
-    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+    #[cfg(any(
+        target_os = "linux",
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "windows"
+    ))]
     subtitle_cues: bool,
 }
 
@@ -54,7 +65,12 @@ impl SystemVideoBackend {
     /// On Windows this selects the first available text track on open.
     pub fn with_subtitle_cues() -> Self {
         Self {
-            #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+            #[cfg(any(
+                target_os = "linux",
+                target_os = "macos",
+                target_os = "ios",
+                target_os = "windows"
+            ))]
             subtitle_cues: true,
         }
     }
@@ -67,6 +83,7 @@ impl SystemVideoBackend {
         target_os = "linux",
         target_os = "android",
         target_os = "macos",
+        target_os = "ios",
         target_os = "windows"
     ))
 ))]

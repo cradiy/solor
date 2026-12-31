@@ -196,6 +196,7 @@ impl IosRenderer {
                     *frame_pacing,
                 )?;
                 created.publish();
+                life.set_video_output(Some(created.video_output()));
                 *max_dimension = created.max_dimension();
                 *presenter = Some(Box::new(created));
                 *layer = Some(metal_layer);
@@ -234,7 +235,9 @@ impl IosRenderer {
         }
     }
 
-    fn recover_if_lost(&mut self) -> Result<()> {
+    fn recover_if_lost(&mut self, life: &WindowLife) -> Result<()> {
+        #[cfg(not(feature = "gpu"))]
+        let _ = life;
         #[cfg(feature = "gpu")]
         if let RenderBackend::Gpu {
             presenter: Some(presenter),
@@ -243,7 +246,9 @@ impl IosRenderer {
         } = &mut self.backend
             && presenter.watch.is_lost()
         {
+            life.set_video_output(None);
             presenter.recover()?;
+            life.set_video_output(Some(presenter.video_output()));
             *max_dimension = presenter.max_dimension();
         }
         Ok(())
@@ -582,7 +587,7 @@ fn tick_runtime(frame_time: Option<Duration>, mtm: MainThreadMarker) {
             runtime.redraw_timer.update(None, mtm);
             return;
         }
-        if let Err(err) = runtime.window.renderer_mut().recover_if_lost() {
+        if let Err(err) = runtime.window.renderer_mut().recover_if_lost(&runtime.life) {
             log::warn!("iOS GPU recovery failed: {err:#}");
         }
         if let Some(time) = frame_time

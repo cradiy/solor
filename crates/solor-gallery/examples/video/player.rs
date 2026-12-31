@@ -17,6 +17,8 @@ use solor_platform::current_platform;
     all(target_arch = "wasm32", target_os = "unknown")
 ))]
 use solor_platform::run_window;
+#[cfg(target_os = "ios")]
+use solor_platform::run_window_with;
 use solor_platform::{FilePickerOptions, WindowOptions, pick_file};
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 use std::path::PathBuf;
@@ -124,6 +126,19 @@ pub(super) fn run() -> Result<()> {
         }
         Ok(())
     })
+}
+
+#[cfg(target_os = "ios")]
+pub(super) fn run() -> Result<()> {
+    let player = VideoPlayer::with_backend(SystemVideoBackend::default())?;
+    run_window_with(
+        WindowOptions::new("Solor · Video").size(px(840.), px(534.)),
+        Ui::new(),
+        move |window| {
+            player.set_output_window(&window);
+            view(player, "Video player".into(), false)
+        },
+    )
 }
 
 #[cfg(any(

@@ -517,7 +517,7 @@ pub(crate) fn build_url_asset(source: &MediaSource) -> Result<Retained<AnyObject
             let path = handle.path().ok_or_else(|| {
                 Error::new(
                     ErrorKind::Unsupported,
-                    "macOS AVFoundation playback requires a local file path",
+                    "Apple AVFoundation playback requires a local file path",
                 )
             })?;
             let url = NSURL::from_file_path(path).with_context(|| {

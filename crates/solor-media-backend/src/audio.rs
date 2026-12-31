@@ -47,6 +47,8 @@ impl AudioBackend for SystemAudioBackend {
         ensure!(!cancel.is_cancelled(), "audio open cancelled");
         let notify: Arc<dyn Fn(PlaybackState) + Send + Sync> = notify.into();
         let errors = notify.clone();
+        #[cfg(target_os = "ios")]
+        crate::ios_audio_session::activate_playback_session();
         let mut device = DeviceSinkBuilder::from_default_device()
             .context("find the default audio output")?
             .with_error_callback(move |err| {

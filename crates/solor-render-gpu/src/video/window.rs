@@ -1,11 +1,11 @@
 #[cfg(target_os = "linux")]
 use super::{ChromaLocation, Nv12Converter, YuvMatrix, YuvRange};
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 use anyhow::Context;
 use anyhow::{Result, ensure};
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 use objc2_io_surface::IOSurfaceRef;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 use objc2_metal::{
     MTLDevice, MTLPixelFormat, MTLTextureDescriptor, MTLTextureType, MTLTextureUsage,
 };
@@ -14,7 +14,7 @@ use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use solor::{DisplayImage, platform::VideoOutput};
 #[cfg(target_os = "linux")]
 use solor_media_core::frame::DmaBufVideoFrame;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 use solor_media_core::frame::IoSurfaceVideoFrame;
 #[cfg(target_os = "linux")]
 use std::sync::Mutex;
@@ -132,15 +132,15 @@ impl VideoOutput for WindowVideoOutput {
     }
 }
 
-/// Imports macOS `IOSurface` video frames onto the window's Metal device without CPU copies.
-#[cfg(target_os = "macos")]
+/// Imports Apple `IOSurface` video frames onto the window's Metal device without CPU copies.
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 pub struct WindowVideoOutput {
     device: wgpu::Device,
     queue: wgpu::Queue,
     thumbnail_pipeline: Arc<OnceLock<wgpu::ComputePipeline>>,
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 impl WindowVideoOutput {
     /// Creates an output bound to the Metal rendering device and queue.
     pub fn new(device: wgpu::Device, queue: wgpu::Queue) -> Self {
@@ -152,7 +152,7 @@ impl WindowVideoOutput {
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 impl VideoOutput for WindowVideoOutput {
     #[allow(unsafe_code)]
     fn import(&self, frame: IoSurfaceVideoFrame) -> Result<DisplayImage> {
@@ -169,7 +169,7 @@ impl VideoOutput for WindowVideoOutput {
             // SAFETY: Borrowing the Metal HAL device only to create a Metal texture backed by
             // `lease`'s pinned `IOSurface`; the HAL guard is dropped before `create_texture_from_hal`.
             let hal_device = unsafe { self.device.as_hal::<wgpu::hal::api::Metal>() }
-                .context("macOS video output requires a Metal wgpu device")?;
+                .context("Apple video output requires a Metal wgpu device")?;
             let mtl_device = hal_device.raw_device();
             // SAFETY: Valid non-zero 2D dimensions and `BGRA8Unorm` pixel format.
             let descriptor = unsafe {
@@ -210,7 +210,7 @@ impl VideoOutput for WindowVideoOutput {
                 .create_texture_from_hal::<wgpu::hal::api::Metal>(
                     hal_texture,
                     &wgpu::TextureDescriptor {
-                        label: Some("macOS IOSurface video frame"),
+                        label: Some("Apple IOSurface video frame"),
                         size: wgpu::Extent3d {
                             width,
                             height,

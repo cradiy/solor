@@ -172,6 +172,13 @@ pub(crate) fn budgeted_gpu_target(
 }
 
 impl Presenter {
+    pub(crate) fn video_output(&self) -> std::sync::Arc<dyn solor::platform::VideoOutput> {
+        std::sync::Arc::new(solor_render_gpu::video::WindowVideoOutput::new(
+            self.device.clone(),
+            self.queue.clone(),
+        ))
+    }
+
     pub(crate) fn publish(&self) {
         self.hooks.attach(
             WindowGpuContext {

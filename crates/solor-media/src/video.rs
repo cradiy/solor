@@ -104,9 +104,14 @@ impl VideoPlayback {
 }
 
 struct Status {
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", target_os = "ios"))]
     output_listener: Option<Arc<solor::platform::VideoOutputListener>>,
-    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+    #[cfg(any(
+        target_os = "linux",
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "windows"
+    ))]
     output: Option<Arc<dyn solor::platform::VideoOutput>>,
     source: Option<Arc<MediaSource>>,
     preparing: Option<Arc<VideoOpenCancellation>>,
@@ -316,7 +321,12 @@ impl Shared {
 struct Opening {
     cancel: Arc<VideoOpenCancellation>,
     source: Arc<MediaSource>,
-    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+    #[cfg(any(
+        target_os = "linux",
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "windows"
+    ))]
     output: Option<Arc<dyn solor::platform::VideoOutput>>,
 }
 
@@ -418,9 +428,14 @@ impl VideoPlayer {
     fn initial_state() -> Arc<Shared> {
         Arc::new(Shared {
             status: Mutex::new(Status {
-                #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+                #[cfg(any(
+                    target_os = "linux",
+                    target_os = "macos",
+                    target_os = "ios",
+                    target_os = "windows"
+                ))]
                 output: None,
-                #[cfg(target_os = "windows")]
+                #[cfg(any(target_os = "windows", target_os = "ios"))]
                 output_listener: None,
                 source: None,
                 preparing: None,
@@ -461,6 +476,22 @@ impl VideoPlayer {
         {
             self.0.shared.status.lock().unwrap().output = window.video_output();
         }
+        #[cfg(target_os = "ios")]
+        {
+            let shared = Arc::downgrade(&self.0.shared);
+            let listener: Arc<solor::platform::VideoOutputListener> = Arc::new(move |next| {
+                let Some(shared) = shared.upgrade() else {
+                    return;
+                };
+                shared.status.lock().unwrap().output = Some(next);
+            });
+            let output = window.video_output();
+            let mut status = self.0.shared.status.lock().unwrap();
+            status.output = output;
+            status.output_listener = Some(listener.clone());
+            drop(status);
+            window.observe_video_output(&listener);
+        }
         #[cfg(target_os = "windows")]
         {
             let shared = Arc::downgrade(&self.0.shared);
@@ -487,7 +518,12 @@ impl VideoPlayer {
             drop(status);
             window.observe_video_output(&listener);
         }
-        #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+        #[cfg(not(any(
+            target_os = "linux",
+            target_os = "macos",
+            target_os = "ios",
+            target_os = "windows"
+        )))]
         let _ = window;
     }
 
@@ -569,7 +605,12 @@ impl VideoPlayer {
         let opening = Opening {
             cancel: cancel.clone(),
             source: source.clone(),
-            #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+            #[cfg(any(
+                target_os = "linux",
+                target_os = "macos",
+                target_os = "ios",
+                target_os = "windows"
+            ))]
             output: status.output.clone(),
         };
         self.send(&mut status, id, Command::Open(opening))?;
@@ -858,7 +899,7 @@ fn open_session(
             }),
         );
     }
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
     if let Some(output) = opening.output {
         let sink = output.clone();
         let target = shared.clone();

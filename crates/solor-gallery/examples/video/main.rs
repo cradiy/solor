@@ -4,6 +4,7 @@ mod borderless;
 #[cfg(any(
     target_os = "linux",
     target_os = "macos",
+    target_os = "ios",
     target_os = "windows",
     target_os = "android",
     all(target_arch = "wasm32", target_os = "unknown")
@@ -12,6 +13,7 @@ mod player;
 #[cfg(any(
     target_os = "linux",
     target_os = "macos",
+    target_os = "ios",
     target_os = "windows",
     target_os = "android",
     all(target_arch = "wasm32", target_os = "unknown")
@@ -21,6 +23,7 @@ mod timeline;
 #[cfg(any(
     target_os = "linux",
     target_os = "macos",
+    target_os = "ios",
     target_os = "windows",
     target_os = "android",
     all(target_arch = "wasm32", target_os = "unknown")
@@ -33,12 +36,13 @@ fn main() -> anyhow::Result<()> {
 #[cfg(not(any(
     target_os = "linux",
     target_os = "macos",
+    target_os = "ios",
     target_os = "windows",
     target_os = "android",
     all(target_arch = "wasm32", target_os = "unknown")
 )))]
 fn main() -> anyhow::Result<()> {
     anyhow::bail!(
-        "local video playback requires the Android, Linux, macOS, Windows, or Web video backend"
+        "local video playback requires the Android, iOS, Linux, macOS, Windows, or Web video backend"
     )
 }

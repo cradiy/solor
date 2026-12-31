@@ -2852,6 +2852,7 @@ dependencies = [
  "objc2-core-foundation",
  "objc2-foundation",
  "objc2-quartz-core",
+ "objc2-uniform-type-identifiers",
 ]
 
 [[package]]
@@ -3885,8 +3886,11 @@ name = "solor-ios"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "async-channel",
  "block2",
  "dispatch2",
+ "futures-channel",
+ "futures-core",
  "log",
  "objc2",
  "objc2-core-foundation",
@@ -3894,6 +3898,8 @@ dependencies = [
  "objc2-foundation",
  "objc2-quartz-core",
  "objc2-ui-kit",
+ "objc2-uniform-type-identifiers",
+ "objc2-user-notifications",
  "pollster",
  "solor",
  "solor-render-cpu",
@@ -4018,7 +4024,9 @@ dependencies = [
  "mpris-server",
  "objc2",
  "objc2-app-kit",
+ "objc2-core-foundation",
  "objc2-foundation",
+ "objc2-ui-kit",
  "solor",
  "solor-android",
  "solor-media-core",

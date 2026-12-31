@@ -147,6 +147,8 @@ impl MacVideoSession {
         subtitle_cues: bool,
         iosurface_present: Option<IoSurfacePresenter>,
     ) -> Result<Self> {
+        #[cfg(target_os = "ios")]
+        crate::ios_audio_session::activate_playback_session();
         let asset = build_url_asset(source)?;
         #[allow(unsafe_code)]
         // SAFETY: Constructs `AVPlayerItem` from the validated `AVURLAsset`.
@@ -1064,7 +1066,7 @@ fn try_copy_current_frame(
         Ok(DecodedPixelBuffer::IoSurface(frame)) => {
             if let Some(present) = iosurface_present {
                 if let Err(error) = present(frame) {
-                    log::warn!("Could not import macOS IOSurface video frame: {error:#}");
+                    log::warn!("Could not import Apple IOSurface video frame: {error:#}");
                     return false;
                 }
                 true
@@ -1077,7 +1079,7 @@ fn try_copy_current_frame(
             true
         }
         Err(error) => {
-            log::warn!("Could not read macOS video frame: {error:#}");
+            log::warn!("Could not read Apple video frame: {error:#}");
             false
         }
     }

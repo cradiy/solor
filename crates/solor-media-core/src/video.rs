@@ -120,7 +120,7 @@ pub trait VideoBackend {
 
     /// Offers decoder-native `IOSurface` BGRA8 output to a compatible Metal destination.
     /// Backends without `IOSurface` support deliver standard RGBA frames to the observer.
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
     fn open_with_iosurface(
         &mut self,
         source: &MediaSource,

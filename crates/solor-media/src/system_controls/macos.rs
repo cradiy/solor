@@ -12,11 +12,17 @@ use objc2::{
     runtime::{AnyObject, NSObject},
     sel,
 };
+#[cfg(target_os = "macos")]
 use objc2_app_kit::NSImage;
+#[cfg(target_os = "ios")]
+use objc2_core_foundation::CGSize;
+#[cfg(target_os = "macos")]
+use objc2_foundation::NSSize;
 use objc2_foundation::{
-    NSArray, NSData, NSDictionary, NSInteger, NSNumber, NSObjectProtocol, NSSize, NSString,
-    NSUInteger,
+    NSArray, NSData, NSDictionary, NSInteger, NSNumber, NSObjectProtocol, NSString, NSUInteger,
 };
+#[cfg(target_os = "ios")]
+use objc2_ui_kit::UIImage;
 use solor_media_core::{MediaArtwork, MediaCommand, Playback, PlaybackState, PlaybackTimeline};
 use std::{
     cell::RefCell,
@@ -487,6 +493,7 @@ impl Drop for MacMediaControlsGuard {
     }
 }
 
+#[cfg(target_os = "macos")]
 fn build_media_artwork(snapshot: &Playback) -> Option<Retained<AnyObject>> {
     let image = match &snapshot.artwork {
         MediaArtwork::Bytes(bytes) => {
@@ -518,6 +525,48 @@ fn build_media_artwork(snapshot: &Playback) -> Option<Retained<AnyObject>> {
     #[allow(unsafe_code)]
     // SAFETY: `MPMediaItemArtwork::initWithBoundsSize:requestHandler:` copies/retains `handler`,
     // which returns a valid autoreleased `NSImage*`.
+    let artwork: Option<Retained<AnyObject>> = unsafe {
+        let alloc: objc2::rc::Allocated<AnyObject> =
+            msg_send![objc2::class!(MPMediaItemArtwork), alloc];
+        msg_send![alloc, initWithBoundsSize: bounds, requestHandler: &*handler]
+    };
+    artwork
+}
+
+#[cfg(target_os = "ios")]
+fn build_media_artwork(snapshot: &Playback) -> Option<Retained<AnyObject>> {
+    let image = match &snapshot.artwork {
+        MediaArtwork::Bytes(bytes) => {
+            let data = NSData::with_bytes(bytes);
+            UIImage::imageWithData(&data)
+        }
+        MediaArtwork::Automatic => snapshot.metadata.cover.as_deref().and_then(|bytes| {
+            let data = NSData::with_bytes(bytes);
+            UIImage::imageWithData(&data)
+        }),
+        MediaArtwork::Url(url) => {
+            if url.scheme() != "file" {
+                return None;
+            }
+            let path = url.to_file_path().ok()?;
+            let path_str = path.to_str()?;
+            UIImage::imageWithContentsOfFile(&NSString::from_str(path_str))
+        }
+    }?;
+
+    #[allow(unsafe_code)]
+    // SAFETY: `image` is a valid retained `UIImage` whose logical `size` getter is thread-safe.
+    let bounds = unsafe { image.size() };
+    if bounds.width <= 0.0 || bounds.height <= 0.0 {
+        return None;
+    }
+
+    let handler = RcBlock::new(move |_requested: CGSize| -> *mut UIImage {
+        Retained::autorelease_ptr(image.clone())
+    });
+    #[allow(unsafe_code)]
+    // SAFETY: `MPMediaItemArtwork::initWithBoundsSize:requestHandler:` copies/retains `handler`,
+    // which returns a valid autoreleased `UIImage*`.
     let artwork: Option<Retained<AnyObject>> = unsafe {
         let alloc: objc2::rc::Allocated<AnyObject> =
             msg_send![objc2::class!(MPMediaItemArtwork), alloc];

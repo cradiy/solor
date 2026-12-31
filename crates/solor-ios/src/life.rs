@@ -17,6 +17,10 @@ pub(crate) struct WindowLife {
     pub(crate) text_shaper: OnceCell<solor::TextShaper>,
     #[cfg(all(target_os = "ios", feature = "gpu"))]
     pub(crate) gpu_hooks: OnceCell<std::rc::Weak<solor_render_gpu::GpuRenderHooks>>,
+    #[cfg(target_os = "ios")]
+    video_output: RefCell<Option<std::sync::Arc<dyn solor::platform::VideoOutput>>>,
+    #[cfg(target_os = "ios")]
+    video_output_listeners: RefCell<Vec<std::sync::Weak<solor::platform::VideoOutputListener>>>,
     redraw_requested: Cell<bool>,
     drawing: Cell<bool>,
     open: Cell<bool>,
@@ -48,6 +52,10 @@ impl WindowLife {
             text_shaper: OnceCell::new(),
             #[cfg(all(target_os = "ios", feature = "gpu"))]
             gpu_hooks: OnceCell::new(),
+            #[cfg(target_os = "ios")]
+            video_output: RefCell::new(None),
+            #[cfg(target_os = "ios")]
+            video_output_listeners: RefCell::new(Vec::new()),
             redraw_requested: Cell::new(true),
             drawing: Cell::new(false),
             open: Cell::new(true),
@@ -74,6 +82,30 @@ impl WindowLife {
             close_guard: RefCell::new(None),
             on_wake,
         })
+    }
+
+    /// Updates the native Metal video output attached to this window and notifies listeners.
+    #[cfg(all(target_os = "ios", feature = "gpu"))]
+    pub(crate) fn set_video_output(
+        &self,
+        output: Option<std::sync::Arc<dyn solor::platform::VideoOutput>>,
+    ) {
+        self.video_output.replace(output.clone());
+        let Some(output) = output else {
+            return;
+        };
+        let mut active = Vec::new();
+        self.video_output_listeners.borrow_mut().retain(|weak| {
+            if let Some(listener) = weak.upgrade() {
+                active.push(listener);
+                true
+            } else {
+                false
+            }
+        });
+        for listener in active {
+            listener(output.clone());
+        }
     }
 
     /// Creates a [`WindowHandle`] referring to this window.
@@ -199,6 +231,11 @@ impl WindowLife {
         self.motion_listeners.clear();
         self.color_scheme_listeners.clear();
         *self.close_guard.borrow_mut() = None;
+        #[cfg(target_os = "ios")]
+        {
+            self.video_output.replace(None);
+            self.video_output_listeners.borrow_mut().clear();
+        }
     }
 }
 
@@ -220,6 +257,21 @@ impl PlatformWindow for WindowLife {
     #[cfg(all(target_os = "ios", feature = "gpu"))]
     fn renderer_context(&self) -> Option<Rc<dyn std::any::Any>> {
         Some(self.gpu_hooks.get()?.upgrade()?)
+    }
+
+    #[cfg(target_os = "ios")]
+    fn video_output(&self) -> Option<std::sync::Arc<dyn solor::platform::VideoOutput>> {
+        self.video_output.borrow().clone()
+    }
+
+    #[cfg(target_os = "ios")]
+    fn observe_video_output(
+        &self,
+        listener: std::sync::Weak<solor::platform::VideoOutputListener>,
+    ) {
+        if self.is_open() {
+            self.video_output_listeners.borrow_mut().push(listener);
+        }
     }
 
     fn text_shaper(&self) -> Option<solor::TextShaper> {
