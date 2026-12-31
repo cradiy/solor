@@ -27,7 +27,9 @@ system-controls = [
     "dep:mpris-server",
     "dep:objc2",
     "dep:objc2-app-kit",
+    "dep:objc2-core-foundation",
     "dep:objc2-foundation",
+    "dep:objc2-ui-kit",
     "dep:solor-android",
     "dep:tempfile",
     "dep:wasm-bindgen",
@@ -59,25 +61,41 @@ solor-android = { workspace = true, features = ["system-controls"], optional = t
 windows = { version = "0.61", optional = true, features = ["Media_Playback", "Storage_Streams"] }
 windows-future = { version = "0.2.1", optional = true }
 
-[target.'cfg(target_os = "macos")'.dependencies]
+[target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]
 block2 = { version = "0.6.2", optional = true }
 objc2 = { version = "0.6.5", optional = true }
+objc2-foundation = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "NSArray",
+    "NSData",
+    "NSDictionary",
+    "NSObjCRuntime",
+    "NSObject",
+    "NSString",
+    "NSURL",
+    "NSValue",
+], optional = true }
+
+[target.'cfg(target_os = "macos")'.dependencies]
 objc2-app-kit = { version = "0.3.2", default-features = false, features = [
     "std",
     "NSImage",
     "objc2-core-foundation",
 ], optional = true }
 objc2-foundation = { version = "0.3.2", default-features = false, features = [
-    "std",
-    "NSArray",
-    "NSData",
-    "NSDictionary",
     "NSGeometry",
-    "NSObjCRuntime",
-    "NSObject",
-    "NSString",
-    "NSURL",
-    "NSValue",
+], optional = true }
+
+[target.'cfg(target_os = "ios")'.dependencies]
+objc2-core-foundation = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "CFCGTypes",
+    "objc2",
+], optional = true }
+objc2-ui-kit = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "UIImage",
+    "objc2-core-foundation",
 ], optional = true }
 
 [target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]

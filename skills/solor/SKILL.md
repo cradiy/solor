@@ -1,6 +1,6 @@
 ---
 name: solor
-description: Build, debug, or package Rust apps using Solor. Use for shared GUI and TUI views, signals and virtual lists, navigation and gestures, Android input, Activity state and native Views, widgets, notifications, system tray, Wayland surfaces and extensions, media, charts, game views, 3D rendering, or the Solor CLI.
+description: Build, debug, or package Rust apps using Solor. Use for shared GUI and TUI views, signals and virtual lists, navigation and gestures, Android and iOS/iPadOS input, state restoration and native views, widgets, notifications, system tray, Wayland surfaces and extensions, media, charts, game views, 3D rendering, or the Solor CLI.
 ---
 
 # Build applications with Solor
@@ -11,7 +11,7 @@ Start in the **application** workspace. Inspect its Cargo targets, Solor source,
 
 | Application | Entry point and dependencies |
 | --- | --- |
-| Desktop window, Android app or Web canvas | `solor` + `solor-platform`. Use `#[solor_platform::main]` and `run_window`. Choose `run_window_with` for a window handle. |
+| Desktop window, Android app, iOS/iPadOS app or Web canvas | `solor` + `solor-platform`. Use `#[solor_platform::main]` and `run_window`. Choose `run_window_with` for a window handle. |
 | Terminal only | `solor` + `solor-tui`. Start with `run_tui` or configure `Tui`. |
 | Same view in a desktop window and terminal | Enable `tui` on `solor-platform`. Build one `Render` root and choose the host at startup. Keep editor state, commands and data in the shared view. |
 | Existing terminal loop or custom cell backend | Use `Tui::mount`, forward events and drive redraws. See [terminal ownership](references/tui.md#host-an-existing-event-loop). |
@@ -68,6 +68,7 @@ Read only the relevant references. Use the application's target and feature flag
 | Coordinate nested scrollers or pass a fling to another viewport | [Scroll handoff](references/lists.md#route-scroll-remainders) |
 | Focus an Android editor, avoid keyboard overlap or follow system font and animation settings | [Android input and preferences](references/android.md) |
 | Restore state after Android recreates an Activity or embed a native control | [Saved state](references/android.md#restore-activity-state) · [Native Views](references/android.md#embed-an-android-view) |
+| Build, sign, or run an iOS/iPadOS app, handle gestures, media, VoiceOver, scene state, or embed a `UIView` | [iOS and iPadOS guide](references/ios.md) |
 | Diagnose Android list stutter, idle redraws or missing glyphs | [Android scrolling and fonts](references/platforms.md#check-android-scrolling-and-fonts) |
 | Build a custom component, bind actions, edit text or schedule paint | [Components and input](references/components.md) |
 | Use controls, charts, themes, responsive layouts and overlays | [Widgets and themes](references/widgets.md) |

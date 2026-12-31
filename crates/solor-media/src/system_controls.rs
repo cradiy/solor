@@ -8,7 +8,7 @@ use std::rc::Rc;
 mod android;
 #[cfg(target_os = "linux")]
 mod linux;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 mod macos;
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 mod web;
@@ -116,7 +116,7 @@ impl MediaSession {
         {
             linux::publish(self, updates, on_command, is_current).await
         }
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
         {
             macos::publish(self, updates, on_command, is_current).await
         }
@@ -132,6 +132,7 @@ impl MediaSession {
             target_os = "linux",
             target_os = "android",
             target_os = "macos",
+            target_os = "ios",
             target_os = "windows",
             all(target_arch = "wasm32", target_os = "unknown")
         )))]

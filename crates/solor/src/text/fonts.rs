@@ -19,6 +19,8 @@ use super::{FontFamily, GenericFontFamily, family::FamilyPreferences};
 
 #[cfg(target_os = "android")]
 mod android;
+#[cfg(target_os = "ios")]
+mod ios;
 
 /// Font sources and preferences used when creating a UI or text engine.
 pub struct Fonts {
@@ -45,6 +47,8 @@ fn system_fonts_snapshot() -> &'static SystemFontsSnapshot {
         fonts.db.load_system_fonts();
         #[cfg(target_os = "android")]
         fonts.load_android_system_fonts();
+        #[cfg(target_os = "ios")]
+        fonts.load_ios_system_fonts();
         SystemFontsSnapshot {
             faces: fonts.db.faces().cloned().collect(),
             serif: fonts.db.family_name(&Family::Serif).to_owned(),

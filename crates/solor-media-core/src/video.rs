@@ -120,7 +120,7 @@ pub trait VideoBackend {
 
     /// Offers decoder-native `IOSurface` BGRA8 output to a compatible Metal destination.
     /// Backends without `IOSurface` support deliver standard RGBA frames to the observer.
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
     fn open_with_iosurface(
         &mut self,
         source: &MediaSource,
@@ -183,6 +183,15 @@ pub trait VideoSession {
         &mut self,
         _device: Arc<dyn crate::frame::Dx12VideoDevice>,
         _present: crate::frame::Dx12Presenter,
+    ) -> Result<()> {
+        Ok(())
+    }
+
+    /// Replaces or attaches a Metal `IOSurface` presenter while preserving the playback timeline.
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    fn set_iosurface_output(
+        &mut self,
+        _present: Arc<dyn Fn(crate::frame::IoSurfaceVideoFrame) -> Result<()> + Send + Sync>,
     ) -> Result<()> {
         Ok(())
     }

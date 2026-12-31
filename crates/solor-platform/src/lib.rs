@@ -70,7 +70,11 @@ pub fn attach_system_clipboard(ui: &mut Ui) {
     if !ui.clipboard().is_available() {
         ui.set_clipboard(std::rc::Rc::new(solor_macos::MacClipboard));
     }
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    #[cfg(target_os = "ios")]
+    if !ui.clipboard().is_available() {
+        ui.set_clipboard(std::rc::Rc::new(solor_ios::IosClipboard));
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "ios")))]
     let _ = ui;
 }
 
@@ -90,6 +94,12 @@ pub mod android {
         native_view, on_save_state, permission_status, request_permissions, set_app_icon,
         take_saved_state, with_activity,
     };
+}
+
+/// Access to application-owned iOS and iPadOS APIs and callbacks.
+#[cfg(target_os = "ios")]
+pub mod ios {
+    pub use solor_ios::{NativeView, native_view, on_save_state, take_saved_state};
 }
 
 #[cfg_attr(target_os = "linux", path = "linux.rs")]
@@ -165,6 +175,7 @@ pub async fn system_font_families() -> Result<Vec<solor::SharedString>> {
     #[cfg(any(
         target_os = "linux",
         target_os = "macos",
+        target_os = "ios",
         target_os = "windows",
         target_os = "android"
     ))]
@@ -178,6 +189,7 @@ pub async fn system_font_families() -> Result<Vec<solor::SharedString>> {
     #[cfg(not(any(
         target_os = "linux",
         target_os = "macos",
+        target_os = "ios",
         target_os = "windows",
         target_os = "android",
         all(target_arch = "wasm32", target_os = "unknown")
@@ -215,13 +227,19 @@ pub async fn rasterize_svg(svg: &str, width: u32, height: u32) -> Result<solor::
     {
         solor_web::rasterize_svg(svg, width, height).await
     }
-    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "android"))]
+    #[cfg(any(
+        target_os = "linux",
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "android"
+    ))]
     {
         solor::SvgAsset::from_bytes(svg.as_bytes())?.rasterize(width, height)
     }
     #[cfg(not(any(
         target_os = "linux",
         target_os = "macos",
+        target_os = "ios",
         target_os = "android",
         all(target_arch = "wasm32", target_os = "unknown")
     )))]
@@ -273,6 +291,10 @@ pub fn app_lifecycle() -> Result<AppLifecycle> {
     {
         solor_macos::app_lifecycle()
     }
+    #[cfg(target_os = "ios")]
+    {
+        solor_ios::app_lifecycle()
+    }
     #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
     {
         solor_web::app_lifecycle()
@@ -281,6 +303,7 @@ pub fn app_lifecycle() -> Result<AppLifecycle> {
         target_os = "windows",
         target_os = "android",
         target_os = "macos",
+        target_os = "ios",
         all(target_arch = "wasm32", target_os = "unknown")
     )))]
     {
@@ -308,6 +331,10 @@ pub fn observe_app_lifecycle(
     {
         solor_macos::observe_app_lifecycle(listener)
     }
+    #[cfg(target_os = "ios")]
+    {
+        solor_ios::observe_app_lifecycle(listener)
+    }
     #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
     {
         solor_web::observe_app_lifecycle(listener)
@@ -316,6 +343,7 @@ pub fn observe_app_lifecycle(
         target_os = "windows",
         target_os = "android",
         target_os = "macos",
+        target_os = "ios",
         all(target_arch = "wasm32", target_os = "unknown")
     )))]
     {
@@ -380,27 +408,29 @@ pub async fn open_url(url: &str) -> Result<()> {
 pub struct UrlRequests {
     #[cfg(target_os = "android")]
     inner: solor_android::UrlRequests,
+    #[cfg(target_os = "ios")]
+    inner: solor_ios::UrlRequests,
     #[cfg(target_os = "macos")]
     inner: solor_macos::UrlRequests,
-    #[cfg(not(any(target_os = "android", target_os = "macos")))]
+    #[cfg(not(any(target_os = "android", target_os = "ios", target_os = "macos")))]
     _unavailable: std::convert::Infallible,
 }
 
 impl UrlRequests {
     /// Waits for the next URL in delivery order. Returns `None` when the window closes.
     pub async fn next(&mut self) -> Option<String> {
-        #[cfg(any(target_os = "android", target_os = "macos"))]
+        #[cfg(any(target_os = "android", target_os = "ios", target_os = "macos"))]
         {
             self.inner.next().await
         }
-        #[cfg(not(any(target_os = "android", target_os = "macos")))]
+        #[cfg(not(any(target_os = "android", target_os = "ios", target_os = "macos")))]
         match self._unavailable {}
     }
 }
 
 /// Opens the URL request reader from a UI task. One reader may be active per window.
 ///
-/// Android and macOS deliver incoming URLs through this reader. Other platforms
+/// Android, iOS and macOS deliver incoming URLs through this reader. Other platforms
 /// return an unsupported error.
 pub fn open_url_requests() -> Result<UrlRequests> {
     #[cfg(target_os = "android")]
@@ -409,13 +439,19 @@ pub fn open_url_requests() -> Result<UrlRequests> {
             inner: solor_android::open_url_requests()?,
         })
     }
+    #[cfg(target_os = "ios")]
+    {
+        Ok(UrlRequests {
+            inner: solor_ios::open_url_requests()?,
+        })
+    }
     #[cfg(target_os = "macos")]
     {
         Ok(UrlRequests {
             inner: solor_macos::open_url_requests()?,
         })
     }
-    #[cfg(not(any(target_os = "android", target_os = "macos")))]
+    #[cfg(not(any(target_os = "android", target_os = "ios", target_os = "macos")))]
     {
         Err(std::io::Error::new(
             std::io::ErrorKind::Unsupported,
@@ -430,6 +466,7 @@ fn default_renderer() -> Renderer {
         feature = "gpu",
         any(
             target_os = "android",
+            target_os = "ios",
             all(target_arch = "wasm32", target_os = "unknown")
         )
     )) {
@@ -439,6 +476,7 @@ fn default_renderer() -> Renderer {
         feature = "gpu",
         not(any(
             target_os = "android",
+            target_os = "ios",
             all(target_arch = "wasm32", target_os = "unknown")
         ))
     ))]
@@ -827,8 +865,35 @@ impl SystemPlatform {
             let result = solor_android::run_window(options, ui, root);
             result
         }
+        #[cfg(target_os = "ios")]
+        {
+            anyhow::ensure!(
+                options.parent.is_none() && !options.modal,
+                "iOS windows cannot have a native parent or be modal"
+            );
+            let renderer = options.renderer.unwrap_or(self.renderer);
+            #[cfg(not(feature = "gpu"))]
+            anyhow::ensure!(
+                renderer != Renderer::Gpu,
+                "GPU rendering requires enabling the `gpu` feature on `solor-platform`"
+            );
+            let options = options.renderer(renderer);
+            let mut ui = configured_ui(ui, &self.assets);
+            ui.set_system_font_provider(solor_ios::system_ui_font);
+            #[cfg(feature = "gpu")]
+            let result = solor_ios::run_with_gpu_requirements(
+                options,
+                ui,
+                root,
+                self.host.gpu_requirements.clone(),
+            );
+            #[cfg(not(feature = "gpu"))]
+            let result = solor_ios::run_window(options, ui, root);
+            result
+        }
         #[cfg(not(any(
             target_os = "android",
+            target_os = "ios",
             all(target_arch = "wasm32", target_os = "unknown")
         )))]
         {

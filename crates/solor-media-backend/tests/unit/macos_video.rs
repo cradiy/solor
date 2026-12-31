@@ -1,6 +1,7 @@
 use super::ffi::{
-    CMTIME_FLAGS_VALID, CMTime, bgra_rows_to_rgba, build_url_asset, cg_image_to_video_frame,
-    cmtime_to_duration, duration_to_cmtime, unpremultiply_rgba_in_place,
+    CMTIME_FLAGS_VALID, CMTime, CMTimeRange, bgra_rows_to_rgba, build_url_asset,
+    cg_image_to_video_frame, cmtime_range_to_duration_range, cmtime_to_duration,
+    duration_to_cmtime, unpremultiply_rgba_in_place,
 };
 use objc2_core_graphics::{
     CGBitmapContextCreate, CGBitmapContextCreateImage, CGColorSpace, CGImageAlphaInfo,
@@ -41,6 +42,28 @@ fn cmtime_duration_round_trips_and_rejects_non_numeric() {
         epoch: 0,
     };
     assert_eq!(cmtime_to_duration(negative), None);
+
+    let span = cmtime_range_to_duration_range(CMTimeRange {
+        start: duration_to_cmtime(Duration::from_secs(2)),
+        duration: duration_to_cmtime(Duration::from_secs(5)),
+    })
+    .expect("valid CMTimeRange converts");
+    assert!((span.start.as_secs_f64() - 2.0).abs() < 1e-5);
+    assert!((span.end.as_secs_f64() - 7.0).abs() < 1e-5);
+    assert_eq!(
+        cmtime_range_to_duration_range(CMTimeRange {
+            start: duration_to_cmtime(Duration::from_secs(2)),
+            duration: CMTime::ZERO,
+        }),
+        None
+    );
+    assert_eq!(
+        cmtime_range_to_duration_range(CMTimeRange {
+            start: invalid,
+            duration: duration_to_cmtime(Duration::from_secs(1)),
+        }),
+        None
+    );
 }
 
 #[test]

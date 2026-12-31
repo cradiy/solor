@@ -6,6 +6,8 @@ pub use solor::platform::{
 
 #[cfg(target_os = "android")]
 pub use solor_android::NotificationCenter;
+#[cfg(target_os = "ios")]
+pub use solor_ios::NotificationCenter;
 #[cfg(target_os = "linux")]
 pub use solor_linux::NotificationCenter;
 #[cfg(target_os = "macos")]
@@ -18,6 +20,7 @@ pub use solor_windows::NotificationCenter;
 #[cfg(not(any(
     target_os = "linux",
     target_os = "macos",
+    target_os = "ios",
     target_os = "windows",
     target_os = "android",
     all(target_arch = "wasm32", target_os = "unknown")
@@ -71,6 +74,7 @@ mod unsupported {
 #[cfg(not(any(
     target_os = "linux",
     target_os = "macos",
+    target_os = "ios",
     target_os = "windows",
     target_os = "android",
     all(target_arch = "wasm32", target_os = "unknown")

@@ -1,6 +1,6 @@
 # Solor CLI and Cargo metadata reference
 
-The `solor` CLI builds, diagnoses, runs, and packages Solor Cargo applications across desktop, Web, and Android. It reads packaging configuration from `[package.metadata.solor]` and platform-specific subtables in the selected package's `Cargo.toml`. Unknown keys under `[package.metadata.solor.web]` or `[package.metadata.solor.android]` fail the build.
+The `solor` CLI builds, diagnoses, runs, and packages Solor Cargo applications across desktop, Web, Android, and iOS/iPadOS. It reads packaging configuration from `[package.metadata.solor]` and platform-specific subtables in the selected package's `Cargo.toml`. Unknown keys under `[package.metadata.solor.web]` or `[package.metadata.solor.android]` fail the build.
 
 ## Install `solor`
 
@@ -124,6 +124,49 @@ solor build android -p my-app --bin my-app \
 
 When signing a release artifact with `--keystore` and `--key-alias`, set `SOLOR_ANDROID_STORE_PASSWORD` in the environment (`SOLOR_ANDROID_KEY_PASSWORD` defaults to `SOLOR_ANDROID_STORE_PASSWORD` when omitted). Supported `--abi` values are `arm64-v8a` and `x86_64`.
 
+### iOS and iPadOS (Simulator, physical devices, and `.app`/`.ipa` packaging)
+
+Requires a macOS host with Xcode installed.
+
+1. Check Xcode, `simctl`, `devicectl`, iOS Simulator runtimes, and Rust targets (`aarch64-apple-ios-sim` / `aarch64-apple-ios`):
+
+```sh
+solor doctor ios
+```
+
+2. List available Simulator runtimes, Simulators, and connected physical iPhone / iPad devices:
+
+```sh
+solor ios devices
+```
+
+3. Build, bundle, install, and launch on a Simulator or connected physical device:
+
+```sh
+# Simulator (prefers an already-booted simulator; pass --sim to pick one explicitly)
+solor run ios -p my-app --bin my-app -F gpu --log
+solor run ios -p my-app --bin my-app --sim "iPhone 16 Pro" --bundle-id com.example.app
+
+# Physical device via xcrun devicectl (requires signing identity and .mobileprovision profile)
+solor run ios -p my-app --bin my-app --device "$UDID" \
+  --sign-identity "Apple Development: ..." \
+  --provisioning-profile path/to/dev.mobileprovision \
+  --log
+```
+
+4. Build an `.app` bundle or signed `.ipa` archive without launching:
+
+```sh
+# Simulator .app bundle
+solor build ios -p my-app --bin my-app -F gpu --out-dir dist
+
+# Signed device .ipa archive (Payload/<App>.app)
+solor build ios -p my-app --bin my-app --release --format ipa \
+  --sign-identity "Apple Distribution: ..." \
+  --provisioning-profile path/to/dist.mobileprovision \
+  --out-dir dist
+```
+
 ### Agent skills (bundled in `solor`)
 
 The `solor` binary embeds the Solor agent skill (`SKILL.md` and `references/*.md`) at compile time so any workspace or agent config can install or refresh it offline:
@@ -239,17 +282,43 @@ path-prefix = "/open"
 auto-verify = true
 ```
 
+## iOS metadata (`[package.metadata.solor.ios]`)
+
+Read by `solor run ios` and `solor build ios` when generating `Info.plist`.
+
+| Key | Type | Validation and behavior |
+| --- | --- | --- |
+| `bundle-id` | `string` | Optional reverse-DNS `CFBundleIdentifier` using ASCII letters, digits, hyphens, and dots. Overridden by `--bundle-id`. |
+| `app-name` | `string` | Optional non-empty `CFBundleDisplayName` / `CFBundleName` (defaults to the Cargo target name). |
+| `deployment-target` | `string` | Optional `MinimumOSVersion` / `IPHONEOS_DEPLOYMENT_TARGET` such as `"16.0"` (defaults to `"16.0"`). |
+| `device-family` | `array` | Optional list of `"iphone"`, `"ipad"`, `1`, or `2` (defaults to `[1, 2]`). |
+| `orientations` | `array<string>` | Optional list of `UIInterfaceOrientation*` constants written to `UISupportedInterfaceOrientations` and `UISupportedInterfaceOrientations~ipad`. |
+| `background-modes` | `array<string>` | Optional list of lowercase ASCII `UIBackgroundModes` tokens (for example `["audio"]` for background audio playback or `["remote-notification"]`). |
+| `url-schemes` | `array<string>` | Optional list of RFC 3986 URL schemes written to `CFBundleURLTypes` / `CFBundleURLSchemes` for custom-scheme deep links (`open_url_requests()`). |
+
+```toml
+[package.metadata.solor.ios]
+bundle-id = "com.example.notes"
+app-name = "Notes"
+deployment-target = "16.0"
+device-family = ["iphone", "ipad"]
+background-modes = ["audio"]
+url-schemes = ["notes"]
+```
+
 ## CLI subcommands and options
 
 | Command | Key flags |
 | --- | --- |
-| `solor run [desktop\|web\|android]` | Target selection: `-p`, `--bin`, `--example`, `--manifest-path`, `-F`, `--offline`, `--locked`. Build: `--release`, `--profile`, `--renderer cpu\|gpu` (Web), `--wasm-bindgen`, `--split-pages` (Web). Web: `--port`, `--no-open`. Android: `--device`, `--avd`, `--headless`, `--log`, `--application-id`, `--version-code`, `--app-name`, `--min-sdk`, `--target-sdk`, `--compile-sdk`. |
+| `solor run [desktop\|web\|android\|ios]` | Target selection: `-p`, `--bin`, `--example`, `--manifest-path`, `-F`, `--offline`, `--locked`. Build: `--release`, `--profile`, `--renderer cpu\|gpu` (Web), `--wasm-bindgen`, `--split-pages` (Web). Web: `--port`, `--no-open`. Android: `--device`, `--avd`, `--headless`, `--log`, `--application-id`, `--version-code`, `--app-name`, `--min-sdk`, `--target-sdk`, `--compile-sdk`. iOS: `--sim`, `--device`, `--bundle-id`, `--sign-identity`, `--provisioning-profile`, `--entitlements`, `--log`. |
 | `solor build web` | Same target and build flags (uses `--release` by default when `--profile` is omitted), plus `--out-dir`. |
 | `solor build android` | Same target, build, and Android app flags, plus `--abi`, `--format apk\|aab` (`aab` requires `--release`), `--keystore`, `--key-alias`, `--out-dir`. |
-| `solor doctor [web\|desktop\|android]` | Target selection flags, `--wasm-bindgen`, `--abi`. Defaults to `web`. |
+| `solor build ios` | Same target and build flags, plus `--format app\|ipa`, `--destination simulator\|device`, `--bundle-id`, `--sign-identity`, `--provisioning-profile`, `--entitlements`, `--out-dir`. |
+| `solor doctor [web\|desktop\|android\|ios]` | Target selection flags, `--wasm-bindgen`, `--abi`. Defaults to `web`. |
 | `solor android devices` | Lists connected ADB devices and configured AVDs. |
 | `solor android start [AVD] [--headless]` | Starts or reuses an AVD and waits for boot. |
+| `solor ios devices` | Lists installed iOS Simulator runtimes, available simulators, and connected physical iOS devices. |
 | `solor skills list` | Lists embedded Solor agent skills and their bundled files. |
 | `solor skills install <PATH> [--skill <NAME>] [--force]` | Installs embedded skills into `<PATH>` (pass `--force` to update an existing installation). |
 
-[CLI entry point](https://github.com/cradiy/solor/blob/main/crates/cargo-solor/src/lib.rs) · [Web config](https://github.com/cradiy/solor/blob/main/crates/cargo-solor/src/web/config.rs) · [Android config](https://github.com/cradiy/solor/blob/main/crates/cargo-solor/src/android/app_config.rs) · [Android signing](https://github.com/cradiy/solor/blob/main/crates/cargo-solor/src/android/signing.rs)
+[CLI entry point](https://github.com/cradiy/solor/blob/main/crates/cargo-solor/src/lib.rs) · [Web config](https://github.com/cradiy/solor/blob/main/crates/cargo-solor/src/web/config.rs) · [Android config](https://github.com/cradiy/solor/blob/main/crates/cargo-solor/src/android/app_config.rs) · [Android signing](https://github.com/cradiy/solor/blob/main/crates/cargo-solor/src/android/signing.rs) · [iOS tooling](https://github.com/cradiy/solor/blob/main/crates/cargo-solor/src/ios.rs)

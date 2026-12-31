@@ -96,6 +96,24 @@ pub async fn share(options: ShareOptions) -> Result<()> {
             .collect::<std::io::Result<Vec<_>>>()?;
         solor_macos::share(options.title, options.text, paths).await
     }
+    #[cfg(target_os = "ios")]
+    {
+        let paths = options
+            .files
+            .iter()
+            .map(|file| {
+                file.path()
+                    .map(std::path::Path::to_path_buf)
+                    .ok_or_else(|| {
+                        std::io::Error::new(
+                            std::io::ErrorKind::Unsupported,
+                            "sharing on iOS requires local file paths",
+                        )
+                    })
+            })
+            .collect::<std::io::Result<Vec<_>>>()?;
+        solor_ios::share(options.title, options.text, paths).await
+    }
     #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
     {
         solor_web::share(options.title, options.text, options.files).await
@@ -103,6 +121,7 @@ pub async fn share(options: ShareOptions) -> Result<()> {
     #[cfg(not(any(
         all(target_os = "android", feature = "sharing"),
         target_os = "macos",
+        target_os = "ios",
         all(target_arch = "wasm32", target_os = "unknown")
     )))]
     {
@@ -114,14 +133,19 @@ pub async fn share(options: ShareOptions) -> Result<()> {
 /// Opens a file with an installed system handler.
 ///
 /// On Android this requires the `sharing` Cargo feature and grants temporary
-/// read access. On Linux, macOS and Windows the handle must expose a local path. The
+/// read access. On Linux, macOS, iOS and Windows the handle must expose a local path. The
 /// handler opens the original file and may edit it if it already has write access.
 pub async fn open_file_with_system(file: &FileHandle) -> Result<()> {
     #[cfg(all(target_os = "android", feature = "sharing"))]
     {
         solor_android::open_file_with_system(file).await
     }
-    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+    #[cfg(any(
+        target_os = "linux",
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "windows"
+    ))]
     let path = file.path().ok_or_else(|| {
         std::io::Error::new(
             std::io::ErrorKind::Unsupported,
@@ -136,6 +160,10 @@ pub async fn open_file_with_system(file: &FileHandle) -> Result<()> {
     {
         solor_macos::open_file_with_system(path)
     }
+    #[cfg(target_os = "ios")]
+    {
+        solor_ios::open_file_with_system(path).await
+    }
     #[cfg(target_os = "windows")]
     {
         solor_windows::open_file_with_system(path).await
@@ -143,6 +171,7 @@ pub async fn open_file_with_system(file: &FileHandle) -> Result<()> {
     #[cfg(not(any(
         target_os = "linux",
         target_os = "macos",
+        target_os = "ios",
         target_os = "windows",
         all(target_os = "android", feature = "sharing")
     )))]

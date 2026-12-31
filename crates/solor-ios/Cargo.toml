@@ -1,0 +1,163 @@
+[package]
+name = "solor-ios"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "iOS and iPadOS platform implementation for Solor using UIKit, Core Animation, and Metal"
+
+[features]
+notifications = ["dep:async-channel", "dep:objc2-user-notifications"]
+gpu = ["dep:solor-render-gpu", "dep:wgpu", "dep:pollster"]
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow.workspace = true
+futures-channel = "0.3"
+futures-core = "0.3"
+log.workspace = true
+solor = { workspace = true, features = ["rich-clipboard"] }
+
+[target.'cfg(target_os = "ios")'.dependencies]
+async-channel = { version = "2", optional = true }
+block2 = "0.6.2"
+dispatch2 = "0.3.1"
+objc2 = "0.6.5"
+objc2-core-foundation = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "CFBase",
+    "CFCGTypes",
+    "CFData",
+    "CFString",
+] }
+objc2-core-graphics = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "CGColorSpace",
+    "CGDataProvider",
+    "CGImage",
+] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "NSArray",
+    "NSAttributedString",
+    "NSBundle",
+    "NSData",
+    "NSDictionary",
+    "NSEnumerator",
+    "NSError",
+    "NSItemProvider",
+    "NSNotification",
+    "NSObjCRuntime",
+    "NSObject",
+    "NSOperation",
+    "NSProcessInfo",
+    "NSProgress",
+    "NSRange",
+    "NSRunLoop",
+    "NSSet",
+    "NSString",
+    "NSTimer",
+    "NSURL",
+    "NSUserActivity",
+    "NSValue",
+    "block2",
+    "objc2-core-foundation",
+] }
+objc2-quartz-core = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "CADisplayLink",
+    "CAFrameRateRange",
+    "CALayer",
+    "CAMetalLayer",
+    "CATransaction",
+    "objc2-core-foundation",
+] }
+objc2-ui-kit = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "NSAttributedString",
+    "NSText",
+    "UIAccessibility",
+    "UIAccessibilityConstants",
+    "UIAccessibilityContainer",
+    "UIAccessibilityElement",
+    "UIActivity",
+    "UIActivityViewController",
+    "UIApplication",
+    "UIColor",
+    "UICommand",
+    "UIDocumentInteractionController",
+    "UIDocumentPickerViewController",
+    "UIDragItem",
+    "UIDragSession",
+    "UIDropInteraction",
+    "UIEvent",
+    "UIFeedbackGenerator",
+    "UIFont",
+    "UIGeometry",
+    "UIGestureRecognizer",
+    "UIHoverGestureRecognizer",
+    "UIHoverStyle",
+    "UIImpactFeedbackGenerator",
+    "UIInteraction",
+    "UIInterface",
+    "UIKey",
+    "UIKeyConstants",
+    "UINotificationFeedbackGenerator",
+    "UIOpenURLContext",
+    "UIOrientation",
+    "UIPanGestureRecognizer",
+    "UIPasteboard",
+    "UIPinchGestureRecognizer",
+    "UIPointerInteraction",
+    "UIPointerRegion",
+    "UIPointerStyle",
+    "UIPopoverPresentationController",
+    "UIPopoverSupport",
+    "UIPresentationController",
+    "UIPress",
+    "UIPressesEvent",
+    "UIResponder",
+    "UIScene",
+    "UISceneConfiguration",
+    "UISceneDefinitions",
+    "UISceneOptions",
+    "UISceneSession",
+    "UIScreen",
+    "UIScreenEdgePanGestureRecognizer",
+    "UISelectionFeedbackGenerator",
+    "UITextInput",
+    "UITextInputTraits",
+    "UITouch",
+    "UITraitCollection",
+    "UIView",
+    "UIViewController",
+    "UIWindow",
+    "UIWindowScene",
+    "UIWindowSceneGeometryPreferences",
+    "UIWindowSceneGeometryPreferencesIOS",
+    "block2",
+    "objc2-core-foundation",
+    "objc2-quartz-core",
+    "objc2-uniform-type-identifiers",
+] }
+objc2-uniform-type-identifiers = { version = "0.3.2", default-features = false, features = ["UTType"] }
+objc2-user-notifications = { version = "0.3.2", default-features = false, optional = true, features = [
+    "std",
+    "block2",
+    "UNNotification",
+    "UNNotificationAction",
+    "UNNotificationCategory",
+    "UNNotificationContent",
+    "UNNotificationRequest",
+    "UNNotificationResponse",
+    "UNNotificationSettings",
+    "UNNotificationSound",
+    "UNNotificationTrigger",
+    "UNUserNotificationCenter",
+] }
+pollster = { workspace = true, optional = true }
+solor-render-cpu.workspace = true
+solor-render-gpu = { workspace = true, optional = true }
+wgpu = { workspace = true, optional = true, features = ["metal"] }

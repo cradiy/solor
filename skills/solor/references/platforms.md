@@ -2,7 +2,7 @@
 
 ## Run and package a Cargo target
 
-For a graphical host, use an ordinary Cargo binary or example with `#[solor_platform::main]`. Use `run_window` for a single view on desktop, Android or the Web canvas. Use `run_window_with` if the root needs a `WindowHandle` for window or appearance controls. Desktop apps that open several windows can use one `SystemPlatform::run` event loop and `app.open_window_with`.
+For a graphical host, use an ordinary Cargo binary or example with `#[solor_platform::main]`. Use `run_window` for a single view on desktop, Android, iOS or the Web canvas. Use `run_window_with` if the root needs a `WindowHandle` for window or appearance controls. Desktop apps that open several windows can use one `SystemPlatform::run` event loop and `app.open_window_with`.
 
 The `cargo-solor` package provides the standalone `solor` command and the `cargo-solor` Cargo subcommand. Use the built-in `cargo solor` alias at the root of the Solor checkout. For an external project, install the standalone binary from a checkout matching the application revision when installation is requested.
 
@@ -30,6 +30,7 @@ cargo solor build web -p solor-gallery --example web_canvas --out-dir dist
 | Windows 11 | `solor run desktop` or `cargo run` with CPU windows by default. Use `WindowOptions::transparent()` for per-pixel alpha on CPU or GPU. For DX12, enable `solor-platform/gpu` and choose `Renderer::Gpu` per application or window. CPU and GPU windows can coexist. Use `.parent(&owner)` for an auxiliary window that can outlive its owner or `.modal_for(&owner)` for a dialog that blocks its owner. | Build the application with Cargo. |
 | Web | `solor doctor web`, then `solor run web` | `solor build web --out-dir dist` emits a static site. |
 | Android | `solor doctor android`, then `solor run android --log` | `solor build android` emits an APK. Use `--release --format aab` for an App Bundle and configure signing for your distribution workflow. |
+| iOS / iPadOS | `solor doctor ios`, then `solor run ios --log` (macOS + Xcode) | `solor build ios` emits a `.app` bundle; pass `--format ipa --sign-identity ... --provisioning-profile ...` for a signed device `.ipa`. See [iOS and iPadOS guide](ios.md). |
 
 On Linux the CLI offers desktop targets only when it finds `WAYLAND_SOCKET` or a Wayland display socket. In a headless environment, check the target with Cargo directly, for example `cargo check -p solor-gallery -F tui --example field_notes` in this checkout. Run the desktop example in a Wayland session to verify window behavior.
 

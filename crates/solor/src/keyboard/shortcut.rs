@@ -22,8 +22,8 @@ thread_local! {
 
 /// Returns whether the host platform uses Command (`meta`) rather than Control for primary editing shortcuts.
 ///
-/// Defaults to `true` on native `macos` targets and `false` elsewhere unless overridden at runtime
-/// by a platform adapter (such as `solor-web` inspecting the browser host OS).
+/// Defaults to `true` on native `macos` and `ios` targets and `false` elsewhere unless overridden
+/// at runtime by a platform adapter (such as `solor-web` inspecting the browser host OS).
 pub fn uses_command_modifier() -> bool {
     let thread = THREAD_COMMAND_OVERRIDE.with(Cell::get);
     let mode = if thread != MODE_UNSET {
@@ -34,7 +34,7 @@ pub fn uses_command_modifier() -> bool {
     match mode {
         MODE_COMMAND => true,
         MODE_CONTROL => false,
-        _ => cfg!(target_os = "macos"),
+        _ => cfg!(any(target_os = "macos", target_os = "ios")),
     }
 }
 
