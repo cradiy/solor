@@ -21,7 +21,7 @@ use solor_widgets::{
 
 use crate::{
     LiquidGlassTheme,
-    palette::{TRANSPARENT, pill_indicator_fill},
+    palette::{TRANSPARENT, nav_indicator_fill, pill_indicator_fill, vibrant_selected_accent},
 };
 
 fn disclosure_trigger_bg(foreground: Rgba, state: DisclosureState) -> Fill {
@@ -41,20 +41,20 @@ impl LiquidGlassTheme {
         let mut style = self.base.tabs_style(spec);
         let is_dark = self.mode.is_dark();
 
-        style.list_padding_x = px(4.0);
-        style.list_padding_y = px(4.0);
+        style.list_padding_x = px(3.0);
+        style.list_padding_y = px(3.0);
         style.list_gap = px(2.0);
         style.list_radius = px(999.0);
         style.list_bg = Fill::Solid(TRANSPARENT);
         style.list_divider = TRANSPARENT;
-        style.list_shadows = Rc::clone(&self.control_shadows);
-        style.list_backdrop = Some(self.pill_track_backdrop(0.50, px(14.0), px(7.5), 0.28));
+        style.list_shadows = Rc::from([]);
+        style.list_backdrop = Some(self.segmented_well_backdrop());
         style.sliding_indicator = true;
         style.indicator_radius = px(999.0);
         style.indicator_bg = Fill::Solid(pill_indicator_fill(is_dark));
         style.indicator_shadows = Rc::clone(&self.pill_indicator_shadows);
         style.indicator_lens_backdrop =
-            Some(self.thumb_lens_backdrop(px(14.0), px(9.0), 0.58, 0.05));
+            Some(self.thumb_lens_backdrop(px(13.0), px(7.5), 0.32, 0.04));
 
         style.panel_padding = px(0.0);
         style.panel_radius = px(0.0);
@@ -100,11 +100,11 @@ impl LiquidGlassTheme {
         let mut style = self.base.segmented_style(spec, disabled);
         let is_dark = self.mode.is_dark();
 
-        style.padding_x = px(4.0);
-        style.padding_y = px(4.0);
+        style.padding_x = px(3.0);
+        style.padding_y = px(3.0);
         style.radius = px(999.0);
         style.bg = Fill::Solid(TRANSPARENT);
-        style.backdrop = Some(self.pill_track_backdrop(0.50, px(14.0), px(7.5), 0.28));
+        style.backdrop = Some(self.segmented_well_backdrop());
         style.border_width = px(0.0);
         style.border_style = BorderStyle::None;
         style.border_color = TRANSPARENT;
@@ -117,7 +117,7 @@ impl LiquidGlassTheme {
             style.indicator_shadows = Rc::clone(&self.pill_indicator_shadows);
             style.indicator_backdrop = None;
             style.indicator_lens_backdrop =
-                Some(self.thumb_lens_backdrop(px(14.0), px(9.0), 0.58, 0.05));
+                Some(self.thumb_lens_backdrop(px(13.0), px(7.5), 0.32, 0.04));
         }
         style
     }
@@ -158,7 +158,7 @@ impl LiquidGlassTheme {
         chrome.separator_height = px(16.0);
         chrome.separator_color = color_with_alpha(p.foreground, 0.18);
         chrome.backdrop = Some(
-            self.backdrop(self.pill_surface_glass(), GlassLight::studio(), 1.0)
+            self.interactive_backdrop(self.pill_surface_glass(), GlassLight::studio(), 1.0)
                 .with_motion(BackdropMotion::jelly()),
         );
         chrome
@@ -236,8 +236,8 @@ impl LiquidGlassTheme {
         let mut style = self.base.navigation_bar_style();
         let is_dark = self.mode.is_dark();
 
-        style.height = px(58.0);
-        style.padding_x = px(5.0);
+        style.height = px(60.0);
+        style.padding_x = px(4.0);
         style.padding_y = px(4.0);
         style.gap = px(4.0);
         style.radius = px(999.0);
@@ -246,11 +246,10 @@ impl LiquidGlassTheme {
         style.border_color = TRANSPARENT;
         style.sliding_indicator = true;
         style.indicator_radius = px(999.0);
-        style.indicator_bg = Fill::Solid(pill_indicator_fill(is_dark));
-        style.indicator_shadows = Rc::clone(&self.pill_indicator_shadows);
-        style.backdrop = Some(self.pill_track_backdrop(0.52, px(18.0), px(8.5), 0.32));
-        style.indicator_lens_backdrop =
-            Some(self.pill_lens_backdrop(px(14.0), px(5.5), 0.48, 0.04));
+        style.indicator_bg = Fill::Solid(nav_indicator_fill(is_dark));
+        style.indicator_shadows = Rc::from([]);
+        style.backdrop = Some(self.pill_track_backdrop(0.52, px(17.0), px(8.5), 0.10));
+        style.indicator_lens_backdrop = Some(self.pill_lens_backdrop(px(12.5), px(4.5), 0.22, 0.0));
         style
     }
 
@@ -260,11 +259,13 @@ impl LiquidGlassTheme {
     ) -> NavigationBarItemStyle {
         let mut style = self.base.navigation_bar_item_style(state);
         let p = self.base.neutral_palette();
+        let is_dark = self.mode.is_dark();
 
         style.padding_x = px(14.0);
         style.padding_y = px(5.0);
         style.gap = px(2.0);
         style.radius = px(999.0);
+        style.icon_size = px(23.0);
         style.font_size = px(11.0);
         style.font_weight = 600;
         style.indicator_width = px(0.0);
@@ -277,16 +278,17 @@ impl LiquidGlassTheme {
         if !state.disabled {
             style.bg = Fill::Solid(TRANSPARENT);
             if state.selected {
-                style.fg = p.primary_foreground;
-                style.icon_color = p.primary_foreground;
+                let active_fg = vibrant_selected_accent(self.accent, is_dark);
+                style.fg = active_fg;
+                style.icon_color = active_fg;
             } else {
-                let fg = if state.hovered {
-                    p.foreground
+                let idle_fg = if is_dark {
+                    Rgba::new(255, 255, 255, 255)
                 } else {
-                    p.foreground_secondary
+                    p.foreground
                 };
-                style.fg = fg;
-                style.icon_color = fg;
+                style.fg = idle_fg;
+                style.icon_color = idle_fg;
             }
         }
         style
@@ -352,14 +354,14 @@ impl LiquidGlassTheme {
     pub(crate) fn resolve_popover_style(&self, spec: PopoverSpec<'_>) -> PopoverStyle {
         let mut style = self.base.popover_style(spec);
 
-        style.radius = px(18.0);
+        style.radius = px(20.0);
         style.bg = Fill::Solid(TRANSPARENT);
         style.border_width = px(0.0);
         style.border_style = BorderStyle::None;
         style.border_color = TRANSPARENT;
         style.shadows = Rc::clone(&self.elevation_shadows);
         style.backdrop =
-            Some(self.backdrop(self.surface_glass(px(18.0)), GlassLight::studio(), 1.0));
+            Some(self.backdrop(self.surface_glass(px(20.0)), GlassLight::studio(), 1.0));
         style.spring_motion = true;
         style
     }
@@ -367,7 +369,7 @@ impl LiquidGlassTheme {
     pub(crate) fn resolve_menu_style(&self, spec: MenuSpec<'_>) -> MenuStyle {
         let mut style = self.base.menu_style(spec);
 
-        style.radius = px(16.0);
+        style.radius = px(18.0);
         style.padding = Edges::all(px(6.0));
         style.section_px = px(10.0);
         style.bg = Fill::Solid(TRANSPARENT);
@@ -376,7 +378,7 @@ impl LiquidGlassTheme {
         style.border_color = TRANSPARENT;
         style.shadows = Rc::clone(&self.elevation_shadows);
         style.backdrop =
-            Some(self.backdrop(self.surface_glass(px(16.0)), GlassLight::studio(), 1.0));
+            Some(self.backdrop(self.surface_glass(px(18.0)), GlassLight::studio(), 1.0));
         style.spring_motion = true;
         style
     }
@@ -409,14 +411,14 @@ impl LiquidGlassTheme {
 
         style.padding = Edges::all(px(6.0));
         style.gap = px(2.0);
-        style.radius = px(16.0);
+        style.radius = px(18.0);
         style.bg = Fill::Solid(TRANSPARENT);
         style.border_width = px(0.0);
         style.border_style = BorderStyle::None;
         style.border_color = TRANSPARENT;
         style.shadows = Rc::clone(&self.elevation_shadows);
         style.backdrop =
-            Some(self.backdrop(self.surface_glass(px(16.0)), GlassLight::studio(), 1.0));
+            Some(self.backdrop(self.surface_glass(px(18.0)), GlassLight::studio(), 1.0));
         style.spring_motion = true;
         style
     }
@@ -450,7 +452,7 @@ impl LiquidGlassTheme {
         } else {
             light
         };
-        style.backdrop = Some(self.backdrop(glass, light, 1.0));
+        style.backdrop = Some(self.interactive_backdrop(glass, light, 1.0));
         style.shadows = Rc::clone(&self.control_shadows);
         if state.invalid {
             style.border_width = px(1.0);
@@ -499,14 +501,14 @@ impl LiquidGlassTheme {
     pub(crate) fn resolve_dialog_style(&self, spec: DialogSpec<'_>) -> DialogStyle {
         let mut style = self.base.dialog_style(spec);
 
-        style.surface_radius = px(26.0);
+        style.surface_radius = px(28.0);
         style.surface_bg = Fill::Solid(TRANSPARENT);
         style.surface_border_width = px(0.0);
         style.surface_border_style = BorderStyle::None;
         style.surface_border_color = TRANSPARENT;
         style.surface_shadows = Rc::clone(&self.elevation_shadows);
         style.surface_backdrop =
-            Some(self.backdrop(self.surface_glass(px(26.0)), GlassLight::studio(), 1.0));
+            Some(self.backdrop(self.surface_glass(px(28.0)), GlassLight::studio(), 1.0));
         style.spring_motion = true;
         style
     }

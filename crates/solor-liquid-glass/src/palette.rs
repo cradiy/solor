@@ -9,50 +9,50 @@ pub(crate) const DEFAULT_DARK_ACCENT: Rgba = rgb(0x0a84ff);
 /// Cross-platform Apple-inspired Light palette tuned for Liquid Glass surfaces.
 pub fn light_palette(accent: Rgba) -> NeutralPalette {
     NeutralPalette {
-        canvas: rgb(0xf2f4f8),
+        canvas: rgb(0xf2f3f7),
         surface: rgb(0xffffff),
-        surface_raised: rgb(0xf9fafc),
-        muted_surface: rgb(0xeaeef5),
-        surface_sunken: rgb(0xe4e9f2),
-        foreground: rgb(0x0f172a),
-        foreground_secondary: rgb(0x334155),
-        foreground_muted: rgb(0x475569),
-        edge: rgb(0xd7deea),
-        edge_subtle: rgb(0xe5eaf2),
-        edge_strong: rgb(0x94a3b8),
+        surface_raised: rgb(0xf9f9fb),
+        muted_surface: rgb(0xeaeaef),
+        surface_sunken: rgb(0xe4e5ec),
+        foreground: rgb(0x14171f),
+        foreground_secondary: rgb(0x3a3d47),
+        foreground_muted: rgb(0x525663),
+        edge: rgb(0xd8dbe4),
+        edge_subtle: rgb(0xe6e8ef),
+        edge_strong: rgb(0x989eaa),
         primary: accent,
         primary_hover: color_mix(accent, rgb(0xffffff), 0.14),
         primary_pressed: color_mix(accent, rgb(0x000000), 0.16),
-        primary_subtle: color_mix(rgb(0xffffff), accent, 0.12),
-        primary_foreground: color_mix(accent, rgb(0x000000), 0.22),
+        primary_subtle: color_mix(rgb(0xffffff), accent, 0.14),
+        primary_foreground: vibrant_selected_accent(accent, false),
         primary_edge: color_mix(rgb(0xffffff), accent, 0.42),
         accent,
         focus: accent,
-        shadow: rgba(0x0f172a1c),
+        shadow: rgba(0x0f172a1a),
         ..NeutralPalette::light()
     }
 }
 
-/// Cross-platform Apple-inspired Dark palette tuned for Liquid Glass surfaces.
+/// Cross-platform Apple-inspired neutral graphite Dark palette tuned for Liquid Glass surfaces.
 pub fn dark_palette(accent: Rgba) -> NeutralPalette {
     NeutralPalette {
-        canvas: rgb(0x0b101b),
-        surface: rgb(0x141b28),
-        surface_raised: rgb(0x1c2536),
-        muted_surface: rgb(0x212c3f),
-        surface_sunken: rgb(0x090d16),
-        foreground: rgb(0xf8fafc),
-        foreground_secondary: rgb(0xcbd5e1),
-        foreground_muted: rgb(0x9fb0c7),
-        edge: rgb(0x2d3a4f),
-        edge_subtle: rgb(0x232d3f),
-        edge_strong: rgb(0x566885),
+        canvas: rgb(0x0b0c10),
+        surface: rgb(0x18191e),
+        surface_raised: rgb(0x202228),
+        muted_surface: rgb(0x282a32),
+        surface_sunken: rgb(0x07080b),
+        foreground: rgb(0xf5f5f7),
+        foreground_secondary: rgb(0xc7c7cc),
+        foreground_muted: rgb(0x98989f),
+        edge: rgb(0x343640),
+        edge_subtle: rgb(0x262830),
+        edge_strong: rgb(0x585a66),
         primary: accent,
         primary_hover: color_mix(accent, rgb(0xffffff), 0.16),
         primary_pressed: color_mix(accent, rgb(0x000000), 0.16),
-        primary_subtle: color_mix(rgb(0x141b28), accent, 0.24),
-        primary_foreground: color_mix(accent, rgb(0xffffff), 0.52),
-        primary_edge: color_mix(rgb(0x141b28), accent, 0.55),
+        primary_subtle: color_mix(rgb(0x18191e), accent, 0.26),
+        primary_foreground: vibrant_selected_accent(accent, true),
+        primary_edge: color_mix(rgb(0x18191e), accent, 0.55),
         accent,
         focus: accent,
         shadow: rgba(0x00000066),
@@ -60,16 +60,36 @@ pub fn dark_palette(accent: Rgba) -> NeutralPalette {
     }
 }
 
+pub(crate) fn vibrant_selected_accent(accent: Rgba, is_dark: bool) -> Rgba {
+    if !is_dark {
+        return accent;
+    }
+    // Lift cool/blue accents toward saturated Apple Dark cyan-blue (#209eff) rather than
+    // diluting with 50% pure white into chalky pastel periwinkle (#85bfff).
+    let cyan_lift = accent.blue.saturating_sub(accent.green) / 3;
+    let shifted = Rgba::new(
+        accent.red,
+        accent.green.saturating_add(cyan_lift),
+        accent.blue,
+        accent.alpha,
+    );
+    color_mix(shifted, rgb(0xffffff), 0.12)
+}
+
 pub(crate) const fn pill_surface_tint(is_dark: bool) -> Rgba {
     if is_dark {
-        Rgba::new(36, 44, 58, 214)
+        Rgba::new(54, 58, 68, 82)
     } else {
-        Rgba::new(255, 255, 255, 218)
+        Rgba::new(255, 255, 255, 134)
     }
 }
 
 pub(crate) const fn pill_indicator_fill(is_dark: bool) -> Rgba {
-    rgba(if is_dark { 0xffffff2c } else { 0xffffff7a })
+    rgba(if is_dark { 0xffffff38 } else { 0xffffffd8 })
+}
+
+pub(crate) const fn nav_indicator_fill(is_dark: bool) -> Rgba {
+    rgba(if is_dark { 0x00000044 } else { 0x0000000e })
 }
 
 pub(crate) fn flat_button_colors(p: &NeutralPalette) -> [(Rgba, Rgba); 3] {

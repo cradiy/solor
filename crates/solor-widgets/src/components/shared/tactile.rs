@@ -13,10 +13,10 @@ use super::motion::{
     FIRST_FRAME_LEAD, FrameClock, SPRING_DRAG, SPRING_PRESS, SpringState, rubber_band, smoothstep,
 };
 
-pub(crate) const PILL_TRACK_SWELL_X: f32 = 0.015;
-pub(crate) const PILL_TRACK_SWELL_Y: f32 = 0.08;
-pub(crate) const PILL_LENS_SWELL_X: f32 = 0.12;
-pub(crate) const PILL_LENS_OVERHANG_Y: f32 = 0.18;
+pub(crate) const PILL_TRACK_SWELL_X: f32 = 0.014;
+pub(crate) const PILL_TRACK_SWELL_Y: f32 = 0.042;
+pub(crate) const PILL_LENS_SWELL_X: f32 = 0.14;
+pub(crate) const PILL_LENS_OVERHANG_Y: f32 = 0.175;
 pub(crate) const PILL_LENS_OVERHANG_X: f32 = PILL_LENS_OVERHANG_Y * 0.5;
 pub(crate) const SPRING_PILL_SLIDE: (f32, f32) = (15.0, 0.85);
 pub(crate) const SPRING_PILL_OPEN: (f32, f32) = (16.0, 0.65);
@@ -28,8 +28,8 @@ pub(crate) const SPRING_PILL_CLOSE: (f32, f32) = (13.5, 0.96);
 #[inline]
 pub(crate) fn pill_lens_crossfade(travel: f32) -> (f32, f32) {
     let t = travel.clamp(0.0, 1.0);
-    let lens_fade = smoothstep(0.0, 0.60, t);
-    let rest_fade = 1.0 - smoothstep(0.06, 0.78, t);
+    let lens_fade = smoothstep(0.0, 0.64, t);
+    let rest_fade = 1.0 - smoothstep(0.02, 0.88, t);
     (rest_fade, lens_fade)
 }
 
@@ -51,7 +51,7 @@ pub(crate) fn pill_lens_scale(
     let sx = (1.0 + (max_sx - 1.0) * t).clamp(1.0, 1.60);
 
     let target_h = outer_h * (1.0 + PILL_TRACK_SWELL_Y + PILL_LENS_OVERHANG_Y);
-    let max_sy = (target_h / inner_h.max(1.0)).max(1.36);
+    let max_sy = (target_h / inner_h.max(1.0)).max(1.24);
     let sy = (1.0 + (max_sy - 1.0) * t).clamp(1.0, 2.0);
     (sx, sy)
 }
@@ -67,13 +67,13 @@ pub(crate) fn pill_thumb_lens_scale(
     travel: f32,
 ) -> (f32, f32) {
     let t = travel.clamp(0.0, 1.25);
-    let needed_grow_x = 2.0 * (pad_x + outer_h * 0.04);
-    let max_sx = ((slot_w + needed_grow_x) / slot_w.max(1.0)).clamp(1.08, 1.32);
-    let sx = (1.0 + (max_sx - 1.0) * t).clamp(1.0, 1.38);
+    let needed_grow_x = 2.0 * (pad_x + outer_h * 0.08);
+    let max_sx = ((slot_w + needed_grow_x) / slot_w.max(1.0)).clamp(1.12, 1.34);
+    let sx = (1.0 + (max_sx - 1.0) * t).clamp(1.0, 1.42);
 
-    let target_h = outer_h * 1.14;
-    let max_sy = (target_h / inner_h.max(1.0)).max(1.22);
-    let sy = (1.0 + (max_sy - 1.0) * t).clamp(1.0, 1.55);
+    let target_h = outer_h * 1.24;
+    let max_sy = (target_h / inner_h.max(1.0)).max(1.34);
+    let sy = (1.0 + (max_sy - 1.0) * t).clamp(1.0, 1.65);
     (sx, sy)
 }
 
@@ -204,9 +204,9 @@ impl ButtonPullState {
         let my = self.pull_y.step(self.target_y, omega, zeta, dt);
 
         let (glow_target, glow_omega, glow_zeta) = if self.held || pressed_for_light {
-            (0.36, 13.0, 0.92)
+            (0.68, 14.0, 0.92)
         } else {
-            (0.0, 8.5, 1.0)
+            (0.0, 9.0, 1.0)
         };
         let mg = self.glow.step(glow_target, glow_omega, glow_zeta, dt);
 

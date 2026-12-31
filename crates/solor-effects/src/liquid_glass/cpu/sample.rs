@@ -162,6 +162,7 @@ pub(super) fn sample_clamped_rgb_opaque(
 #[inline]
 pub(super) fn finish_glass_base(
     rgb: &mut [f32; 3],
+    dark_lift: f32,
     tint_rgb: [f32; 3],
     bg_alpha: f32,
     saturation: f32,
@@ -169,7 +170,8 @@ pub(super) fn finish_glass_base(
     top_sheen: f32,
 ) {
     for c in 0..3 {
-        rgb[c] = tint_rgb[c] + (rgb[c] - tint_rgb[c]) * bg_alpha;
+        let lifted = (rgb[c] * dark_lift).clamp(0.0, 1.0);
+        rgb[c] = tint_rgb[c] + (lifted - tint_rgb[c]) * bg_alpha;
     }
     let luma = 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2];
     for c in 0..3 {
@@ -186,15 +188,19 @@ pub(super) fn apply_press_glow(
     press_cx: f32,
     press_cy: f32,
     inv_glow_r_sq: f32,
-    glow_gain: f32,
+    glow_gains: [f32; 2],
 ) {
     let pdx = pos_x - press_cx;
     let pdy = pos_y - press_cy;
     let falloff = (-(pdx * pdx + pdy * pdy) * inv_glow_r_sq).exp();
-    let g_at = glow_gain * falloff;
+    let g_at = glow_gains[0] * falloff;
+    let bloom = glow_gains[1] * falloff;
     let lum = (0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2]).max(1e-4);
     let ratio = lum.clamp(1e-4, 1.0).powf(1.0 / (1.0 + g_at)) / lum;
     for c in &mut *rgb {
-        *c = (*c * ratio).clamp(0.0, 1.0);
+        let lifted = (*c * ratio).clamp(0.0, 1.0);
+        let vivid = (lifted * 1.25 + 0.22).clamp(0.0, 1.0);
+        let bloom_tint = vivid + (1.0 - vivid) * 0.34;
+        *c = (lifted + (1.0 - lifted) * bloom_tint * bloom).clamp(0.0, 1.0);
     }
 }

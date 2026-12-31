@@ -2038,6 +2038,7 @@ impl WidgetTheme for Material3Theme {
             } else {
                 r.on_surface_variant
             },
+            icon_size: px(20.0),
             font_size: label.size,
             font_weight: if state.selected { 600 } else { 500 },
             opacity: if state.disabled {

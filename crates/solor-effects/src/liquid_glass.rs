@@ -9,10 +9,10 @@ use solor::{
 };
 use std::{rc::Rc, sync::OnceLock};
 
-const LIGHT_REGULAR_TINT: Rgba = Rgba::new(255, 255, 255, 115);
-const DARK_REGULAR_TINT: Rgba = Rgba::new(34, 38, 46, 128);
-const LIGHT_CLEAR_TINT: Rgba = Rgba::new(255, 255, 255, 28);
-const DARK_CLEAR_TINT: Rgba = Rgba::new(255, 255, 255, 18);
+const LIGHT_REGULAR_TINT: Rgba = Rgba::new(255, 255, 255, 112);
+const DARK_REGULAR_TINT: Rgba = Rgba::new(26, 28, 34, 86);
+const LIGHT_CLEAR_TINT: Rgba = Rgba::new(255, 255, 255, 20);
+const DARK_CLEAR_TINT: Rgba = Rgba::new(255, 255, 255, 12);
 
 /// Optical material preset for [`LiquidGlass`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -195,12 +195,12 @@ impl LiquidGlass {
             material: GlassMaterial::Regular,
             radius: px(22.0),
             bevel: px(16.0),
-            frost: 0.78,
+            frost: 0.80,
             refraction: px(7.5),
-            dispersion: 0.25,
+            dispersion: 0.22,
             magnification: 0.02,
-            rim_light: 0.85,
-            saturation: 1.25,
+            rim_light: 0.82,
+            saturation: 1.28,
             tint: LIGHT_REGULAR_TINT,
             dark: false,
             convex_lens: false,
@@ -212,13 +212,13 @@ impl LiquidGlass {
         Self {
             material: GlassMaterial::Clear,
             radius: px(22.0),
-            bevel: px(20.0),
-            frost: 0.06,
-            refraction: px(16.0),
-            dispersion: 0.42,
+            bevel: px(18.0),
+            frost: 0.08,
+            refraction: px(14.5),
+            dispersion: 0.40,
             magnification: 0.04,
             rim_light: 0.95,
-            saturation: 1.15,
+            saturation: 1.18,
             tint: LIGHT_CLEAR_TINT,
             dark: false,
             convex_lens: false,
@@ -230,14 +230,14 @@ impl LiquidGlass {
         Self {
             material: GlassMaterial::Tinted,
             radius: px(22.0),
-            bevel: px(16.0),
-            frost: 0.38,
-            refraction: px(10.0),
-            dispersion: 0.20,
+            bevel: px(15.0),
+            frost: 0.45,
+            refraction: px(9.0),
+            dispersion: 0.18,
             magnification: 0.02,
-            rim_light: 1.15,
-            saturation: 1.25,
-            tint: Rgba::new(accent.red, accent.green, accent.blue, 218),
+            rim_light: 0.78,
+            saturation: 1.40,
+            tint: Rgba::new(accent.red, accent.green, accent.blue, 224),
             dark: false,
             convex_lens: false,
         }
@@ -354,8 +354,10 @@ impl LiquidGlass {
     /// Builds the reusable GPU [`LayerShader`] pass chain for this glass configuration.
     pub fn into_shader(self) -> LayerShader {
         static FROSTED_SHADER: OnceLock<LayerShader> = OnceLock::new();
+        static MEDIUM_FROST_SHADER: OnceLock<LayerShader> = OnceLock::new();
+        static SOFT_CLEAR_SHADER: OnceLock<LayerShader> = OnceLock::new();
         static CLEAR_SHADER: OnceLock<LayerShader> = OnceLock::new();
-        if self.frost > 0.005 {
+        if self.frost > 0.62 {
             FROSTED_SHADER
                 .get_or_init(|| {
                     let reduce = include_str!("liquid_glass/reduce.wgsl");
@@ -364,10 +366,38 @@ impl LiquidGlass {
                         .at_downsample(2)
                         .then(reduce)
                         .at_downsample(4)
-                        .then_with_params(blur, [1.35, 0.0, 0.0, 0.0])
+                        .then_with_params(blur, [1.20, 0.0, 0.0, 0.0])
                         .at_downsample(4)
-                        .then_with_params(blur, [2.35, 0.0, 0.0, 0.0])
+                        .then_with_params(blur, [1.85, 0.0, 0.0, 0.0])
+                        .at_downsample(8)
+                        .then_with_params(blur, [1.45, 0.0, 0.0, 0.0])
                         .at_downsample(4)
+                        .then(include_str!("liquid_glass/compose.wgsl"))
+                })
+                .clone()
+        } else if self.frost > 0.30 {
+            MEDIUM_FROST_SHADER
+                .get_or_init(|| {
+                    let reduce = include_str!("liquid_glass/reduce.wgsl");
+                    let blur = include_str!("liquid_glass/blur.wgsl");
+                    LayerShader::new(reduce)
+                        .at_downsample(2)
+                        .then_with_params(blur, [1.45, 0.0, 0.0, 0.0])
+                        .at_downsample(2)
+                        .then_with_params(blur, [1.15, 0.0, 0.0, 0.0])
+                        .at_downsample(2)
+                        .then(include_str!("liquid_glass/compose.wgsl"))
+                })
+                .clone()
+        } else if self.frost > 0.005 {
+            SOFT_CLEAR_SHADER
+                .get_or_init(|| {
+                    let reduce = include_str!("liquid_glass/reduce.wgsl");
+                    let blur = include_str!("liquid_glass/blur.wgsl");
+                    LayerShader::new(reduce)
+                        .at_downsample(2)
+                        .then_with_params(blur, [1.10, 0.0, 0.0, 0.0])
+                        .at_downsample(2)
                         .then(include_str!("liquid_glass/compose.wgsl"))
                 })
                 .clone()

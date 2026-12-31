@@ -834,3 +834,85 @@ fn clear_lenses_produce_visible_chromatic_dispersion_splitting() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn regular_frost_diffuses_interior_sharp_lines_and_lights_opposite_diagonal_corners() -> Result<()>
+{
+    // 1. A 2px sharp dark stripe behind the interior center of Regular glass must diffuse
+    //    smoothly without leaving a high-contrast unblurred double-exposure dip.
+    let mut window = CpuWindow::mount_with_background(
+        Ui::new(),
+        component(|_| {
+            div()
+                .w_full()
+                .h_full()
+                .relative()
+                .bg(rgb(0xf4d8ea))
+                .child(
+                    div()
+                        .absolute()
+                        .left(px(59.0))
+                        .top(px(0.0))
+                        .w(px(2.0))
+                        .h(px(80.0))
+                        .bg(rgb(0x101420)),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .left(px(16.0))
+                        .top(px(12.0))
+                        .w(px(88.0))
+                        .h(px(56.0))
+                        .paint(|cx| {
+                            LiquidGlass::regular()
+                                .radius(px(18.0))
+                                .paint(cx, GlassLight::studio());
+                            Ok(())
+                        }),
+                )
+        }),
+        WindowBackground::Opaque,
+    )?;
+    let frame = window.frame(
+        solor::layout::Size {
+            width: px(120.0),
+            height: px(80.0),
+        },
+        RasterScale::ONE,
+    )?;
+    let px_buf = frame.rgba.as_chunks::<4>().0;
+    let over_line = luma(px_buf[40 * 120 + 59]);
+    let beside_line = luma(px_buf[40 * 120 + 56]);
+    assert!(
+        (beside_line - over_line).abs() < 12.0,
+        "regular glass interior should smoothly diffuse a 2px dark stripe without sharp double-exposure ghosting: over={over_line:.1}, beside={beside_line:.1}"
+    );
+
+    // 2. Opposite NW and SE diagonal corners both gleam brighter than perpendicular NE and SW corners.
+    let uniform = render_glass_over_backdrop(
+        LiquidGlass::regular().radius(px(16.0)),
+        GlassLight::studio(),
+        rgb(0x585c66),
+        rgb(0x585c66),
+    )?;
+    let corner_peak =
+        |xs: std::ops::RangeInclusive<usize>, ys: std::ops::RangeInclusive<usize>| -> f32 {
+            let mut best = 0.0_f32;
+            for y in ys {
+                for x in xs.clone() {
+                    best = best.max(luma(uniform[y * 120 + x]));
+                }
+            }
+            best
+        };
+    let nw = corner_peak(23..=27, 19..=23);
+    let se = corner_peak(93..=97, 57..=61);
+    let ne = corner_peak(93..=97, 19..=23);
+    let sw = corner_peak(23..=27, 57..=61);
+    assert!(
+        nw > ne + 15.0 && se > ne + 10.0 && se > sw + 10.0,
+        "studio diagonal rim should highlight both NW ({nw:.1}) and SE ({se:.1}) over NE ({ne:.1}) and SW ({sw:.1})"
+    );
+    Ok(())
+}

@@ -628,8 +628,8 @@ impl Render for Button {
                     let has_tx = total_x.abs() >= 0.05 || total_y.abs() >= 0.05;
                     let has_sc = (sx - 1.0).abs() >= 1e-4 || (sy - 1.0).abs() >= 1e-4;
                     if has_tx || has_sc {
-                        let fx = 1.0 + (sx - 1.0) * 0.45;
-                        let fy = 1.0 + (sy - 1.0) * 0.45;
+                        let fx = 1.0 + (sx - 1.0) * 0.72;
+                        let fy = 1.0 + (sy - 1.0) * 0.72;
                         return Ok(Rc::from([
                             Transform::Translate(px(total_x).into(), px(total_y).into()),
                             Transform::Scale(fx, fy),
