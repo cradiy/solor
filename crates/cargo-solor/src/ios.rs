@@ -1,4 +1,6 @@
 //! iOS and iPadOS Simulator/device discovery, doctor checks, `.app`/`.ipa` assembly, signing, and launching.
+mod signing;
+
 use crate::{BuildOptions, Choice, IosBuild, Run, cargo_target_args};
 use anyhow::{Context, Result, bail, ensure};
 use cargo_metadata::{Metadata, Package, Target};
@@ -296,7 +298,20 @@ pub(crate) fn build_app(
         embed_provisioning_profile(&bundle_dir, profile)?;
     }
     if let Some(identity) = options.sign_identity.as_deref() {
-        codesign_app_bundle(&bundle_dir, identity, options.entitlements.as_deref())?;
+        codesign_app_bundle(
+            &bundle_dir,
+            &config.bundle_id,
+            identity,
+            options.provisioning_profile.as_deref(),
+            options.entitlements.as_deref(),
+        )?;
+    } else if let Some(profile) = options.provisioning_profile.as_deref() {
+        // Validate profile compatibility even if `--provisioning-profile` was supplied alone.
+        let _ = signing::prepare_signing_entitlements(
+            &config.bundle_id,
+            Some(profile),
+            options.entitlements.as_deref(),
+        )?;
     }
 
     match options.format {
@@ -437,7 +452,13 @@ fn run_on_physical_device(
 
     write_app_bundle(&bundle_dir, &binary, &config)?;
     embed_provisioning_profile(&bundle_dir, profile)?;
-    codesign_app_bundle(&bundle_dir, sign_identity, options.entitlements.as_deref())?;
+    codesign_app_bundle(
+        &bundle_dir,
+        &config.bundle_id,
+        sign_identity,
+        Some(profile),
+        options.entitlements.as_deref(),
+    )?;
 
     println!(
         "Installing and launching {} ({}) on {} ({})",
@@ -815,15 +836,35 @@ fn embed_provisioning_profile(bundle_dir: &Path, profile_src: &Path) -> Result<(
     Ok(())
 }
 
-fn codesign_app_bundle(
+pub(crate) fn codesign_app_bundle(
     bundle_dir: &Path,
+    bundle_id: &str,
     identity: &str,
+    provisioning_profile: Option<&Path>,
     entitlements: Option<&Path>,
 ) -> Result<()> {
+    let resolved_entitlements =
+        signing::prepare_signing_entitlements(bundle_id, provisioning_profile, entitlements)?;
+    let temp_entitlements = match resolved_entitlements {
+        Some(xml) => {
+            let file = tempfile::Builder::new()
+                .prefix("solor-")
+                .suffix(".xcent")
+                .tempfile()
+                .context("creating temporary `.xcent` entitlements file for codesign")?;
+            fs::write(file.path(), xml.as_bytes())
+                .context("writing synthesized `.xcent` entitlements file")?;
+            Some(file)
+        }
+        None => None,
+    };
+
     let mut cmd = Command::new("codesign");
     cmd.args(["--force", "--sign", identity, "--timestamp=none"]);
-    if let Some(entitlements) = entitlements {
-        cmd.arg("--entitlements").arg(entitlements);
+    if let Some(ent_file) = temp_entitlements.as_ref() {
+        cmd.arg("--generate-entitlement-der")
+            .arg("--entitlements")
+            .arg(ent_file.path());
     }
     cmd.arg(bundle_dir);
     let output = cmd.output().context("running codesign on iOS app bundle")?;

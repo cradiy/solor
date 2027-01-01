@@ -8,6 +8,7 @@ use crate::{
     drop::{FileDropBridge, FileDropCallbacks},
     events::{TouchKind, TouchPhase, TouchTracker},
     gestures::{GestureReceivers, INDIRECT_POINTER_ID},
+    host::HostSlot,
     ime::{
         ImeDocument, SolorTextPosition, SolorTextRange, keyboard_type_code, return_key_type_code,
         utf16_range_to_utf8,
@@ -33,8 +34,8 @@ use objc2::{
 use objc2_core_foundation::{CGFloat, CGPoint, CGRect, CGSize};
 use objc2_foundation::{
     NSArray, NSAttributedStringKey, NSComparisonResult, NSDictionary, NSInteger, NSNotification,
-    NSNotificationCenter, NSObjectProtocol, NSRange, NSSet, NSString, NSURL, NSUserActivity,
-    NSValue,
+    NSNotificationCenter, NSObjectProtocol, NSRange, NSRunLoop, NSRunLoopCommonModes, NSSet,
+    NSString, NSTimer, NSURL, NSUserActivity, NSValue,
 };
 use objc2_quartz_core::{CALayer, CATransaction};
 use objc2_ui_kit::{
@@ -64,7 +65,14 @@ use solor::{
     text::{Preedit, TextInputEvent, TextInputMode, TextSelection},
 };
 use solor_render_cpu::CpuRenderer;
-use std::{cell::RefCell, ptr::NonNull, rc::Rc, sync::Arc, task::Waker, time::Duration};
+use std::{
+    cell::{Cell, RefCell},
+    ptr::NonNull,
+    rc::Rc,
+    sync::Arc,
+    task::Waker,
+    time::Duration,
+};
 
 struct IosPresentation;
 
@@ -433,32 +441,151 @@ impl Drop for IosRuntime {
     }
 }
 
+#[derive(Clone)]
+struct HostHandles {
+    view_controller: Retained<SolorViewController>,
+    view: Retained<SolorView>,
+    life: Rc<WindowLife>,
+}
+
 thread_local! {
     static PENDING_APP: RefCell<Option<PendingApp>> = const { RefCell::new(None) };
-    static RUNTIME: RefCell<Option<IosRuntime>> = const { RefCell::new(None) };
+    static HOST_SLOT: HostSlot<IosRuntime, HostHandles> = const { HostSlot::new() };
     static SCENE_WINDOW: RefCell<Option<Retained<UIWindow>>> = const { RefCell::new(None) };
 }
 
 fn with_runtime<R>(f: impl FnOnce(&mut IosRuntime) -> R) -> Option<R> {
-    RUNTIME.with(|slot| {
-        if let Ok(mut guard) = slot.try_borrow_mut()
-            && let Some(runtime) = guard.as_mut()
-        {
-            Some(f(runtime))
-        } else {
-            None
-        }
-    })
+    HOST_SLOT.with(|slot| slot.with_runtime(f))
+}
+
+pub(crate) fn is_runtime_borrowed() -> bool {
+    HOST_SLOT.with(HostSlot::is_runtime_borrowed)
 }
 
 pub(crate) fn active_view_controller_and_view()
 -> Option<(Retained<UIViewController>, Retained<UIView>)> {
-    with_runtime(|runtime| {
-        (
-            Retained::into_super(runtime.view_controller.clone()),
-            Retained::into_super(runtime.view.clone()),
-        )
+    HOST_SLOT.with(|slot| {
+        slot.host().map(|handles| {
+            (
+                Retained::into_super(handles.view_controller),
+                Retained::into_super(handles.view),
+            )
+        })
     })
+}
+
+pub(crate) type ModalAbortCallback = Rc<dyn Fn()>;
+
+/// Presents `modal` from the top active presenter of `root_vc` on a clean main-runloop turn
+/// (outside any `IosRuntime` mutable borrow and after any in-flight modal dismissal finishes).
+pub(crate) fn present_modal_when_ready(
+    root_vc: Retained<UIViewController>,
+    modal: Retained<UIViewController>,
+    cancelled: Option<Rc<Cell<bool>>>,
+    on_aborted: Option<ModalAbortCallback>,
+) {
+    const MAX_RETRIES: u32 = 80;
+    const RETRY_DELAY_SECS: f64 = 0.025;
+
+    fn schedule_attempt(
+        root_vc: Retained<UIViewController>,
+        modal: Retained<UIViewController>,
+        cancelled: Option<Rc<Cell<bool>>>,
+        on_aborted: Option<ModalAbortCallback>,
+        attempt: u32,
+        delay: f64,
+    ) {
+        let block = RcBlock::new(move |_timer: NonNull<NSTimer>| {
+            try_present(
+                root_vc.clone(),
+                modal.clone(),
+                cancelled.clone(),
+                on_aborted.clone(),
+                attempt,
+            );
+        });
+        #[allow(unsafe_code)]
+        // SAFETY: `block` runs on the main run loop and captures main-thread UIKit handles.
+        let timer = unsafe { NSTimer::timerWithTimeInterval_repeats_block(delay, false, &block) };
+        #[allow(unsafe_code)]
+        // SAFETY: `NSRunLoopCommonModes` is a static Foundation constant accessed on main thread.
+        unsafe {
+            NSRunLoop::mainRunLoop().addTimer_forMode(&timer, NSRunLoopCommonModes);
+        }
+    }
+
+    fn try_present(
+        root_vc: Retained<UIViewController>,
+        modal: Retained<UIViewController>,
+        cancelled: Option<Rc<Cell<bool>>>,
+        on_aborted: Option<ModalAbortCallback>,
+        attempt: u32,
+    ) {
+        if cancelled.as_ref().is_some_and(|flag| flag.get()) {
+            return;
+        }
+        if is_runtime_borrowed() {
+            if attempt < MAX_RETRIES {
+                schedule_attempt(root_vc, modal, cancelled, on_aborted, attempt + 1, 0.0);
+            } else if let Some(abort) = on_aborted {
+                abort();
+            }
+            return;
+        }
+
+        if root_vc.view().and_then(|v| v.window()).is_none() {
+            if let Some(abort) = on_aborted {
+                abort();
+            }
+            return;
+        }
+
+        let mut presenter = root_vc.clone();
+        loop {
+            if presenter.isBeingDismissed() || presenter.isBeingPresented() {
+                if attempt < MAX_RETRIES {
+                    schedule_attempt(
+                        root_vc,
+                        modal,
+                        cancelled,
+                        on_aborted,
+                        attempt + 1,
+                        RETRY_DELAY_SECS,
+                    );
+                } else if let Some(abort) = on_aborted {
+                    abort();
+                }
+                return;
+            }
+            let Some(child) = presenter.presentedViewController() else {
+                break;
+            };
+            if child.isBeingDismissed() || child.isBeingPresented() {
+                if attempt < MAX_RETRIES {
+                    schedule_attempt(
+                        root_vc,
+                        modal,
+                        cancelled,
+                        on_aborted,
+                        attempt + 1,
+                        RETRY_DELAY_SECS,
+                    );
+                } else if let Some(abort) = on_aborted {
+                    abort();
+                }
+                return;
+            }
+            presenter = child;
+        }
+
+        presenter.presentViewController_animated_completion(&modal, true, None);
+    }
+
+    if is_runtime_borrowed() {
+        schedule_attempt(root_vc, modal, cancelled, on_aborted, 0, 0.0);
+    } else {
+        try_present(root_vc, modal, cancelled, on_aborted, 0);
+    }
 }
 
 fn deliver_url_contexts(contexts: &NSSet<UIOpenURLContext>) {
@@ -646,9 +773,10 @@ fn tick_runtime(frame_time: Option<Duration>, mtm: MainThreadMarker) {
             log::warn!("iOS poll_tasks failed: {err:#}");
         }
 
-        let now = Instant::now();
-        let next_deadline = runtime.window.next_redraw();
-        let deadline_due = next_deadline.is_some_and(|deadline| deadline <= now);
+        let deadline_due = runtime
+            .window
+            .next_redraw()
+            .is_some_and(|deadline| deadline <= Instant::now());
         let needs_draw = runtime.life.take_redraw_requested()
             || deadline_due
             || (frame_time.is_some() && runtime.wants_animation);
@@ -1559,7 +1687,11 @@ define_class!(
     impl SolorViewController {
         #[unsafe(method(preferredStatusBarStyle))]
         fn preferred_status_bar_style(&self) -> UIStatusBarStyle {
-            let style = with_runtime(|runtime| runtime.life.system_bar_appearance().status)
+            let style = HOST_SLOT
+                .with(|slot| {
+                    slot.host()
+                        .map(|handles| handles.life.system_bar_appearance().status)
+                })
                 .unwrap_or(SystemBarStyle::Automatic);
             match style {
                 SystemBarStyle::Automatic => UIStatusBarStyle::Default,
@@ -1570,7 +1702,11 @@ define_class!(
 
         #[unsafe(method(supportedInterfaceOrientations))]
         fn supported_interface_orientations(&self) -> UIInterfaceOrientationMask {
-            let orientation = with_runtime(|runtime| runtime.life.screen_orientation())
+            let orientation = HOST_SLOT
+                .with(|slot| {
+                    slot.host()
+                        .map(|handles| handles.life.screen_orientation())
+                })
                 .unwrap_or(ScreenOrientation::Automatic);
             orientation_mask(orientation)
         }
@@ -1705,9 +1841,7 @@ define_class!(
         #[unsafe(method(sceneDidDisconnect:))]
         fn scene_did_disconnect(&self, _scene: &UIScene) {
             close_url_requests();
-            RUNTIME.with(|slot| {
-                slot.borrow_mut().take();
-            });
+            HOST_SLOT.with(HostSlot::clear);
             SCENE_WINDOW.with(|slot| {
                 slot.borrow_mut().take();
             });
@@ -2093,6 +2227,11 @@ fn setup_window_scene(
 
     let voiceover_initially_running = UIAccessibilityIsVoiceOverRunning();
     let viewport = viewport_size_from_bounds(view.bounds().size.width, view.bounds().size.height);
+    let host_handles = HostHandles {
+        view_controller: view_controller.clone(),
+        view: view.clone(),
+        life: Rc::clone(&life),
+    };
     let runtime = IosRuntime {
         life,
         wake,
@@ -2120,8 +2259,8 @@ fn setup_window_scene(
         _tick_guard: tick_guard,
         observers,
     };
-    RUNTIME.with(|slot| {
-        *slot.borrow_mut() = Some(runtime);
+    HOST_SLOT.with(|slot| {
+        slot.install(runtime, host_handles);
     });
     if voiceover_initially_running {
         with_runtime(|runtime| enable_accessibility_and_sync(runtime, mtm));

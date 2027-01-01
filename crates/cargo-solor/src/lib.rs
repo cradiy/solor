@@ -96,7 +96,7 @@ struct Run {
     /// Path to a `.mobileprovision` profile embedded for physical iOS device deployment.
     #[arg(long, value_name = "PATH")]
     provisioning_profile: Option<PathBuf>,
-    /// Optional `.entitlements` plist passed to `codesign` for iOS signing.
+    /// Optional `.entitlements` plist merged over profile-derived entitlements for iOS signing.
     #[arg(long, value_name = "PATH")]
     entitlements: Option<PathBuf>,
 }
@@ -136,7 +136,7 @@ struct IosBuild {
     /// Path to a `.mobileprovision` profile copied into the `.app` bundle (required for `.ipa`).
     #[arg(long, value_name = "PATH")]
     provisioning_profile: Option<PathBuf>,
-    /// Optional `.entitlements` plist passed to `codesign`.
+    /// Optional `.entitlements` plist merged over profile-derived entitlements during `codesign`.
     #[arg(long, value_name = "PATH")]
     entitlements: Option<PathBuf>,
     /// Destination directory for the built `.app` or `.ipa`.

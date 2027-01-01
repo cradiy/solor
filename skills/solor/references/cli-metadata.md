@@ -167,6 +167,8 @@ solor build ios -p my-app --bin my-app --release --format ipa \
   --out-dir dist
 ```
 
+When `--provisioning-profile` is supplied, `solor` checks that the resolved `CFBundleIdentifier` matches the profile's `application-identifier` allowlist and synthesizes concrete Mach-O entitlements automatically (narrowing wildcard team prefixes so no `*` wildcards enter the signed binary). Pass `--entitlements <path>` when the app uses extra capabilities; `$(AppIdentifierPrefix)`, `$(TeamIdentifierPrefix)`, and `$(CFBundleIdentifier)` are expanded against the profile and bundle ID. Inspect signed bundles with `codesign -d --entitlements - --xml path/to/App.app`.
+
 ### Agent skills (bundled in `solor`)
 
 The `solor` binary embeds the Solor agent skill (`SKILL.md` and `references/*.md`) at compile time so any workspace or agent config can install or refresh it offline:
