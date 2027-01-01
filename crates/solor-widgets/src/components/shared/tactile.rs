@@ -10,7 +10,7 @@ use solor::{
 };
 
 use super::motion::{
-    FIRST_FRAME_LEAD, FrameClock, SPRING_DRAG, SPRING_PRESS, SpringState, rubber_band, smoothstep,
+    FIRST_FRAME_LEAD, FrameClock, SPRING_PRESS, SpringState, rubber_band, smoothstep,
 };
 
 pub(crate) const PILL_TRACK_SWELL_X: f32 = 0.014;
@@ -18,7 +18,8 @@ pub(crate) const PILL_TRACK_SWELL_Y: f32 = 0.042;
 pub(crate) const PILL_LENS_SWELL_X: f32 = 0.14;
 pub(crate) const PILL_LENS_OVERHANG_Y: f32 = 0.175;
 pub(crate) const PILL_LENS_OVERHANG_X: f32 = PILL_LENS_OVERHANG_Y * 0.5;
-pub(crate) const SPRING_PILL_SLIDE: (f32, f32) = (15.0, 0.85);
+pub(crate) const SPRING_PILL_DRAG: (f32, f32) = (26.0, 0.90);
+pub(crate) const SPRING_PILL_SLIDE: (f32, f32) = (17.0, 0.78);
 pub(crate) const SPRING_PILL_OPEN: (f32, f32) = (16.0, 0.65);
 pub(crate) const SPRING_PILL_CLOSE: (f32, f32) = (13.5, 0.96);
 
@@ -75,6 +76,62 @@ pub(crate) fn pill_thumb_lens_scale(
     let max_sy = (target_h / inner_h.max(1.0)).max(1.34);
     let sy = (1.0 + (max_sy - 1.0) * t).clamp(1.0, 1.65);
     (sx, sy)
+}
+
+/// Applies incompressible 2D liquid droplet stretch & squash (`deform`) on top of
+/// [`pill_lens_scale`], returning `(scale_x, scale_y, cap_stretch)`.
+///
+/// Positive `deform` (high-speed horizontal flight or end-cap rubber-band tension) elongates the
+/// droplet horizontally, squashes its height inward toward/inside the outer bar, and tapers its
+/// end-caps into elliptical water-drop noses (`cap_stretch > 1.0`); negative `deform` during
+/// arrival recoil compresses width slightly while bulging height taller.
+pub(crate) fn pill_lens_deformed_scale(
+    outer_w: f32,
+    outer_h: f32,
+    inner_h: f32,
+    slot_w: f32,
+    pad_x: f32,
+    travel: f32,
+    deform: f32,
+) -> (f32, f32, f32) {
+    let (base_sx, base_sy) = pill_lens_scale(outer_w, outer_h, inner_h, slot_w, pad_x, travel);
+    let d = deform.clamp(-0.16, 0.38);
+    if d.abs() <= 1e-4 {
+        return (base_sx, base_sy, 1.0);
+    }
+    let stretch_x = 1.0 + d;
+    let squash_y = 1.0 / (1.0 + d * 0.82).max(0.74);
+    let sx = (base_sx * stretch_x).clamp(1.0, 1.98);
+    let sy = (base_sy * squash_y).clamp(0.86, 2.15);
+    let cap_stretch = if d > 0.0 {
+        (stretch_x / squash_y).clamp(1.0, 1.95)
+    } else {
+        1.0
+    };
+    (sx, sy, cap_stretch)
+}
+
+/// Applies velocity-coupled liquid stretch & squash on top of [`pill_thumb_lens_scale`] for
+/// sliding capsule thumbs (`Segmented`, `Tabs`).
+pub(crate) fn pill_thumb_lens_deformed_scale(
+    outer_h: f32,
+    inner_h: f32,
+    slot_w: f32,
+    pad_x: f32,
+    travel: f32,
+    deform: f32,
+) -> (f32, f32) {
+    let (base_sx, base_sy) = pill_thumb_lens_scale(outer_h, inner_h, slot_w, pad_x, travel);
+    let d = (deform * 0.60).clamp(-0.10, 0.24);
+    if d.abs() <= 1e-4 {
+        return (base_sx, base_sy);
+    }
+    let stretch_x = 1.0 + d;
+    let squash_y = 1.0 / (1.0 + d * 0.82).max(0.78);
+    (
+        (base_sx * stretch_x).clamp(1.0, 1.75),
+        (base_sy * squash_y).clamp(0.86, 1.85),
+    )
 }
 
 /// Analytical damped harmonic oscillator for spring-driven widget transitions.
@@ -239,6 +296,7 @@ impl ButtonPullState {
 pub(crate) struct PillLensSpring {
     pos: SpringState,
     travel: SpringState,
+    deform: SpringState,
     glow: SpringState,
     moved_across: bool,
     hold_target: Option<(usize, PointerId, f32, bool)>,
@@ -250,6 +308,7 @@ impl PillLensSpring {
         Self {
             pos: SpringState::settled(initial_index),
             travel: SpringState::settled(0.0),
+            deform: SpringState::settled(0.0),
             glow: SpringState::settled(0.0),
             moved_across: false,
             hold_target: None,
@@ -273,15 +332,17 @@ impl PillLensSpring {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn step(
         &mut self,
         now: Duration,
         target_idx: usize,
+        max_slot: f32,
         cur_pos: f32,
         was_active: bool,
         drag: Option<f32>,
         pressed_selected: bool,
-    ) -> (f32, f32, f32, Option<f32>, bool, bool) {
+    ) -> (f32, f32, f32, f32, Option<f32>, bool, bool) {
         if !was_active && drag.is_none() {
             self.pos.snap(cur_pos);
         }
@@ -301,7 +362,8 @@ impl PillLensSpring {
         let effective_drag = drag.or(promoted_drag);
         let target = effective_drag.unwrap_or(target_idx as f32);
         let moving_pos = if effective_drag.is_some() {
-            self.pos.step(target, SPRING_DRAG.0, SPRING_DRAG.1, dt)
+            self.pos
+                .step(target, SPRING_PILL_DRAG.0, SPRING_PILL_DRAG.1, dt)
         } else {
             self.pos
                 .step(target, SPRING_PILL_SLIDE.0, SPRING_PILL_SLIDE.1, dt)
@@ -329,6 +391,35 @@ impl PillLensSpring {
             moving_travel = false;
         }
 
+        let speed = self.pos.velocity.abs();
+        let vel_stretch = (0.34 * ((speed - 0.8).max(0.0) / 13.5)).clamp(0.0, 0.34);
+        let upper = max_slot.max(0.0);
+        let overpull = if self.pos.value < 0.0 {
+            -self.pos.value
+        } else if self.pos.value > upper {
+            self.pos.value - upper
+        } else {
+            0.0
+        };
+        let pull_stretch = (overpull * 0.95).clamp(0.0, 0.22);
+        let active_bloom = self.travel.value.clamp(0.0, 1.0);
+        let target_deform = (vel_stretch + pull_stretch).clamp(0.0, 0.36) * active_bloom;
+        let (deform_omega, deform_zeta) = if target_deform > self.deform.value {
+            (32.0, 0.82)
+        } else {
+            (24.0, 0.44)
+        };
+        let mut moving_deform = self
+            .deform
+            .step(target_deform, deform_omega, deform_zeta, dt);
+        if target_deform <= 1e-4
+            && self.deform.value.abs() <= 0.002
+            && self.deform.velocity.abs() <= 0.02
+        {
+            self.deform.snap(0.0);
+            moving_deform = false;
+        }
+
         if self.moved_across
             && effective_drag.is_none()
             && !pressed_selected
@@ -343,13 +434,14 @@ impl PillLensSpring {
         }
 
         let hold_pending = self.hold_target.is_some_and(|h| !h.3);
-        let moving = moving_pos || moving_travel || moving_glow || hold_pending;
+        let moving = moving_pos || moving_travel || moving_deform || moving_glow || hold_pending;
         if !moving {
             self.clock.reset();
         }
         (
             self.pos.value,
             self.travel.value,
+            self.deform.value,
             self.glow.value,
             promoted_drag,
             hold_pending,

@@ -97,9 +97,9 @@ impl LiquidGlassTheme {
     ) -> SurfaceBackdrop {
         let is_dark = self.mode.is_dark();
         let track_tint = if is_dark {
-            Rgba::new(150, 155, 168, 34)
+            Rgba::new(196, 202, 214, 28)
         } else {
-            Rgba::new(255, 255, 255, 96)
+            Rgba::new(255, 255, 255, 40)
         };
         let track_glass = LiquidGlass::regular()
             .pill()
@@ -107,8 +107,8 @@ impl LiquidGlassTheme {
             .bevel(bevel)
             .refraction(refraction)
             .dispersion(dispersion)
-            .rim_light(if is_dark { 0.58 } else { 0.68 })
-            .saturation(if is_dark { 1.18 } else { 1.28 })
+            .rim_light(if is_dark { 0.62 } else { 0.44 })
+            .saturation(if is_dark { 1.10 } else { 1.14 })
             .dark(is_dark)
             .tint(track_tint);
         self.backdrop(track_glass, GlassLight::studio(), 1.0)
@@ -186,8 +186,10 @@ impl LiquidGlassTheme {
         light: GlassLight,
         scale: f32,
     ) -> SurfaceBackdrop {
-        let shader = if glass.frost > 0.30 {
+        let shader = if glass.frost > 0.62 {
             self.frosted_shader.clone()
+        } else if glass.frost > 0.30 {
+            self.medium_frost_shader.clone()
         } else if glass.frost > 0.005 {
             self.soft_clear_shader.clone()
         } else {
@@ -198,6 +200,7 @@ impl LiquidGlassTheme {
             .with_light_params(LiquidGlass::with_light_params)
             .with_fade_params(LiquidGlass::with_fade_params)
             .with_radius_params(LiquidGlass::with_radius_params)
+            .with_stretch_params(LiquidGlass::with_stretch_params)
             .with_scale(scale)
     }
 

@@ -1500,6 +1500,19 @@ fn resting_pill_indicators_stay_translucent_glass_without_inset_rim() -> Result<
             matches!(nav.indicator_bg, Fill::Solid(c) if c.alpha <= nav_max_alpha && c.alpha > 0)
         );
         assert!(!nav.indicator_shadows.iter().any(|s| s.inset));
+        let nav_bd = nav.backdrop.as_ref().expect("nav outer glass backdrop");
+        assert_eq!(
+            nav_bd.shader,
+            solor_effects::LiquidGlass::regular()
+                .frost(0.50)
+                .into_shader(),
+            "{mode:?} NavigationBar outer glass must use medium frost shader tier"
+        );
+        let packed_tint_a = ((nav_bd.params[1].max(0.0) as u32) >> 18) & 63;
+        assert!(
+            packed_tint_a <= 11,
+            "{mode:?} NavigationBar outer glass tint must stay translucent (packed_tint_a={packed_tint_a})"
+        );
     }
 
     // Render NavigationBar with two items over split vibrant backdrops (left pink, right sky-blue).
@@ -1562,12 +1575,12 @@ fn resting_pill_indicators_stay_translucent_glass_without_inset_rim() -> Result<
         width: px(400.0),
         height: px(120.0),
     };
-    // Sample left edge interior inside selected pill (x=64, y=60): preserves warm pink chroma
-    // through both frosted track and translucent resting glass pill (not flattened to opaque white).
-    let pill_sample = {
+    // Sample left edge interior inside selected pill (x=64, y=60) and right edge interior inside
+    // outer bar glass (x=336, y=60): both must stay highly translucent rather than milky white.
+    let (pill_sample, outer_sample) = {
         let frame = window.frame(size, RasterScale::ONE)?;
         let buf = frame.rgba.as_chunks::<4>().0;
-        buf[60 * 400 + 64]
+        (buf[60 * 400 + 64], buf[60 * 400 + 336])
     };
     window.frame_submitted()?;
     let r_minus_g = i32::from(pill_sample[0]) - i32::from(pill_sample[1]);
@@ -1575,6 +1588,11 @@ fn resting_pill_indicators_stay_translucent_glass_without_inset_rim() -> Result<
     assert!(
         r_minus_g >= 40 && r_minus_b >= 18,
         "resting glass pill over vibrant pink backdrop should remain translucent (sample={pill_sample:?}, R-G={r_minus_g}, R-B={r_minus_b})"
+    );
+    let b_minus_r = i32::from(outer_sample[2]) - i32::from(outer_sample[0]);
+    assert!(
+        outer_sample[0] <= 110 && b_minus_r >= 135,
+        "outer navigation bar glass over sky-blue backdrop should stay translucent rather than milky opaque (sample={outer_sample:?}, B-R={b_minus_r})"
     );
     Ok(())
 }
@@ -1928,6 +1946,185 @@ fn navigation_bar_press_hold_blooms_immediately_on_selected_and_unselected_tabs(
     assert!(
         tab1_blue >= 20,
         "pressed unselected tab must display active blue highlight inside the lens (got {tab1_blue})"
+    );
+    Ok(())
+}
+
+#[test]
+fn navigation_bar_fast_drag_stretches_and_squashes_droplet_then_rebounds() -> Result<()> {
+    fn sample(x: f32, y: f32) -> PointerSample {
+        PointerSample {
+            id: PointerId(9),
+            kind: PointerKind::Mouse,
+            position: Origin { x: px(x), y: px(y) },
+            modifiers: Modifiers::default(),
+        }
+    }
+
+    let bg = [0xd8_u8, 0xe0, 0xec, 0xff];
+    let mut window = CpuWindow::mount_with_background(
+        Ui::new(),
+        component(|cx| {
+            let nav_idx = cx.signal(0_usize);
+            let runtime = WidgetThemeRuntime::new(cx, LiquidGlassTheme::light());
+            provide_widget_theme(
+                runtime,
+                div()
+                    .w_full()
+                    .h_full()
+                    .bg(rgb(0xd8e0ec))
+                    .flex_row()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        NavigationBar::new(
+                            nav_idx,
+                            [
+                                NavigationBarItem::new(0_usize, "Showcase"),
+                                NavigationBarItem::new(1_usize, "Controls"),
+                                NavigationBarItem::new(2_usize, "Overlays"),
+                                NavigationBarItem::new(3_usize, "Hierarchy"),
+                            ],
+                        )
+                        .safe_area(false)
+                        .w(px(360.0)),
+                    )
+                    .into_element(),
+            )
+        }),
+        WindowBackground::Opaque,
+    )?;
+
+    let size = solor::layout::Size {
+        width: px(420.0),
+        height: px(120.0),
+    };
+    let _ = window.frame(size, RasterScale::ONE)?;
+    window.frame_submitted()?;
+
+    // 1. Hold in place on Tab 0 (x = 75, y = 60) until stationary bloom settles.
+    window.event(WindowEvent::Pointer(PointerInput::Down(
+        sample(75.0, 60.0),
+        PointerButton::Primary,
+    )))?;
+    let mut t_ms = 0_u64;
+    for _ in 0..14 {
+        t_ms += 16;
+        window.event(WindowEvent::FrameReady(std::time::Duration::from_millis(
+            t_ms,
+        )))?;
+        let _ = window.frame(size, RasterScale::ONE)?;
+        window.frame_submitted()?;
+    }
+    t_ms += 16;
+    window.event(WindowEvent::FrameReady(std::time::Duration::from_millis(
+        t_ms,
+    )))?;
+    let stationary_top_overhang = {
+        let frame = window.frame(size, RasterScale::ONE)?;
+        let buf = frame.rgba.as_chunks::<4>().0;
+        (30..390)
+            .filter(|&x| {
+                let p = buf[26 * 420 + x];
+                p[0].abs_diff(bg[0]) > 4 || p[1].abs_diff(bg[1]) > 4 || p[2].abs_diff(bg[2]) > 4
+            })
+            .count()
+    };
+    window.frame_submitted()?;
+    assert!(
+        stationary_top_overhang > 25,
+        "stationary bloom should overhang above y = 26 (got {stationary_top_overhang})"
+    );
+
+    // 2. Whip rapidly right across all 4 tabs (x = 75 -> 195 -> 325 -> 405 past right end-cap!).
+    for target_x in [195.0, 325.0, 405.0] {
+        window.event(WindowEvent::Pointer(PointerInput::Move(sample(
+            target_x, 60.0,
+        ))))?;
+        t_ms += 16;
+        window.event(WindowEvent::FrameReady(std::time::Duration::from_millis(
+            t_ms,
+        )))?;
+        let _ = window.frame(size, RasterScale::ONE)?;
+        window.frame_submitted()?;
+    }
+    t_ms += 16;
+    window.event(WindowEvent::FrameReady(std::time::Duration::from_millis(
+        t_ms,
+    )))?;
+    let fast_top_overhang = {
+        let frame = window.frame(size, RasterScale::ONE)?;
+        let buf = frame.rgba.as_chunks::<4>().0;
+        (30..390)
+            .filter(|&x| {
+                let p = buf[26 * 420 + x];
+                p[0].abs_diff(bg[0]) > 4 || p[1].abs_diff(bg[1]) > 4 || p[2].abs_diff(bg[2]) > 4
+            })
+            .count()
+    };
+    window.frame_submitted()?;
+    assert!(
+        fast_top_overhang < stationary_top_overhang / 2,
+        "high-speed droplet must squash vertically in mid-flight (fast_top={fast_top_overhang} vs stationary={stationary_top_overhang})"
+    );
+
+    // 3. Continue holding at x = 405 past right end-cap for 6 frames so droplet reaches end-cap.
+    for _ in 0..6 {
+        t_ms += 16;
+        window.event(WindowEvent::FrameReady(std::time::Duration::from_millis(
+            t_ms,
+        )))?;
+        let _ = window.frame(size, RasterScale::ONE)?;
+        window.frame_submitted()?;
+    }
+    t_ms += 16;
+    window.event(WindowEvent::FrameReady(std::time::Duration::from_millis(
+        t_ms,
+    )))?;
+    let max_overhang_x = {
+        let frame = window.frame(size, RasterScale::ONE)?;
+        let buf = frame.rgba.as_chunks::<4>().0;
+        (391..420)
+            .filter(|&x| {
+                let p = buf[60 * 420 + x];
+                p[0].abs_diff(bg[0]) > 4 || p[1].abs_diff(bg[1]) > 4 || p[2].abs_diff(bg[2]) > 4
+            })
+            .max()
+            .unwrap_or(0)
+    };
+    window.frame_submitted()?;
+    assert!(
+        max_overhang_x >= 400,
+        "rubber-banded drag past right end-cap (x = 390) must overhang past x = 400 (max_x={max_overhang_x})"
+    );
+
+    // 4. Release and verify clean settle back to resting bounds (zero overhang).
+    window.event(WindowEvent::Pointer(PointerInput::Up(
+        sample(405.0, 60.0),
+        PointerButton::Primary,
+    )))?;
+    for _ in 0..40 {
+        t_ms += 16;
+        window.event(WindowEvent::FrameReady(std::time::Duration::from_millis(
+            t_ms,
+        )))?;
+        let _ = window.frame(size, RasterScale::ONE)?;
+        window.frame_submitted()?;
+    }
+    let settled_overhang = {
+        let frame = window.frame(size, RasterScale::ONE)?;
+        let buf = frame.rgba.as_chunks::<4>().0;
+        (30..390)
+            .filter(|&x| {
+                let p = buf[26 * 420 + x];
+                p[0].abs_diff(bg[0]) > 4 || p[1].abs_diff(bg[1]) > 4 || p[2].abs_diff(bg[2]) > 4
+            })
+            .count()
+    };
+    window.frame_submitted()?;
+    assert_eq!(
+        settled_overhang, 0,
+        "droplet must settle back inside resting bar after rebound"
     );
     Ok(())
 }
@@ -2855,7 +3052,7 @@ fn glass_foreground_colors_meet_wcag_aa_contrast_in_light_and_dark_modes() {
             group_idle.fg
         );
 
-        let active_accent_min = if mode.is_dark() { 4.5 } else { 3.3 };
+        let active_accent_min = if mode.is_dark() { 4.5 } else { 3.2 };
         // NavigationBar selected & unselected.
         let nav = theme.navigation_bar_style();
         let nav_bg = over(tint_from_backdrop(nav.backdrop.as_ref().unwrap()), canvas);

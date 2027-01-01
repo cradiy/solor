@@ -10,9 +10,30 @@ fn sample_sharp_rgb(uv: vec2f) -> vec3f {
     return unpremul(sample_sharp_rgba(uv)).rgb;
 }
 
-fn sd_round_box(p: vec2f, b: vec2f, r: f32) -> f32 {
-    let q = abs(p) - b + r;
-    return length(max(q, vec2f(0.0))) + min(max(q.x, q.y), 0.0) - r;
+fn sd_elliptical_box_grad(p_iso: vec2f, b_iso: vec2f, r: f32, inv_stretch: f32) -> vec3f {
+    let sx = select(1.0, -1.0, p_iso.x < 0.0);
+    let sy = select(1.0, -1.0, p_iso.y < 0.0);
+    let q = abs(p_iso) - b_iso + r;
+    var d_iso: f32;
+    var g_iso: vec2f;
+    if q.x > 0.0 && q.y >= 0.0 {
+        let len = length(q);
+        d_iso = len - r;
+        g_iso = select(
+            vec2f(sx * 0.70710678, sy * 0.70710678),
+            vec2f(sx * q.x, sy * q.y) / len,
+            len > 1e-6,
+        );
+    } else if q.x > q.y {
+        d_iso = q.x - r;
+        g_iso = vec2f(sx, 0.0);
+    } else {
+        d_iso = q.y - r;
+        g_iso = vec2f(0.0, sy);
+    }
+    let g_phys = vec2f(g_iso.x * inv_stretch, g_iso.y);
+    let g_norm = max(length(g_phys), 1e-4);
+    return vec3f(d_iso / g_norm, g_phys.x / g_norm, g_phys.y / g_norm);
 }
 
 fn compose(uv: vec2f, params: vec4f, size: vec2f) -> vec4f {
@@ -45,14 +66,19 @@ fn compose(uv: vec2f, params: vec4f, size: vec2f) -> vec4f {
     let cursor_lean = f32((p3 >> 6u) & 63u) / 63.0;
     let press_glow = f32(p3 & 63u) / 63.0;
 
-    let convex_lens = radius_bits == 126u;
-    let is_pill = radius_bits >= 126u;
+    let convex_lens = radius_bits >= 96u && radius_bits <= 126u;
+    let is_pill = radius_bits >= 96u;
+    let cap_stretch = select(1.0, 1.0 + f32(126u - radius_bits) / 30.0, convex_lens);
+    let inv_stretch = 1.0 / cap_stretch;
     let half = size * 0.5;
-    let max_r = min(half.x, half.y);
+    let half_iso = vec2f(half.x * inv_stretch, half.y);
+    let max_r = min(half_iso.x, half_iso.y);
     let radius = select(min(f32(radius_bits), max_r), max_r, is_pill);
 
     let pos = (uv - 0.5) * size;
-    let dist = sd_round_box(pos, half, radius);
+    let pos_iso = vec2f(pos.x * inv_stretch, pos.y);
+    let dg = sd_elliptical_box_grad(pos_iso, half_iso, radius, inv_stretch);
+    let dist = dg.x;
 
     let px_size = max(layer_texel_size().x * size.x, 0.001);
     let coverage = clamp(0.5 - dist / px_size, 0.0, 1.0);
@@ -70,20 +96,19 @@ fn compose(uv: vec2f, params: vec4f, size: vec2f) -> vec4f {
     var lens_bump = 0.0;
     if !interior {
         let field_r = clamp(max(radius, eff_bevel), 1.0, max_r);
-        let fd = sd_round_box(pos, half, field_r);
-        let e = 1.0;
-        let grad = vec2f(
-            sd_round_box(pos + vec2f(e, 0.0), half, field_r) - fd,
-            sd_round_box(pos + vec2f(0.0, e), half, field_r) - fd,
+        let fdg = select(
+            sd_elliptical_box_grad(pos_iso, half_iso, field_r, inv_stretch),
+            dg,
+            abs(field_r - radius) < 1e-4,
         );
-        let fallback_dir = normalize(pos + vec2f(-0.001, -0.001));
-        dir = select(normalize(grad + vec2f(1e-5)), fallback_dir, dot(grad, grad) < 1e-8);
+        dir = fdg.yz;
 
-        let band_ratio = mix(0.38, 0.78, smoothstep(18.0, 36.0, max_r));
+        let band_ratio = mix(0.36, 0.54, smoothstep(16.0, 32.0, max_r));
         let std_rim_band = max(eff_bevel * band_ratio, 3.5);
-        let std_bend = 1.0 - smoothstep(0.0, std_rim_band, -dist);
-        let meniscus = std_bend * std_bend * sqrt(std_bend);
-        let lens_band = max(eff_bevel, 4.0);
+        let std_u = clamp(-dist / std_rim_band, 0.0, 1.0);
+        let std_bend = 1.0 - (0.68 * sqrt(std_u) + 0.32 * std_u);
+        let meniscus = std_bend * std_bend;
+        let lens_band = max(min(eff_bevel, max_r * 0.45), 3.5);
         let lens_u = clamp(-dist / lens_band, 0.0, 1.0);
         lens_bump = 5.38 * lens_u * sqrt(lens_u) * (1.0 - lens_u);
         signed_pull = select(
@@ -126,20 +151,25 @@ fn compose(uv: vec2f, params: vec4f, size: vec2f) -> vec4f {
 
     let inv_f = 1.0 - clamp(frost, 0.0, 1.0);
     let inv_f2 = inv_f * inv_f;
-    let eff_frost = clamp(1.0 - inv_f2 * inv_f2, 0.0, 1.0);
+    let eff_frost = clamp(1.0 - inv_f * inv_f2, 0.0, 1.0);
     let clear_like = convex_lens || frost < 0.25;
 
     var rgb = sharp_rgb;
     if frost > 0.005 {
         let frost_rgb = sample_previous_clamped(clamp(bent_uv, vec2f(0.0), vec2f(0.9999)));
         let frost_unpremul = frost_rgb.rgb / max(frost_rgb.a, 1e-4);
-        let std_frost_mix = clamp(eff_frost * mix(0.66, 1.0, smoothstep(0.0, 0.36, x)), 0.0, 1.0);
-        let lens_rim_mix = clamp(eff_frost * 1.15 * smoothstep(0.04, 0.55, lens_bump), 0.0, 0.82);
+        let std_frost_mix = clamp(eff_frost * mix(0.82, 1.0, smoothstep(0.0, 0.38, x)), 0.0, 1.0);
+        let lens_rim_mix = clamp(eff_frost * 1.35 * smoothstep(0.04, 0.55, lens_bump), 0.0, 0.82);
         let frost_mix = select(std_frost_mix, lens_rim_mix, convex_lens);
         rgb = mix(sharp_rgb, frost_unpremul, frost_mix);
     }
 
-    let dark_lift = select(1.0, 1.0 + 0.24 * eff_frost, dark && !clear_like);
+    let max_c = max(rgb.r, max(rgb.g, rgb.b));
+    let dark_lift = select(
+        1.0,
+        1.0 + 0.24 * eff_frost * (1.0 - max_c * 0.65),
+        dark && !clear_like,
+    );
     rgb = clamp(rgb * dark_lift, vec3f(0.0), vec3f(1.0));
 
     let bg_alpha = clamp(max(orig.a, sharp_a), 0.0, 1.0);
@@ -174,7 +204,7 @@ fn compose(uv: vec2f, params: vec4f, size: vec2f) -> vec4f {
             clear_graze,
             clear_like,
         ) * presence;
-        let side_graze = 0.55 + 0.45 * abs(dir.x);
+        let side_graze = select(0.20 + 0.80 * abs(dir.x), 0.55 + 0.45 * abs(dir.x), clear_like);
         rgb *= max(1.0 - graze * graze_amp * side_graze, 0.0);
 
         let caustic = smoothstep(0.68, 1.0, edge) * clamp(dir.y, 0.0, 1.0) * select(0.024, 0.018, dark) * presence;
@@ -208,9 +238,11 @@ fn compose(uv: vec2f, params: vec4f, size: vec2f) -> vec4f {
             let studio_dir = vec2f(-0.70710678, -0.70710678);
             let studio_dot = dot(dir, studio_dir);
             let dy2 = dir.y * dir.y;
-            let horiz_sky = 0.82 * dy2 * dy2;
+            let dy4 = dy2 * dy2;
+            let horiz_sky = 0.88 * dy4;
             let studio_diag = select(max(abs(studio_dot), horiz_sky), 0.92 * dy2, convex_lens);
-            let studio_echo = select(select(0.78, 1.0, studio_dot >= -0.05), 1.0, convex_lens);
+            let echo_back = mix(0.80, 0.97, dy4);
+            let studio_echo = select(select(echo_back, 1.0, studio_dot >= -0.05), 1.0, convex_lens);
             let studio_rim = (select(0.05, 0.0, convex_lens)
                 + select(0.95, 1.0, convex_lens) * pow(clamp(studio_diag * 1.08, 0.0, 1.0), 1.80))
                 * studio_echo;
@@ -239,7 +271,13 @@ fn compose(uv: vec2f, params: vec4f, size: vec2f) -> vec4f {
             let max_rim = select(0.84, 0.68, dark) * rim_light * rim_boost;
             dir_rim = rim_dir * max_rim;
 
-            let fresnel_pow = select(pow(1.0 - dome, 6.0) * 0.080, pow(1.0 - dome, 6.0) * 0.055, convex_lens);
+            let omd = 1.0 - dome;
+            let omd2 = omd * omd;
+            let fresnel_pow = select(
+                omd2 * sqrt(omd) * 0.185,
+                omd2 * omd2 * omd2 * select(0.080, 0.055, convex_lens),
+                clear_like,
+            );
             fresnel = clamp(fresnel_pow * fresnel_dir * rim_light * fresnel_boost, 0.0, 0.34);
         }
 
@@ -262,24 +300,22 @@ fn compose(uv: vec2f, params: vec4f, size: vec2f) -> vec4f {
 
         let total_rim = clamp((amb_lip + dir_rim) * lip_profile + fresnel, 0.0, 0.94);
         if total_rim > 0.001 {
-            let vivid = clamp(rgb * 1.36 + vec3f(0.36), vec3f(0.0), vec3f(1.0));
-            let rim_col = mix(vivid, vec3f(1.0), 0.38);
-            rgb = mix(rgb, rim_col, total_rim);
+            let self_gain = 1.0 + select(1.82, 1.15, clear_like) * total_rim;
+            let white_lift = select(0.13, 0.30, clear_like) * total_rim;
+            let lin = clamp(rgb * rgb * self_gain + vec3f(white_lift), vec3f(0.0), vec3f(1.0));
+            rgb = sqrt(lin);
         }
 
-        // Crisp dark grazing contact hairline on Clear droplets (whisper-subtle AA edge on Regular).
-        let hair_reach = mix(0.42, select(0.38, 0.62, clear_like), hi_dpi);
-        if -dist < hair_reach && presence > 0.005 {
-            let hair = 1.0 - smoothstep(0.0, hair_reach, -dist);
-            let base_hair = select(
-                select(0.05, 0.07, dark),
-                select(0.28, 0.36, dark),
-                clear_like,
-            );
-            let relief = clamp(max(rim_light * 1.15, select(0.0, 1.0, clear_like)), 0.0, 1.0);
-            let dpi_gate = mix(select(0.30, 0.0, dark), 1.0, hi_dpi);
-            let hair_alpha = clamp(hair * base_hair * relief * presence * dpi_gate, 0.0, 0.52);
-            rgb *= 1.0 - hair_alpha;
+        // Crisp dark grazing contact hairline on Clear droplets (Regular glass stays flush).
+        if clear_like {
+            let hair_reach = mix(0.42, 0.62, hi_dpi);
+            if -dist < hair_reach && presence > 0.005 {
+                let hair = 1.0 - smoothstep(0.0, hair_reach, -dist);
+                let base_hair = select(0.28, 0.36, dark);
+                let dpi_gate = mix(select(0.30, 0.0, dark), 1.0, hi_dpi);
+                let hair_alpha = clamp(hair * base_hair * presence * dpi_gate, 0.0, 0.52);
+                rgb *= 1.0 - hair_alpha;
+            }
         }
     }
 

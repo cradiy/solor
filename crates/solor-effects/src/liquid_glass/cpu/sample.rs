@@ -43,7 +43,7 @@ pub(super) fn sd_round_box_with_grad(
     let sy = if py < 0.0 { -1.0 } else { 1.0 };
     let qx = px.abs() - bx + r;
     let qy = py.abs() - by + r;
-    if qx > 0.0 && qy > 0.0 {
+    if qx > 0.0 && qy >= 0.0 {
         let len = (qx * qx + qy * qy).sqrt();
         let dist = len - r;
         if len > 1e-6 {
@@ -162,13 +162,15 @@ pub(super) fn sample_clamped_rgb_opaque(
 #[inline]
 pub(super) fn finish_glass_base(
     rgb: &mut [f32; 3],
-    dark_lift: f32,
+    dark_lift_gain: f32,
     tint_rgb: [f32; 3],
     bg_alpha: f32,
     saturation: f32,
     tint_mix: f32,
     top_sheen: f32,
 ) {
+    let max_c = rgb[0].max(rgb[1]).max(rgb[2]);
+    let dark_lift = 1.0 + dark_lift_gain * (1.0 - max_c * 0.65);
     for c in 0..3 {
         let lifted = (rgb[c] * dark_lift).clamp(0.0, 1.0);
         rgb[c] = tint_rgb[c] + (lifted - tint_rgb[c]) * bg_alpha;

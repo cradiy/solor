@@ -30,7 +30,8 @@ use super::{
     interaction::LazyFeedback,
     shared::{
         ActiveIndicatorMotion, PILL_TRACK_SWELL_X, PILL_TRACK_SWELL_Y, PillLensSpring,
-        ValueTransition, pill_lens_crossfade, pill_lens_scale, scale_fill_alpha,
+        ValueTransition, pill_lens_crossfade, pill_lens_deformed_scale, rubber_band,
+        scale_fill_alpha,
     },
 };
 use crate::{
@@ -70,8 +71,15 @@ impl NavBarDrag {
         if count <= 1 || self.inner_w <= 0.0 {
             return 0.0;
         }
-        let frac = ((pointer_x - self.inner_x) / self.inner_w).clamp(0.0, 1.0);
-        (frac * count as f32 - 0.5).clamp(0.0, (count - 1) as f32)
+        let max_slot = (count - 1) as f32;
+        let raw = ((pointer_x - self.inner_x) / self.inner_w) * count as f32 - 0.5;
+        if raw < 0.0 {
+            -rubber_band(-raw, 0.24, 0.55)
+        } else if raw > max_slot {
+            max_slot + rubber_band(raw - max_slot, 0.24, 0.55)
+        } else {
+            raw
+        }
     }
 }
 
@@ -284,6 +292,7 @@ impl<T: Clone + PartialEq + 'static> Render for NavigationBar<T> {
         let anim_index = cx.signal(initial_index);
         let drag_index: Signal<Option<f32>> = cx.signal(None);
         let travel_val = cx.signal(0.0_f32);
+        let deform_val = cx.signal(0.0_f32);
         let settle_glow = cx.signal(0.0_f32);
         let hold_pending = cx.signal(false);
         let spring_active = cx.signal(false);
@@ -329,17 +338,20 @@ impl<T: Clone + PartialEq + 'static> Render for NavigationBar<T> {
                 let slot_w = (inner_w - total_gap).max(0.0) / (count as f32);
                 let stride = slot_w + gap;
                 let pos = *r.read(anim_index)?;
-                let (sx, sy) = pill_lens_scale(
+                let (sx, sy, cap_stretch) = pill_lens_deformed_scale(
                     outer_w,
                     outer_h,
                     inner_h,
                     slot_w,
                     pad_x,
                     *r.read(travel_val)?,
+                    *r.read(deform_val)?,
                 );
-                let clip_w = slot_w * sx;
+                let raw_w = slot_w * sx;
                 let clip_h = inner_h * sy;
-                let clip_left = pad_x + stride * pos - (clip_w - slot_w) * 0.5;
+                let chord_inset = 0.22 * (clip_h * 0.5) * (cap_stretch - 1.0).max(0.0);
+                let clip_w = (raw_w - 2.0 * chord_inset).max(0.0);
+                let clip_left = pad_x + stride * pos - (raw_w - slot_w) * 0.5 + chord_inset;
                 let clip_top = pad_y - (clip_h - inner_h) * 0.5;
                 Ok((
                     clip_left, clip_top, clip_w, clip_h, pad_x, pad_y, inner_w, inner_h,
@@ -369,6 +381,7 @@ impl<T: Clone + PartialEq + 'static> Render for NavigationBar<T> {
                     return Ok(*r.read(spring_active)?
                         || *r.read(hold_pending)?
                         || *r.read(settle_glow)? > 0.005
+                        || r.read(deform_val)?.abs() > 0.002
                         || (cur_pos - target_pos).abs() > 1e-3
                         || (*r.read(travel_val)? - travel_target).abs() > 1e-3);
                 }
@@ -415,6 +428,7 @@ impl<T: Clone + PartialEq + 'static> Render for NavigationBar<T> {
                         let (
                             next_pos,
                             next_travel,
+                            next_deform,
                             next_glow,
                             promoted_drag,
                             still_holding,
@@ -422,6 +436,7 @@ impl<T: Clone + PartialEq + 'static> Render for NavigationBar<T> {
                         ) = spring_state.borrow_mut().step(
                             now,
                             target_idx,
+                            count.saturating_sub(1) as f32,
                             current,
                             was_active,
                             drag,
@@ -432,6 +447,7 @@ impl<T: Clone + PartialEq + 'static> Render for NavigationBar<T> {
                         }
                         cx.set(anim_index, next_pos)?;
                         cx.set(travel_val, next_travel)?;
+                        cx.set(deform_val, next_deform)?;
                         cx.set(settle_glow, next_glow)?;
                         cx.set(hold_pending, still_holding)?;
                         cx.set(spring_active, moving)
@@ -524,13 +540,15 @@ impl<T: Clone + PartialEq + 'static> Render for NavigationBar<T> {
                         {
                             let pad_x = rv.padding_x.get().max(0.0);
                             let pad_y = rv.padding_y.get().max(0.0);
-                            let (lsx, lsy) = pill_lens_scale(
+                            let deform = *paint_cx.read(deform_val)?;
+                            let (lsx, lsy, _) = pill_lens_deformed_scale(
                                 w + 2.0 * pad_x,
                                 h + 2.0 * pad_y,
                                 h,
                                 slot_w,
                                 pad_x,
                                 travel,
+                                deform,
                             );
                             let rsx = 1.0 + (lsx - 1.0) * 0.45;
                             let rsy = 1.0 + (lsy - 1.0) * 0.45;
@@ -894,7 +912,8 @@ impl<T: Clone + PartialEq + 'static> Render for NavigationBar<T> {
                         cx.set(drag_index, None)?;
                         if drag.dragging {
                             let pos = drag.slot_pos(event.sample.position.x.get(), count);
-                            let nearest = (pos.round() as usize).min(count - 1);
+                            let nearest =
+                                pos.round().clamp(0.0, count.saturating_sub(1) as f32) as usize;
                             let target_idx = if item_meta.get(nearest).is_some_and(|(_, d)| !*d) {
                                 Some(nearest)
                             } else {
@@ -1258,9 +1277,11 @@ impl<T: Clone + PartialEq + 'static> Render for NavigationBar<T> {
                         return Ok(());
                     }
                     let stride = slot_w + gap;
+                    let deform = *paint_cx.read(deform_val)?;
                     let glow = *paint_cx.read(settle_glow)?;
-                    let (sx, sy) =
-                        pill_lens_scale(outer_w, outer_h, inner_h, slot_w, pad_x, travel);
+                    let (sx, sy, cap_stretch) = pill_lens_deformed_scale(
+                        outer_w, outer_h, inner_h, slot_w, pad_x, travel, deform,
+                    );
                     let item_origin = Origin {
                         x: px(pad_x + stride * pos),
                         y: px(pad_y),
@@ -1269,12 +1290,13 @@ impl<T: Clone + PartialEq + 'static> Render for NavigationBar<T> {
                         width: px(slot_w),
                         height: px(inner_h),
                     };
-                    lens.paint_in_transformed(
+                    lens.paint_in_deformed(
                         paint_cx,
                         item_origin,
                         item_size,
                         sx,
                         sy,
+                        cap_stretch,
                         (glow > 0.005).then_some((0.5, 0.5, glow)),
                         lens_fade,
                     )?;

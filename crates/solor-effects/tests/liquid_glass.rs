@@ -916,3 +916,218 @@ fn regular_frost_diffuses_interior_sharp_lines_and_lights_opposite_diagonal_corn
     );
     Ok(())
 }
+
+#[test]
+fn stretched_convex_lens_tapers_into_elliptical_droplet_with_clean_exterior() -> Result<()> {
+    let base_lens = LiquidGlass::clear()
+        .lens()
+        .frost(0.0)
+        .bevel(px(12.0))
+        .refraction(px(6.0))
+        .rim_light(0.85)
+        .tint(Rgba::new(255, 255, 255, 18));
+    let stretched_params =
+        LiquidGlass::with_stretch_params(base_lens.params(GlassLight::studio()), 1.80);
+
+    let size = solor::layout::Size {
+        width: px(160.0),
+        height: px(80.0),
+    };
+    let render_with = |params: [f32; 4]| -> Result<Vec<[u8; 4]>> {
+        let shader = base_lens.into_shader();
+        let cpu = LiquidGlass::cpu_filter();
+        let mut win = CpuWindow::mount_with_background(
+            Ui::new(),
+            component(move |_| {
+                let shader = shader.clone();
+                let cpu = cpu.clone();
+                div()
+                    .w_full()
+                    .h_full()
+                    .relative()
+                    .bg(rgb(0x101824))
+                    .child(
+                        div()
+                            .absolute()
+                            .left(px(0.0))
+                            .top(px(20.0))
+                            .w(px(160.0))
+                            .h(px(40.0))
+                            .bg(rgb(0xd8e0f0)),
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .left(px(10.0))
+                            .top(px(18.0))
+                            .w(px(140.0))
+                            .h(px(44.0))
+                            .paint(move |cx| {
+                                cx.backdrop_effect_with_cpu(shader.clone(), params, cpu.clone());
+                                Ok(())
+                            }),
+                    )
+            }),
+            WindowBackground::Opaque,
+        )?;
+        let f = win.frame(size, RasterScale::ONE)?;
+        Ok(f.rgba.as_chunks::<4>().0.to_vec())
+    };
+
+    let unstretched = render_with(base_lens.params(GlassLight::studio()))?;
+    let stretched = render_with(stretched_params)?;
+
+    // Pixel (22, 22) is (dx=12, dy=4) inside the 140x44 box at (10, 18):
+    // - Inside a circular 22px end-cap (circle chord reaches x = 10 + 22 - sqrt(22^2 - 18^2) = 19.4 < 22).
+    // - Outside a 1.8x elliptical water-drop nose (ellipse chord starts at x = 10 + 39.6*(1 - 12.64/22) = 26.8 > 22).
+    let bar_bg = [0xd8, 0xe0, 0xf0, 0xff];
+    assert_ne!(
+        unstretched[22 * 160 + 22],
+        bar_bg,
+        "unstretched capsule corner should cover (22, 22)"
+    );
+    assert_eq!(
+        stretched[22 * 160 + 22],
+        bar_bg,
+        "1.8x elliptical droplet nose should taper cleanly past (22, 22)"
+    );
+    // Meanwhile the midline nose tip at (13, 40) (3px inside left tip at y = center) stays inside the droplet!
+    assert_ne!(
+        stretched[40 * 160 + 13],
+        bar_bg,
+        "midline tip of elliptical droplet nose must reach full horizontal width"
+    );
+    Ok(())
+}
+
+#[test]
+fn medium_frost_bar_preserves_chromatic_rose_rim_and_two_component_s_curve_edge() -> Result<()> {
+    let track_glass = LiquidGlass::regular()
+        .pill()
+        .frost(0.38)
+        .bevel(px(19.0))
+        .refraction(px(22.5))
+        .dispersion(0.16)
+        .rim_light(0.62)
+        .saturation(1.10)
+        .dark(true)
+        .tint(Rgba::new(196, 202, 214, 28));
+
+    let mut window = CpuWindow::mount_with_background(
+        Ui::new(),
+        component(move |_| {
+            div()
+                .w_full()
+                .h_full()
+                .relative()
+                .bg(rgb(0x0d1b2a))
+                // Crimson circle orb crossing diagonally behind the navigation bar track.
+                .child(
+                    div()
+                        .absolute()
+                        .left(px(90.0))
+                        .top(px(-20.0))
+                        .w(px(200.0))
+                        .h(px(200.0))
+                        .rounded(px(999.0))
+                        .bg(rgb(0x99445c)),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .left(px(16.0))
+                        .top(px(20.0))
+                        .w(px(208.0))
+                        .h(px(60.0))
+                        .paint(move |cx| {
+                            track_glass.paint(cx, GlassLight::studio());
+                            Ok(())
+                        }),
+                )
+        }),
+        WindowBackground::Opaque,
+    )?;
+
+    let size = solor::layout::Size {
+        width: px(240.0),
+        height: px(100.0),
+    };
+    let frame = window.frame(size, RasterScale(3.0))?;
+    assert_eq!(
+        frame.size,
+        DeviceSize {
+            width: 720,
+            height: 300
+        }
+    );
+    let px_buf = frame.rgba.as_chunks::<4>().0;
+
+    // 1. Top & bottom outer rims over the crimson orb (x = 540 = 180pt) must stay flush,
+    //    luminous, symmetrical, and saturated rose-pink (no chalky gray wash or dark outer dip).
+    let top_rim = px_buf[60 * 720 + 540];
+    let top_in1 = px_buf[61 * 720 + 540];
+    let interior = px_buf[150 * 720 + 540];
+    let bot_in1 = px_buf[238 * 720 + 540];
+    let bot_rim = px_buf[239 * 720 + 540];
+
+    assert!(
+        top_rim[0] >= 225 && i32::from(top_rim[0]) - i32::from(top_rim[1]) >= 95,
+        "top rim over crimson ({top_rim:?}) should glow saturated rose-pink without white wash"
+    );
+    assert!(
+        bot_rim[0] >= 220 && i32::from(bot_rim[0]) - i32::from(bot_rim[1]) >= 95,
+        "bottom rim over crimson ({bot_rim:?}) should glow saturated rose-pink symmetrically"
+    );
+    assert!(
+        top_rim[0] >= top_in1[0] && bot_rim[0] >= bot_in1[0],
+        "frosted outer rim must peak flush at outer row (top={top_rim:?} vs {top_in1:?}, bot={bot_rim:?} vs {bot_in1:?})"
+    );
+    assert!(
+        (i32::from(top_rim[0]) - i32::from(bot_rim[0])).abs() <= 12,
+        "top ({top_rim:?}) and bottom ({bot_rim:?}) horizontal rims must stay symmetrical"
+    );
+    // Smooth ~4pt (12px at 3x) inner Fresnel glow tapers gently above the interior value.
+    let inner_fresnel = px_buf[66 * 720 + 540];
+    assert!(
+        inner_fresnel[0] > interior[0] + 3 && inner_fresnel[0] < top_rim[0] - 20,
+        "inner Fresnel at 2pt depth ({inner_fresnel:?}) should taper smoothly between rim ({top_rim:?}) and interior ({interior:?})"
+    );
+
+    // 2. Across the diagonal navy-to-crimson orb edge inside the bar, both the wide frosted halo
+    //    AND the crisp refracted step (~24% sharp component) remain visible and bend inward at top.
+    let find_steepest_x = |y: usize| -> (usize, i32) {
+        let mut best_x = 240;
+        let mut best_jump = 0_i32;
+        for x in 220..360 {
+            let jump = i32::from(px_buf[y * 720 + x + 3][0]) - i32::from(px_buf[y * 720 + x][0]);
+            if jump > best_jump {
+                best_jump = jump;
+                best_x = x;
+            }
+        }
+        (best_x, best_jump)
+    };
+    let (mid_step_x, mid_jump) = find_steepest_x(150);
+    let (top_step_x, top_jump) = find_steepest_x(64);
+    assert!(
+        mid_jump >= 24 && top_jump >= 28,
+        "two-component medium frost should retain crisp refracted orb step inside bar (mid_jump={mid_jump}, top_jump={top_jump})"
+    );
+    // Wide frosted halo spreads crimson glow > 20px left of the crisp midline step.
+    let halo_left = px_buf[150 * 720 + mid_step_x - 24][0];
+    let far_navy = px_buf[150 * 720 + 150][0];
+    assert!(
+        halo_left > far_navy + 15,
+        "wide frosted halo 24px left of sharp step (R={halo_left}) should glow above far navy (R={far_navy})"
+    );
+    // At y=64 (near top rim), the unbent circle chord is further right than y=150? Wait: circle center is
+    // at (190pt, 80pt) = (570px, 240px), radius = 300px, so x_edge(y) = 570 - sqrt(300^2 - (240 - y)^2)
+    // DECREASES as y increases from 60 to 240! Inward (+y) top refraction therefore pulls the step LEFT (< unbent x_edge(64)).
+    let unbent_top_x =
+        (570.0 - (300.0_f32 * 300.0 - (240.0 - 64.0) * (240.0 - 64.0)).sqrt()) as isize;
+    assert!(
+        (top_step_x as isize) < unbent_top_x - 18,
+        "top bevel meniscus should bend orb contour inward by >6pt (top_step_x={top_step_x}, unbent_top_x={unbent_top_x})"
+    );
+    Ok(())
+}

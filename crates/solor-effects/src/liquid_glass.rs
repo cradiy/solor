@@ -382,10 +382,14 @@ impl LiquidGlass {
                     let blur = include_str!("liquid_glass/blur.wgsl");
                     LayerShader::new(reduce)
                         .at_downsample(2)
-                        .then_with_params(blur, [1.45, 0.0, 0.0, 0.0])
-                        .at_downsample(2)
+                        .then(reduce)
+                        .at_downsample(4)
                         .then_with_params(blur, [1.15, 0.0, 0.0, 0.0])
-                        .at_downsample(2)
+                        .at_downsample(4)
+                        .then_with_params(blur, [1.60, 0.0, 0.0, 0.0])
+                        .at_downsample(8)
+                        .then_with_params(blur, [1.25, 0.0, 0.0, 0.0])
+                        .at_downsample(4)
                         .then(include_str!("liquid_glass/compose.wgsl"))
                 })
                 .clone()
@@ -487,18 +491,39 @@ impl LiquidGlass {
         [params[0], new_p1 as f32, new_p2 as f32, new_p3 as f32]
     }
 
-    /// Overrides the packed outer corner radius in logical pixels (passing `>= 126.0` selects
+    /// Overrides the packed outer corner radius in logical pixels (passing `>= 126.5` selects
     /// full capsule pill rounding) without reallocating shaders.
     pub fn with_radius_params(params: [f32; 4], radius_px: f32) -> [f32; 4] {
         if !radius_px.is_finite() {
             return params;
         }
         let p1 = params[1].max(0.0) as u32;
-        let radius_7 = if radius_px >= 126.0 {
+        let radius_7 = if radius_px >= 126.5 {
             127
+        } else if radius_px >= 96.0 {
+            radius_px.round().clamp(96.0, 126.0) as u32
         } else {
-            radius_px.clamp(0.0, 125.0).round() as u32
+            radius_px.clamp(0.0, 95.0).round() as u32
         };
+        let new_p1 = (p1 & !(127 << 11)) | (radius_7 << 11);
+        [params[0], new_p1 as f32, params[2], params[3]]
+    }
+
+    /// Updates the horizontal elliptical end-cap stretch ratio (`1.0..=2.0`) on a `.lens()`
+    /// droplet so high-speed sliding lenses deform into tapered water droplets while keeping
+    /// constant physical-pixel rim highlight thickness.
+    pub fn with_stretch_params(params: [f32; 4], stretch: f32) -> [f32; 4] {
+        let p1 = params[1].max(0.0) as u32;
+        let cur_bits = (p1 >> 11) & 127;
+        if !(96..=126).contains(&cur_bits) {
+            return params;
+        }
+        let s = if stretch.is_finite() {
+            stretch.clamp(1.0, 2.0)
+        } else {
+            1.0
+        };
+        let radius_7 = (126.0 - (s - 1.0) * 30.0).round().clamp(96.0, 126.0) as u32;
         let new_p1 = (p1 & !(127 << 11)) | (radius_7 << 11);
         [params[0], new_p1 as f32, params[2], params[3]]
     }
@@ -605,6 +630,7 @@ struct UnpackedGlass {
     radius: f32,
     pill: bool,
     convex_lens: bool,
+    cap_stretch: f32,
     bevel: f32,
     refraction: f32,
     frost: f32,
@@ -644,7 +670,7 @@ pub(crate) fn pack_params(glass: LiquidGlass, light: GlassLight) -> [f32; 4] {
     } else if raw_radius.is_finite() && raw_radius >= 126.0 {
         127
     } else {
-        clamp_range(raw_radius, 0.0, 125.0).round() as u32
+        clamp_range(raw_radius, 0.0, 95.0).round() as u32
     };
     let bevel_5 = clamp_range(glass.bevel.get(), 0.0, 31.0).round() as u32;
     let refract_6 = (clamp_range(glass.refraction.get(), 0.0, 31.5) * 2.0).round() as u32;
@@ -674,6 +700,12 @@ fn unpack_params(params: [f32; 4]) -> UnpackedGlass {
     let p3 = params[3].max(0.0) as u32;
 
     let radius_bits = (p1 >> 11) & 127;
+    let convex_lens = (96..=126).contains(&radius_bits);
+    let cap_stretch = if convex_lens {
+        1.0 + (126 - radius_bits) as f32 / 30.0
+    } else {
+        1.0
+    };
     UnpackedGlass {
         tint_rgb: [
             ((p0 >> 16) & 255) as f32 / 255.0,
@@ -682,8 +714,9 @@ fn unpack_params(params: [f32; 4]) -> UnpackedGlass {
         ],
         tint_alpha: ((p1 >> 18) & 63) as f32 / 63.0,
         radius: radius_bits as f32,
-        pill: radius_bits >= 126,
-        convex_lens: radius_bits == 126,
+        pill: radius_bits >= 96,
+        convex_lens,
+        cap_stretch,
         bevel: ((p1 >> 6) & 31) as f32,
         refraction: (p1 & 63) as f32 * 0.5,
         frost: ((p2 >> 18) & 63) as f32 / 63.0,

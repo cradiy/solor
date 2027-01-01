@@ -42,6 +42,9 @@ pub type BackdropFadeParamsFn = fn([f32; 4], f32) -> [f32; 4];
 /// Function signature overriding the shader corner radius in logical pixels during morph transitions.
 pub type BackdropRadiusParamsFn = fn([f32; 4], f32) -> [f32; 4];
 
+/// Function signature updating horizontal elliptical end-cap stretch (`1.0..=2.0`) on a lens droplet.
+pub type BackdropStretchParamsFn = fn([f32; 4], f32) -> [f32; 4];
+
 /// Optional GPU shader + CPU fallback backdrop filter attached by themes to widget surfaces.
 #[derive(Clone, Debug)]
 pub struct SurfaceBackdrop {
@@ -66,6 +69,8 @@ pub struct SurfaceBackdrop {
     pub fade_params: Option<BackdropFadeParamsFn>,
     /// Optional parameter updater overriding the corner radius in logical pixels.
     pub radius_params: Option<BackdropRadiusParamsFn>,
+    /// Optional parameter updater applying horizontal elliptical water-drop stretch (`1.0..=2.0`).
+    pub stretch_params: Option<BackdropStretchParamsFn>,
 }
 
 impl PartialEq for SurfaceBackdrop {
@@ -90,6 +95,11 @@ impl PartialEq for SurfaceBackdrop {
             (None, None) => true,
             _ => false,
         };
+        let eq_stretch = match (self.stretch_params, other.stretch_params) {
+            (Some(a), Some(b)) => std::ptr::fn_addr_eq(a, b),
+            (None, None) => true,
+            _ => false,
+        };
         self.shader == other.shader
             && self.params == other.params
             && self.cpu == other.cpu
@@ -100,6 +110,7 @@ impl PartialEq for SurfaceBackdrop {
             && eq_cursor_light
             && eq_fade
             && eq_radius
+            && eq_stretch
     }
 }
 
@@ -117,6 +128,7 @@ impl SurfaceBackdrop {
             cursor_light_params: None,
             fade_params: None,
             radius_params: None,
+            stretch_params: None,
         }
     }
 
@@ -171,6 +183,12 @@ impl SurfaceBackdrop {
         self
     }
 
+    /// Attaches a callback updating horizontal elliptical end-cap stretch (`1.0..=2.0`) during fast motion.
+    pub fn with_stretch_params(mut self, f: BackdropStretchParamsFn) -> Self {
+        self.stretch_params = Some(f);
+        self
+    }
+
     /// Records the backdrop pass over the current paint context bounds.
     pub fn paint(&self, cx: &mut PaintContext<'_>) -> Result<()> {
         self.paint_in(cx, Origin::default(), cx.size)
@@ -212,7 +230,34 @@ impl SurfaceBackdrop {
         light: Option<(f32, f32, f32)>,
         fade: f32,
     ) -> Result<()> {
-        self.paint_in_morphed_scaled(cx, origin, size, scale_x, scale_y, None, light, fade)
+        self.paint_in_morphed_scaled(cx, origin, size, scale_x, scale_y, None, 1.0, light, fade)
+    }
+
+    /// Records the backdrop pass within (`origin`, `size`) with explicit `(scale_x, scale_y)`,
+    /// elliptical end-cap stretch (`1.0..=2.0`), optional dynamic press light, and fade (`0..=1`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn paint_in_deformed(
+        &self,
+        cx: &mut PaintContext<'_>,
+        origin: Origin,
+        size: Size,
+        scale_x: f32,
+        scale_y: f32,
+        cap_stretch: f32,
+        light: Option<(f32, f32, f32)>,
+        fade: f32,
+    ) -> Result<()> {
+        self.paint_in_morphed_scaled(
+            cx,
+            origin,
+            size,
+            scale_x,
+            scale_y,
+            None,
+            cap_stretch,
+            light,
+            fade,
+        )
     }
 
     /// Records the backdrop pass within (`origin`, `size`) with optional dynamic corner radius
@@ -227,7 +272,17 @@ impl SurfaceBackdrop {
         light: Option<(f32, f32, f32)>,
         fade: f32,
     ) -> Result<()> {
-        self.paint_in_morphed_scaled(cx, origin, size, 1.0, 1.0, radius_override, light, fade)
+        self.paint_in_morphed_scaled(
+            cx,
+            origin,
+            size,
+            1.0,
+            1.0,
+            radius_override,
+            1.0,
+            light,
+            fade,
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -239,6 +294,7 @@ impl SurfaceBackdrop {
         scale_x: f32,
         scale_y: f32,
         radius_override: Option<f32>,
+        cap_stretch: f32,
         light: Option<(f32, f32, f32)>,
         fade: f32,
     ) -> Result<()> {
@@ -312,6 +368,11 @@ impl SurfaceBackdrop {
         }
         if let (Some(radius), Some(update_radius)) = (radius_override, self.radius_params) {
             params = update_radius(params, radius);
+        }
+        if cap_stretch > 1.005
+            && let Some(update_stretch) = self.stretch_params
+        {
+            params = update_stretch(params, cap_stretch);
         }
         if fade < 0.999
             && let Some(update_fade) = self.fade_params
