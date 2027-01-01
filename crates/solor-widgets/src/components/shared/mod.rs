@@ -10,9 +10,10 @@ pub use binding::{
     IntoSelectionValue, IntoValueBinding, SelectionValue, ShortcutHint, ValueBinding, key_context,
 };
 pub(crate) use motion::{
-    FrameClock, SPRING_DRAG, SPRING_FOLLOW, SPRING_HOVER_X, SPRING_HOVER_Y, SPRING_PRESS,
-    SpringState, ValueTransition, arc_points, circle_points, cubic_bezier_1d, lerp_f32,
-    rubber_band, scale_fill_alpha, smoothstep, stagger_item_reveal,
+    FrameClock, SPRING_BUTTON_PRESS_IN, SPRING_BUTTON_PRESS_OUT, SPRING_DRAG, SPRING_FOLLOW,
+    SPRING_HOVER_X, SPRING_HOVER_Y, SPRING_PRESS, SpringState, ValueTransition, arc_points,
+    circle_points, cubic_bezier_1d, lerp_f32, rubber_band, scale_fill_alpha, smoothstep,
+    stagger_item_reveal,
 };
 pub(crate) use popup::{
     EntranceMotion, PopupMorphSpring, PopupMorphTarget, PopupOpeningMode, SpringOverlayMotion,

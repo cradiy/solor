@@ -162,7 +162,7 @@ impl GlassRasterParams {
         let lens_band = eff_bevel.min(max_r * 0.72).max(5.0);
         let lens_max_refract = cfg.refraction.min(max_r * 0.45);
         let std_rb = (eff_bevel * band_ratio).max(3.5);
-        let glow_r = (size[0].max(size[1]) * 0.72).clamp(36.0, 128.0);
+        let glow_r = (size[0].max(size[1]) * 0.45).clamp(26.0, 82.0);
         let inv_glow_r_sq = 1.0 / (glow_r * glow_r);
         let glow_gains = [
             cfg.light.press_glow * if cfg.dark { 0.70 } else { 0.58 },

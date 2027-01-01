@@ -227,7 +227,7 @@ fn compose(uv: vec2f, params: vec4f, size: vec2f) -> vec4f {
     // Localized touch-point luminance & hue-aware liquid shimmer bloom.
     if press_glow > 0.005 {
         let press_delta = pos - (vec2f(lx, ly) - 0.5) * size;
-        let glow_r = clamp(max(size.x, size.y) * 0.72, 36.0, 128.0);
+        let glow_r = clamp(max(size.x, size.y) * 0.45, 26.0, 82.0);
         let falloff = exp(-dot(press_delta, press_delta) / (glow_r * glow_r));
         let g_at = press_glow * select(0.58, 0.70, dark) * falloff;
         let lum = max(dot(rgb, vec3f(0.2126, 0.7152, 0.0722)), 1e-4);

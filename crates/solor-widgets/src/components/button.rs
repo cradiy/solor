@@ -8,7 +8,7 @@ use std::{
 use anyhow::Result;
 use solor::{
     AbsoluteLength, AnyElement, Context, Div, FocusHandle, IntoElement, Length, Pixels,
-    ReadContext, Render, SharedString, Signal, StyleRefinement, Styled, Transition,
+    ReadContext, Render, Rgba, SharedString, Signal, StyleRefinement, Styled, Transition,
     TransitionProperty, div,
     layout::{Origin, Size},
     px,
@@ -20,15 +20,15 @@ use solor::{
 use super::{
     interaction::LazyFeedback,
     shared::{
-        ButtonPullState, FrameClock, SPRING_HOVER_X, SPRING_HOVER_Y, SPRING_PRESS, SpringState,
-        cubic_bezier_1d,
+        ButtonPullState, FrameClock, SPRING_BUTTON_PRESS_IN, SPRING_BUTTON_PRESS_OUT,
+        SPRING_HOVER_X, SPRING_HOVER_Y, SpringState, cubic_bezier_1d,
     },
 };
 use crate::{
     Interactive, Pressable,
     appearance::{
         ButtonSpec, ButtonState, ButtonStyle, DEFAULT_TRANSITION_DURATION, WidgetThemeRuntime,
-        resolve_widget_theme,
+        color_mix, resolve_widget_theme,
     },
     icon::{IconContext, IconSource},
     style::ControlSize,
@@ -579,9 +579,70 @@ impl Render for Button {
 
         let jelly_pose = cx.signal((0.0_f32, 0.0_f32, 1.0_f32, 1.0_f32));
         let jelly_light = cx.signal((0.5_f32, 0.5_f32, 0.0_f32));
+        let jelly_press_t = cx.signal(0.0_f32);
+        let jelly_stack_z = cx.signal(0_i32);
         let jelly_active = cx.signal(false);
         let jelly_settled_for = cx.signal((false, false));
         let jelly_state = Rc::new(RefCell::new(ButtonJellyState::default()));
+
+        let motion_fg = cx
+            .derived({
+                let variant = variant.clone();
+                let label_prop = label_prop.clone();
+                let disabled_prop = disabled_prop.clone();
+                let selected_prop = selected_prop.clone();
+                let style_customizer = style_customizer.clone();
+                move |r| {
+                    let v = r.read(visual)?;
+                    if v.backdrop.as_ref().and_then(|b| b.motion).is_none() {
+                        return Ok((v.label_color, v.icon_color));
+                    }
+                    let press_t = r.read(jelly_press_t)?.clamp(0.0, 1.0);
+                    let disabled = r.read_prop(&disabled_prop)?;
+                    let selected = r.read_prop(&selected_prop)?;
+                    let has_label = !r.read_prop(&label_prop)?.is_empty();
+                    let raw = *r.read(interaction)?;
+                    let spec = ButtonSpec {
+                        variant: variant.as_deref(),
+                        size,
+                        full_width,
+                        default_action,
+                        has_label,
+                        has_icon,
+                    };
+                    let resolve_pair = |pressed: bool| -> Result<(Rgba, Rgba)> {
+                        let st = ButtonState {
+                            hovered: !disabled && raw.hovered,
+                            pressed: !disabled && pressed,
+                            focused: !disabled && raw.focused,
+                            selected,
+                            disabled,
+                        };
+                        let mut s = if let Some(rt) = theme_runtime {
+                            r.read(rt.state_signal())?.theme.button_style(spec, st)
+                        } else {
+                            ButtonStyle::unstyled(spec, st)
+                        };
+                        if let Some(custom) = &style_customizer {
+                            custom(&mut s, st, r)?;
+                        }
+                        Ok((s.label_color, s.icon_color))
+                    };
+                    if press_t <= 0.001 {
+                        resolve_pair(false)
+                    } else if press_t >= 0.999 {
+                        resolve_pair(true)
+                    } else {
+                        let (idle_lbl, idle_ico) = resolve_pair(false)?;
+                        let (prs_lbl, prs_ico) = resolve_pair(true)?;
+                        Ok((
+                            color_mix(idle_lbl, prs_lbl, press_t),
+                            color_mix(idle_ico, prs_ico, press_t),
+                        ))
+                    }
+                }
+            })
+            .expect("button spring-coupled foreground colors");
 
         let has_backdrop = cx
             .derived(move |r| Ok(r.read(visual)?.backdrop.is_some()))
@@ -657,9 +718,10 @@ impl Render for Button {
                         return Ok(0);
                     }
                     let raw = *r.read(interaction)?;
-                    if raw.pressed {
+                    let dyn_z = *r.read(jelly_stack_z)?;
+                    if raw.pressed || dyn_z >= 20 {
                         Ok(20)
-                    } else if *r.read(jelly_active)? || raw.hovered {
+                    } else if *r.read(jelly_active)? || raw.hovered || dyn_z >= 10 {
                         Ok(10)
                     } else {
                         Ok(0)
@@ -937,46 +999,74 @@ impl Render for Button {
                         jelly_state.borrow_mut().clock.reset();
                         cx.set(jelly_pose, (0.0, 0.0, 1.0, 1.0))?;
                         cx.set(jelly_light, (0.5, 0.5, 0.0))?;
+                        cx.set(jelly_press_t, 0.0)?;
+                        cx.set(jelly_stack_z, 0)?;
                         cx.set(jelly_active, false)?;
                         return Ok(());
                     };
                     let dis = disabled_prop.read_in(cx)?;
                     let raw = *cx.read(interaction)?;
-                    let hov = !dis && (raw.hovered || raw.pressed);
-                    let prs = !dis && raw.pressed;
-                    let target_hov = if hov { 1.0 } else { 0.0 };
-                    let target_prs = if prs { 1.0 } else { 0.0 };
+                    let raw_prs = !dis && raw.pressed;
 
                     let mut st = jelly_state.borrow_mut();
                     let dt = st.clock.dt(now);
+                    let (tx, ty, pull_sx, pull_sy, lx, ly, glow, active_prs, apull) =
+                        st.pull.step(dt, raw_prs);
+                    let prs = !dis && active_prs;
+                    let hov = !dis && raw.hovered && !prs;
+                    let target_hov = if hov { 1.0 } else { 0.0 };
+                    let target_prs = if prs { 1.0 } else { 0.0 };
+                    if prs {
+                        st.grow_x.snap(0.0);
+                        st.grow_y.snap(0.0);
+                    }
                     let ax = st
                         .grow_x
                         .step(target_hov, SPRING_HOVER_X.0, SPRING_HOVER_X.1, dt);
                     let ay = st
                         .grow_y
                         .step(target_hov, SPRING_HOVER_Y.0, SPRING_HOVER_Y.1, dt);
+                    let press_spring = if prs {
+                        SPRING_BUTTON_PRESS_IN
+                    } else {
+                        SPRING_BUTTON_PRESS_OUT
+                    };
                     let ap = st
                         .press
-                        .step(target_prs, SPRING_PRESS.0, SPRING_PRESS.1, dt);
-                    let (tx, ty, pull_sx, pull_sy, lx, ly, glow, apull) = st.pull.step(dt, prs);
+                        .step(target_prs, press_spring.0, press_spring.1, dt);
                     let moving = ax || ay || ap || apull;
                     let eff_press_scale = motion.press_scale + st.pull.compact_press_boost();
+                    let press_val = st.press.value;
+                    let hover_gate = (1.0 - press_val.clamp(0.0, 1.0)).max(0.0);
                     let base_sx = 1.0
-                        + (motion.hover_scale_x - 1.0) * st.grow_x.value
-                        + (eff_press_scale - motion.hover_scale_x).max(0.0) * st.press.value;
+                        + (motion.hover_scale_x - 1.0) * st.grow_x.value * hover_gate
+                        + (eff_press_scale - 1.0).max(0.0) * press_val;
                     let base_sy = 1.0
-                        + (motion.hover_scale_y - 1.0) * st.grow_y.value
-                        + (eff_press_scale - motion.hover_scale_y).max(0.0) * st.press.value;
+                        + (motion.hover_scale_y - 1.0) * st.grow_y.value * hover_gate
+                        + (eff_press_scale - 1.0).max(0.0) * press_val;
                     let sx = (base_sx * pull_sx).clamp(0.82, 1.52);
                     let sy = (base_sy * pull_sy).clamp(0.82, 1.52);
+                    let press_t = (glow / 0.88).max(press_val * 0.35).clamp(0.0, 1.0);
+                    let z_level = if prs {
+                        20
+                    } else if moving || hov {
+                        10
+                    } else {
+                        0
+                    };
                     if !moving {
                         st.clock.reset();
                     }
                     drop(st);
                     cx.set(jelly_pose, (tx, ty, sx, sy))?;
                     cx.set(jelly_light, (lx, ly, glow))?;
+                    cx.set(jelly_press_t, press_t)?;
+                    cx.set(jelly_stack_z, z_level)?;
                     if !moving {
-                        cx.set(jelly_settled_for, (hov, prs))?;
+                        cx.set(
+                            jelly_settled_for,
+                            (!dis && (raw.hovered || raw.pressed), raw_prs),
+                        )?;
                     }
                     cx.set(jelly_active, moving)
                 }
@@ -1080,7 +1170,7 @@ impl Render for Button {
 
         let icon_cx = has_icon.then(|| {
             let icon_fg = cx
-                .derived(move |r| Ok(r.read(visual)?.icon_color))
+                .derived(move |r| Ok(r.read(motion_fg)?.1))
                 .expect("button icon color");
             IconContext {
                 size: Property::from_signal(visual, |v| v.icon_size.into()),
@@ -1159,6 +1249,7 @@ impl Render for Button {
             let mut label_node = text(label_prop)
                 .whitespace_nowrap()
                 .bind_base_style(visual, true, |v, s| v.apply_label(s))
+                .text_color(Property::from_signal(motion_fg, |&(lbl, _)| lbl))
                 .transform(Property::from_signal(fg_transform, Clone::clone));
             if let Some(handoff_sig) = popup_handoff {
                 label_node = label_node
@@ -1236,6 +1327,7 @@ impl Render for Button {
                 let mut label_node = text(label_prop.clone())
                     .whitespace_nowrap()
                     .bind_base_style(visual, true, |v, s| v.apply_label(s))
+                    .text_color(Property::from_signal(motion_fg, |&(lbl, _)| lbl))
                     .transform(Property::from_signal(fg_transform, Clone::clone));
                 if let Some(handoff_sig) = popup_handoff {
                     label_node = label_node
@@ -1252,6 +1344,7 @@ impl Render for Button {
             let mut label_node = text(label_prop)
                 .whitespace_nowrap()
                 .bind_base_style(visual, true, |v, s| v.apply_label(s))
+                .text_color(Property::from_signal(motion_fg, |&(lbl, _)| lbl))
                 .transform(Property::from_signal(fg_transform, Clone::clone));
             if let Some(handoff_sig) = popup_handoff {
                 label_node = label_node

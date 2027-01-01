@@ -136,10 +136,14 @@ pub(crate) fn pill_thumb_lens_deformed_scale(
 }
 
 /// Analytical damped harmonic oscillator for spring-driven widget transitions.
+const MIN_PRESS_PULSE_SECS: f32 = 0.110;
+
 /// Rubber-band pull displacement, equal-area gel stretch, and localized press light (`PULL` + `LIGHT`).
 #[derive(Clone, Debug)]
 pub(crate) struct ButtonPullState {
     held: bool,
+    was_raw_pressed: bool,
+    pulse_remaining: f32,
     pointer_id: Option<PointerId>,
     down_x: f32,
     down_y: f32,
@@ -159,6 +163,8 @@ impl Default for ButtonPullState {
     fn default() -> Self {
         Self {
             held: false,
+            was_raw_pressed: false,
+            pulse_remaining: 0.0,
             pointer_id: None,
             down_x: 0.0,
             down_y: 0.0,
@@ -187,6 +193,7 @@ impl ButtonPullState {
         let w = bounds.size.width.get().max(1.0);
         let h = bounds.size.height.get().max(1.0);
         self.held = true;
+        self.pulse_remaining = MIN_PRESS_PULSE_SECS;
         self.pointer_id = Some(pointer_id);
         self.down_x = window_pos.x.get();
         self.down_y = window_pos.y.get();
@@ -194,12 +201,11 @@ impl ButtonPullState {
         self.bounds_y = bounds.origin.y.get();
         self.bounds_w = w;
         self.bounds_h = h;
-        self.target_x = 0.0;
-        self.target_y = 0.0;
-        self.light_xy = (
-            (local_pos.x.get() / w).clamp(0.0, 1.0),
-            (local_pos.y.get() / h).clamp(0.0, 1.0),
-        );
+        let nx = (local_pos.x.get() / w).clamp(0.0, 1.0);
+        let ny = (local_pos.y.get() / h).clamp(0.0, 1.0);
+        self.target_x = (nx - 0.5) * 2.2;
+        self.target_y = (ny - 0.5) * 1.4;
+        self.light_xy = (nx, ny);
     }
 
     pub(crate) fn update_move(&mut self, pointer_id: PointerId, window_pos: Origin) -> bool {
@@ -213,29 +219,41 @@ impl ButtonPullState {
             ((py - self.bounds_y) / self.bounds_h.max(1.0)).clamp(0.0, 1.0),
         );
         let longer = self.bounds_w.max(self.bounds_h);
-        let (raw_x, raw_y, limit) = if longer <= 72.0 {
-            (px - self.down_x, py - self.down_y, 4.0 + 0.15 * longer)
+        let (raw_x, raw_y, limit_x, limit_y) = if longer <= 72.0 {
+            let lim = 5.0 + 0.16 * longer;
+            (px - self.down_x, py - self.down_y, lim, lim)
         } else {
             let right = self.bounds_x + self.bounds_w;
             let bottom = self.bounds_y + self.bounds_h;
-            let dx = if px < self.bounds_x {
+            let in_dx = (px.clamp(self.bounds_x, right) - self.down_x) * 0.28;
+            let in_dy = (py.clamp(self.bounds_y, bottom) - self.down_y) * 0.14;
+            let out_x = if px < self.bounds_x {
                 px - self.bounds_x
             } else if px > right {
                 px - right
             } else {
                 0.0
             };
-            let dy = if py < self.bounds_y {
+            let out_y = if py < self.bounds_y {
                 py - self.bounds_y
             } else if py > bottom {
                 py - bottom
             } else {
                 0.0
             };
-            (dx, dy, (3.0 + 0.04 * longer).min(10.0))
+            let lean_x =
+                ((self.down_x - (self.bounds_x + self.bounds_w * 0.5)) / self.bounds_w) * 2.2;
+            let lean_y =
+                ((self.down_y - (self.bounds_y + self.bounds_h * 0.5)) / self.bounds_h) * 1.0;
+            (
+                lean_x + in_dx + out_x,
+                lean_y + in_dy + out_y,
+                (4.5 + 0.072 * self.bounds_w).min(13.5),
+                (2.2 + 0.055 * self.bounds_h).min(5.2),
+            )
         };
-        self.target_x = rubber_band(raw_x, limit, 0.55);
-        self.target_y = rubber_band(raw_y, limit, 0.55);
+        self.target_x = rubber_band(raw_x, limit_x, 0.55);
+        self.target_y = rubber_band(raw_y, limit_y, 0.55);
         true
     }
 
@@ -267,23 +285,38 @@ impl ButtonPullState {
         &mut self,
         dt: f32,
         pressed_for_light: bool,
-    ) -> (f32, f32, f32, f32, f32, f32, f32, bool) {
+    ) -> (f32, f32, f32, f32, f32, f32, f32, bool, bool) {
+        if pressed_for_light && !self.was_raw_pressed && !self.held && self.pulse_remaining <= 0.0 {
+            self.pulse_remaining = MIN_PRESS_PULSE_SECS;
+            self.light_xy = (0.5, 0.5);
+        }
+        self.was_raw_pressed = pressed_for_light;
+        if self.pulse_remaining > 0.0 {
+            self.pulse_remaining = (self.pulse_remaining - dt).max(0.0);
+        }
+        let active_press = self.held || pressed_for_light || self.pulse_remaining > 0.0;
+
         let longer = self.bounds_w.max(self.bounds_h);
         let (omega, zeta) = if self.held {
-            let follow_s = 0.18 + 5e-4 * longer;
-            ((std::f32::consts::TAU / follow_s).clamp(18.0, 36.0), 1.0)
+            let follow_s = 0.16 + 4e-4 * longer;
+            ((std::f32::consts::TAU / follow_s).clamp(22.0, 38.0), 1.0)
         } else {
-            (15.0, 0.58)
+            (22.0, 0.64)
         };
         let mx = self.pull_x.step(self.target_x, omega, zeta, dt);
         let my = self.pull_y.step(self.target_y, omega, zeta, dt);
 
-        let (glow_target, glow_omega, glow_zeta) = if self.held || pressed_for_light {
-            (0.85, 18.0, 0.92)
+        let (glow_target, glow_omega, glow_zeta) = if active_press {
+            (0.88, 32.0, 1.0)
         } else {
-            (0.0, 10.5, 1.0)
+            (0.0, 17.5, 1.0)
         };
         let mg = self.glow.step(glow_target, glow_omega, glow_zeta, dt);
+        if !self.held && self.glow.value > 0.005 {
+            let recenter = 1.0 - (-14.0 * dt).exp();
+            self.light_xy.0 += (0.5 - self.light_xy.0) * recenter;
+            self.light_xy.1 += (0.5 - self.light_xy.1) * recenter;
+        }
 
         let max_s = if longer <= 72.0 { 0.20 } else { 0.12 };
         let ax = (0.5 * self.pull_x.value.abs() / self.bounds_w.max(1.0)
@@ -294,7 +327,7 @@ impl ButtonPullState {
         .min(max_s);
         let sx = (1.0 + ax) / (1.0 + ay).sqrt();
         let sy = (1.0 + ay) / (1.0 + ax).sqrt();
-        let moving = mx || my || mg || self.held;
+        let moving = mx || my || mg || self.held || self.pulse_remaining > 0.0;
         (
             self.pull_x.value,
             self.pull_y.value,
@@ -303,6 +336,7 @@ impl ButtonPullState {
             self.light_xy.0,
             self.light_xy.1,
             self.glow.value.clamp(0.0, 1.0),
+            active_press,
             moving,
         )
     }

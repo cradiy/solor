@@ -16,8 +16,8 @@ use solor::{
 use super::{
     interaction::LazyFeedback,
     shared::{
-        FrameClock, IntoValueBinding, SPRING_HOVER_X, SPRING_HOVER_Y, SPRING_PRESS, SpringState,
-        ValueBinding,
+        FrameClock, IntoValueBinding, SPRING_BUTTON_PRESS_IN, SPRING_BUTTON_PRESS_OUT,
+        SPRING_HOVER_X, SPRING_HOVER_Y, SpringState, ValueBinding,
     },
 };
 use crate::{
@@ -544,28 +544,36 @@ impl<T: Clone + PartialEq + 'static> Render for ButtonGroup<T> {
             };
             let dis = *cx.read(all_disabled)?;
             let prs = !dis && *cx.read(any_item_pressed)?;
-            let hov = !dis && (*cx.read(group_hovered)? || prs);
+            let hov = !dis && *cx.read(group_hovered)? && !prs;
             let target_hov = if hov { 1.0 } else { 0.0 };
             let target_prs = if prs { 1.0 } else { 0.0 };
             let mut st = jelly_state.borrow_mut();
             let dt = st.clock.dt(now);
+            if prs {
+                st.grow_x.snap(0.0);
+                st.grow_y.snap(0.0);
+            }
             let ax = st
                 .grow_x
                 .step(target_hov, SPRING_HOVER_X.0, SPRING_HOVER_X.1, dt);
             let ay = st
                 .grow_y
                 .step(target_hov, SPRING_HOVER_Y.0, SPRING_HOVER_Y.1, dt);
-            let ap = st
-                .press
-                .step(target_prs, SPRING_PRESS.0, SPRING_PRESS.1, dt);
+            let press_sp = if prs {
+                SPRING_BUTTON_PRESS_IN
+            } else {
+                SPRING_BUTTON_PRESS_OUT
+            };
+            let ap = st.press.step(target_prs, press_sp.0, press_sp.1, dt);
             let moving = ax || ay || ap;
+            let hover_gate = (1.0 - st.press.value.clamp(0.0, 1.0)).max(0.0);
             let sx = (1.0
-                + (motion.hover_scale_x - 1.0) * st.grow_x.value
-                + (motion.press_scale - motion.hover_scale_x).max(0.0) * st.press.value)
+                + (motion.hover_scale_x - 1.0) * st.grow_x.value * hover_gate
+                + (motion.press_scale - 1.0).max(0.0) * st.press.value)
                 .clamp(0.85, 1.35);
             let sy = (1.0
-                + (motion.hover_scale_y - 1.0) * st.grow_y.value
-                + (motion.press_scale - motion.hover_scale_y).max(0.0) * st.press.value)
+                + (motion.hover_scale_y - 1.0) * st.grow_y.value * hover_gate
+                + (motion.press_scale - 1.0).max(0.0) * st.press.value)
                 .clamp(0.85, 1.35);
             if !moving {
                 st.clock.reset();
@@ -573,7 +581,10 @@ impl<T: Clone + PartialEq + 'static> Render for ButtonGroup<T> {
             drop(st);
             cx.set(jelly_pose, (sx, sy))?;
             if !moving {
-                cx.set(jelly_settled_for, (hov, prs))?;
+                cx.set(
+                    jelly_settled_for,
+                    (!dis && (*cx.read(group_hovered)? || prs), prs),
+                )?;
             }
             cx.set(jelly_active, moving)
         });

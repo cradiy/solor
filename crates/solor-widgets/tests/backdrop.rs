@@ -959,6 +959,212 @@ fn glass_button_rubber_band_pull_stretches_and_outside_release_cancels_click() -
 }
 
 #[test]
+fn glass_button_press_motion_aligns_quick_tap_pulse_uniform_attack_and_held_pull() -> Result<()> {
+    fn sample(x: f32, y: f32) -> PointerSample {
+        PointerSample {
+            id: PointerId(1),
+            kind: PointerKind::Touch,
+            position: solor::layout::Origin { x: px(x), y: px(y) },
+            modifiers: Modifiers::default(),
+        }
+    }
+
+    fn record_light(params: [f32; 4], x: f32, y: f32, glow: f32) -> [f32; 4] {
+        [params[0], x, y, glow]
+    }
+
+    fn backdrop_pose(draws: &[solor::Draw]) -> Option<(f32, f32, f32, f32, f32)> {
+        draws.iter().find_map(|d| match d {
+            solor::Draw::BackdropEffect {
+                origin,
+                size,
+                params,
+                ..
+            } => Some((
+                origin.x.get(),
+                origin.y.get(),
+                size.width.get(),
+                size.height.get(),
+                params[3],
+            )),
+            _ => None,
+        })
+    }
+
+    fn label_alpha(draws: &[solor::Draw]) -> Option<u8> {
+        draws.iter().find_map(|d| match d {
+            solor::Draw::Text {
+                color: solor::Ink::Solid(c),
+                ..
+            } => Some(c.alpha),
+            solor::Draw::Group { draws, .. } => label_alpha(draws),
+            _ => None,
+        })
+    }
+
+    let clicks = Rc::new(Cell::new(0_usize));
+    let mut ui = Ui::new();
+    let view = ui.mount({
+        let clicks = Rc::clone(&clicks);
+        component(move |_| {
+            let clicks = Rc::clone(&clicks);
+            div()
+                .w(px(300.0))
+                .h(px(160.0))
+                .bg(CANVAS_RED)
+                .p(px(24.0))
+                .child(
+                    Button::new("Regular")
+                        .style_with(|s, st| {
+                            s.label_color =
+                                solor::Rgba::new(15, 23, 42, if st.pressed { 143 } else { 255 });
+                            s.backdrop = Some(
+                                SurfaceBackdrop::new(PASS_THROUGH_WGSL, [0.0; 4])
+                                    .with_cpu(live_red_probe())
+                                    .with_motion(BackdropMotion::jelly())
+                                    .with_light_params(record_light),
+                            );
+                        })
+                        .on_press(move |_| {
+                            clicks.set(clicks.get() + 1);
+                            Ok(())
+                        }),
+                )
+        })
+    })?;
+
+    let size = solor::layout::Size {
+        width: px(300.0),
+        height: px(160.0),
+    };
+    ui.flush()?;
+    ui.layout(view, size)?;
+    let init = ui.record_frame(view)?;
+    let (_rx, _ry, rest_w, rest_h, rest_glow) =
+        backdrop_pose(init.draws()).expect("resting button backdrop");
+    assert_eq!(rest_glow, 0.0);
+    assert_eq!(label_alpha(init.draws()), Some(255));
+    ui.accept_pointer_frame(init.into_pointer_frame())?;
+
+    let step_frame = |ui: &mut Ui, now_ms: u64| -> Result<(f32, f32, f32, u8, bool)> {
+        ui.dispatch_frame(view, Duration::from_millis(now_ms))?;
+        ui.flush()?;
+        ui.layout(view, size)?;
+        let f = ui.record_frame(view)?;
+        let (_, _, w, h, glow) = backdrop_pose(f.draws()).expect("button backdrop");
+        let alpha = label_alpha(f.draws()).expect("button label");
+        let wants = f.requests_animation_frame();
+        ui.accept_pointer_frame(f.into_pointer_frame())?;
+        Ok((w / rest_w, h / rest_h, glow, alpha, wants))
+    };
+
+    // 1. Instant 16 ms quick tap still commits to a full ~95 ms press bloom & glow impulse.
+    let mut now_ms = 16_u64;
+    ui.dispatch_pointer(view, Down(sample(64.0, 44.0), Primary))?;
+    let _ = step_frame(&mut ui, now_ms)?;
+    ui.dispatch_pointer(view, Up(sample(64.0, 44.0), Primary))?;
+    assert_eq!(clicks.get(), 1);
+
+    let mut peak_tap_sx = 1.0_f32;
+    let mut peak_tap_glow = 0.0_f32;
+    for _ in 0..8 {
+        now_ms += 16;
+        let (sx, _sy, glow, _alpha, _) = step_frame(&mut ui, now_ms)?;
+        peak_tap_sx = peak_tap_sx.max(sx);
+        peak_tap_glow = peak_tap_glow.max(glow);
+    }
+    assert!(
+        peak_tap_sx >= 1.14,
+        "16ms quick tap must still bloom to >= 75% of press swell (got sx={peak_tap_sx:.3})"
+    );
+    assert!(
+        peak_tap_glow >= 0.72,
+        "16ms quick tap must reach full shimmer pulse (got glow={peak_tap_glow:.3})"
+    );
+    for _ in 0..80 {
+        now_ms += 16;
+        let (_, _, _, _, wants) = step_frame(&mut ui, now_ms)?;
+        if !wants {
+            break;
+        }
+    }
+
+    // 2. Center press-and-hold attacks uniformly within ~96 ms without vertical Jell-O ballooning,
+    //    and retains full press swell + translucent label even when dragged 40 px outside layout bounds.
+    ui.dispatch_pointer(
+        view,
+        Down(sample(24.0 + rest_w * 0.5, 24.0 + rest_h * 0.5), Primary),
+    )?;
+    ui.flush()?;
+    let mut sx_at_96ms = 1.0_f32;
+    let mut sy_at_96ms = 1.0_f32;
+    for i in 0..6 {
+        now_ms += 16;
+        let (sx, sy, _, _, _) = step_frame(&mut ui, now_ms)?;
+        if i == 5 {
+            sx_at_96ms = sx;
+            sy_at_96ms = sy;
+        }
+    }
+    assert!(
+        sx_at_96ms >= 1.155,
+        "press attack should reach >= 85% of 1.185x swell within ~96ms (got sx={sx_at_96ms:.3})"
+    );
+    assert!(
+        (sx_at_96ms - sy_at_96ms).abs() < 0.015,
+        "center press attack must swell uniformly without hover Y ballooning (sx={sx_at_96ms:.3}, sy={sy_at_96ms:.3})"
+    );
+
+    // Drag outside layout bounds while still holding: must NOT deflate mid-pull or snap text back to 255.
+    ui.dispatch_pointer(view, Move(sample(24.0 + rest_w + 42.0, 44.0)))?;
+    let mut out_sx = 1.0_f32;
+    let mut out_glow = 0.0_f32;
+    let mut out_alpha = 255_u8;
+    for _ in 0..6 {
+        now_ms += 16;
+        let (sx, _sy, glow, alpha, _) = step_frame(&mut ui, now_ms)?;
+        out_sx = sx;
+        out_glow = glow;
+        out_alpha = alpha;
+    }
+    assert!(
+        out_sx >= 1.16,
+        "held drag outside layout box must retain press swell (got sx={out_sx:.3})"
+    );
+    assert!(
+        out_glow >= 0.80,
+        "held drag outside layout box must retain active shimmer (got glow={out_glow:.3})"
+    );
+    assert!(
+        out_alpha <= 155,
+        "held drag outside layout box must retain translucent pressed label (got alpha={out_alpha})"
+    );
+
+    // Release outside cancels click; glow decays smoothly below 0.08 within ~240 ms (15 frames) with zero oscillation.
+    ui.dispatch_pointer(view, Up(sample(24.0 + rest_w + 42.0, 44.0), Primary))?;
+    assert_eq!(clicks.get(), 1);
+    let mut prev_glow = out_glow;
+    let mut glow_at_240ms = 1.0_f32;
+    for i in 0..15 {
+        now_ms += 16;
+        let (_, _, glow, _, _) = step_frame(&mut ui, now_ms)?;
+        assert!(
+            glow <= prev_glow + 1e-4,
+            "release shimmer must decay monotonically without rebound flash ({glow:.4} > {prev_glow:.4})"
+        );
+        prev_glow = glow;
+        if i == 14 {
+            glow_at_240ms = glow;
+        }
+    }
+    assert!(
+        glow_at_240ms < 0.08,
+        "press shimmer must decay cleanly within ~240ms of release (got glow={glow_at_240ms:.3})"
+    );
+    Ok(())
+}
+
+#[test]
 fn glass_dialog_and_popover_keep_alive_during_exit_and_interrupt_cleanly() -> Result<()> {
     fn encode_fade(params: [f32; 4], fade: f32) -> [f32; 4] {
         [params[0], params[1], params[2], fade]
