@@ -516,16 +516,40 @@ impl Render for Switch {
                 }
                 let lens_fade = smoothstep(0.0, 0.50, p_unit);
                 if lens_fade > 0.005 {
-                    let s = (1.0 + (lens.scale - 1.0) * p_clamped).clamp(0.85, 1.9);
+                    let target_sx = lens.scale;
+                    let target_sy = lens.scale_y.unwrap_or(lens.scale);
+                    let sx = (1.0 + (target_sx - 1.0) * p_clamped).clamp(0.85, 1.95);
+                    let sy = (1.0 + (target_sy - 1.0) * p_clamped).clamp(0.85, 1.95);
                     lens.paint_in_transformed(
                         paint_cx,
                         Origin::default(),
                         paint_cx.size,
-                        s,
-                        s,
+                        sx,
+                        sy,
                         None,
                         lens_fade,
                     )?;
+                    let drop_fade = lens_fade * 0.75;
+                    if drop_fade > 0.01 {
+                        let w = paint_cx.size.width.get();
+                        let h = paint_cx.size.height.get();
+                        let drop_origin = Origin {
+                            x: px(-w * (sx - 1.0) * 0.5),
+                            y: px(-h * (sy - 1.0) * 0.5),
+                        };
+                        let drop_size = Size {
+                            width: px(w * sx),
+                            height: px(h * sy),
+                        };
+                        for shadow in r.style.thumb_shadows.iter().filter(|s| !s.inset) {
+                            let mut faded = *shadow;
+                            faded.color.alpha =
+                                (f32::from(faded.color.alpha) * drop_fade).round() as u8;
+                            if faded.color.alpha > 0 {
+                                paint_cx.paint_shadow(drop_origin, drop_size, radii, faded)?;
+                            }
+                        }
+                    }
                 }
                 let white_alpha = 1.0 - smoothstep(0.04, 0.72, p_unit);
                 if white_alpha > 0.005 {

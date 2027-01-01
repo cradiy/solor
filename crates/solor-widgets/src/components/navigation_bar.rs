@@ -19,7 +19,10 @@ use solor::{
     pointer::PointerId,
     px,
     semantics::Role,
-    style::{Background, BorderStyle, Corners, Cursor, PointerEvents, Property, StyleRefinement},
+    style::{
+        Background, BorderStyle, Corners, Cursor, PointerEvents, Property, StyleRefinement,
+        Transform,
+    },
     text,
 };
 
@@ -27,7 +30,8 @@ use super::{
     interaction::LazyFeedback,
     shared::{
         ActiveIndicatorMotion, PILL_TRACK_SWELL_X, PILL_TRACK_SWELL_Y, PillLensSpring,
-        ValueTransition, pill_lens_crossfade, pill_lens_scale, scale_fill_alpha,
+        ValueTransition, pill_lens_crossfade, pill_lens_deformed_scale, rubber_band,
+        scale_fill_alpha,
     },
 };
 use crate::{
@@ -67,8 +71,15 @@ impl NavBarDrag {
         if count <= 1 || self.inner_w <= 0.0 {
             return 0.0;
         }
-        let frac = ((pointer_x - self.inner_x) / self.inner_w).clamp(0.0, 1.0);
-        (frac * count as f32 - 0.5).clamp(0.0, (count - 1) as f32)
+        let max_slot = (count - 1) as f32;
+        let raw = ((pointer_x - self.inner_x) / self.inner_w) * count as f32 - 0.5;
+        if raw < 0.0 {
+            -rubber_band(-raw, 0.24, 0.55)
+        } else if raw > max_slot {
+            max_slot + rubber_band(raw - max_slot, 0.24, 0.55)
+        } else {
+            raw
+        }
     }
 }
 
@@ -281,6 +292,7 @@ impl<T: Clone + PartialEq + 'static> Render for NavigationBar<T> {
         let anim_index = cx.signal(initial_index);
         let drag_index: Signal<Option<f32>> = cx.signal(None);
         let travel_val = cx.signal(0.0_f32);
+        let deform_val = cx.signal(0.0_f32);
         let settle_glow = cx.signal(0.0_f32);
         let hold_pending = cx.signal(false);
         let spring_active = cx.signal(false);
@@ -313,11 +325,11 @@ impl<T: Clone + PartialEq + 'static> Render for NavigationBar<T> {
                 let pad_y = rv.padding_y.get().max(0.0);
                 let Some((inner_w, inner_h)) = *r.read(measured_inner)? else {
                     return Ok((
-                        0.0_f32, 0.0_f32, 0.0_f32, 0.0_f32, pad_x, pad_y, 0.0_f32, 0.0_f32,
+                        0.0_f32, 0.0_f32, 0.0_f32, 0.0_f32, 1.0_f32, pad_x, pad_y, 0.0_f32, 0.0_f32,
                     ));
                 };
                 if count == 0 || inner_w <= 0.0 || inner_h <= 0.0 {
-                    return Ok((0.0, 0.0, 0.0, 0.0, pad_x, pad_y, inner_w, inner_h));
+                    return Ok((0.0, 0.0, 0.0, 0.0, 1.0, pad_x, pad_y, inner_w, inner_h));
                 }
                 let outer_w = inner_w + 2.0 * pad_x;
                 let outer_h = inner_h + 2.0 * pad_y;
@@ -326,20 +338,29 @@ impl<T: Clone + PartialEq + 'static> Render for NavigationBar<T> {
                 let slot_w = (inner_w - total_gap).max(0.0) / (count as f32);
                 let stride = slot_w + gap;
                 let pos = *r.read(anim_index)?;
-                let (sx, sy) = pill_lens_scale(
+                let (sx, sy, cap_stretch) = pill_lens_deformed_scale(
                     outer_w,
                     outer_h,
                     inner_h,
                     slot_w,
                     pad_x,
                     *r.read(travel_val)?,
+                    *r.read(deform_val)?,
                 );
-                let clip_w = slot_w * sx;
+                let raw_w = slot_w * sx;
                 let clip_h = inner_h * sy;
-                let clip_left = pad_x + stride * pos - (clip_w - slot_w) * 0.5;
-                let clip_top = pad_y - (clip_h - inner_h) * 0.5;
+                let drop_left = pad_x + stride * pos - (raw_w - slot_w) * 0.5;
+                let drop_top = pad_y - (clip_h - inner_h) * 0.5;
                 Ok((
-                    clip_left, clip_top, clip_w, clip_h, pad_x, pad_y, inner_w, inner_h,
+                    drop_left,
+                    drop_top,
+                    raw_w,
+                    clip_h,
+                    cap_stretch,
+                    pad_x,
+                    pad_y,
+                    inner_w,
+                    inner_h,
                 ))
             })
             .expect("navigation bar lens geometry");
@@ -366,6 +387,7 @@ impl<T: Clone + PartialEq + 'static> Render for NavigationBar<T> {
                     return Ok(*r.read(spring_active)?
                         || *r.read(hold_pending)?
                         || *r.read(settle_glow)? > 0.005
+                        || r.read(deform_val)?.abs() > 0.002
                         || (cur_pos - target_pos).abs() > 1e-3
                         || (*r.read(travel_val)? - travel_target).abs() > 1e-3);
                 }
@@ -384,7 +406,7 @@ impl<T: Clone + PartialEq + 'static> Render for NavigationBar<T> {
             .flex()
             .flex_row()
             .bind_base_style(container, true, move |v, s| {
-                let s = if v.indicator_lens_backdrop.is_some() && use_bar_paint {
+                let s = if v.indicator_lens_backdrop.is_some() {
                     s.overflow_visible()
                 } else {
                     s
@@ -412,6 +434,7 @@ impl<T: Clone + PartialEq + 'static> Render for NavigationBar<T> {
                         let (
                             next_pos,
                             next_travel,
+                            next_deform,
                             next_glow,
                             promoted_drag,
                             still_holding,
@@ -419,6 +442,7 @@ impl<T: Clone + PartialEq + 'static> Render for NavigationBar<T> {
                         ) = spring_state.borrow_mut().step(
                             now,
                             target_idx,
+                            count.saturating_sub(1) as f32,
                             current,
                             was_active,
                             drag,
@@ -429,6 +453,7 @@ impl<T: Clone + PartialEq + 'static> Render for NavigationBar<T> {
                         }
                         cx.set(anim_index, next_pos)?;
                         cx.set(travel_val, next_travel)?;
+                        cx.set(deform_val, next_deform)?;
                         cx.set(settle_glow, next_glow)?;
                         cx.set(hold_pending, still_holding)?;
                         cx.set(spring_active, moving)
@@ -474,12 +499,15 @@ impl<T: Clone + PartialEq + 'static> Render for NavigationBar<T> {
                     if travel > 0.001 {
                         let track_sx = (1.0 + PILL_TRACK_SWELL_X * travel).clamp(1.0, 1.08);
                         let track_sy = (1.0 + PILL_TRACK_SWELL_Y * travel).clamp(1.0, 1.15);
-                        backdrop.paint_in_scaled(
+                        let track_glow = (0.16 * travel).clamp(0.0, 0.25);
+                        backdrop.paint_in_transformed(
                             paint_cx,
                             track_origin,
                             track_size,
                             track_sx,
                             track_sy,
+                            (track_glow > 0.005).then_some((0.5, 0.5, track_glow)),
+                            1.0,
                         )?;
                     } else {
                         backdrop.paint_in(paint_cx, track_origin, track_size)?;
@@ -518,13 +546,15 @@ impl<T: Clone + PartialEq + 'static> Render for NavigationBar<T> {
                         {
                             let pad_x = rv.padding_x.get().max(0.0);
                             let pad_y = rv.padding_y.get().max(0.0);
-                            let (lsx, lsy) = pill_lens_scale(
+                            let deform = *paint_cx.read(deform_val)?;
+                            let (lsx, lsy, _) = pill_lens_deformed_scale(
                                 w + 2.0 * pad_x,
                                 h + 2.0 * pad_y,
                                 h,
                                 slot_w,
                                 pad_x,
                                 travel,
+                                deform,
                             );
                             let rsx = 1.0 + (lsx - 1.0) * 0.45;
                             let rsy = 1.0 + (lsy - 1.0) * 0.45;
@@ -616,6 +646,13 @@ impl<T: Clone + PartialEq + 'static> Render for NavigationBar<T> {
                         if let Some(f) = &item_cx_override {
                             f(&mut resolved, st, r)?;
                         }
+                        if lens_on {
+                            let clear = Rgba::new(0, 0, 0, 0);
+                            resolved.bg = Fill::Solid(clear);
+                            resolved.fg = clear;
+                            resolved.icon_color = clear;
+                            resolved.indicator_bg = Fill::Solid(clear);
+                        }
                         Ok(resolved)
                     }
                 })
@@ -677,15 +714,16 @@ impl<T: Clone + PartialEq + 'static> Render for NavigationBar<T> {
                 .justify_center()
                 .bind_base_style(item_visual, true, |v, s| {
                     let has_ind = v.indicator_width.get() > 0.0 && v.indicator_height.get() > 0.0;
+                    let icon_box = v.icon_size.max(px(16.0));
                     s.w(if v.indicator_width.get() > 0.0 {
                         v.indicator_width
                     } else {
-                        px(20.0)
+                        icon_box
                     })
                     .h(if v.indicator_height.get() > 0.0 {
                         v.indicator_height
                     } else {
-                        px(20.0)
+                        icon_box
                     })
                     .rounded(if has_ind {
                         v.indicator_radius
@@ -729,7 +767,7 @@ impl<T: Clone + PartialEq + 'static> Render for NavigationBar<T> {
                     .derived(move |r| Ok(r.read(item_visual)?.icon_color))
                     .expect("bar icon fg");
                 let icon_ctx = IconContext {
-                    size: Property::from(Length::from(px(20.0))),
+                    size: Property::from_signal(item_visual, |v| Length::from(v.icon_size)),
                     color: icon_fg,
                 };
                 indicator = indicator.child(icon.render(&icon_ctx, cx));
@@ -794,12 +832,6 @@ impl<T: Clone + PartialEq + 'static> Render for NavigationBar<T> {
                                 )
                             };
                             if has_lens {
-                                if !*cx.read(is_selected)? {
-                                    spring_state
-                                        .borrow_mut()
-                                        .start_hold(index, event.pointer_id());
-                                    cx.set(hold_pending, true)?;
-                                }
                                 let bounds = event.bounds();
                                 let slot_w = bounds.size.width.get();
                                 if slot_w > 0.0 {
@@ -808,6 +840,14 @@ impl<T: Clone + PartialEq + 'static> Render for NavigationBar<T> {
                                         slot_w * (count as f32) + gap * ((count - 1) as f32);
                                     let inner_h = bounds.size.height.get();
                                     cx.set(measured_inner, Some((inner_w, inner_h)))?;
+                                    if !item_disabled {
+                                        cx.set(drag_index, Some(index as f32))?;
+                                    } else {
+                                        spring_state
+                                            .borrow_mut()
+                                            .start_hold(index, event.pointer_id());
+                                        cx.set(hold_pending, true)?;
+                                    }
                                     *drag_state.borrow_mut() = Some(NavBarDrag {
                                         pointer_id: event.pointer_id(),
                                         start_x: event.sample.position.x.get(),
@@ -878,7 +918,8 @@ impl<T: Clone + PartialEq + 'static> Render for NavigationBar<T> {
                         cx.set(drag_index, None)?;
                         if drag.dragging {
                             let pos = drag.slot_pos(event.sample.position.x.get(), count);
-                            let nearest = (pos.round() as usize).min(count - 1);
+                            let nearest =
+                                pos.round().clamp(0.0, count.saturating_sub(1) as f32) as usize;
                             let target_idx = if item_meta.get(nearest).is_some_and(|(_, d)| !*d) {
                                 Some(nearest)
                             } else {
@@ -957,152 +998,6 @@ impl<T: Clone + PartialEq + 'static> Render for NavigationBar<T> {
             bar_row = bar_row.child(btn);
         }
 
-        bar_row = bar_row.child_when(lens_clip_active, {
-            let highlight_entries = Rc::clone(&highlight_entries);
-            let item_override = item_override.clone();
-            let item_cx_override = item_cx_override.clone();
-            move || {
-                let highlight_entries = Rc::clone(&highlight_entries);
-                let item_override = item_override.clone();
-                let item_cx_override = item_cx_override.clone();
-                component(move |cx| {
-                    let mut mirror_row = div()
-                        .absolute()
-                        .pointer_events(PointerEvents::None)
-                        .flex()
-                        .flex_row()
-                        .items_stretch()
-                        .bind_base_style(
-                            lens_geom,
-                            true,
-                            |&(lx, ly, _, _, px_pad, py_pad, iw, ih), s| {
-                                s.left(px(px_pad - lx))
-                                    .top(px(py_pad - ly))
-                                    .w(px(iw))
-                                    .h(px(ih))
-                            },
-                        )
-                        .bind_base_style(container, true, |v, s| s.gap(v.gap));
-
-                    for entry in highlight_entries.iter() {
-                        let entry_disabled = entry.disabled;
-                        let hl_visual = cx
-                            .derived({
-                                let item_override = item_override.clone();
-                                let item_cx_override = item_cx_override.clone();
-                                move |r| {
-                                    let st = NavigationItemState {
-                                        selected: !entry_disabled,
-                                        hovered: false,
-                                        pressed: false,
-                                        focused: false,
-                                        disabled: entry_disabled,
-                                    };
-                                    let mut resolved = match theme_runtime {
-                                        Some(rt) => r
-                                            .read(rt.state_signal())?
-                                            .theme
-                                            .navigation_bar_item_style(st),
-                                        None => NavigationBarItemStyle::unstyled(st),
-                                    };
-                                    if let Some(f) = &item_override {
-                                        f(&mut resolved, st);
-                                    }
-                                    if let Some(f) = &item_cx_override {
-                                        f(&mut resolved, st, r)?;
-                                    }
-                                    resolved.bg = Fill::Solid(Rgba::new(0, 0, 0, 0));
-                                    Ok(resolved)
-                                }
-                            })
-                            .expect("navigation bar highlight item visual");
-
-                        let mut ind_box = div()
-                            .pointer_events(PointerEvents::None)
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .bind_base_style(hl_visual, true, |v, s| {
-                                s.w(if v.indicator_width.get() > 0.0 {
-                                    v.indicator_width
-                                } else {
-                                    px(20.0)
-                                })
-                                .h(
-                                    if v.indicator_height.get() > 0.0 {
-                                        v.indicator_height
-                                    } else {
-                                        px(20.0)
-                                    },
-                                )
-                            });
-                        if let Some(icon) = entry.icon.clone() {
-                            let icon_fg = cx
-                                .derived(move |r| Ok(r.read(hl_visual)?.icon_color))
-                                .expect("hl bar icon fg");
-                            let icon_ctx = IconContext {
-                                size: Property::from(Length::from(px(20.0))),
-                                color: icon_fg,
-                            };
-                            ind_box = ind_box.child(icon.render_non_interactive(&icon_ctx, cx));
-                        } else {
-                            let glyph_str = entry
-                                .glyph
-                                .clone()
-                                .unwrap_or_else(|| SharedString::from_static("●"));
-                            ind_box = ind_box.child(
-                                text(glyph_str)
-                                    .pointer_events(PointerEvents::None)
-                                    .whitespace_nowrap()
-                                    .text_size(px(14.0))
-                                    .bind_base_style(hl_visual, false, |v, s| {
-                                        s.text_color(v.icon_color)
-                                    }),
-                            );
-                        }
-
-                        mirror_row = mirror_row.child(
-                            div()
-                                .pointer_events(PointerEvents::None)
-                                .flex()
-                                .flex_col()
-                                .flex_1()
-                                .min_w(px(64.0))
-                                .items_center()
-                                .justify_center()
-                                .bind_base_style(hl_visual, true, |v, s| {
-                                    s.px(v.padding_x)
-                                        .py(v.padding_y)
-                                        .gap(v.gap)
-                                        .opacity(v.opacity)
-                                })
-                                .child(ind_box)
-                                .child(
-                                    text(entry.label.clone())
-                                        .pointer_events(PointerEvents::None)
-                                        .whitespace_nowrap()
-                                        .bind_base_style(hl_visual, true, |v, s| {
-                                            s.text_size(v.font_size)
-                                                .font_weight(v.font_weight)
-                                                .text_color(v.fg)
-                                        }),
-                                ),
-                        );
-                    }
-
-                    div()
-                        .absolute()
-                        .pointer_events(PointerEvents::None)
-                        .overflow_hidden()
-                        .rounded(px(999.0))
-                        .bind_base_style(lens_geom, true, |&(lx, ly, lw, lh, _, _, _, _), s| {
-                            s.left(px(lx)).top(px(ly)).w(px(lw)).h(px(lh))
-                        })
-                        .child(mirror_row)
-                })
-            }
-        });
-
         bar_row = bar_row.child_when(has_lens_sig, move || {
             div()
                 .absolute()
@@ -1145,25 +1040,419 @@ impl<T: Clone + PartialEq + 'static> Render for NavigationBar<T> {
                         return Ok(());
                     }
                     let stride = slot_w + gap;
+                    let deform = *paint_cx.read(deform_val)?;
                     let glow = *paint_cx.read(settle_glow)?;
-                    let (sx, sy) =
-                        pill_lens_scale(outer_w, outer_h, inner_h, slot_w, pad_x, travel);
-                    lens.paint_in_transformed(
+                    let (sx, sy, cap_stretch) = pill_lens_deformed_scale(
+                        outer_w, outer_h, inner_h, slot_w, pad_x, travel, deform,
+                    );
+                    let item_origin = Origin {
+                        x: px(pad_x + stride * pos),
+                        y: px(pad_y),
+                    };
+                    let item_size = Size {
+                        width: px(slot_w),
+                        height: px(inner_h),
+                    };
+                    lens.paint_in_deformed(
                         paint_cx,
-                        Origin {
-                            x: px(pad_x + stride * pos),
-                            y: px(pad_y),
-                        },
-                        Size {
-                            width: px(slot_w),
-                            height: px(inner_h),
-                        },
+                        item_origin,
+                        item_size,
                         sx,
                         sy,
+                        cap_stretch,
                         (glow > 0.005).then_some((0.5, 0.5, glow)),
                         lens_fade,
-                    )
+                    )?;
+                    let shadow_alpha = (26.0 * lens_fade).round() as u8;
+                    if shadow_alpha > 0 {
+                        let drop_origin = Origin {
+                            x: px(item_origin.x.get() - slot_w * (sx - 1.0) * 0.5),
+                            y: px(item_origin.y.get() - inner_h * (sy - 1.0) * 0.5),
+                        };
+                        let drop_size = Size {
+                            width: px(slot_w * sx),
+                            height: px(inner_h * sy),
+                        };
+                        paint_cx.paint_shadow(
+                            drop_origin,
+                            drop_size,
+                            Corners::all(px(999.0)),
+                            solor::style::BoxShadow::new(
+                                px(0.0),
+                                px(4.0),
+                                Rgba::new(0, 0, 0, shadow_alpha),
+                            )
+                            .blur(px(12.0)),
+                        )?;
+                    }
+                    Ok(())
                 })
+        });
+
+        bar_row = bar_row.child_when(lens_clip_active, {
+            let highlight_entries = Rc::clone(&highlight_entries);
+            let item_override = item_override.clone();
+            let item_cx_override = item_cx_override.clone();
+            move || {
+                let highlight_entries = Rc::clone(&highlight_entries);
+                let item_override = item_override.clone();
+                let item_cx_override = item_cx_override.clone();
+                component(move |cx| {
+                    let droplet_overlay = cx.read(container).ok().and_then(|c| {
+                        c.indicator_lens_backdrop
+                            .as_ref()
+                            .and_then(|b| b.droplet_overlay.clone())
+                    });
+                    let scale_gain = if droplet_overlay.is_some() {
+                        0.08
+                    } else {
+                        0.15
+                    };
+                    let active_scale = cx
+                        .derived(move |r| {
+                            let t = r.read(travel_val)?.clamp(0.0, 1.15);
+                            let s = 1.0 + scale_gain * t;
+                            if (s - 1.0).abs() > 1e-4 {
+                                Ok(Rc::<[Transform]>::from([Transform::Scale(s, s)]))
+                            } else {
+                                Ok(Rc::<[Transform]>::from([]))
+                            }
+                        })
+                        .expect("navigation bar active item scale");
+
+                    let build_row = |cx: &mut Context<'_>,
+                                     selected_mode: bool,
+                                     scale_sig: Option<Signal<Rc<[Transform]>>>|
+                     -> Div {
+                        let mut row = div()
+                            .absolute()
+                            .pointer_events(PointerEvents::None)
+                            .flex()
+                            .flex_row()
+                            .items_stretch()
+                            .bind_base_style(container, true, |v, s| s.gap(v.gap));
+
+                        for entry in highlight_entries.iter() {
+                            let entry_disabled = entry.disabled;
+                            let row_visual = cx
+                                .derived({
+                                    let item_override = item_override.clone();
+                                    let item_cx_override = item_cx_override.clone();
+                                    move |r| {
+                                        let st = NavigationItemState {
+                                            selected: selected_mode && !entry_disabled,
+                                            hovered: false,
+                                            pressed: false,
+                                            focused: false,
+                                            disabled: entry_disabled,
+                                        };
+                                        let mut resolved = match theme_runtime {
+                                            Some(rt) => r
+                                                .read(rt.state_signal())?
+                                                .theme
+                                                .navigation_bar_item_style(st),
+                                            None => NavigationBarItemStyle::unstyled(st),
+                                        };
+                                        if let Some(f) = &item_override {
+                                            f(&mut resolved, st);
+                                        }
+                                        if let Some(f) = &item_cx_override {
+                                            f(&mut resolved, st, r)?;
+                                        }
+                                        resolved.bg = Fill::Solid(Rgba::new(0, 0, 0, 0));
+                                        Ok(resolved)
+                                    }
+                                })
+                                .expect("navigation bar overlay item visual");
+
+                            let mut ind_box = div()
+                                .pointer_events(PointerEvents::None)
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .bind_base_style(row_visual, true, |v, s| {
+                                    let icon_box = v.icon_size.max(px(16.0));
+                                    s.w(if v.indicator_width.get() > 0.0 {
+                                        v.indicator_width
+                                    } else {
+                                        icon_box
+                                    })
+                                    .h(
+                                        if v.indicator_height.get() > 0.0 {
+                                            v.indicator_height
+                                        } else {
+                                            icon_box
+                                        },
+                                    )
+                                });
+                            if let Some(icon) = entry.icon.clone() {
+                                let icon_fg = cx
+                                    .derived(move |r| Ok(r.read(row_visual)?.icon_color))
+                                    .expect("overlay bar icon fg");
+                                let icon_ctx = IconContext {
+                                    size: Property::from_signal(row_visual, |v| {
+                                        Length::from(v.icon_size)
+                                    }),
+                                    color: icon_fg,
+                                };
+                                ind_box = ind_box.child(icon.render_non_interactive(&icon_ctx, cx));
+                            } else {
+                                let glyph_str = entry
+                                    .glyph
+                                    .clone()
+                                    .unwrap_or_else(|| SharedString::from_static("●"));
+                                ind_box = ind_box.child(
+                                    text(glyph_str)
+                                        .pointer_events(PointerEvents::None)
+                                        .whitespace_nowrap()
+                                        .text_size(px(14.0))
+                                        .bind_base_style(row_visual, false, |v, s| {
+                                            s.text_color(v.icon_color)
+                                        }),
+                                );
+                            }
+
+                            let mut cell = div()
+                                .pointer_events(PointerEvents::None)
+                                .flex()
+                                .flex_col()
+                                .flex_1()
+                                .min_w(px(64.0))
+                                .items_center()
+                                .justify_center()
+                                .bind_base_style(row_visual, true, |v, s| {
+                                    s.px(v.padding_x)
+                                        .py(v.padding_y)
+                                        .gap(v.gap)
+                                        .opacity(v.opacity)
+                                })
+                                .child(ind_box)
+                                .child(
+                                    text(entry.label.clone())
+                                        .pointer_events(PointerEvents::None)
+                                        .whitespace_nowrap()
+                                        .bind_base_style(row_visual, true, |v, s| {
+                                            s.text_size(v.font_size)
+                                                .font_weight(v.font_weight)
+                                                .text_color(v.fg)
+                                        }),
+                                );
+                            if !entry_disabled && let Some(sig) = scale_sig {
+                                cell = cell.transform(Property::from_signal(sig, Clone::clone));
+                            }
+                            row = row.child(cell);
+                        }
+                        row
+                    };
+
+                    if let Some(overlay) = droplet_overlay {
+                        let cutout_params = cx
+                            .derived(move |r| {
+                                let (lx, ly, lw, lh, cap_stretch, _, _, _, _) =
+                                    *r.read(lens_geom)?;
+                                Ok(crate::appearance::DropletOverlay::pack_cutout_params(
+                                    lx + lw * 0.5,
+                                    ly + lh * 0.5,
+                                    lw * 0.5,
+                                    lh * 0.5,
+                                    cap_stretch,
+                                ))
+                            })
+                            .expect("navigation bar droplet cutout params");
+                        let exterior_row = build_row(cx, false, None).bind_base_style(
+                            lens_geom,
+                            true,
+                            |&(_, _, _, _, _, px_pad, py_pad, iw, ih), s| {
+                                s.left(px(px_pad)).top(px(py_pad)).w(px(iw)).h(px(ih))
+                            },
+                        );
+                        let exterior_layer = div()
+                            .absolute()
+                            .pointer_events(PointerEvents::None)
+                            .bind_base_style(
+                                lens_geom,
+                                true,
+                                |&(_, _, _, _, _, px_pad, py_pad, iw, ih), s| {
+                                    s.left(px(0.0))
+                                        .top(px(0.0))
+                                        .w(px(iw + 2.0 * px_pad))
+                                        .h(px(ih + 2.0 * py_pad))
+                                },
+                            )
+                            .child(solor::subtree_filter_with_params(
+                                exterior_row,
+                                overlay.exterior_cutout_shader,
+                                Property::from_signal(cutout_params, |&p| p),
+                                overlay.exterior_cutout_cpu,
+                            ));
+
+                        let c_bevel = overlay.content_bevel;
+                        let c_refract = overlay.content_refraction;
+                        let c_disp = overlay.content_dispersion;
+                        let content_params = cx
+                            .derived(move |r| {
+                                let (_, _, _, _, cap_stretch, _, _, _, _) = *r.read(lens_geom)?;
+                                let (_, lens_fade) = pill_lens_crossfade(*r.read(travel_val)?);
+                                Ok([
+                                    cap_stretch,
+                                    c_bevel,
+                                    c_refract * lens_fade,
+                                    c_disp * lens_fade,
+                                ])
+                            })
+                            .expect("navigation bar droplet content lens params");
+                        let mirror_row = build_row(cx, true, Some(active_scale)).bind_base_style(
+                            lens_geom,
+                            true,
+                            |&(lx, ly, _, _, _, px_pad, py_pad, iw, ih), s| {
+                                s.left(px(px_pad - lx))
+                                    .top(px(py_pad - ly))
+                                    .w(px(iw))
+                                    .h(px(ih))
+                            },
+                        );
+                        let mirror_interior = div()
+                            .absolute()
+                            .pointer_events(PointerEvents::None)
+                            .bind_base_style(
+                                lens_geom,
+                                true,
+                                |&(lx, ly, lw, lh, _, _, _, _, _), s| {
+                                    s.left(px(lx))
+                                        .top(px(ly))
+                                        .w(px(lw.max(0.0)))
+                                        .h(px(lh.max(0.0)))
+                                },
+                            )
+                            .child(solor::subtree_filter_with_params(
+                                mirror_row,
+                                overlay.interior_lens_shader,
+                                Property::from_signal(content_params, |&p| p),
+                                overlay.interior_lens_cpu,
+                            ));
+
+                        div()
+                            .absolute()
+                            .inset(px(0.0))
+                            .pointer_events(PointerEvents::None)
+                            .overflow_visible()
+                            .child(exterior_layer)
+                            .child(mirror_interior)
+                    } else {
+                        let fallback_geom = cx
+                            .derived(move |r| {
+                                let (dl, dt, rw, ch, cs, px_pad, py_pad, iw, ih) =
+                                    *r.read(lens_geom)?;
+                                let chord = 0.22 * (ch * 0.5) * (cs - 1.0).max(0.0);
+                                Ok((
+                                    dl + chord,
+                                    dt,
+                                    (rw - 2.0 * chord).max(0.0),
+                                    ch,
+                                    px_pad,
+                                    py_pad,
+                                    iw,
+                                    ih,
+                                ))
+                            })
+                            .expect("navigation bar fallback clip geometry");
+                        let left_row = build_row(cx, false, None).bind_base_style(
+                            fallback_geom,
+                            true,
+                            |&(_, _, _, _, px_pad, py_pad, iw, ih), s| {
+                                s.left(px(px_pad)).top(px(py_pad)).w(px(iw)).h(px(ih))
+                            },
+                        );
+                        let left_exterior = div()
+                            .absolute()
+                            .pointer_events(PointerEvents::None)
+                            .overflow_hidden()
+                            .bind_base_style(
+                                fallback_geom,
+                                true,
+                                |&(lx, _, _, _, px_pad, py_pad, iw, ih), s| {
+                                    let outer_w = iw + 2.0 * px_pad;
+                                    let outer_h = ih + 2.0 * py_pad;
+                                    let clip_w = (lx + 0.4).clamp(0.0, outer_w);
+                                    s.left(px(0.0)).top(px(0.0)).w(px(clip_w)).h(px(outer_h))
+                                },
+                            )
+                            .child(left_row);
+
+                        let right_row = build_row(cx, false, None).bind_base_style(
+                            fallback_geom,
+                            true,
+                            |&(lx, _, lw, _, px_pad, py_pad, iw, ih), s| {
+                                let outer_w = iw + 2.0 * px_pad;
+                                let rx = (lx + lw - 0.4).clamp(0.0, outer_w);
+                                s.left(px(px_pad - rx)).top(px(py_pad)).w(px(iw)).h(px(ih))
+                            },
+                        );
+                        let right_exterior = div()
+                            .absolute()
+                            .pointer_events(PointerEvents::None)
+                            .overflow_hidden()
+                            .bind_base_style(
+                                fallback_geom,
+                                true,
+                                |&(lx, _, lw, _, px_pad, py_pad, iw, ih), s| {
+                                    let outer_w = iw + 2.0 * px_pad;
+                                    let outer_h = ih + 2.0 * py_pad;
+                                    let rx = (lx + lw - 0.4).clamp(0.0, outer_w);
+                                    let rw = (outer_w - rx).max(0.0);
+                                    s.left(px(rx)).top(px(0.0)).w(px(rw)).h(px(outer_h))
+                                },
+                            )
+                            .child(right_row);
+
+                        let mirror_clip_geom = cx
+                            .derived(move |r| {
+                                let (lx, ly, lw, lh, px_pad, py_pad, iw, ih) =
+                                    *r.read(fallback_geom)?;
+                                let inset = 0.55 * r.read(travel_val)?.clamp(0.0, 1.0);
+                                let mx = lx + inset;
+                                let my = ly + inset;
+                                let mw = (lw - 2.0 * inset).max(0.0);
+                                let mh = (lh - 2.0 * inset).max(0.0);
+                                Ok((mx, my, mw, mh, px_pad, py_pad, iw, ih))
+                            })
+                            .expect("navigation bar mirror clip geometry");
+
+                        let mirror_row = build_row(cx, true, Some(active_scale)).bind_base_style(
+                            mirror_clip_geom,
+                            true,
+                            |&(mx, my, _, _, px_pad, py_pad, iw, ih), s| {
+                                s.left(px(px_pad - mx))
+                                    .top(px(py_pad - my))
+                                    .w(px(iw))
+                                    .h(px(ih))
+                            },
+                        );
+                        let mirror_interior = div()
+                            .absolute()
+                            .pointer_events(PointerEvents::None)
+                            .overflow_hidden()
+                            .rounded(px(999.0))
+                            .bind_base_style(
+                                mirror_clip_geom,
+                                true,
+                                |&(mx, my, mw, mh, _, _, _, _), s| {
+                                    s.left(px(mx)).top(px(my)).w(px(mw)).h(px(mh))
+                                },
+                            )
+                            .child(mirror_row);
+
+                        div()
+                            .absolute()
+                            .inset(px(0.0))
+                            .pointer_events(PointerEvents::None)
+                            .overflow_visible()
+                            .child(left_exterior)
+                            .child(right_exterior)
+                            .child(mirror_interior)
+                    }
+                })
+            }
         });
 
         let apply_chrome = |node: Div| {
@@ -1191,6 +1480,7 @@ impl<T: Clone + PartialEq + 'static> Render for NavigationBar<T> {
                 .expect("navigation bar safe area height");
             let safe_wrapper = div()
                 .w_full()
+                .overflow_visible()
                 .flex()
                 .flex_col()
                 .items_stretch()

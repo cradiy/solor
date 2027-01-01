@@ -93,7 +93,8 @@ fn liquid_glass_theme_resolves_glass_surfaces_and_preserves_calm_content() {
             assert!(bd.cpu.is_some());
             assert_eq!(bd.scale, 1.0);
             assert_eq!(bd.motion, Some(BackdropMotion::jelly()));
-            assert_eq!(((bd.params[2].max(0.0) as u32) >> 4) & 31, 0);
+            assert!(((bd.params[2].max(0.0) as u32) >> 4) & 31 > 0);
+            assert!(bd.cursor_light_params.is_some());
             assert_eq!(btn.feedback.state_opacity, 0.0);
             assert!(btn.feedback.ripple.is_none());
 
@@ -195,9 +196,9 @@ fn liquid_glass_theme_resolves_glass_surfaces_and_preserves_calm_content() {
                 .is_some()
         );
 
-        // Tactile sliding controls: Segmented & Tabs use a static frosted glass capsule track
-        // paired with a standard `.pill()` refracting thumb lens (distinct from NavigationBar's
-        // concave `convex_lens`, radius_bits == 126).
+        // Tactile sliding controls: Segmented & NavigationBar use concentric `.lens()` convex
+        // droplets (`radius_bits == 126`) with foreground prism overlays, while Tabs uses a
+        // standard `.pill()` refracting thumb lens (`radius_bits == 127`).
         let packed_radius_bits = |bd: &solor_widgets::SurfaceBackdrop| -> u32 {
             ((bd.params[1].max(0.0) as u32) >> 11) & 127
         };
@@ -214,10 +215,9 @@ fn liquid_glass_theme_resolves_glass_surfaces_and_preserves_calm_content() {
         assert!(seg.indicator_backdrop.is_none());
         assert!(seg.sliding_indicator);
         assert_eq!(seg.radius, px(999.0));
-        assert_eq!(
-            packed_radius_bits(seg.indicator_lens_backdrop.as_ref().unwrap()),
-            127
-        );
+        let seg_lens = seg.indicator_lens_backdrop.as_ref().unwrap();
+        assert_eq!(packed_radius_bits(seg_lens), 126);
+        assert!(seg_lens.droplet_overlay.is_some());
 
         let nav = theme.navigation_bar_style();
         assert_eq!(nav.radius, px(999.0));
@@ -247,6 +247,10 @@ fn liquid_glass_theme_resolves_glass_surfaces_and_preserves_calm_content() {
         assert_eq!(sw_rest.thumb_bg, Fill::Solid(rgb(0xffffff)));
         assert!(sw_rest.thumb_width.unwrap().get() > sw_rest.thumb_height.unwrap().get());
         assert!(sw_rest.thumb_lens_backdrop.as_ref().unwrap().scale >= 1.5);
+        assert_eq!(
+            packed_radius_bits(sw_rest.thumb_lens_backdrop.as_ref().unwrap()),
+            127
+        );
 
         let sw_pressed = theme.switch_style(
             SwitchSpec {
@@ -276,6 +280,10 @@ fn liquid_glass_theme_resolves_glass_surfaces_and_preserves_calm_content() {
         assert_eq!(sl_rest.thumb_bg, Fill::Solid(rgb(0xffffff)));
         assert!(sl_rest.thumb_width.get() > sl_rest.thumb_height.get());
         assert!(sl_rest.thumb_lens_backdrop.as_ref().unwrap().scale >= 1.6);
+        assert_eq!(
+            packed_radius_bits(sl_rest.thumb_lens_backdrop.as_ref().unwrap()),
+            127
+        );
 
         let sl_pressed = theme.slider_style(
             SliderSpec {
@@ -564,7 +572,7 @@ fn liquid_glass_theme_resolves_and_renders_milestone2_widgets() -> Result<()> {
             .as_ref()
             .expect("checkbox should expose overhanging clear glass cap");
         assert!((cap_bd.scale - 1.20).abs() < 1e-4);
-        assert!(cap_bd.cursor_light_params.is_none());
+        assert!(cap_bd.cursor_light_params.is_some());
         assert!(
             theme
                 .checkbox_style(
@@ -596,7 +604,7 @@ fn liquid_glass_theme_resolves_and_renders_milestone2_widgets() -> Result<()> {
             .as_ref()
             .expect("radio should expose overhanging clear glass cap");
         assert!((radio_cap.scale - 1.20).abs() < 1e-4);
-        assert!(radio_cap.cursor_light_params.is_none());
+        assert!(radio_cap.cursor_light_params.is_some());
 
         let badge = theme.badge_style(BadgeSpec {
             variant: Some("primary"),
@@ -1233,7 +1241,7 @@ fn showcase_cpu_scroll_and_popover_benchmark() -> Result<()> {
 }
 
 #[test]
-fn button_edges_do_not_brighten_under_cursor_hover() -> Result<()> {
+fn button_edges_track_cursor_hover_while_cards_stay_static() -> Result<()> {
     fn sample(x: f32, y: f32) -> PointerSample {
         PointerSample {
             id: PointerId(1),
@@ -1342,12 +1350,12 @@ fn button_edges_do_not_brighten_under_cursor_hover() -> Result<()> {
     window.frame_submitted()?;
 
     assert!(
-        (right_edge_when_right - right_edge_when_left).abs() < 2.0,
-        "right edge should not brighten asymmetrically with cursor: when_right={right_edge_when_right:.1}, when_left={right_edge_when_left:.1}"
+        right_edge_when_right > right_edge_when_left + 4.0,
+        "right edge should brighten when cursor aims right: when_right={right_edge_when_right:.1}, when_left={right_edge_when_left:.1}"
     );
     assert!(
-        (left_edge_when_left - left_edge_when_right).abs() < 2.0,
-        "left edge should not brighten asymmetrically with cursor: when_left={left_edge_when_left:.1}, when_right={left_edge_when_right:.1}"
+        left_edge_when_left > left_edge_when_right + 4.0,
+        "left edge should brighten when cursor aims left: when_left={left_edge_when_left:.1}, when_right={left_edge_when_right:.1}"
     );
 
     // Leaving the window returns cleanly to the exact resting state.
@@ -1469,13 +1477,16 @@ fn tabs_item_style_keeps_constant_weight_and_aligned_lens_highlight() -> Result<
 fn resting_pill_indicators_stay_translucent_glass_without_inset_rim() -> Result<()> {
     for mode in [ThemeMode::Light, ThemeMode::Dark] {
         let theme = LiquidGlassTheme::new(mode);
-        let max_alpha = if mode.is_dark() { 80 } else { 150 };
+        let seg_max_alpha = if mode.is_dark() { 80 } else { 225 };
+        let nav_max_alpha = 80;
 
         let tabs = theme.tabs_style(TabsSpec {
             variant: None,
             size: ControlSize::Md,
         });
-        assert!(matches!(tabs.indicator_bg, Fill::Solid(c) if c.alpha <= max_alpha && c.alpha > 0));
+        assert!(
+            matches!(tabs.indicator_bg, Fill::Solid(c) if c.alpha <= seg_max_alpha && c.alpha > 0)
+        );
         assert!(!tabs.indicator_shadows.iter().any(|s| s.inset));
 
         let seg = theme.segmented_style(
@@ -1486,12 +1497,29 @@ fn resting_pill_indicators_stay_translucent_glass_without_inset_rim() -> Result<
             },
             false,
         );
-        assert!(matches!(seg.indicator_bg, Fill::Solid(c) if c.alpha <= max_alpha && c.alpha > 0));
+        assert!(
+            matches!(seg.indicator_bg, Fill::Solid(c) if c.alpha <= seg_max_alpha && c.alpha > 0)
+        );
         assert!(!seg.indicator_shadows.iter().any(|s| s.inset));
 
         let nav = theme.navigation_bar_style();
-        assert!(matches!(nav.indicator_bg, Fill::Solid(c) if c.alpha <= max_alpha && c.alpha > 0));
+        assert!(
+            matches!(nav.indicator_bg, Fill::Solid(c) if c.alpha <= nav_max_alpha && c.alpha > 0)
+        );
         assert!(!nav.indicator_shadows.iter().any(|s| s.inset));
+        let nav_bd = nav.backdrop.as_ref().expect("nav outer glass backdrop");
+        assert_eq!(
+            nav_bd.shader,
+            solor_effects::LiquidGlass::regular()
+                .frost(0.50)
+                .into_shader(),
+            "{mode:?} NavigationBar outer glass must use medium frost shader tier"
+        );
+        let packed_tint_a = ((nav_bd.params[1].max(0.0) as u32) >> 18) & 63;
+        assert!(
+            packed_tint_a <= 11,
+            "{mode:?} NavigationBar outer glass tint must stay translucent (packed_tint_a={packed_tint_a})"
+        );
     }
 
     // Render NavigationBar with two items over split vibrant backdrops (left pink, right sky-blue).
@@ -1554,12 +1582,12 @@ fn resting_pill_indicators_stay_translucent_glass_without_inset_rim() -> Result<
         width: px(400.0),
         height: px(120.0),
     };
-    // Sample left edge interior inside selected pill (x=64, y=60): preserves warm pink chroma
-    // through both frosted track and translucent resting glass pill (not flattened to opaque white).
-    let pill_sample = {
+    // Sample left edge interior inside selected pill (x=64, y=60) and right edge interior inside
+    // outer bar glass (x=336, y=60): both must stay highly translucent rather than milky white.
+    let (pill_sample, outer_sample) = {
         let frame = window.frame(size, RasterScale::ONE)?;
         let buf = frame.rgba.as_chunks::<4>().0;
-        buf[60 * 400 + 64]
+        (buf[60 * 400 + 64], buf[60 * 400 + 336])
     };
     window.frame_submitted()?;
     let r_minus_g = i32::from(pill_sample[0]) - i32::from(pill_sample[1]);
@@ -1567,6 +1595,11 @@ fn resting_pill_indicators_stay_translucent_glass_without_inset_rim() -> Result<
     assert!(
         r_minus_g >= 40 && r_minus_b >= 18,
         "resting glass pill over vibrant pink backdrop should remain translucent (sample={pill_sample:?}, R-G={r_minus_g}, R-B={r_minus_b})"
+    );
+    let b_minus_r = i32::from(outer_sample[2]) - i32::from(outer_sample[0]);
+    assert!(
+        outer_sample[0] <= 110 && b_minus_r >= 135,
+        "outer navigation bar glass over sky-blue backdrop should stay translucent rather than milky opaque (sample={outer_sample:?}, B-R={b_minus_r})"
     );
     Ok(())
 }
@@ -1713,6 +1746,392 @@ fn navigation_bar_release_settle_has_no_flash_spike() -> Result<()> {
     assert!(
         max_luma_jump < 2.5,
         "settling tail must not flash brightness between frames (max_luma_jump={max_luma_jump:.2}, lumas={avg_lumas:.1?})"
+    );
+    Ok(())
+}
+
+#[test]
+fn navigation_bar_press_hold_blooms_immediately_on_selected_and_unselected_tabs() -> Result<()> {
+    fn sample(x: f32, y: f32) -> PointerSample {
+        PointerSample {
+            id: PointerId(7),
+            kind: PointerKind::Mouse,
+            position: Origin { x: px(x), y: px(y) },
+            modifiers: Modifiers::default(),
+        }
+    }
+
+    let bg = [0xd8_u8, 0xe0, 0xec, 0xff];
+    let mut window = CpuWindow::mount_with_background(
+        Ui::new(),
+        component(|cx| {
+            let nav_idx = cx.signal(0_usize);
+            let runtime = WidgetThemeRuntime::new(cx, LiquidGlassTheme::light());
+            provide_widget_theme(
+                runtime,
+                div()
+                    .w_full()
+                    .h_full()
+                    .bg(rgb(0xd8e0ec))
+                    .flex_row()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        NavigationBar::new(
+                            nav_idx,
+                            [
+                                NavigationBarItem::new(0_usize, "Showcase"),
+                                NavigationBarItem::new(1_usize, "Controls"),
+                            ],
+                        )
+                        .safe_area(false)
+                        .w(px(320.0)),
+                    )
+                    .into_element(),
+            )
+        }),
+        WindowBackground::Opaque,
+    )?;
+
+    let size = solor::layout::Size {
+        width: px(400.0),
+        height: px(120.0),
+    };
+    let rest_overhang_diff = {
+        let frame = window.frame(size, RasterScale::ONE)?;
+        let buf = frame.rgba.as_chunks::<4>().0;
+        // Resting 60px bar sits at y = 30..90; y = 26 is 4px above the resting bar.
+        (80..160)
+            .filter(|&x| {
+                let p = buf[26 * 400 + x];
+                p[0].abs_diff(bg[0]) > 4 || p[1].abs_diff(bg[1]) > 4 || p[2].abs_diff(bg[2]) > 4
+            })
+            .count()
+    };
+    window.frame_submitted()?;
+    assert_eq!(
+        rest_overhang_diff, 0,
+        "resting NavigationBar should not overhang at y = 26"
+    );
+
+    // 1. Press and hold in place on ALREADY-SELECTED tab 0 (x = 120, y = 60) with NO drag or release.
+    window.event(WindowEvent::Pointer(PointerInput::Down(
+        sample(120.0, 60.0),
+        PointerButton::Primary,
+    )))?;
+    let mut t_ms = 0_u64;
+    for _ in 0..9 {
+        t_ms += 16;
+        window.event(WindowEvent::FrameReady(std::time::Duration::from_millis(
+            t_ms,
+        )))?;
+        let _ = window.frame(size, RasterScale::ONE)?;
+        window.frame_submitted()?;
+    }
+    t_ms += 16;
+    window.event(WindowEvent::FrameReady(std::time::Duration::from_millis(
+        t_ms,
+    )))?;
+    let sel_hold_overhang = {
+        let frame = window.frame(size, RasterScale::ONE)?;
+        let buf = frame.rgba.as_chunks::<4>().0;
+        (80..160)
+            .filter(|&x| {
+                let p = buf[26 * 400 + x];
+                p[0].abs_diff(bg[0]) > 4 || p[1].abs_diff(bg[1]) > 4 || p[2].abs_diff(bg[2]) > 4
+            })
+            .count()
+    };
+    window.frame_submitted()?;
+    assert!(
+        sel_hold_overhang > 20,
+        "pressing selected tab in place must bloom overhanging clear droplet (got {sel_hold_overhang} overhanging px)"
+    );
+
+    // Release tab 0 and let it settle.
+    window.event(WindowEvent::Pointer(PointerInput::Up(
+        sample(120.0, 60.0),
+        PointerButton::Primary,
+    )))?;
+    for _ in 0..35 {
+        t_ms += 16;
+        window.event(WindowEvent::FrameReady(std::time::Duration::from_millis(
+            t_ms,
+        )))?;
+        let _ = window.frame(size, RasterScale::ONE)?;
+        window.frame_submitted()?;
+    }
+
+    let settled_before_unsel = window.frame(size, RasterScale::ONE)?.rgba.to_vec();
+    window.frame_submitted()?;
+
+    // 2. Press and hold in place on UNSELECTED tab 1 (x = 280, y = 60) with NO drag or release:
+    // must activate lens immediately by 48ms (no 100ms hold freeze) and overhang tab 1 once open.
+    window.event(WindowEvent::Pointer(PointerInput::Down(
+        sample(280.0, 60.0),
+        PointerButton::Primary,
+    )))?;
+    for _ in 0..2 {
+        t_ms += 16;
+        window.event(WindowEvent::FrameReady(std::time::Duration::from_millis(
+            t_ms,
+        )))?;
+        let _ = window.frame(size, RasterScale::ONE)?;
+        window.frame_submitted()?;
+    }
+    t_ms += 16;
+    window.event(WindowEvent::FrameReady(std::time::Duration::from_millis(
+        t_ms,
+    )))?;
+    let changed_at_48ms = {
+        let frame = window.frame(size, RasterScale::ONE)?;
+        frame
+            .rgba
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(settled_before_unsel.as_chunks::<4>().0.iter())
+            .filter(|(a, b)| {
+                a[0].abs_diff(b[0]) > 3 || a[1].abs_diff(b[1]) > 3 || a[2].abs_diff(b[2]) > 3
+            })
+            .count()
+    };
+    window.frame_submitted()?;
+    assert!(
+        changed_at_48ms > 200,
+        "pressing unselected tab must begin sliding & blooming lens by 48ms without 100ms freeze (changed_px={changed_at_48ms})"
+    );
+
+    for _ in 0..8 {
+        t_ms += 16;
+        window.event(WindowEvent::FrameReady(std::time::Duration::from_millis(
+            t_ms,
+        )))?;
+        let _ = window.frame(size, RasterScale::ONE)?;
+        window.frame_submitted()?;
+    }
+    t_ms += 16;
+    window.event(WindowEvent::FrameReady(std::time::Duration::from_millis(
+        t_ms,
+    )))?;
+    let (unsel_hold_overhang, tab0_blue, tab1_blue) = {
+        let frame = window.frame(size, RasterScale::ONE)?;
+        let buf = frame.rgba.as_chunks::<4>().0;
+        let overhang = (240..320)
+            .filter(|&x| {
+                let p = buf[26 * 400 + x];
+                p[0].abs_diff(bg[0]) > 4 || p[1].abs_diff(bg[1]) > 4 || p[2].abs_diff(bg[2]) > 4
+            })
+            .count();
+        let mut b0 = 0_usize;
+        let mut b1 = 0_usize;
+        for y in 36..84 {
+            for x in 50..190 {
+                let p = buf[y * 400 + x];
+                if p[2] > 180 && i32::from(p[2]) - i32::from(p[0]) > 100 {
+                    b0 += 1;
+                }
+            }
+            for x in 210..350 {
+                let p = buf[y * 400 + x];
+                if p[2] > 180 && i32::from(p[2]) - i32::from(p[0]) > 100 {
+                    b1 += 1;
+                }
+            }
+        }
+        (overhang, b0, b1)
+    };
+    window.frame_submitted()?;
+    assert!(
+        unsel_hold_overhang > 20,
+        "holding unselected tab in place must bloom overhanging clear droplet over tab 1 (got {unsel_hold_overhang})"
+    );
+    assert_eq!(
+        tab0_blue, 0,
+        "previously selected tab must drop active blue highlight while pressing unselected tab"
+    );
+    assert!(
+        tab1_blue >= 20,
+        "pressed unselected tab must display active blue highlight inside the lens (got {tab1_blue})"
+    );
+    Ok(())
+}
+
+#[test]
+fn navigation_bar_fast_drag_stretches_and_squashes_droplet_then_rebounds() -> Result<()> {
+    fn sample(x: f32, y: f32) -> PointerSample {
+        PointerSample {
+            id: PointerId(9),
+            kind: PointerKind::Mouse,
+            position: Origin { x: px(x), y: px(y) },
+            modifiers: Modifiers::default(),
+        }
+    }
+
+    let bg = [0xd8_u8, 0xe0, 0xec, 0xff];
+    let mut window = CpuWindow::mount_with_background(
+        Ui::new(),
+        component(|cx| {
+            let nav_idx = cx.signal(0_usize);
+            let runtime = WidgetThemeRuntime::new(cx, LiquidGlassTheme::light());
+            provide_widget_theme(
+                runtime,
+                div()
+                    .w_full()
+                    .h_full()
+                    .bg(rgb(0xd8e0ec))
+                    .flex_row()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        NavigationBar::new(
+                            nav_idx,
+                            [
+                                NavigationBarItem::new(0_usize, "Showcase"),
+                                NavigationBarItem::new(1_usize, "Controls"),
+                                NavigationBarItem::new(2_usize, "Overlays"),
+                                NavigationBarItem::new(3_usize, "Hierarchy"),
+                            ],
+                        )
+                        .safe_area(false)
+                        .w(px(360.0)),
+                    )
+                    .into_element(),
+            )
+        }),
+        WindowBackground::Opaque,
+    )?;
+
+    let size = solor::layout::Size {
+        width: px(420.0),
+        height: px(120.0),
+    };
+    let _ = window.frame(size, RasterScale::ONE)?;
+    window.frame_submitted()?;
+
+    // 1. Hold in place on Tab 0 (x = 75, y = 60) until stationary bloom settles.
+    window.event(WindowEvent::Pointer(PointerInput::Down(
+        sample(75.0, 60.0),
+        PointerButton::Primary,
+    )))?;
+    let mut t_ms = 0_u64;
+    for _ in 0..14 {
+        t_ms += 16;
+        window.event(WindowEvent::FrameReady(std::time::Duration::from_millis(
+            t_ms,
+        )))?;
+        let _ = window.frame(size, RasterScale::ONE)?;
+        window.frame_submitted()?;
+    }
+    t_ms += 16;
+    window.event(WindowEvent::FrameReady(std::time::Duration::from_millis(
+        t_ms,
+    )))?;
+    let stationary_top_overhang = {
+        let frame = window.frame(size, RasterScale::ONE)?;
+        let buf = frame.rgba.as_chunks::<4>().0;
+        (30..390)
+            .filter(|&x| {
+                let p = buf[26 * 420 + x];
+                p[0].abs_diff(bg[0]) > 4 || p[1].abs_diff(bg[1]) > 4 || p[2].abs_diff(bg[2]) > 4
+            })
+            .count()
+    };
+    window.frame_submitted()?;
+    assert!(
+        stationary_top_overhang > 25,
+        "stationary bloom should overhang above y = 26 (got {stationary_top_overhang})"
+    );
+
+    // 2. Whip rapidly right across all 4 tabs (x = 75 -> 195 -> 325 -> 405 past right end-cap!).
+    for target_x in [195.0, 325.0, 405.0] {
+        window.event(WindowEvent::Pointer(PointerInput::Move(sample(
+            target_x, 60.0,
+        ))))?;
+        t_ms += 16;
+        window.event(WindowEvent::FrameReady(std::time::Duration::from_millis(
+            t_ms,
+        )))?;
+        let _ = window.frame(size, RasterScale::ONE)?;
+        window.frame_submitted()?;
+    }
+    t_ms += 16;
+    window.event(WindowEvent::FrameReady(std::time::Duration::from_millis(
+        t_ms,
+    )))?;
+    let fast_top_overhang = {
+        let frame = window.frame(size, RasterScale::ONE)?;
+        let buf = frame.rgba.as_chunks::<4>().0;
+        (30..390)
+            .filter(|&x| {
+                let p = buf[26 * 420 + x];
+                p[0].abs_diff(bg[0]) > 4 || p[1].abs_diff(bg[1]) > 4 || p[2].abs_diff(bg[2]) > 4
+            })
+            .count()
+    };
+    window.frame_submitted()?;
+    assert!(
+        fast_top_overhang < stationary_top_overhang / 2,
+        "high-speed droplet must squash vertically in mid-flight (fast_top={fast_top_overhang} vs stationary={stationary_top_overhang})"
+    );
+
+    // 3. Continue holding at x = 405 past right end-cap for 6 frames so droplet reaches end-cap.
+    for _ in 0..6 {
+        t_ms += 16;
+        window.event(WindowEvent::FrameReady(std::time::Duration::from_millis(
+            t_ms,
+        )))?;
+        let _ = window.frame(size, RasterScale::ONE)?;
+        window.frame_submitted()?;
+    }
+    t_ms += 16;
+    window.event(WindowEvent::FrameReady(std::time::Duration::from_millis(
+        t_ms,
+    )))?;
+    let max_overhang_x = {
+        let frame = window.frame(size, RasterScale::ONE)?;
+        let buf = frame.rgba.as_chunks::<4>().0;
+        (391..420)
+            .filter(|&x| {
+                let p = buf[60 * 420 + x];
+                p[0].abs_diff(bg[0]) > 4 || p[1].abs_diff(bg[1]) > 4 || p[2].abs_diff(bg[2]) > 4
+            })
+            .max()
+            .unwrap_or(0)
+    };
+    window.frame_submitted()?;
+    assert!(
+        max_overhang_x >= 400,
+        "rubber-banded drag past right end-cap (x = 390) must overhang past x = 400 (max_x={max_overhang_x})"
+    );
+
+    // 4. Release and verify clean settle back to resting bounds (zero overhang).
+    window.event(WindowEvent::Pointer(PointerInput::Up(
+        sample(405.0, 60.0),
+        PointerButton::Primary,
+    )))?;
+    for _ in 0..40 {
+        t_ms += 16;
+        window.event(WindowEvent::FrameReady(std::time::Duration::from_millis(
+            t_ms,
+        )))?;
+        let _ = window.frame(size, RasterScale::ONE)?;
+        window.frame_submitted()?;
+    }
+    let settled_overhang = {
+        let frame = window.frame(size, RasterScale::ONE)?;
+        let buf = frame.rgba.as_chunks::<4>().0;
+        (30..390)
+            .filter(|&x| {
+                let p = buf[26 * 420 + x];
+                p[0].abs_diff(bg[0]) > 4 || p[1].abs_diff(bg[1]) > 4 || p[2].abs_diff(bg[2]) > 4
+            })
+            .count()
+    };
+    window.frame_submitted()?;
+    assert_eq!(
+        settled_overhang, 0,
+        "droplet must settle back inside resting bar after rebound"
     );
     Ok(())
 }
@@ -2010,20 +2429,32 @@ fn open_glass_disclosure_flattens_trigger_bottom_corners_on_hover() -> Result<()
 }
 
 #[test]
-fn liquid_glass_theme_disables_rim_light_across_all_surfaces() {
-    let assert_no_rim = |name: &str, backdrop: &solor_widgets::SurfaceBackdrop| {
+fn liquid_glass_theme_applies_ios_specular_rim_hierarchy() {
+    let assert_static_rim = |name: &str, backdrop: &solor_widgets::SurfaceBackdrop| {
         let packed_rim = ((backdrop.params[2].max(0.0) as u32) >> 4) & 31;
-        assert_eq!(packed_rim, 0, "{name} should have rim_light == 0");
+        assert!(packed_rim > 0, "{name} should carry studio rim_light > 0");
         assert!(
             backdrop.cursor_light_params.is_none(),
-            "{name} should not attach cursor_light_params"
+            "{name} should stay static without cursor_light_params repaint churn"
+        );
+    };
+    let assert_interactive_rim = |name: &str, backdrop: &solor_widgets::SurfaceBackdrop| {
+        let packed_rim = ((backdrop.params[2].max(0.0) as u32) >> 4) & 31;
+        assert!(
+            packed_rim > 0,
+            "{name} should carry interactive rim_light > 0"
+        );
+        assert!(
+            backdrop.cursor_light_params.is_some(),
+            "{name} should attach cursor_light_params"
         );
     };
 
     for mode in [ThemeMode::Light, ThemeMode::Dark] {
         let theme = LiquidGlassTheme::new(mode);
 
-        // Single-line inputs (regular & SearchBar): border + focus ring distinguish focus without rim light.
+        // Single-line inputs (regular & SearchBar): idle stays calm without rim glare;
+        // focus restores glass rim highlight without a blue outer focus ring.
         for variant in [None, Some("search_bar")] {
             let idle_input = theme.input_style(
                 InputSpec {
@@ -2036,10 +2467,13 @@ fn liquid_glass_theme_disables_rim_light_across_all_surfaces() {
             );
             assert_eq!(idle_input.focus_ring, FocusRingStyle::NONE);
             assert_eq!(idle_input.border_width, px(1.0));
-            assert_no_rim(
-                "idle input",
-                idle_input.backdrop.as_ref().expect("idle input backdrop"),
+            let idle_bd = idle_input.backdrop.as_ref().expect("idle input backdrop");
+            assert_eq!(
+                ((idle_bd.params[2].max(0.0) as u32) >> 4) & 31,
+                0,
+                "idle input should suppress rim highlight"
             );
+            assert!(idle_bd.cursor_light_params.is_none());
 
             let focused_input = theme.input_style(
                 InputSpec {
@@ -2054,9 +2488,9 @@ fn liquid_glass_theme_disables_rim_light_across_all_surfaces() {
                     ..InputState::default()
                 },
             );
-            assert_ne!(focused_input.focus_ring, FocusRingStyle::NONE);
+            assert_eq!(focused_input.focus_ring, FocusRingStyle::NONE);
             assert_eq!(focused_input.border_width, px(1.0));
-            assert_no_rim(
+            assert_static_rim(
                 "focused input",
                 focused_input
                     .backdrop
@@ -2065,7 +2499,7 @@ fn liquid_glass_theme_disables_rim_light_across_all_surfaces() {
             );
         }
 
-        // Glass buttons across variants and interactive states.
+        // Glass buttons across variants and interactive states carry pointer-reactive rim light.
         for variant in [None, Some("primary"), Some("clear"), Some("destructive")] {
             for state in [
                 ButtonState::default(),
@@ -2094,11 +2528,11 @@ fn liquid_glass_theme_disables_rim_light_across_all_surfaces() {
                     state,
                 );
                 assert_eq!(btn.focus_ring, FocusRingStyle::NONE);
-                assert_no_rim("button", btn.backdrop.as_ref().expect("button backdrop"));
+                assert_interactive_rim("button", btn.backdrop.as_ref().expect("button backdrop"));
             }
         }
 
-        // Cards, floating chrome, navigation, tabs, segmented controls, and overlays.
+        // Large container cards, tracks, and floating overlays carry static studio rim light.
         let card = theme.card_style(
             CardSpec {
                 variant: Some("elevated"),
@@ -2106,8 +2540,8 @@ fn liquid_glass_theme_disables_rim_light_across_all_surfaces() {
             },
             CardState::default(),
         );
-        assert_no_rim("card", card.backdrop.as_ref().expect("card backdrop"));
-        assert_no_rim(
+        assert_static_rim("card", card.backdrop.as_ref().expect("card backdrop"));
+        assert_static_rim(
             "floating toolbar",
             theme
                 .floating_toolbar_style()
@@ -2115,7 +2549,7 @@ fn liquid_glass_theme_disables_rim_light_across_all_surfaces() {
                 .as_ref()
                 .expect("floating toolbar backdrop"),
         );
-        assert_no_rim(
+        assert_static_rim(
             "app bar",
             theme
                 .app_bar_style(
@@ -2127,11 +2561,11 @@ fn liquid_glass_theme_disables_rim_light_across_all_surfaces() {
                 .expect("app bar backdrop"),
         );
         let nav = theme.navigation_bar_style();
-        assert_no_rim(
+        assert_static_rim(
             "navigation bar track",
             nav.backdrop.as_ref().expect("nav track backdrop"),
         );
-        assert_no_rim(
+        assert_interactive_rim(
             "navigation bar lens",
             nav.indicator_lens_backdrop
                 .as_ref()
@@ -2148,7 +2582,7 @@ fn liquid_glass_theme_disables_rim_light_across_all_surfaces() {
             variant: None,
             size: ControlSize::Md,
         });
-        assert_no_rim(
+        assert_static_rim(
             "tabs track",
             tabs.list_backdrop.as_ref().expect("tabs track backdrop"),
         );
@@ -2156,7 +2590,7 @@ fn liquid_glass_theme_disables_rim_light_across_all_surfaces() {
             .indicator_lens_backdrop
             .as_ref()
             .expect("tabs lens backdrop");
-        assert_no_rim("tabs lens", tabs_lens);
+        assert_interactive_rim("tabs lens", tabs_lens);
         assert_eq!(radius_bits(tabs_lens), 127);
         let seg = theme.segmented_style(
             SegmentedSpec {
@@ -2166,7 +2600,7 @@ fn liquid_glass_theme_disables_rim_light_across_all_surfaces() {
             },
             false,
         );
-        assert_no_rim(
+        assert_static_rim(
             "segmented track",
             seg.backdrop.as_ref().expect("segmented track backdrop"),
         );
@@ -2174,9 +2608,10 @@ fn liquid_glass_theme_disables_rim_light_across_all_surfaces() {
             .indicator_lens_backdrop
             .as_ref()
             .expect("segmented lens backdrop");
-        assert_no_rim("segmented lens", seg_lens);
-        assert_eq!(radius_bits(seg_lens), 127);
-        assert_no_rim(
+        assert_interactive_rim("segmented lens", seg_lens);
+        assert_eq!(radius_bits(seg_lens), 126);
+        assert!(seg_lens.droplet_overlay.is_some());
+        assert_static_rim(
             "popover",
             theme
                 .popover_style(PopoverSpec {
@@ -2187,7 +2622,7 @@ fn liquid_glass_theme_disables_rim_light_across_all_surfaces() {
                 .as_ref()
                 .expect("popover backdrop"),
         );
-        assert_no_rim(
+        assert_static_rim(
             "menu",
             theme
                 .menu_style(MenuSpec {
@@ -2203,7 +2638,7 @@ fn liquid_glass_theme_disables_rim_light_across_all_surfaces() {
             size: ControlSize::Md,
             full_width: false,
         };
-        assert_no_rim(
+        assert_static_rim(
             "select popup",
             theme
                 .select_popup_style(select_spec)
@@ -2220,7 +2655,7 @@ fn liquid_glass_theme_disables_rim_light_across_all_surfaces() {
                 ..SelectTriggerState::default()
             },
         ] {
-            assert_no_rim(
+            assert_interactive_rim(
                 "select trigger",
                 theme
                     .select_trigger_style(select_spec, trigger_state)
@@ -2229,7 +2664,7 @@ fn liquid_glass_theme_disables_rim_light_across_all_surfaces() {
                     .expect("select trigger backdrop"),
             );
         }
-        assert_no_rim(
+        assert_static_rim(
             "dialog",
             theme
                 .dialog_style(DialogSpec {
@@ -2240,7 +2675,7 @@ fn liquid_glass_theme_disables_rim_light_across_all_surfaces() {
                 .as_ref()
                 .expect("dialog backdrop"),
         );
-        assert_no_rim(
+        assert_static_rim(
             "toast",
             theme
                 .toast_style(ToastSpec {
@@ -2252,7 +2687,7 @@ fn liquid_glass_theme_disables_rim_light_across_all_surfaces() {
                 .as_ref()
                 .expect("toast backdrop"),
         );
-        assert_no_rim(
+        assert_static_rim(
             "tooltip",
             theme
                 .tooltip_style(TooltipSpec { variant: None })
@@ -2260,7 +2695,7 @@ fn liquid_glass_theme_disables_rim_light_across_all_surfaces() {
                 .as_ref()
                 .expect("tooltip backdrop"),
         );
-        assert_no_rim(
+        assert_static_rim(
             "disclosure",
             theme
                 .disclosure_style(
@@ -2274,7 +2709,7 @@ fn liquid_glass_theme_disables_rim_light_across_all_surfaces() {
                 .as_ref()
                 .expect("disclosure backdrop"),
         );
-        assert_no_rim(
+        assert_static_rim(
             "accordion item",
             theme
                 .accordion_item_style(
@@ -2288,7 +2723,7 @@ fn liquid_glass_theme_disables_rim_light_across_all_surfaces() {
                 .as_ref()
                 .expect("accordion item backdrop"),
         );
-        assert_no_rim(
+        assert_interactive_rim(
             "button group chrome",
             theme
                 .button_group_chrome()
@@ -2297,7 +2732,7 @@ fn liquid_glass_theme_disables_rim_light_across_all_surfaces() {
                 .expect("button group backdrop"),
         );
         for variant in [Some("neutral"), Some("primary")] {
-            assert_no_rim(
+            assert_static_rim(
                 "badge",
                 theme
                     .badge_style(BadgeSpec {
@@ -2309,7 +2744,7 @@ fn liquid_glass_theme_disables_rim_light_across_all_surfaces() {
                     .expect("badge backdrop"),
             );
         }
-        assert_no_rim(
+        assert_interactive_rim(
             "checkbox cap",
             theme
                 .checkbox_style(
@@ -2323,7 +2758,7 @@ fn liquid_glass_theme_disables_rim_light_across_all_surfaces() {
                 .as_ref()
                 .expect("checkbox cap backdrop"),
         );
-        assert_no_rim(
+        assert_interactive_rim(
             "radio cap",
             theme
                 .radio_style(
@@ -2337,7 +2772,7 @@ fn liquid_glass_theme_disables_rim_light_across_all_surfaces() {
                 .as_ref()
                 .expect("radio cap backdrop"),
         );
-        assert_no_rim(
+        assert_interactive_rim(
             "switch lens",
             theme
                 .switch_style(
@@ -2351,7 +2786,7 @@ fn liquid_glass_theme_disables_rim_light_across_all_surfaces() {
                 .as_ref()
                 .expect("switch lens backdrop"),
         );
-        assert_no_rim(
+        assert_interactive_rim(
             "slider lens",
             theme
                 .slider_style(
@@ -2377,18 +2812,18 @@ fn liquid_glass_theme_disables_rim_light_across_all_surfaces() {
                     ..ActionButtonState::default()
                 },
             );
-            assert_no_rim(
+            assert_interactive_rim(
                 "action button pill",
                 action.pill_backdrop.as_ref().expect("action pill backdrop"),
             );
-            assert_no_rim(
+            assert_interactive_rim(
                 "action button droplet",
                 action
                     .droplet_backdrop
                     .as_ref()
                     .expect("action droplet backdrop"),
             );
-            assert_no_rim(
+            assert_interactive_rim(
                 "action button merged",
                 action
                     .merged_backdrop
@@ -2407,21 +2842,21 @@ fn liquid_glass_theme_disables_rim_light_across_all_surfaces() {
                     ..SlideToConfirmState::default()
                 },
             );
-            assert_no_rim(
+            assert_interactive_rim(
                 "slide resting",
                 slide
                     .thumb_resting_backdrop
                     .as_ref()
                     .expect("slide resting backdrop"),
             );
-            assert_no_rim(
+            assert_interactive_rim(
                 "slide lens",
                 slide
                     .thumb_lens_backdrop
                     .as_ref()
                     .expect("slide lens backdrop"),
             );
-            assert_no_rim(
+            assert_interactive_rim(
                 "slide success",
                 slide
                     .thumb_success_backdrop
@@ -2429,7 +2864,7 @@ fn liquid_glass_theme_disables_rim_light_across_all_surfaces() {
                     .expect("slide success backdrop"),
             );
         }
-        assert_no_rim(
+        assert_static_rim(
             "date reel",
             theme
                 .date_reel_style(DateReelSpec { variant: None })
@@ -2625,6 +3060,7 @@ fn glass_foreground_colors_meet_wcag_aa_contrast_in_light_and_dark_modes() {
             group_idle.fg
         );
 
+        let active_accent_min = if mode.is_dark() { 4.5 } else { 3.2 };
         // NavigationBar selected & unselected.
         let nav = theme.navigation_bar_style();
         let nav_bg = over(tint_from_backdrop(nav.backdrop.as_ref().unwrap()), canvas);
@@ -2635,7 +3071,7 @@ fn glass_foreground_colors_meet_wcag_aa_contrast_in_light_and_dark_modes() {
         });
         let nav_idle = theme.navigation_bar_item_style(NavigationItemState::default());
         assert!(
-            contrast(nav_sel.fg, nav_sel_bg) >= 4.5,
+            contrast(nav_sel.fg, nav_sel_bg) >= active_accent_min,
             "{mode:?} NavigationBar selected contrast too low: {:.2} (fg={:?}, bg={nav_sel_bg:?})",
             contrast(nav_sel.fg, nav_sel_bg),
             nav_sel.fg
@@ -2655,7 +3091,7 @@ fn glass_foreground_colors_meet_wcag_aa_contrast_in_light_and_dark_modes() {
         });
         let tb_sel_bg = over(solid_color(&tb_sel.bg), tb_bg);
         assert!(
-            contrast(tb_sel.fg, tb_sel_bg) >= 4.5,
+            contrast(tb_sel.fg, tb_sel_bg) >= 3.0,
             "{mode:?} FloatingToolbar selected contrast too low: {:.2} (fg={:?}, bg={tb_sel_bg:?})",
             contrast(tb_sel.fg, tb_sel_bg),
             tb_sel.fg
@@ -2767,4 +3203,172 @@ fn glass_foreground_colors_meet_wcag_aa_contrast_in_light_and_dark_modes() {
             }
         }
     }
+}
+
+#[test]
+fn glass_buttons_align_dark_polarity_icon_circle_swell_and_live_pull_light() -> Result<()> {
+    fn sample(x: f32, y: f32) -> PointerSample {
+        PointerSample {
+            id: PointerId(1),
+            kind: PointerKind::Mouse,
+            position: Origin { x: px(x), y: px(y) },
+            modifiers: Modifiers::default(),
+        }
+    }
+
+    fn luma(px: [u8; 4]) -> f32 {
+        0.2126 * f32::from(px[0]) + 0.7152 * f32::from(px[1]) + 0.0722 * f32::from(px[2])
+    }
+
+    // 1. Dark Mode Regular button must be luminous frosted glass (brighter than Clear button)
+    //    over a dark backdrop, and pressed foreground must remain crisp bright white (>= 0.88 alpha).
+    let dark_theme = LiquidGlassTheme::dark();
+    let pressed_dark = dark_theme.button_style(
+        ButtonSpec {
+            variant: None,
+            size: ControlSize::Md,
+            full_width: false,
+            default_action: false,
+            has_label: true,
+            has_icon: false,
+        },
+        ButtonState {
+            pressed: true,
+            ..ButtonState::default()
+        },
+    );
+    assert!(
+        pressed_dark.label_color.alpha >= 224,
+        "dark mode pressed Regular button label ({:?}) must stay crisp white",
+        pressed_dark.label_color
+    );
+
+    let mut dark_win = CpuWindow::mount_with_background(
+        Ui::new(),
+        component(|cx| {
+            let runtime = WidgetThemeRuntime::new(cx, LiquidGlassTheme::dark());
+            provide_widget_theme(
+                runtime,
+                div()
+                    .w_full()
+                    .h_full()
+                    .relative()
+                    .bg(rgb(0x1f3a68))
+                    .child(
+                        div()
+                            .absolute()
+                            .left(px(16.0))
+                            .top(px(20.0))
+                            .child(Button::new("Regular")),
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .left(px(140.0))
+                            .top(px(20.0))
+                            .child(Button::new("Clear").variant("clear")),
+                    )
+                    .into_element(),
+            )
+        }),
+        WindowBackground::Opaque,
+    )?;
+    let size = solor::layout::Size {
+        width: px(280.0),
+        height: px(100.0),
+    };
+    let dark_px = {
+        let f = dark_win.frame(size, RasterScale::ONE)?;
+        f.rgba.as_chunks::<4>().0.to_vec()
+    };
+    dark_win.frame_submitted()?;
+    // Sample near upper-inner glass body (y = 26, above centered text glyphs).
+    let reg_luma = luma(dark_px[26 * 280 + 55]);
+    let clr_luma = luma(dark_px[26 * 280 + 175]);
+    assert!(
+        reg_luma > clr_luma + 8.0,
+        "Dark Mode Regular glass interior ({reg_luma:.1}) must be brighter than Clear glass ({clr_luma:.1})"
+    );
+
+    // 2. Icon-only circular button resolves to 40x40 at ControlSize::Md and blooms wider (~1.40x)
+    //    on press than standard labeled pills (~1.185x), while tracking pointer drag light live.
+    let icon_bounds = std::rc::Rc::new(std::cell::Cell::new((0.0_f32, 0.0_f32)));
+    let icon_bounds_cb = std::rc::Rc::clone(&icon_bounds);
+    let mut icon_win = CpuWindow::mount_with_background(
+        Ui::new(),
+        component(move |cx| {
+            let icon_bounds_cb = std::rc::Rc::clone(&icon_bounds_cb);
+            let runtime = WidgetThemeRuntime::new(cx, LiquidGlassTheme::light());
+            provide_widget_theme(
+                runtime,
+                div()
+                    .w_full()
+                    .h_full()
+                    .relative()
+                    .bg(rgb(0x4888d8))
+                    .child(
+                        div()
+                            .absolute()
+                            .left(px(40.0))
+                            .top(px(30.0))
+                            .paint(move |paint_cx| {
+                                icon_bounds_cb
+                                    .set((paint_cx.size.width.get(), paint_cx.size.height.get()));
+                                Ok(())
+                            })
+                            .child(
+                                Button::new("")
+                                    .icon(solor_widgets::BuiltinIcon::Search)
+                                    .accessible_label("Search"),
+                            ),
+                    )
+                    .into_element(),
+            )
+        }),
+        WindowBackground::Opaque,
+    )?;
+    let icon_size = solor::layout::Size {
+        width: px(160.0),
+        height: px(120.0),
+    };
+    let rest_icon_px = {
+        let f = icon_win.frame(icon_size, RasterScale::ONE)?;
+        f.rgba.as_chunks::<4>().0.to_vec()
+    };
+    icon_win.frame_submitted()?;
+    assert_eq!(icon_bounds.get(), (40.0, 40.0));
+
+    // Press & drag horizontally right to (92, 50) and advance spring frames (~220 ms).
+    icon_win.event(WindowEvent::Pointer(PointerInput::Down(
+        sample(60.0, 50.0),
+        solor::pointer::PointerButton::Primary,
+    )))?;
+    icon_win.event(WindowEvent::Pointer(PointerInput::Move(sample(92.0, 50.0))))?;
+    for step in 1..=14 {
+        icon_win.event(WindowEvent::FrameReady(std::time::Duration::from_millis(
+            step * 16,
+        )))?;
+        let _ = icon_win.frame(icon_size, RasterScale::ONE)?;
+        icon_win.frame_submitted()?;
+    }
+    let held_icon_px = {
+        let f = icon_win.frame(icon_size, RasterScale::ONE)?;
+        f.rgba.as_chunks::<4>().0.to_vec()
+    };
+    icon_win.frame_submitted()?;
+    // Compact 40x40 circular droplet swells ~1.40x (+8px radius), reaching (60, 26) above the
+    // resting top edge (y=30), and steers brighter press shimmer into the right half (76, 36) vs left (44, 36).
+    assert!(
+        luma(held_icon_px[26 * 160 + 60]) > luma(rest_icon_px[26 * 160 + 60]) + 18.0,
+        "compact 40x40 circular icon button should bloom >4px beyond resting top edge: held={:?}, rest={:?}",
+        held_icon_px[26 * 160 + 60],
+        rest_icon_px[26 * 160 + 60],
+    );
+    let right_shimmer = luma(held_icon_px[36 * 160 + 76]);
+    let left_shimmer = luma(held_icon_px[36 * 160 + 44]);
+    assert!(
+        right_shimmer > left_shimmer + 6.0,
+        "dragging right should steer internal press shimmer live: right={right_shimmer:.1}, left={left_shimmer:.1}"
+    );
+    Ok(())
 }

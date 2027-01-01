@@ -23,7 +23,7 @@ use super::{
     interaction::LazyFeedback,
     shared::{
         ActiveIndicatorMotion, IntoSelectionValue, PillLensSpring, SelectionValue, key_context,
-        pill_lens_crossfade, pill_thumb_lens_scale, scale_fill_alpha,
+        pill_lens_crossfade, pill_thumb_lens_deformed_scale, scale_fill_alpha,
     },
 };
 use crate::{
@@ -427,6 +427,7 @@ impl Render for Tabs {
         let anim_index = cx.signal(initial_tab_index);
         let drag_index: Signal<Option<f32>> = cx.signal(None);
         let travel_val = cx.signal(0.0_f32);
+        let deform_val = cx.signal(0.0_f32);
         let settle_glow = cx.signal(0.0_f32);
         let hold_pending = cx.signal(false);
         let spring_active = cx.signal(false);
@@ -487,8 +488,14 @@ impl Render for Tabs {
                 let outer_h = *inner_h + 2.0 * pad_y;
                 let pos = *r.read(anim_index)?;
                 let (ind_x, ind_w) = interpolate_tab_rect(rects, pos);
-                let (sx, sy) =
-                    pill_thumb_lens_scale(outer_h, *inner_h, ind_w, pad_x, *r.read(travel_val)?);
+                let (sx, sy) = pill_thumb_lens_deformed_scale(
+                    outer_h,
+                    *inner_h,
+                    ind_w,
+                    pad_x,
+                    *r.read(travel_val)?,
+                    *r.read(deform_val)?,
+                );
                 let clip_w = ind_w * sx;
                 let clip_h = *inner_h * sy;
                 let clip_left = pad_x + ind_x - (clip_w - ind_w) * 0.5;
@@ -528,6 +535,7 @@ impl Render for Tabs {
                 Ok(*r.read(spring_active)?
                     || *r.read(hold_pending)?
                     || *r.read(settle_glow)? > 0.005
+                    || r.read(deform_val)?.abs() > 0.002
                     || (cur_pos - target_pos).abs() > 1e-3
                     || (*r.read(travel_val)? - travel_target).abs() > 1e-3)
             })
@@ -608,6 +616,7 @@ impl Render for Tabs {
                             let (
                                 next_pos,
                                 next_travel,
+                                next_deform,
                                 next_glow,
                                 promoted_drag,
                                 still_holding,
@@ -615,6 +624,7 @@ impl Render for Tabs {
                             ) = spring_state.borrow_mut().step(
                                 now,
                                 target_idx,
+                                count.saturating_sub(1) as f32,
                                 current,
                                 was_active,
                                 drag,
@@ -625,6 +635,7 @@ impl Render for Tabs {
                             }
                             cx.set(anim_index, next_pos)?;
                             cx.set(travel_val, next_travel)?;
+                            cx.set(deform_val, next_deform)?;
                             cx.set(settle_glow, next_glow)?;
                             cx.set(hold_pending, still_holding)?;
                             cx.set(spring_active, moving)?;
@@ -728,8 +739,9 @@ impl Render for Tabs {
                                     (1.0, 0.0)
                                 };
                                 if has_above_lens && travel > 0.005 {
-                                    let (lsx, lsy) = pill_thumb_lens_scale(
-                                        track_h, inner_h, ind_w, pad_x, travel,
+                                    let deform = *paint_cx.read(deform_val)?;
+                                    let (lsx, lsy) = pill_thumb_lens_deformed_scale(
+                                        track_h, inner_h, ind_w, pad_x, travel, deform,
                                     );
                                     let sw = ind_w * lsx;
                                     let sh = inner_h * lsy;
@@ -760,8 +772,9 @@ impl Render for Tabs {
                                 if rest_fade > 0.005 {
                                     let (rest_origin, rest_size, rest_radii) =
                                         if has_above_lens && travel > 0.005 {
-                                            let (lsx, lsy) = pill_thumb_lens_scale(
-                                                track_h, inner_h, ind_w, pad_x, travel,
+                                            let deform = *paint_cx.read(deform_val)?;
+                                            let (lsx, lsy) = pill_thumb_lens_deformed_scale(
+                                                track_h, inner_h, ind_w, pad_x, travel, deform,
                                             );
                                             let rsx = 1.0 + (lsx - 1.0) * 0.45;
                                             let rsy = 1.0 + (lsy - 1.0) * 0.45;
@@ -1450,9 +1463,11 @@ impl Render for Tabs {
                             }
                             let pos = *paint_cx.read(anim_index)?;
                             let (ind_x, ind_w) = interpolate_tab_rect(rects, pos);
+                            let deform = *paint_cx.read(deform_val)?;
                             let glow = *paint_cx.read(settle_glow)?;
-                            let (sx, sy) =
-                                pill_thumb_lens_scale(outer_h, *inner_h, ind_w, pad_x, travel);
+                            let (sx, sy) = pill_thumb_lens_deformed_scale(
+                                outer_h, *inner_h, ind_w, pad_x, travel, deform,
+                            );
                             lens.paint_in_transformed(
                                 paint_cx,
                                 Origin {

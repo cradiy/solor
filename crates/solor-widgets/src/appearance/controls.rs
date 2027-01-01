@@ -1880,6 +1880,8 @@ pub struct NavigationBarItemStyle {
     pub fg: Rgba,
     /// Icon or glyph foreground color inside the indicator.
     pub icon_color: Rgba,
+    /// Icon size inside the destination indicator (`20px` by default).
+    pub icon_size: Pixels,
     /// Label font size.
     pub font_size: Pixels,
     /// Label font weight.
@@ -1932,6 +1934,7 @@ impl NavigationBarItemStyle {
             bg: Fill::Solid(bg),
             fg,
             icon_color: fg,
+            icon_size: px(20.0),
             font_size: px(12.0),
             font_weight: weight,
             opacity: if state.disabled { 0.45 } else { 1.0 },

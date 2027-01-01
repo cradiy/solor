@@ -1063,10 +1063,12 @@ impl Render for Slider {
                         }
                         let lens_fade = smoothstep(0.0, 0.50, p_unit);
                         if lens_fade > 0.005 {
-                            let base_scale =
-                                (1.0 + (lens.scale - 1.0) * p_clamped).clamp(0.85, 1.9);
-                            let sx = (base_scale * (1.0 + stretch.abs())).clamp(0.8, 2.0);
-                            let sy = (base_scale * (1.0 - stretch.abs() * 0.45)).clamp(0.8, 2.0);
+                            let base_sx = (1.0 + (lens.scale - 1.0) * p_clamped).clamp(0.85, 1.95);
+                            let base_sy = (1.0
+                                + (lens.scale_y.unwrap_or(lens.scale) - 1.0) * p_clamped)
+                                .clamp(0.85, 1.95);
+                            let sx = (base_sx * (1.0 + stretch.abs())).clamp(0.8, 2.0);
+                            let sy = (base_sy * (1.0 - stretch.abs() * 0.45)).clamp(0.8, 2.0);
                             lens.paint_in_transformed(
                                 paint_cx,
                                 thumb_origin,
@@ -1076,6 +1078,31 @@ impl Render for Slider {
                                 None,
                                 lens_fade,
                             )?;
+                            let drop_fade = lens_fade * 0.75;
+                            if drop_fade > 0.01 {
+                                let drop_origin = Origin {
+                                    x: px(thumb_x - thumb_w * (sx - 1.0) * 0.5),
+                                    y: px(thumb_y - thumb_h * (sy - 1.0) * 0.5),
+                                };
+                                let drop_size = Size {
+                                    width: px(thumb_w * sx),
+                                    height: px(thumb_h * sy),
+                                };
+                                let drop_radii = Corners::all(px(999.0));
+                                for shadow in v.thumb_shadows.iter().filter(|s| !s.inset) {
+                                    let mut faded = *shadow;
+                                    faded.color.alpha =
+                                        (f32::from(faded.color.alpha) * drop_fade).round() as u8;
+                                    if faded.color.alpha > 0 {
+                                        paint_cx.paint_shadow(
+                                            drop_origin,
+                                            drop_size,
+                                            drop_radii,
+                                            faded,
+                                        )?;
+                                    }
+                                }
+                            }
                         }
                         let white_alpha = 1.0 - smoothstep(0.04, 0.72, p_unit);
                         if white_alpha > 0.005 {

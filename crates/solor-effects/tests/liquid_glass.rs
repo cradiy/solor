@@ -834,3 +834,528 @@ fn clear_lenses_produce_visible_chromatic_dispersion_splitting() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn regular_frost_diffuses_interior_sharp_lines_and_lights_opposite_diagonal_corners() -> Result<()>
+{
+    // 1. A 2px sharp dark stripe behind the interior center of Regular glass must diffuse
+    //    smoothly without leaving a high-contrast unblurred double-exposure dip.
+    let mut window = CpuWindow::mount_with_background(
+        Ui::new(),
+        component(|_| {
+            div()
+                .w_full()
+                .h_full()
+                .relative()
+                .bg(rgb(0xf4d8ea))
+                .child(
+                    div()
+                        .absolute()
+                        .left(px(59.0))
+                        .top(px(0.0))
+                        .w(px(2.0))
+                        .h(px(80.0))
+                        .bg(rgb(0x101420)),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .left(px(16.0))
+                        .top(px(12.0))
+                        .w(px(88.0))
+                        .h(px(56.0))
+                        .paint(|cx| {
+                            LiquidGlass::regular()
+                                .radius(px(18.0))
+                                .paint(cx, GlassLight::studio());
+                            Ok(())
+                        }),
+                )
+        }),
+        WindowBackground::Opaque,
+    )?;
+    let frame = window.frame(
+        solor::layout::Size {
+            width: px(120.0),
+            height: px(80.0),
+        },
+        RasterScale::ONE,
+    )?;
+    let px_buf = frame.rgba.as_chunks::<4>().0;
+    let over_line = luma(px_buf[40 * 120 + 59]);
+    let beside_line = luma(px_buf[40 * 120 + 56]);
+    assert!(
+        (beside_line - over_line).abs() < 12.0,
+        "regular glass interior should smoothly diffuse a 2px dark stripe without sharp double-exposure ghosting: over={over_line:.1}, beside={beside_line:.1}"
+    );
+
+    // 2. Opposite NW and SE diagonal corners both gleam brighter than perpendicular NE and SW corners.
+    let uniform = render_glass_over_backdrop(
+        LiquidGlass::regular().radius(px(16.0)),
+        GlassLight::studio(),
+        rgb(0x585c66),
+        rgb(0x585c66),
+    )?;
+    let corner_peak =
+        |xs: std::ops::RangeInclusive<usize>, ys: std::ops::RangeInclusive<usize>| -> f32 {
+            let mut best = 0.0_f32;
+            for y in ys {
+                for x in xs.clone() {
+                    best = best.max(luma(uniform[y * 120 + x]));
+                }
+            }
+            best
+        };
+    let nw = corner_peak(23..=27, 19..=23);
+    let se = corner_peak(93..=97, 57..=61);
+    let ne = corner_peak(93..=97, 19..=23);
+    let sw = corner_peak(23..=27, 57..=61);
+    assert!(
+        nw > ne + 15.0 && se > ne + 10.0 && se > sw + 10.0,
+        "studio diagonal rim should highlight both NW ({nw:.1}) and SE ({se:.1}) over NE ({ne:.1}) and SW ({sw:.1})"
+    );
+    Ok(())
+}
+
+#[test]
+fn stretched_convex_lens_tapers_into_elliptical_droplet_with_clean_exterior() -> Result<()> {
+    let base_lens = LiquidGlass::clear()
+        .lens()
+        .frost(0.0)
+        .bevel(px(12.0))
+        .refraction(px(6.0))
+        .rim_light(0.85)
+        .tint(Rgba::new(255, 255, 255, 18));
+    let stretched_params =
+        LiquidGlass::with_stretch_params(base_lens.params(GlassLight::studio()), 1.80);
+
+    let size = solor::layout::Size {
+        width: px(160.0),
+        height: px(80.0),
+    };
+    let render_with = |params: [f32; 4]| -> Result<Vec<[u8; 4]>> {
+        let shader = base_lens.into_shader();
+        let cpu = LiquidGlass::cpu_filter();
+        let mut win = CpuWindow::mount_with_background(
+            Ui::new(),
+            component(move |_| {
+                let shader = shader.clone();
+                let cpu = cpu.clone();
+                div()
+                    .w_full()
+                    .h_full()
+                    .relative()
+                    .bg(rgb(0x101824))
+                    .child(
+                        div()
+                            .absolute()
+                            .left(px(0.0))
+                            .top(px(20.0))
+                            .w(px(160.0))
+                            .h(px(40.0))
+                            .bg(rgb(0xd8e0f0)),
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .left(px(10.0))
+                            .top(px(18.0))
+                            .w(px(140.0))
+                            .h(px(44.0))
+                            .paint(move |cx| {
+                                cx.backdrop_effect_with_cpu(shader.clone(), params, cpu.clone());
+                                Ok(())
+                            }),
+                    )
+            }),
+            WindowBackground::Opaque,
+        )?;
+        let f = win.frame(size, RasterScale::ONE)?;
+        Ok(f.rgba.as_chunks::<4>().0.to_vec())
+    };
+
+    let unstretched = render_with(base_lens.params(GlassLight::studio()))?;
+    let stretched = render_with(stretched_params)?;
+
+    // Pixel (22, 22) is (dx=12, dy=4) inside the 140x44 box at (10, 18):
+    // - Inside a circular 22px end-cap (circle chord reaches x = 10 + 22 - sqrt(22^2 - 18^2) = 19.4 < 22).
+    // - Outside a 1.8x elliptical water-drop nose (ellipse chord starts at x = 10 + 39.6*(1 - 12.64/22) = 26.8 > 22).
+    let bar_bg = [0xd8, 0xe0, 0xf0, 0xff];
+    assert_ne!(
+        unstretched[22 * 160 + 22],
+        bar_bg,
+        "unstretched capsule corner should cover (22, 22)"
+    );
+    assert_eq!(
+        stretched[22 * 160 + 22],
+        bar_bg,
+        "1.8x elliptical droplet nose should taper cleanly past (22, 22)"
+    );
+    // Meanwhile the midline nose tip at (13, 40) (3px inside left tip at y = center) stays inside the droplet!
+    assert_ne!(
+        stretched[40 * 160 + 13],
+        bar_bg,
+        "midline tip of elliptical droplet nose must reach full horizontal width"
+    );
+    Ok(())
+}
+
+#[test]
+fn medium_frost_bar_preserves_chromatic_rose_rim_and_two_component_s_curve_edge() -> Result<()> {
+    let track_glass = LiquidGlass::regular()
+        .pill()
+        .frost(0.32)
+        .bevel(px(19.0))
+        .refraction(px(22.5))
+        .dispersion(0.0)
+        .rim_light(0.62)
+        .saturation(1.10)
+        .dark(true)
+        .tint(Rgba::new(196, 202, 214, 28));
+
+    let mut window = CpuWindow::mount_with_background(
+        Ui::new(),
+        component(move |_| {
+            div()
+                .w_full()
+                .h_full()
+                .relative()
+                .bg(rgb(0x0d1b2a))
+                // Crimson circle orb crossing diagonally behind the navigation bar track.
+                .child(
+                    div()
+                        .absolute()
+                        .left(px(90.0))
+                        .top(px(-20.0))
+                        .w(px(200.0))
+                        .h(px(200.0))
+                        .rounded(px(999.0))
+                        .bg(rgb(0x99445c)),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .left(px(16.0))
+                        .top(px(20.0))
+                        .w(px(208.0))
+                        .h(px(60.0))
+                        .paint(move |cx| {
+                            track_glass.paint(cx, GlassLight::studio());
+                            Ok(())
+                        }),
+                )
+        }),
+        WindowBackground::Opaque,
+    )?;
+
+    let size = solor::layout::Size {
+        width: px(240.0),
+        height: px(100.0),
+    };
+    let frame = window.frame(size, RasterScale(3.0))?;
+    assert_eq!(
+        frame.size,
+        DeviceSize {
+            width: 720,
+            height: 300
+        }
+    );
+    let px_buf = frame.rgba.as_chunks::<4>().0;
+
+    // 1. Top & bottom outer rims over the crimson orb (x = 540 = 180pt) must stay flush,
+    //    luminous, symmetrical, and saturated rose-pink (no chalky gray wash or dark outer dip).
+    let top_rim = px_buf[60 * 720 + 540];
+    let top_in1 = px_buf[61 * 720 + 540];
+    let interior = px_buf[150 * 720 + 540];
+    let bot_in1 = px_buf[238 * 720 + 540];
+    let bot_rim = px_buf[239 * 720 + 540];
+
+    assert!(
+        top_rim[0] >= 225 && i32::from(top_rim[0]) - i32::from(top_rim[1]) >= 95,
+        "top rim over crimson ({top_rim:?}) should glow saturated rose-pink without white wash"
+    );
+    assert!(
+        bot_rim[0] >= 220 && i32::from(bot_rim[0]) - i32::from(bot_rim[1]) >= 95,
+        "bottom rim over crimson ({bot_rim:?}) should glow saturated rose-pink symmetrically"
+    );
+    assert!(
+        top_rim[0] >= top_in1[0] && bot_rim[0] >= bot_in1[0],
+        "frosted outer rim must peak flush at outer row (top={top_rim:?} vs {top_in1:?}, bot={bot_rim:?} vs {bot_in1:?})"
+    );
+    assert!(
+        (i32::from(top_rim[0]) - i32::from(bot_rim[0])).abs() <= 12,
+        "top ({top_rim:?}) and bottom ({bot_rim:?}) horizontal rims must stay symmetrical"
+    );
+    // Smooth ~4pt (12px at 3x) inner Fresnel glow tapers gently above the interior value.
+    let inner_fresnel = px_buf[66 * 720 + 540];
+    assert!(
+        inner_fresnel[0] > interior[0] + 3 && inner_fresnel[0] < top_rim[0] - 20,
+        "inner Fresnel at 2pt depth ({inner_fresnel:?}) should taper smoothly between rim ({top_rim:?}) and interior ({interior:?})"
+    );
+
+    // 2. Across the diagonal navy-to-crimson orb edge inside the bar, both the wide frosted halo
+    //    AND the crisp refracted step (~24% sharp component) remain visible and bend inward at top.
+    let find_steepest_x = |y: usize| -> (usize, i32) {
+        let mut best_x = 240;
+        let mut best_jump = 0_i32;
+        for x in 220..360 {
+            let jump = i32::from(px_buf[y * 720 + x + 3][0]) - i32::from(px_buf[y * 720 + x][0]);
+            if jump > best_jump {
+                best_jump = jump;
+                best_x = x;
+            }
+        }
+        (best_x, best_jump)
+    };
+    let (mid_step_x, mid_jump) = find_steepest_x(150);
+    let (top_step_x, top_jump) = find_steepest_x(64);
+    assert!(
+        mid_jump >= 24 && top_jump >= 28,
+        "two-component medium frost should retain crisp refracted orb step inside bar (mid_jump={mid_jump}, top_jump={top_jump})"
+    );
+    // Wide frosted halo spreads crimson glow > 20px left of the crisp midline step.
+    let halo_left = px_buf[150 * 720 + mid_step_x - 24][0];
+    let far_navy = px_buf[150 * 720 + 150][0];
+    assert!(
+        halo_left > far_navy + 15,
+        "wide frosted halo 24px left of sharp step (R={halo_left}) should glow above far navy (R={far_navy})"
+    );
+    // At y=64 (near top rim), the unbent circle chord is further right than y=150? Wait: circle center is
+    // at (190pt, 80pt) = (570px, 240px), radius = 300px, so x_edge(y) = 570 - sqrt(300^2 - (240 - y)^2)
+    // DECREASES as y increases from 60 to 240! Inward (+y) top refraction therefore pulls the step LEFT (< unbent x_edge(64)).
+    let unbent_top_x =
+        (570.0 - (300.0_f32 * 300.0 - (240.0 - 64.0) * (240.0 - 64.0)).sqrt()) as isize;
+    assert!(
+        (top_step_x as isize) < unbent_top_x - 18,
+        "top bevel meniscus should bend orb contour inward by >6pt (top_step_x={top_step_x}, unbent_top_x={unbent_top_x})"
+    );
+    Ok(())
+}
+
+#[test]
+fn droplet_cutout_and_content_prism_stretch_text_to_rim_without_exterior_guillotine() -> Result<()>
+{
+    let cutout_shader = LiquidGlass::droplet_cutout_shader();
+    let content_shader = LiquidGlass::droplet_content_shader();
+    // Droplet occupies (40..140, 10..70) -> center (90, 40), half (50, 30), radius = 30.
+    let cutout_params = [90.0_f32, 40.0, 50.0, 30.0];
+    let content_params = [1.0_f32, 15.5, 10.2, 2.3];
+
+    let mut window = CpuWindow::mount_with_background(
+        Ui::new(),
+        component(move |_| {
+            let cutout_shader = cutout_shader.clone();
+            let content_shader = content_shader.clone();
+            div()
+                .w_full()
+                .h_full()
+                .relative()
+                .bg(rgb(0xf4f4fb))
+                // 1. Exterior unselected black bar spanning x=20..80 at y=66 (near bottom, where the
+                //    circular capsule chord at dy=26 only starts at x = 90 - 20 - sqrt(30^2 - 26^2) = 55!).
+                //    A vertical rectangle guillotine at x=40 would chop x=44..52, whereas curved cutout keeps it!
+                .child(
+                    div()
+                        .absolute()
+                        .left(px(0.0))
+                        .top(px(0.0))
+                        .w(px(180.0))
+                        .h(px(80.0))
+                        .child(solor::subtree_filter_with_params(
+                            div()
+                                .absolute()
+                                .left(px(20.0))
+                                .top(px(65.0))
+                                .w(px(60.0))
+                                .h(px(3.0))
+                                .bg(rgb(0x111118)),
+                            cutout_shader,
+                            cutout_params,
+                            LiquidGlass::apply_droplet_cutout_cpu,
+                        )),
+                )
+                // 2. Interior selected blue glyph stroke at x=50..53 (10..13pt inside left rim x=40, midline y=38..42)
+                //    plus a centered glyph stroke at x=88..92 (deep interior).
+                .child(
+                    div()
+                        .absolute()
+                        .left(px(40.0))
+                        .top(px(10.0))
+                        .w(px(100.0))
+                        .h(px(60.0))
+                        .child(solor::subtree_filter_with_params(
+                            div()
+                                .w_full()
+                                .h_full()
+                                .relative()
+                                .child(
+                                    div()
+                                        .absolute()
+                                        .left(px(10.0))
+                                        .top(px(28.0))
+                                        .w(px(3.0))
+                                        .h(px(4.0))
+                                        .bg(rgb(0x007aff)),
+                                )
+                                .child(
+                                    div()
+                                        .absolute()
+                                        .left(px(48.0))
+                                        .top(px(28.0))
+                                        .w(px(4.0))
+                                        .h(px(4.0))
+                                        .bg(rgb(0x007aff)),
+                                ),
+                            content_shader,
+                            content_params,
+                            LiquidGlass::apply_droplet_content_cpu,
+                        )),
+                )
+        }),
+        WindowBackground::Opaque,
+    )?;
+
+    let size = solor::layout::Size {
+        width: px(180.0),
+        height: px(80.0),
+    };
+    let frame = window.frame(size, RasterScale::ONE)?;
+    let px_buf = frame.rgba.as_chunks::<4>().0;
+
+    // 1. Pixel (48, 66) sits right under the curved lower-left belly of the droplet (outside the
+    //    capsule arc, even though 48 > droplet left tip 40!) and must remain crisp black!
+    let tucked_under_belly = px_buf[66 * 180 + 48];
+    assert_eq!(
+        tucked_under_belly,
+        [0x11, 0x11, 0x18, 0xff],
+        "curved exterior cutout must preserve unselected glyphs tucked under droplet shoulder"
+    );
+    // Pixel (70, 66) sits inside the droplet bottom and must be cleanly cut out to background.
+    assert_eq!(
+        px_buf[66 * 180 + 70],
+        [0xf4, 0xf4, 0xfb, 0xff],
+        "curved exterior cutout must erase unselected glyphs inside droplet"
+    );
+
+    // 2. The blue stroke originally at local x=10..13 (window x=50..53) must stretch outward
+    //    radially toward the left rim (window x=42..49): in Light Mode (`disp > 0`), its outer
+    //    rim-facing edge refracts into a warm golden-amber caustic while the stretched inner lobe
+    //    ahead of x=50 carries vivid blue/cyan chroma!
+    let outer_caustic = (42..=49)
+        .map(|x| px_buf[40 * 180 + x])
+        .max_by_key(|p| i32::from(p[0]) - i32::from(p[2]))
+        .unwrap();
+    assert!(
+        i32::from(outer_caustic[0]) > i32::from(outer_caustic[2]) + 35
+            && i32::from(outer_caustic[1]) > i32::from(outer_caustic[2]) + 30,
+        "outer rim-facing edge in Light Mode must refract into warm golden caustic (got {outer_caustic:?})"
+    );
+    let stretched_blue_core = (42..=49)
+        .map(|x| px_buf[40 * 180 + x])
+        .max_by_key(|p| i32::from(p[2]) - i32::from(p[0]))
+        .unwrap();
+    assert!(
+        i32::from(stretched_blue_core[2]) > i32::from(stretched_blue_core[0]) + 45,
+        "droplet content lens must stretch interior blue/cyan core outward ahead of x=50 (got {stretched_blue_core:?})"
+    );
+    // Meanwhile the centered glyph at window x=90 stays razor-sharp pure #007aff!
+    assert_eq!(
+        px_buf[40 * 180 + 90],
+        [0x00, 0x7a, 0xff, 0xff],
+        "centered droplet glyph must remain razor-sharp and undistorted"
+    );
+    Ok(())
+}
+
+#[test]
+fn capsule_buttons_preserve_saturated_rim_contact_hairline_and_hue_aware_press_shimmer()
+-> Result<()> {
+    let render_pill = |glass: LiquidGlass, light: GlassLight| -> Result<Vec<[u8; 4]>> {
+        let mut window = CpuWindow::mount_with_background(
+            Ui::new(),
+            component(move |_| {
+                div().w_full().h_full().relative().bg(rgb(0xc4dcf8)).child(
+                    div()
+                        .absolute()
+                        .left(px(16.0))
+                        .top(px(16.0))
+                        .w(px(108.0))
+                        .h(px(40.0))
+                        .paint(move |cx| {
+                            glass.paint(cx, light);
+                            Ok(())
+                        }),
+                )
+            }),
+            WindowBackground::Opaque,
+        )?;
+        let frame = window.frame(
+            solor::layout::Size {
+                width: px(140.0),
+                height: px(72.0),
+            },
+            RasterScale(3.0),
+        )?;
+        Ok(frame.rgba.as_chunks::<4>().0.to_vec())
+    };
+
+    let blue_pill = LiquidGlass::tinted(rgb(0x008dff))
+        .pill()
+        .frost(0.48)
+        .bevel(px(15.0))
+        .refraction(px(9.0))
+        .dispersion(0.18)
+        .tint(Rgba::new(0, 141, 255, 216))
+        .rim_light(0.86);
+    let rest_blue = render_pill(blue_pill, GlassLight::studio())?;
+    let w = 140 * 3;
+    // Pill spans x = 48..372, y = 48..168 (center x = 210, center y = 108).
+    let interior = rest_blue[108 * w + 210];
+    let top_hair = rest_blue[48 * w + 210];
+    let top_lip = (49..=52)
+        .map(|y| rest_blue[y * w + 210])
+        .max_by_key(|p| p[1])
+        .unwrap();
+    let left_hair = rest_blue[108 * w + 48];
+    let left_equator_in = rest_blue[108 * w + 53];
+
+    assert!(
+        top_lip[0] <= 8 && top_lip[1] >= 182 && top_lip[2] >= 248,
+        "blue capsule top specular lip ({top_lip:?}) must glow saturated electric cyan-blue without chalky white wash"
+    );
+    assert!(
+        top_hair[1] < interior[1] && left_hair[1] < interior[1] - 8,
+        "blue capsule perimeter must have a crisp dark grazing contact hairline (top_hair={top_hair:?}, left_hair={left_hair:?}, interior={interior:?})"
+    );
+    assert!(
+        (i32::from(left_equator_in[1]) - i32::from(interior[1])).abs() <= 6,
+        "capsule horizontal equator ({left_equator_in:?}) must stay free of artificial vertical-wall specular stripes vs interior ({interior:?})"
+    );
+
+    // Under active press, blue capsule blooms into a bright sky-cyan inner pool while red
+    // destructive capsule blooms warm coral-red without turning bubblegum pink.
+    let pressed_blue = render_pill(blue_pill, GlassLight::at(0.5, 0.5).press_glow(0.85))?;
+    let blue_center = pressed_blue[108 * w + 210];
+    assert!(
+        blue_center[0] >= 80 && blue_center[1] >= 190 && blue_center[2] == 255,
+        "pressed blue capsule center ({blue_center:?}) should bloom luminous sky-cyan"
+    );
+
+    let red_pill = LiquidGlass::tinted(rgb(0xff3b30))
+        .pill()
+        .frost(0.48)
+        .bevel(px(15.0))
+        .refraction(px(9.0))
+        .dispersion(0.18)
+        .tint(Rgba::new(255, 59, 48, 216))
+        .rim_light(0.86);
+    let pressed_red = render_pill(red_pill, GlassLight::at(0.5, 0.5).press_glow(0.85))?;
+    let red_center = pressed_red[108 * w + 210];
+    assert!(
+        red_center[0] >= 250
+            && (80..=125).contains(&red_center[1])
+            && i32::from(red_center[0]) - i32::from(red_center[2]) >= 145,
+        "pressed red capsule center ({red_center:?}) should glow warm fiery coral without pink desaturation"
+    );
+    Ok(())
+}

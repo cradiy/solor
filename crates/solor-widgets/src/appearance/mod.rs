@@ -25,7 +25,8 @@ use solor::{
 pub(crate) use backdrop::attach_surface_backdrop;
 pub use backdrop::{
     BackdropCursorLightParamsFn, BackdropFadeParamsFn, BackdropLightParamsFn, BackdropMotion,
-    BackdropRadiusParamsFn, SurfaceBackdrop,
+    BackdropRadiusParamsFn, BackdropStretchParamsFn, DropletOverlay, SubtreeCpuFilterFn,
+    SurfaceBackdrop,
 };
 
 pub use calendar::{

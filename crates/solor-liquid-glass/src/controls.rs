@@ -19,7 +19,7 @@ use solor_widgets::{
 
 use crate::{
     LiquidGlassTheme,
-    palette::{TRANSPARENT, pill_surface_tint},
+    palette::{TRANSPARENT, pill_surface_tint, vibrant_button_accent},
 };
 
 impl LiquidGlassTheme {
@@ -32,6 +32,46 @@ impl LiquidGlassTheme {
         let p = self.base.neutral_palette();
         let is_dark = self.mode.is_dark();
 
+        let icon_only = !spec.has_label && spec.has_icon;
+        let (height, pad_x, gap, font_size, icon_size) = match spec.size {
+            ControlSize::Sm => (
+                px(32.0),
+                px(13.0),
+                px(6.0),
+                px(13.5),
+                if icon_only { px(17.0) } else { px(15.0) },
+            ),
+            ControlSize::Md => (
+                px(40.0),
+                px(18.0),
+                px(8.0),
+                px(16.0),
+                if icon_only { px(21.0) } else { px(17.5) },
+            ),
+            ControlSize::Lg => (
+                px(48.0),
+                px(22.0),
+                px(10.0),
+                px(17.5),
+                if icon_only { px(24.0) } else { px(20.0) },
+            ),
+        };
+        let h_pad = if icon_only {
+            px(((height.get() - icon_size.get()) * 0.5).max(0.0))
+        } else {
+            pad_x
+        };
+        style.height = height.into();
+        style.padding = Edges {
+            top: px(0.0),
+            right: h_pad,
+            bottom: px(0.0),
+            left: h_pad,
+        };
+        style.gap = gap;
+        style.label_size = font_size;
+        style.label_weight = 400;
+        style.icon_size = icon_size;
         style.radius = Corners::all(px(999.0));
         style.transform = Rc::from([]);
 
@@ -71,40 +111,80 @@ impl LiquidGlassTheme {
             return style;
         }
 
+        let pressed_neutral_fg = color_with_alpha(p.foreground, if is_dark { 0.90 } else { 0.56 });
         let (glass, fg) = match spec.variant {
-            Some("primary" | "filled") => (
-                LiquidGlass::tinted(self.accent)
-                    .pill()
-                    .rim_light(0.0)
-                    .dark(is_dark),
-                rgb(0xffffff),
-            ),
-            Some("destructive") => (
-                LiquidGlass::tinted(if is_dark {
-                    rgb(0xff453a)
+            Some("primary" | "filled") => {
+                let tone = vibrant_button_accent(self.accent, is_dark);
+                (
+                    LiquidGlass::tinted(tone)
+                        .pill()
+                        .frost(0.48)
+                        .bevel(px(15.0))
+                        .refraction(px(9.0))
+                        .dispersion(0.18)
+                        .tint(Rgba::new(
+                            tone.red,
+                            tone.green,
+                            tone.blue,
+                            if is_dark { 232 } else { 226 },
+                        ))
+                        .rim_light(if is_dark { 0.76 } else { 0.82 })
+                        .dark(is_dark),
+                    rgb(0xffffff),
+                )
+            }
+            Some("destructive") => {
+                let tone = if is_dark {
+                    rgb(0xff4238)
                 } else {
-                    rgb(0xff3b30)
-                })
-                .pill()
-                .rim_light(0.0)
-                .dark(is_dark),
-                rgb(0xffffff),
-            ),
+                    rgb(0xff382e)
+                };
+                (
+                    LiquidGlass::tinted(tone)
+                        .pill()
+                        .frost(0.48)
+                        .bevel(px(15.0))
+                        .refraction(px(9.0))
+                        .dispersion(0.18)
+                        .tint(Rgba::new(
+                            tone.red,
+                            tone.green,
+                            tone.blue,
+                            if is_dark { 234 } else { 228 },
+                        ))
+                        .rim_light(if is_dark { 0.76 } else { 0.82 })
+                        .dark(is_dark),
+                    rgb(0xffffff),
+                )
+            }
             Some("clear") => (
                 LiquidGlass::clear()
                     .pill()
-                    .frost(0.04)
-                    .refraction(px(10.0))
-                    .dispersion(0.48)
-                    .rim_light(0.0)
-                    .tint(rgba(if is_dark { 0xffffff38 } else { 0xffffff6c }))
+                    .frost(0.0)
+                    .bevel(px(14.0))
+                    .refraction(px(13.5))
+                    .dispersion(0.32)
+                    .magnification(0.03)
+                    .rim_light(if is_dark { 0.68 } else { 0.64 })
+                    .tint(rgba(if is_dark { 0xffffff08 } else { 0xffffff0e }))
                     .dark(is_dark),
-                p.foreground,
+                if state.pressed {
+                    pressed_neutral_fg
+                } else {
+                    p.foreground
+                },
             ),
-            _ => (self.pill_surface_glass().rim_light(0.0), p.foreground),
+            _ => (
+                self.pill_surface_glass(),
+                if state.pressed {
+                    pressed_neutral_fg
+                } else {
+                    p.foreground
+                },
+            ),
         };
 
-        let backdrop = self.backdrop(glass, GlassLight::studio(), 1.0);
+        let backdrop = self.interactive_backdrop(glass, GlassLight::studio(), 1.0);
 
         style.bg = Fill::Solid(TRANSPARENT);
         style.border_width = px(0.0);
@@ -125,13 +205,13 @@ impl LiquidGlassTheme {
 
         if matches!(spec.variant, Some("elevated" | "glass")) {
             let light = GlassLight::studio();
-            style.radius = Corners::all(px(22.0));
+            style.radius = Corners::all(px(24.0));
             style.bg = Fill::Solid(TRANSPARENT);
             style.border_width = px(0.0);
             style.border_style = BorderStyle::None;
             style.border_fill = Fill::Solid(TRANSPARENT);
             style.shadows = Rc::clone(&self.elevation_shadows);
-            style.backdrop = Some(self.backdrop(self.card_glass(px(22.0)), light, 1.0));
+            style.backdrop = Some(self.backdrop(self.card_glass(px(24.0)), light, 1.0));
         } else {
             style.radius = Corners::all(px(16.0));
         }
@@ -222,20 +302,23 @@ impl LiquidGlassTheme {
                     rgb(0x34c759)
                 }
             } else if is_dark {
-                rgba(0x7878805c)
+                rgba(0xebebf542)
             } else {
-                rgba(0x78788038)
+                rgba(0x3c3c4348)
             };
             style.track_bg = Fill::Solid(track_fill);
 
             style.thumb_bg = Fill::Solid(rgb(0xffffff));
             style.thumb_shadows = Rc::clone(&self.control_shadows);
             style.thumb_backdrop = None;
-            style.thumb_lens_backdrop = Some(self.backdrop(
-                self.lens_glass(px(16.0), px(11.0)),
-                GlassLight::studio().press_glow(0.22),
-                1.55,
-            ));
+            style.thumb_lens_backdrop = Some(
+                self.interactive_backdrop(
+                    self.lens_glass(px(11.0), px(4.2)),
+                    GlassLight::studio(),
+                    1.50,
+                )
+                .with_scale_xy(1.50, 1.68),
+            );
         }
         style
     }
@@ -245,6 +328,7 @@ impl LiquidGlassTheme {
         let p = self.base.neutral_palette();
         let is_dark = self.mode.is_dark();
 
+        style.selection_bg = color_with_alpha(self.accent, if is_dark { 0.32 } else { 0.22 });
         if spec.multiline {
             style.radius = Corners::all(px(14.0));
             style.backdrop = None;
@@ -288,24 +372,24 @@ impl LiquidGlassTheme {
         style.bg = Fill::Solid(TRANSPARENT);
         style.shadows = Rc::clone(&self.control_shadows);
         style.placeholder_color = color_with_alpha(p.foreground, if is_dark { 0.62 } else { 0.56 });
-        style.backdrop =
-            Some(self.backdrop(self.field_glass(px(999.0)), GlassLight::studio(), 1.0));
+        style.backdrop = Some(self.backdrop(
+            self.field_glass(px(999.0), active_focus),
+            GlassLight::studio(),
+            1.0,
+        ));
         if active_focus {
-            let ring_color = if invalid { p.error } else { self.accent };
             style.border_fill = Fill::Solid(if invalid {
                 p.error
             } else {
-                color_with_alpha(self.accent, if is_dark { 0.72 } else { 0.65 })
+                rgba(if is_dark { 0xffffff38 } else { 0xffffff88 })
             });
-            style.focus_ring =
-                FocusRingStyle::solid(color_with_alpha(ring_color, 0.28), px(2.5), px(1.0));
         } else {
             let border_color = if invalid {
                 p.error
             } else if state.hovered {
-                rgba(if is_dark { 0xffffff2c } else { 0x0f172a22 })
+                rgba(if is_dark { 0xffffff22 } else { 0x0f172a18 })
             } else {
-                rgba(if is_dark { 0xffffff1c } else { 0x0f172a16 })
+                rgba(if is_dark { 0xffffff12 } else { 0x0f172a0c })
             };
             style.border_fill = Fill::Solid(border_color);
         }
@@ -346,7 +430,7 @@ impl LiquidGlassTheme {
                     .bevel(px(9.0))
                     .refraction(px(6.0))
                     .dispersion(0.24)
-                    .rim_light(0.0)
+                    .rim_light(if is_dark { 0.64 } else { 0.70 })
                     .dark(is_dark)
             }
         };
@@ -409,13 +493,13 @@ impl LiquidGlassTheme {
         let is_dark = self.mode.is_dark();
 
         let (height, track_h, thumb_w, thumb_h) = match spec.size {
-            ControlSize::Sm => (px(30.0), px(6.0), px(26.0), px(14.0)),
-            ControlSize::Md => (px(36.0), px(8.0), px(34.0), px(18.0)),
-            ControlSize::Lg => (px(44.0), px(11.0), px(44.0), px(23.0)),
+            ControlSize::Sm => (px(30.0), px(4.5), px(27.0), px(16.0)),
+            ControlSize::Md => (px(36.0), px(6.0), px(35.0), px(21.0)),
+            ControlSize::Lg => (px(44.0), px(8.0), px(44.0), px(26.0)),
         };
         style.height = height.into();
         style.track_height = track_h;
-        style.track_bg = Fill::Solid(rgba(if is_dark { 0xffffff28 } else { 0x78788038 }));
+        style.track_bg = Fill::Solid(rgba(if is_dark { 0xebebf538 } else { 0x3c3c4338 }));
         style.inset_thumb = true;
         style.thumb_width = thumb_w;
         style.thumb_height = thumb_h;
@@ -428,10 +512,10 @@ impl LiquidGlassTheme {
             style.thumb_bg = Fill::Solid(rgb(0xffffff));
             style.thumb_shadows = Rc::clone(&self.control_shadows);
             style.thumb_backdrop = None;
-            style.thumb_lens_backdrop = Some(self.backdrop(
-                self.lens_glass(px(15.0), px(9.5)),
-                GlassLight::studio().press_glow(0.20),
-                1.65,
+            style.thumb_lens_backdrop = Some(self.interactive_backdrop(
+                self.lens_glass(px(12.0), px(4.8)),
+                GlassLight::studio(),
+                1.64,
             ));
         }
         style
@@ -477,43 +561,53 @@ impl LiquidGlassTheme {
 
         let is_primary = matches!(spec.variant, Some("primary" | "tinted" | "filled"));
         let (base_glass, merged_glass, fg) = if is_primary {
-            let tint = Rgba::new(self.accent.red, self.accent.green, self.accent.blue, 212);
+            let tone = vibrant_button_accent(self.accent, is_dark);
+            let tint = Rgba::new(
+                tone.red,
+                tone.green,
+                tone.blue,
+                if is_dark { 220 } else { 216 },
+            );
+            let rim = if is_dark { 0.72 } else { 0.78 };
             (
-                LiquidGlass::tinted(self.accent)
+                LiquidGlass::tinted(tone)
                     .pill()
+                    .frost(0.48)
+                    .tint(tint)
                     .dark(is_dark)
-                    .rim_light(0.0),
+                    .rim_light(rim),
                 LiquidGlass::regular()
                     .pill()
-                    .frost(0.20)
+                    .frost(0.48)
                     .bevel(px(14.0))
-                    .refraction(px(7.0))
-                    .dispersion(0.26)
-                    .rim_light(0.0)
-                    .saturation(1.25)
+                    .refraction(px(7.5))
+                    .dispersion(0.20)
+                    .rim_light(rim)
+                    .saturation(1.36)
                     .dark(is_dark)
                     .tint(tint),
                 rgb(0xffffff),
             )
         } else {
             let tint = pill_surface_tint(is_dark);
+            let rim = if is_dark { 0.72 } else { 0.78 };
             (
-                self.pill_surface_glass().rim_light(0.0),
+                self.pill_surface_glass(),
                 LiquidGlass::regular()
                     .pill()
-                    .frost(0.55)
+                    .frost(0.56)
                     .bevel(px(14.0))
-                    .refraction(px(7.0))
-                    .dispersion(0.26)
-                    .rim_light(0.0)
-                    .saturation(1.25)
+                    .refraction(px(7.5))
+                    .dispersion(0.22)
+                    .rim_light(rim)
+                    .saturation(1.28)
                     .dark(is_dark)
                     .tint(tint),
                 p.foreground,
             )
         };
 
-        let make_bd = |g: LiquidGlass| self.backdrop(g, GlassLight::studio(), 1.0);
+        let make_bd = |g: LiquidGlass| self.interactive_backdrop(g, GlassLight::studio(), 1.0);
         style.bg = Fill::Solid(TRANSPARENT);
         style.droplet_bg = Fill::Solid(TRANSPARENT);
         style.merged_bg = Fill::Solid(TRANSPARENT);
@@ -599,30 +693,31 @@ impl LiquidGlassTheme {
             .refraction(px(11.0))
             .dispersion(0.45)
             .magnification(0.10)
-            .rim_light(0.0)
+            .rim_light(if is_dark { 0.88 } else { 0.96 })
             .dark(is_dark)
-            .tint(rgba(if is_dark { 0xffffff28 } else { 0xffffff34 }));
+            .tint(rgba(if is_dark { 0xffffff22 } else { 0xffffff30 }));
         let success_glass = if is_neutral && is_dark {
             self.regular_glass(px(999.0))
                 .tint(Rgba::new(255, 255, 255, 238))
         } else if is_neutral {
-            LiquidGlass::tinted(rgb(0x0f172a))
+            LiquidGlass::tinted(rgb(0x14171f))
                 .pill()
-                .rim_light(0.0)
+                .rim_light(0.56)
                 .dark(false)
         } else {
             LiquidGlass::tinted(self.accent)
                 .pill()
-                .rim_light(0.0)
+                .rim_light(if is_dark { 0.68 } else { 0.74 })
                 .dark(is_dark)
         };
 
         style.thumb_shadows = Rc::clone(&self.control_shadows);
         style.thumb_resting_backdrop =
-            Some(self.backdrop(resting_glass, GlassLight::studio(), 1.0));
-        style.thumb_lens_backdrop = Some(self.backdrop(lens_glass, GlassLight::studio(), 1.0));
+            Some(self.interactive_backdrop(resting_glass, GlassLight::studio(), 1.0));
+        style.thumb_lens_backdrop =
+            Some(self.interactive_backdrop(lens_glass, GlassLight::studio(), 1.0));
         style.thumb_success_backdrop =
-            Some(self.backdrop(success_glass, GlassLight::studio(), 1.0));
+            Some(self.interactive_backdrop(success_glass, GlassLight::studio(), 1.0));
         style
     }
 

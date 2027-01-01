@@ -43,7 +43,7 @@ pub(super) fn sd_round_box_with_grad(
     let sy = if py < 0.0 { -1.0 } else { 1.0 };
     let qx = px.abs() - bx + r;
     let qy = py.abs() - by + r;
-    if qx > 0.0 && qy > 0.0 {
+    if qx > 0.0 && qy >= 0.0 {
         let len = (qx * qx + qy * qy).sqrt();
         let dist = len - r;
         if len > 1e-6 {
@@ -160,20 +160,26 @@ pub(super) fn sample_clamped_rgb_opaque(
 }
 
 #[inline]
+#[allow(clippy::too_many_arguments)]
 pub(super) fn finish_glass_base(
     rgb: &mut [f32; 3],
+    dark_lift_gain: f32,
     tint_rgb: [f32; 3],
+    dye_trans: [f32; 3],
     bg_alpha: f32,
     saturation: f32,
     tint_mix: f32,
     top_sheen: f32,
 ) {
+    let max_c = rgb[0].max(rgb[1]).max(rgb[2]);
+    let dark_lift = 1.0 + dark_lift_gain * (1.0 - max_c * 0.65);
     for c in 0..3 {
-        rgb[c] = tint_rgb[c] + (rgb[c] - tint_rgb[c]) * bg_alpha;
+        let lifted = (rgb[c] * dark_lift).clamp(0.0, 1.0);
+        rgb[c] = tint_rgb[c] + (lifted - tint_rgb[c]) * bg_alpha;
     }
     let luma = 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2];
     for c in 0..3 {
-        let sat = (luma + (rgb[c] - luma) * saturation).clamp(0.0, 1.0);
+        let sat = (luma + (rgb[c] - luma) * saturation).clamp(0.0, 1.0) * dye_trans[c];
         rgb[c] = (sat + (tint_rgb[c] - sat) * tint_mix + top_sheen).clamp(0.0, 1.0);
     }
 }
@@ -186,15 +192,24 @@ pub(super) fn apply_press_glow(
     press_cx: f32,
     press_cy: f32,
     inv_glow_r_sq: f32,
-    glow_gain: f32,
+    glow_gains: [f32; 2],
 ) {
     let pdx = pos_x - press_cx;
     let pdy = pos_y - press_cy;
     let falloff = (-(pdx * pdx + pdy * pdy) * inv_glow_r_sq).exp();
-    let g_at = glow_gain * falloff;
+    let g_at = glow_gains[0] * falloff;
+    let warm_dom = ((rgb[0] - rgb[1].max(rgb[2])) * 1.45).clamp(0.0, 1.0);
+    let cool_dom = ((rgb[2] - rgb[0]) * 1.25).clamp(0.0, 1.0);
+    let shimmer_tint = [
+        (0.96 + (0.82 - 0.96) * cool_dom) + (1.0 - (0.96 + (0.82 - 0.96) * cool_dom)) * warm_dom,
+        (0.99 + (0.95 - 0.99) * cool_dom) + (0.44 - (0.99 + (0.95 - 0.99) * cool_dom)) * warm_dom,
+        1.0 + (0.40 - 1.0) * warm_dom,
+    ];
+    let bloom = glow_gains[1] * (1.0 - warm_dom * 0.52) * falloff;
     let lum = (0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2]).max(1e-4);
     let ratio = lum.clamp(1e-4, 1.0).powf(1.0 / (1.0 + g_at)) / lum;
-    for c in &mut *rgb {
-        *c = (*c * ratio).clamp(0.0, 1.0);
+    for (c, &tint_c) in rgb.iter_mut().zip(&shimmer_tint) {
+        let lifted = (*c * ratio).clamp(0.0, 1.0);
+        *c = (lifted + (1.0 - lifted) * tint_c * bloom).clamp(0.0, 1.0);
     }
 }

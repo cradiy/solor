@@ -1,17 +1,19 @@
 //! Dedicated cross-platform showcase for every Liquid Glass widget in `solor-liquid-glass`.
 use anyhow::Result;
 use solor::{
-    Context, IntoElement, Length, Rgba, SharedString, Signal, SnapshotTransition, Styled, Ui,
-    color_stop, component, div,
+    AbsoluteLength, Context, IntoElement, Length, Rgba, SharedString, Signal, SnapshotTransition,
+    Styled, Ui, color_stop, component, div,
     layout::Origin,
-    linear_gradient, px, rgb, rgba, snapshot_transition,
+    linear_gradient,
+    platform::{ColorScheme, WindowHandle, WindowInsets},
+    px, rgb, rgba, snapshot_transition,
     style::{BoxShadow, Property},
     text,
     text::TextInputState,
 };
 use solor_effects::{CrossFade, WaveReveal};
 use solor_liquid_glass::{LiquidGlassTheme, dark_palette, light_palette};
-use solor_platform::{WindowOptions, run_window};
+use solor_platform::{WindowOptions, run_window_with};
 use solor_widgets::{
     Accordion, AccordionItem, ActionButton, ActionButtonPhase, AppBar, Badge, BadgeContent,
     BuiltinIcon, Button, ButtonGroup, ButtonGroupItem, Card, Checkbox, Counter, DateReel,
@@ -20,8 +22,14 @@ use solor_widgets::{
     Segment, Segmented, Select, SelectOption, SlideToConfirm, SlideToConfirmPhase, Slider,
     SliderRange, Switch, Tab, Tabs, Tag, TextInput, ThemeMode, Toast, ToastHandle, ToastHost,
     ToastKind, ToolbarItem, Tooltip, WidgetThemeRuntime, icon::IconSource, provide_widget_theme,
+    provide_window_insets,
 };
-use std::{cell::Cell, rc::Rc, time::Duration};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+    task::{Poll, Waker},
+    time::Duration,
+};
 
 const ACCENTS: [(&str, u32); 5] = [
     ("Blue", 0x007aff),
@@ -70,6 +78,12 @@ struct ShowcaseState {
     stop_slide_state: Signal<SlideToConfirmPhase>,
     counter_val: Signal<i64>,
     reel_val: Signal<DateReelValue>,
+    scene_scope: Signal<SharedString>,
+    scene_live: Signal<bool>,
+    scene_hdr: Signal<bool>,
+    scene_brilliance: Signal<f64>,
+    scene_search: Signal<TextInputState>,
+    scene_share_open: Signal<bool>,
 }
 
 impl ShowcaseState {
@@ -124,6 +138,12 @@ impl ShowcaseState {
             stop_slide_state: cx.signal(SlideToConfirmPhase::Idle),
             counter_val: cx.signal(1240),
             reel_val: cx.signal(DateReelValue::new(2026, 6, 15, 14, 30)),
+            scene_scope: cx.signal(SharedString::from("months")),
+            scene_live: cx.signal(true),
+            scene_hdr: cx.signal(false),
+            scene_brilliance: cx.signal(68.0),
+            scene_search: cx.signal(TextInputState::new("")),
+            scene_share_open: cx.signal(false),
         })
     }
 
@@ -285,11 +305,11 @@ fn atmospheric_backdrop(state: ShowcaseState) -> impl IntoElement {
             ),
         )
         .child(
-            div().absolute().left(px(64.0)).bottom(px(124.0)).child(
+            div().absolute().left(px(28.0)).bottom(px(80.0)).child(
                 text("REFRACTION · FROST · GEL INTERACTION")
-                    .text_size(px(30.0))
+                    .text_size(px(26.0))
                     .font_weight(800)
-                    .text_color(rgba(0x8899aa26)),
+                    .text_color(rgba(0x8899aa2c)),
             ),
         )
 }
@@ -336,6 +356,7 @@ fn buttons_card(state: ShowcaseState) -> impl IntoElement {
     Card::new()
         .variant("glass")
         .flex_1()
+        .min_w(px(320.0))
         .flex_shrink(0.0)
         .title("Action Pills & Buttons")
         .subtitle("Tinted, Regular, Clear, Destructive & Ghost chrome")
@@ -355,6 +376,12 @@ fn buttons_card(state: ShowcaseState) -> impl IntoElement {
                     Button::new("Clear")
                         .variant("clear")
                         .on_press(move |cx| state.record_press("Clear", cx)),
+                )
+                .child(
+                    Button::new("")
+                        .icon(BuiltinIcon::Search)
+                        .accessible_label("Search")
+                        .on_press(move |cx| state.record_press("Search", cx)),
                 )
                 .child(
                     Button::new("Destructive")
@@ -379,6 +406,7 @@ fn sliding_controls_card(state: ShowcaseState) -> impl IntoElement {
     Card::new()
         .variant("glass")
         .flex_1()
+        .min_w(px(320.0))
         .flex_shrink(0.0)
         .title("Sliding & Tactile Controls")
         .subtitle("Click or drag tabs for magnifying lens; hold Switch/Slider")
@@ -423,6 +451,7 @@ fn sliding_controls_card(state: ShowcaseState) -> impl IntoElement {
                 )
                 .child(
                     Slider::new(state.exposure)
+                        .accessible_label("Exposure")
                         .w_full()
                         .range(SliderRange::new(0.0, 100.0, None).unwrap()),
                 ),
@@ -450,6 +479,7 @@ fn sliding_controls_card(state: ShowcaseState) -> impl IntoElement {
                 )
                 .child(
                     Slider::new(state.depth)
+                        .accessible_label("Refraction Depth")
                         .w_full()
                         .range(SliderRange::new(0.0, 100.0, None).unwrap()),
                 ),
@@ -611,6 +641,7 @@ fn overlays_and_toolbar_card(state: ShowcaseState, toast_handle: ToastHandle) ->
     Card::new()
         .variant("glass")
         .flex_1()
+        .min_w(px(320.0))
         .flex_shrink(0.0)
         .title("Toolbars & Glass Overlays")
         .subtitle("Toolbar, Popover, Menu, Dropdown, Select, Tooltip, Toast & Dialog")
@@ -693,6 +724,7 @@ fn hierarchy_card(state: ShowcaseState) -> impl IntoElement {
     Card::new()
         .variant("glass")
         .flex_1()
+        .min_w(px(320.0))
         .flex_shrink(0.0)
         .title("Tabs & Surface Hierarchy")
         .subtitle("Floating glass capsule tabs with sliding optical lens")
@@ -703,6 +735,7 @@ fn inputs_and_selection_card(state: ShowcaseState) -> impl IntoElement {
     Card::new()
         .variant("glass")
         .flex_1()
+        .min_w(px(320.0))
         .flex_shrink(0.0)
         .title("Inputs, Selection & Button Groups")
         .subtitle("Glass inputs, capped checkboxes/radios & shared button group")
@@ -758,6 +791,7 @@ fn badges_tags_disclosure_card(state: ShowcaseState) -> impl IntoElement {
     Card::new()
         .variant("glass")
         .flex_1()
+        .min_w(px(320.0))
         .flex_shrink(0.0)
         .title("Badges, Tags & Disclosure")
         .subtitle("Tinted glass badges, disclosure & parted glass accordion")
@@ -806,7 +840,10 @@ fn badges_tags_disclosure_card(state: ShowcaseState) -> impl IntoElement {
         )
 }
 
-fn action_slide_counter_card(state: ShowcaseState, cx: &mut Context<'_>) -> impl IntoElement {
+fn action_slide_counter_card(
+    state: ShowcaseState,
+    cx: &mut Context<'_>,
+) -> impl IntoElement + use<> {
     let any_pending = cx
         .derived(move |r| {
             Ok(*r.read(state.action_state)? == ActionButtonPhase::Pending
@@ -819,6 +856,7 @@ fn action_slide_counter_card(state: ShowcaseState, cx: &mut Context<'_>) -> impl
     Card::new()
         .variant("glass")
         .flex_1()
+        .min_w(px(320.0))
         .flex_shrink(0.0)
         .title("Action, Slide & Counter")
         .subtitle("Droplet merge button, lens slide-to-confirm & rolling digit drum")
@@ -1006,7 +1044,7 @@ fn action_slide_counter_card(state: ShowcaseState, cx: &mut Context<'_>) -> impl
         )
 }
 
-fn date_reel_card(state: ShowcaseState, cx: &mut Context<'_>) -> impl IntoElement {
+fn date_reel_card(state: ShowcaseState, cx: &mut Context<'_>) -> impl IntoElement + use<> {
     let iso_text = cx
         .derived(move |r| {
             Ok(SharedString::from(
@@ -1018,6 +1056,7 @@ fn date_reel_card(state: ShowcaseState, cx: &mut Context<'_>) -> impl IntoElemen
     Card::new()
         .variant("glass")
         .flex_1()
+        .min_w(px(320.0))
         .flex_shrink(0.0)
         .title("Date & Time Reel")
         .subtitle("3D cylindrical drum picker with momentum, wheel & arrow keys")
@@ -1059,6 +1098,363 @@ fn date_reel_card(state: ShowcaseState, cx: &mut Context<'_>) -> impl IntoElemen
         )
 }
 
+fn photo_mosaic_tile(
+    c0: u32,
+    c1: u32,
+    accent: u32,
+    tag: &'static str,
+    height: f32,
+) -> impl IntoElement {
+    div()
+        .flex_1()
+        .h(px(height))
+        .rounded(px(18.0))
+        .overflow_hidden()
+        .relative()
+        .paint(move |cx| {
+            let grad =
+                linear_gradient(135.0, [color_stop(rgb(c0), 0.0), color_stop(rgb(c1), 1.0)])?;
+            cx.fill(cx.size, grad);
+            let w = cx.size.width.get();
+            let h = cx.size.height.get();
+            let cr = w.min(h) * 0.30;
+            let ac = rgb(accent);
+            cx.fill_circle(
+                Origin {
+                    x: px(w - cr * 1.3),
+                    y: px(cr * 1.45),
+                },
+                px(cr),
+                Rgba::new(ac.red, ac.green, ac.blue, 199),
+            )?;
+            for i in 0..5 {
+                let y = 24.0 + i as f32 * 28.0;
+                let pts: Rc<[Origin]> = [
+                    Origin {
+                        x: px(-10.0),
+                        y: px(y + 26.0),
+                    },
+                    Origin {
+                        x: px(w + 10.0),
+                        y: px(y - 14.0),
+                    },
+                ]
+                .into();
+                cx.stroke_polyline(pts, px(2.0), rgba(0xffffff3d))?;
+            }
+            Ok(())
+        })
+        .child(
+            div().absolute().left(px(12.0)).bottom(px(10.0)).child(
+                text(tag)
+                    .text_size(px(12.5))
+                    .font_weight(700)
+                    .text_color(rgba(0xffffffeb)),
+            ),
+        )
+}
+
+fn ios_photos_scene(
+    state: ShowcaseState,
+    insets_sig: Signal<WindowInsets>,
+    cx: &mut Context<'_>,
+) -> impl IntoElement + use<> {
+    let top_chrome_y = Property::from_signal(insets_sig, |i: &WindowInsets| {
+        AbsoluteLength::from(px((i.safe_area.top.get() - 4.0).max(16.0)))
+    });
+    let scope_y = Property::from_signal(insets_sig, |i: &WindowInsets| {
+        AbsoluteLength::from(px((i.safe_area.top.get() - 4.0).max(16.0) + 52.0))
+    });
+    let inspector_top = Property::from_signal(insets_sig, |i: &WindowInsets| {
+        AbsoluteLength::from(px((i.safe_area.top.get() - 4.0).max(16.0) + 398.0))
+    });
+    let search_top = Property::from_signal(insets_sig, |i: &WindowInsets| {
+        AbsoluteLength::from(px((i.safe_area.top.get() - 4.0).max(16.0) + 620.0))
+    });
+    let pad_left = Property::from_signal(insets_sig, |i: &WindowInsets| {
+        AbsoluteLength::from(px(i.safe_area.left.get() + 16.0))
+    });
+    let pad_right = Property::from_signal(insets_sig, |i: &WindowInsets| {
+        AbsoluteLength::from(px(i.safe_area.right.get() + 16.0))
+    });
+    let mosaic_top = Property::from_signal(insets_sig, |i: &WindowInsets| {
+        AbsoluteLength::from(px((i.safe_area.top.get() - 10.0).max(12.0)))
+    });
+    let bg_color = cx
+        .derived(move |r| {
+            Ok(if *r.read(state.dark)? {
+                rgb(0x090d16)
+            } else {
+                rgb(0xf2f4f8)
+            })
+        })
+        .expect("scene bg");
+
+    let actions_menu = DropdownMenu::new(
+        "Actions",
+        vec![
+            MenuItem::section("Photo Options"),
+            MenuItem::action("Favorite Memory", move |cx| {
+                cx.set(
+                    state.overlay_status,
+                    SharedString::from("Scene · Favorite Memory"),
+                )
+            })
+            .icon(BuiltinIcon::Check),
+            MenuItem::action("Duplicate Photo", move |cx| {
+                cx.set(
+                    state.overlay_status,
+                    SharedString::from("Scene · Duplicate Photo"),
+                )
+            })
+            .icon(BuiltinIcon::Plus),
+            MenuItem::action("Copy Edits", move |cx| {
+                cx.set(
+                    state.overlay_status,
+                    SharedString::from("Scene · Copy Edits"),
+                )
+            })
+            .icon(BuiltinIcon::Eye),
+            MenuItem::separator(),
+            MenuItem::action("Hide Photo", move |cx| {
+                cx.set(
+                    state.overlay_status,
+                    SharedString::from("Scene · Hide Photo"),
+                )
+            })
+            .icon(BuiltinIcon::CircleX),
+        ],
+    )
+    .variant("menu");
+
+    let inspector = Card::new()
+        .variant("glass")
+        .w_full()
+        .child(
+            div()
+                .w_full()
+                .flex_row()
+                .justify_between()
+                .items_center()
+                .child(
+                    div()
+                        .flex_col()
+                        .gap(px(2.0))
+                        .child(
+                            text("Kyoto Blossoms · Live")
+                                .text_size(px(16.5))
+                                .font_weight(700)
+                                .text_color(state.fg),
+                        )
+                        .child(
+                            text("RAW · 48 MP · f/1.78")
+                                .text_size(px(12.5))
+                                .font_weight(500)
+                                .text_color(state.muted),
+                        ),
+                )
+                .child(
+                    Button::new("Reset")
+                        .variant("clear")
+                        .size(solor_widgets::ControlSize::Sm)
+                        .on_press(move |cx| cx.set(state.scene_brilliance, 68.0)),
+                ),
+        )
+        .child(
+            div()
+                .flex_row()
+                .gap(px(24.0))
+                .py(px(4.0))
+                .items_center()
+                .child(Switch::new(state.scene_live).label("Live"))
+                .child(Switch::new(state.scene_hdr).label("HDR")),
+        )
+        .child(
+            div()
+                .flex_col()
+                .gap(px(4.0))
+                .child(
+                    div()
+                        .w_full()
+                        .flex_row()
+                        .justify_between()
+                        .items_center()
+                        .child(text("Brilliance").text_size(px(13.0)).text_color(state.fg))
+                        .child(
+                            Counter::from_f64(state.scene_brilliance, 0)
+                                .suffix("%")
+                                .font_size(px(13.0)),
+                        ),
+                )
+                .child(
+                    Slider::new(state.scene_brilliance)
+                        .accessible_label("Brilliance")
+                        .w_full()
+                        .range(SliderRange::new(0.0, 100.0, None).unwrap()),
+                ),
+        );
+
+    div()
+        .absolute()
+        .inset(px(0.0))
+        .bg(Property::from_signal(bg_color, |&c| c))
+        .child(
+            div()
+                .absolute()
+                .inset(px(0.0))
+                .pt(mosaic_top)
+                .pl(pad_left.clone())
+                .pr(pad_right.clone())
+                .flex_col()
+                .gap(px(8.0))
+                .child(
+                    div()
+                        .w_full()
+                        .flex_row()
+                        .gap(px(8.0))
+                        .child(photo_mosaic_tile(
+                            0x0d5c3b,
+                            0x22c55e,
+                            0xfacc15,
+                            "FOREST · RAW",
+                            186.0,
+                        ))
+                        .child(photo_mosaic_tile(
+                            0x0369a1,
+                            0x38bdf8,
+                            0xe0f2fe,
+                            "ICELAND · LIVE",
+                            186.0,
+                        )),
+                )
+                .child(
+                    div()
+                        .w_full()
+                        .flex_row()
+                        .gap(px(8.0))
+                        .child(photo_mosaic_tile(
+                            0x9d174d,
+                            0xf43f5e,
+                            0xfda4af,
+                            "KYOTO · HDR",
+                            190.0,
+                        ))
+                        .child(photo_mosaic_tile(
+                            0xc2410c,
+                            0xfbbf24,
+                            0x312e81,
+                            "SAHARA · 4K",
+                            190.0,
+                        )),
+                )
+                .child(
+                    div()
+                        .w_full()
+                        .flex_row()
+                        .gap(px(8.0))
+                        .child(photo_mosaic_tile(
+                            0x1e1b4b,
+                            0x6366f1,
+                            0xe0e7ff,
+                            "ALPINE · NIGHT",
+                            200.0,
+                        ))
+                        .child(photo_mosaic_tile(
+                            0x0f766e,
+                            0x2dd4bf,
+                            0xfb7185,
+                            "CORAL · MACRO",
+                            200.0,
+                        )),
+                )
+                .child(div().w_full().flex_row().child(photo_mosaic_tile(
+                    0x581c87,
+                    0xec4899,
+                    0xf59e0b,
+                    "248 PHOTOS · 18 LIVE MEMORIES",
+                    208.0,
+                ))),
+        )
+        .child(
+            div()
+                .absolute()
+                .top(top_chrome_y)
+                .left(pad_left.clone())
+                .right(pad_right.clone())
+                .flex_row()
+                .justify_between()
+                .items_center()
+                .child(
+                    Button::new("Albums")
+                        .icon(BuiltinIcon::ChevronLeft)
+                        .on_press(move |cx| cx.set(state.nav, 0)),
+                )
+                .child(
+                    div()
+                        .flex_row()
+                        .gap(px(8.0))
+                        .items_center()
+                        .child(actions_menu)
+                        .child(
+                            Button::new("Share")
+                                .variant("primary")
+                                .on_press(move |cx| cx.set(state.scene_share_open, true)),
+                        ),
+                ),
+        )
+        .child(
+            div()
+                .absolute()
+                .top(scope_y)
+                .left(pad_left.clone())
+                .right(pad_right.clone())
+                .child(
+                    Segmented::new(
+                        [
+                            Segment::new("years", "Years"),
+                            Segment::new("months", "Months"),
+                            Segment::new("days", "Days"),
+                            Segment::new("all", "All"),
+                        ],
+                        state.scene_scope,
+                    )
+                    .full_width(true),
+                ),
+        )
+        .child(
+            div()
+                .absolute()
+                .top(inspector_top)
+                .left(pad_left.clone())
+                .right(pad_right.clone())
+                .child(inspector),
+        )
+        .child(
+            div()
+                .absolute()
+                .top(search_top)
+                .left(pad_left)
+                .right(pad_right)
+                .flex_row()
+                .gap(px(8.0))
+                .items_center()
+                .child(
+                    div().flex_1().child(
+                        SearchBar::new(state.scene_search)
+                            .w_full()
+                            .placeholder("Search Photos, Places..."),
+                    ),
+                )
+                .child(
+                    Button::new("")
+                        .icon(BuiltinIcon::Plus)
+                        .w(px(42.0))
+                        .h(px(42.0))
+                        .accessible_label("New Album"),
+                ),
+        )
+}
+
 fn bottom_nav(state: ShowcaseState) -> impl IntoElement {
     let dock_shadows: Rc<[BoxShadow]> = Rc::from([
         BoxShadow::new(px(0.0), px(10.0), rgba(0x00000028)).blur(px(26.0)),
@@ -1069,7 +1465,7 @@ fn bottom_nav(state: ShowcaseState) -> impl IntoElement {
         .flex_shrink(0.0)
         .flex_row()
         .justify_center()
-        .pt(px(2.0))
+        .pointer_events(solor::style::PointerEvents::None)
         .child(
             NavigationBar::new(
                 state.nav,
@@ -1081,7 +1477,9 @@ fn bottom_nav(state: ShowcaseState) -> impl IntoElement {
                 ],
             )
             .safe_area(false)
-            .w(px(420.0))
+            .w_full()
+            .max_w(px(420.0))
+            .pointer_events(solor::style::PointerEvents::Auto)
             .shadow(dock_shadows)
             .on_change(move |idx, cx| {
                 let name = match *idx {
@@ -1098,155 +1496,359 @@ fn bottom_nav(state: ShowcaseState) -> impl IntoElement {
         )
 }
 
+struct InsetSync {
+    insets: WindowInsets,
+    dirty: bool,
+    waker: Option<Waker>,
+}
+
+fn bind_window_insets(window: &WindowHandle, cx: &mut Context<'_>) -> Signal<WindowInsets> {
+    let initial = window.insets().unwrap_or_default();
+    let signal = cx.signal(initial);
+    let sync = Rc::new(RefCell::new(InsetSync {
+        insets: initial,
+        dirty: false,
+        waker: None,
+    }));
+    let observed = Rc::clone(&sync);
+    window
+        .observe_insets(move |insets| {
+            let mut state = observed.borrow_mut();
+            if state.insets != insets {
+                state.insets = insets;
+                state.dirty = true;
+                if let Some(waker) = state.waker.take() {
+                    waker.wake();
+                }
+            }
+        })
+        .bind_to(cx);
+    cx.spawn(move |async_cx| async move {
+        let mut current = initial;
+        loop {
+            let next = std::future::poll_fn(|task_cx| {
+                let mut state = sync.borrow_mut();
+                if state.dirty {
+                    state.dirty = false;
+                    Poll::Ready(state.insets)
+                } else {
+                    state.waker = Some(task_cx.waker().clone());
+                    Poll::Pending
+                }
+            })
+            .await;
+            if next != current {
+                current = next;
+                async_cx.set(signal, current)?;
+            }
+        }
+    });
+    signal
+}
+
+fn bind_system_color_scheme(
+    window: &WindowHandle,
+    state: ShowcaseState,
+    cx: &mut Context<'_>,
+) -> Result<()> {
+    struct SchemeSync {
+        dark: bool,
+        dirty: bool,
+        waker: Option<Waker>,
+    }
+    let initial_dark = window.color_scheme() == Some(ColorScheme::Dark);
+    if initial_dark {
+        cx.set(state.mode, SharedString::from("dark"))?;
+        state.sync_theme(cx)?;
+    }
+    let sync = Rc::new(RefCell::new(SchemeSync {
+        dark: initial_dark,
+        dirty: false,
+        waker: None,
+    }));
+    let observed = Rc::clone(&sync);
+    window
+        .observe_color_scheme(move |scheme| {
+            let next_dark = scheme == Some(ColorScheme::Dark);
+            let mut st = observed.borrow_mut();
+            if st.dark != next_dark {
+                st.dark = next_dark;
+                st.dirty = true;
+                if let Some(waker) = st.waker.take() {
+                    waker.wake();
+                }
+            }
+        })
+        .bind_to(cx);
+    cx.spawn(move |async_cx| async move {
+        loop {
+            let next_dark = std::future::poll_fn(|task_cx| {
+                let mut st = sync.borrow_mut();
+                if st.dirty {
+                    st.dirty = false;
+                    Poll::Ready(st.dark)
+                } else {
+                    st.waker = Some(task_cx.waker().clone());
+                    Poll::Pending
+                }
+            })
+            .await;
+            let accent = async_cx.read(state.accent, |&a| a)?;
+            let mode_str = if next_dark { "dark" } else { "light" };
+            async_cx.set(state.mode, SharedString::from(mode_str))?;
+            async_cx.set(state.dark, next_dark)?;
+            let (polarity, palette) = if next_dark {
+                (ThemeMode::Dark, dark_palette(accent))
+            } else {
+                (ThemeMode::Light, light_palette(accent))
+            };
+            async_cx.update_in_place(state.runtime.state_signal(), |ts| {
+                ts.theme = Rc::new(LiquidGlassTheme::with_palette(polarity, palette));
+            })?;
+        }
+    });
+    Ok(())
+}
+
 #[solor_platform::main]
 fn main() -> Result<()> {
-    let app = component(|cx| {
-        let state = ShowcaseState::new(cx).expect("showcase state");
-        let toast_handle = ToastHandle::new(cx);
-        let theme_transition = SnapshotTransition::new(cx);
-        theme_transition.prewarm(WaveReveal::new().into_spec().shader);
-        let transition_origin = Rc::new(Cell::new([0.38_f32, 0.05_f32]));
-        let hover_origin = Rc::clone(&transition_origin);
-
-        let dialog =
-            Dialog::new(state.dialog_open)
-                .title("Liquid Glass Dialog")
-                .description("Backdrop-blurred modal sheet styled by LiquidGlassTheme.")
-                .body(move || {
-                    div()
-                    .flex_col()
-                    .gap(px(8.0))
-                    .child(
-                        text("Modals preserve crisp foreground typography on top of Regular glass.")
-                            .text_size(px(13.5))
-                            .text_color(state.fg),
-                    )
-                    .child(Switch::new(state.dialog_frost).label("Adaptive frost mix"))
-                })
-                .footer(move || {
-                    div()
-                        .w_full()
-                        .flex_row()
-                        .justify_end()
-                        .gap(px(8.0))
-                        .child(Button::new("Cancel").variant("ghost").on_press(move |cx| {
-                            cx.set(state.overlay_status, SharedString::from("Dialog cancelled"))?;
-                            cx.set(state.dialog_open, false)
-                        }))
-                        .child(Button::new("Apply").variant("primary").on_press(move |cx| {
-                            cx.set(
-                                state.overlay_status,
-                                SharedString::from("Dialog · Settings applied"),
-                            )?;
-                            cx.set(state.dialog_open, false)
-                        }))
-                });
-
-        provide_widget_theme(
-            state.runtime,
-            snapshot_transition(
-                theme_transition.clone(),
-                div()
-                    .w_full()
-                    .h_full()
-                    .relative()
-                    .overflow_hidden()
-                    .child(atmospheric_backdrop(state))
-                    .child(
-                        div()
-                            .w_full()
-                            .h_full()
-                            .flex_col()
-                            .justify_between()
-                            .p(px(20.0))
-                            .gap(px(16.0))
-                            .child(div().w_full().flex_shrink(0.0).child(header_bar(
-                                state,
-                                theme_transition.clone(),
-                                Rc::clone(&transition_origin),
-                            )))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_h(px(0.0))
-                                    .w_full()
-                                    .overflow_y_scroll()
-                                    .child(
-                                        div()
-                                            .w_full()
-                                            .flex_col()
-                                            .gap(px(16.0))
-                                            .py(px(4.0))
-                                            .child(
-                                                div()
-                                                    .w_full()
-                                                    .flex_shrink(0.0)
-                                                    .flex_row()
-                                                    .gap(px(16.0))
-                                                    .items_stretch()
-                                                    .child(buttons_card(state))
-                                                    .child(sliding_controls_card(state)),
-                                            )
-                                            .child(
-                                                div()
-                                                    .w_full()
-                                                    .flex_shrink(0.0)
-                                                    .flex_row()
-                                                    .gap(px(16.0))
-                                                    .items_stretch()
-                                                    .child(overlays_and_toolbar_card(
-                                                        state,
-                                                        toast_handle.clone(),
-                                                    ))
-                                                    .child(hierarchy_card(state)),
-                                            )
-                                            .child(
-                                                div()
-                                                    .w_full()
-                                                    .flex_shrink(0.0)
-                                                    .flex_row()
-                                                    .gap(px(16.0))
-                                                    .items_stretch()
-                                                    .child(inputs_and_selection_card(state))
-                                                    .child(badges_tags_disclosure_card(state)),
-                                            )
-                                            .child(
-                                                div()
-                                                    .w_full()
-                                                    .flex_shrink(0.0)
-                                                    .flex_row()
-                                                    .gap(px(16.0))
-                                                    .items_stretch()
-                                                    .child(action_slide_counter_card(state, cx))
-                                                    .child(date_reel_card(state, cx)),
-                                            ),
-                                    ),
-                            )
-                            .child(bottom_nav(state)),
-                    )
-                    .child(dialog)
-                    .child(ToastHost::new(toast_handle)),
-            )
-            .on_hover_position(move |pos, _| {
-                if let Some(pos) = pos
-                    && pos.size.width.get() > 0.0
-                    && pos.size.height.get() > 0.0
-                {
-                    hover_origin.set([
-                        (pos.position.x.get() / pos.size.width.get()).clamp(0.0, 1.0),
-                        (pos.position.y.get() / pos.size.height.get()).clamp(0.0, 1.0),
-                    ]);
-                }
-                Ok(())
-            }),
-        )
-    });
-
-    run_window(
+    run_window_with(
         WindowOptions::new("Solor · Liquid Glass Theme Showcase")
             .size(px(1100.0), px(820.0))
             .min_size(px(860.0), px(640.0)),
         Ui::new(),
-        app,
+        |window| {
+            component(move |cx| {
+                let insets_sig = bind_window_insets(&window, cx);
+                let state = ShowcaseState::new(cx).expect("showcase state");
+                bind_system_color_scheme(&window, state, cx).expect("color scheme sync");
+                let toast_handle = ToastHandle::new(cx);
+                let theme_transition = SnapshotTransition::new(cx);
+                theme_transition.prewarm(WaveReveal::new().into_spec().shader);
+                let transition_origin = Rc::new(Cell::new([0.38_f32, 0.05_f32]));
+                let hover_origin = Rc::clone(&transition_origin);
+
+                let bar_top = Property::from_signal(insets_sig, |i: &WindowInsets| {
+                    AbsoluteLength::from(px((i.safe_area.top.get() + 4.0).max(16.0)))
+                });
+                let bar_bottom = Property::from_signal(insets_sig, |i: &WindowInsets| {
+                    AbsoluteLength::from(px((i.safe_area.bottom.get() - 10.0).max(14.0)))
+                });
+                let pad_left = Property::from_signal(insets_sig, |i: &WindowInsets| {
+                    AbsoluteLength::from(px(i.safe_area.left.get() + 16.0))
+                });
+                let pad_right = Property::from_signal(insets_sig, |i: &WindowInsets| {
+                    AbsoluteLength::from(px(i.safe_area.right.get() + 16.0))
+                });
+                let scroll_pad_top = Property::from_signal(insets_sig, |i: &WindowInsets| {
+                    AbsoluteLength::from(px((i.safe_area.top.get() + 4.0).max(16.0) + 72.0))
+                });
+                let scroll_pad_bottom = Property::from_signal(insets_sig, |i: &WindowInsets| {
+                    AbsoluteLength::from(px((i.safe_area.bottom.get() - 10.0).max(14.0) + 104.0))
+                });
+
+                let is_scene_tab = cx
+                    .derived(move |r| Ok(*r.read(state.nav)? == 1))
+                    .expect("is scene tab");
+                let is_catalog_tab = cx
+                    .derived(move |r| Ok(*r.read(state.nav)? != 1))
+                    .expect("is catalog tab");
+
+                let share_dialog = Dialog::new(state.scene_share_open)
+                    .show_close_button(false)
+                    .width(px(312.0))
+                    .title("Share “Kyoto Trip”?")
+                    .description(
+                        "Include Live Photo motion and location metadata for 24 selected photos.",
+                    )
+                    .footer(move || {
+                        div()
+                            .w_full()
+                            .flex_row()
+                            .gap(px(10.0))
+                            .child(
+                                Button::new("Cancel")
+                                    .flex_1()
+                                    .on_press(move |cx| cx.set(state.scene_share_open, false)),
+                            )
+                            .child(
+                                Button::new("Share")
+                                    .variant("primary")
+                                    .flex_1()
+                                    .on_press(move |cx| cx.set(state.scene_share_open, false)),
+                            )
+                    });
+
+                let dialog = Dialog::new(state.dialog_open)
+                    .title("Liquid Glass Dialog")
+                    .description("Backdrop-blurred modal sheet styled by LiquidGlassTheme.")
+                    .body(move || {
+                        div()
+                            .flex_col()
+                            .gap(px(8.0))
+                            .child(
+                                text("Modals preserve crisp foreground typography on top of Regular glass.")
+                                    .text_size(px(13.5))
+                                    .text_color(state.fg),
+                            )
+                            .child(Switch::new(state.dialog_frost).label("Adaptive frost mix"))
+                    })
+                    .footer(move || {
+                        div()
+                            .w_full()
+                            .flex_row()
+                            .justify_end()
+                            .gap(px(8.0))
+                            .child(Button::new("Cancel").variant("ghost").on_press(move |cx| {
+                                cx.set(state.overlay_status, SharedString::from("Dialog cancelled"))?;
+                                cx.set(state.dialog_open, false)
+                            }))
+                            .child(Button::new("Apply").variant("primary").on_press(move |cx| {
+                                cx.set(
+                                    state.overlay_status,
+                                    SharedString::from("Dialog · Settings applied"),
+                                )?;
+                                cx.set(state.dialog_open, false)
+                            }))
+                    });
+
+                provide_window_insets(
+                    insets_sig,
+                    provide_widget_theme(
+                        state.runtime,
+                        snapshot_transition(
+                            theme_transition.clone(),
+                            div()
+                                .w_full()
+                                .h_full()
+                                .relative()
+                                .overflow_hidden()
+                                .child(atmospheric_backdrop(state))
+                                .child_when(is_catalog_tab, {
+                                    let pad_left = pad_left.clone();
+                                    let pad_right = pad_right.clone();
+                                    let toast_handle = toast_handle.clone();
+                                    move || {
+                                        div().absolute().inset(px(0.0)).overflow_y_scroll().child(
+                                            div()
+                                                .w_full()
+                                                .flex_col()
+                                                .gap(px(16.0))
+                                                .pt(scroll_pad_top.clone())
+                                                .pb(scroll_pad_bottom.clone())
+                                                .pl(pad_left.clone())
+                                                .pr(pad_right.clone())
+                                                .child(
+                                                    div()
+                                                        .w_full()
+                                                        .flex_shrink(0.0)
+                                                        .flex_row()
+                                                        .flex_wrap()
+                                                        .gap(px(16.0))
+                                                        .items_stretch()
+                                                        .child(buttons_card(state))
+                                                        .child(sliding_controls_card(state)),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .w_full()
+                                                        .flex_shrink(0.0)
+                                                        .flex_row()
+                                                        .flex_wrap()
+                                                        .gap(px(16.0))
+                                                        .items_stretch()
+                                                        .child(overlays_and_toolbar_card(
+                                                            state,
+                                                            toast_handle.clone(),
+                                                        ))
+                                                        .child(hierarchy_card(state)),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .w_full()
+                                                        .flex_shrink(0.0)
+                                                        .flex_row()
+                                                        .flex_wrap()
+                                                        .gap(px(16.0))
+                                                        .items_stretch()
+                                                        .child(inputs_and_selection_card(state))
+                                                        .child(badges_tags_disclosure_card(state)),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .w_full()
+                                                        .flex_shrink(0.0)
+                                                        .flex_row()
+                                                        .flex_wrap()
+                                                        .gap(px(16.0))
+                                                        .items_stretch()
+                                                        .child(component(move |cx| {
+                                                            action_slide_counter_card(state, cx)
+                                                        }))
+                                                        .child(component(move |cx| {
+                                                            date_reel_card(state, cx)
+                                                        })),
+                                                ),
+                                        )
+                                    }
+                                })
+                                .child_when(is_scene_tab, move || {
+                                    component(move |cx| ios_photos_scene(state, insets_sig, cx))
+                                })
+                                .child_when(is_catalog_tab, {
+                                    let pad_left = pad_left.clone();
+                                    let pad_right = pad_right.clone();
+                                    let theme_transition = theme_transition.clone();
+                                    let transition_origin = Rc::clone(&transition_origin);
+                                    move || {
+                                        div()
+                                            .absolute()
+                                            .top(bar_top.clone())
+                                            .left(pad_left.clone())
+                                            .right(pad_right.clone())
+                                            .pointer_events(solor::style::PointerEvents::None)
+                                            .child(
+                                                div()
+                                                    .w_full()
+                                                    .pointer_events(
+                                                        solor::style::PointerEvents::Auto,
+                                                    )
+                                                    .child(header_bar(
+                                                        state,
+                                                        theme_transition.clone(),
+                                                        Rc::clone(&transition_origin),
+                                                    )),
+                                            )
+                                    }
+                                })
+                                .child(
+                                    div()
+                                        .absolute()
+                                        .bottom(bar_bottom)
+                                        .left(pad_left)
+                                        .right(pad_right)
+                                        .pointer_events(solor::style::PointerEvents::None)
+                                        .child(bottom_nav(state)),
+                                )
+                                .child(dialog)
+                                .child(share_dialog)
+                                .child(ToastHost::new(toast_handle)),
+                        )
+                        .on_hover_position(move |pos, _| {
+                            if let Some(pos) = pos
+                                && pos.size.width.get() > 0.0
+                                && pos.size.height.get() > 0.0
+                            {
+                                hover_origin.set([
+                                    (pos.position.x.get() / pos.size.width.get()).clamp(0.0, 1.0),
+                                    (pos.position.y.get() / pos.size.height.get()).clamp(0.0, 1.0),
+                                ]);
+                            }
+                            Ok(())
+                        }),
+                    ),
+                )
+            })
+        },
     )
 }

@@ -104,9 +104,11 @@ impl ValueTransition {
     }
 }
 
-pub(crate) const SPRING_PRESS: (f32, f32) = (16.0, 0.60);
-pub(crate) const SPRING_HOVER_X: (f32, f32) = (17.0, 0.42);
-pub(crate) const SPRING_HOVER_Y: (f32, f32) = (12.0, 0.34);
+pub(crate) const SPRING_PRESS: (f32, f32) = (26.0, 0.78);
+pub(crate) const SPRING_BUTTON_PRESS_IN: (f32, f32) = (27.5, 0.76);
+pub(crate) const SPRING_BUTTON_PRESS_OUT: (f32, f32) = (18.5, 0.60);
+pub(crate) const SPRING_HOVER_X: (f32, f32) = (20.0, 0.76);
+pub(crate) const SPRING_HOVER_Y: (f32, f32) = (17.0, 0.72);
 pub(crate) const SPRING_FOLLOW: (f32, f32) = (30.0, 1.0);
 pub(crate) const SPRING_DRAG: (f32, f32) = (40.0, 0.999);
 #[derive(Clone, Copy, Debug, Default, PartialEq)]

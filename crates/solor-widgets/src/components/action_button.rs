@@ -17,7 +17,10 @@ use solor::{
     text,
 };
 
-use super::shared::{FrameClock, SpringState, arc_points, scale_fill_alpha, smoothstep};
+use super::shared::{
+    FrameClock, SPRING_BUTTON_PRESS_IN, SPRING_BUTTON_PRESS_OUT, SPRING_HOVER_X, SPRING_HOVER_Y,
+    SpringState, arc_points, scale_fill_alpha, smoothstep,
+};
 use crate::{
     appearance::{
         ActionButtonPhase, ActionButtonSpec, ActionButtonState, ActionButtonStyle, FocusRingStyle,
@@ -44,10 +47,6 @@ fn scale_shadows(shadows: &[BoxShadow], factor: f32) -> Rc<[BoxShadow]> {
         })
         .collect()
 }
-
-const SPRING_PRESS: (f32, f32) = (16.0, 0.60);
-const SPRING_HOVER_X: (f32, f32) = (17.0, 0.42);
-const SPRING_HOVER_Y: (f32, f32) = (12.0, 0.34);
 
 type ActionCallback = Rc<dyn Fn(&mut Context<'_>) -> Result<()>>;
 
@@ -556,22 +555,26 @@ impl Render for ActionButton {
                         return cx.set(anim_active, reset_waiting);
                     }
 
-                    let ax = s.grow_x.step(
-                        if hov || prs { 1.0 } else { 0.0 },
-                        SPRING_HOVER_X.0,
-                        SPRING_HOVER_X.1,
-                        dt,
-                    );
-                    let ay = s.grow_y.step(
-                        if hov || prs { 1.0 } else { 0.0 },
-                        SPRING_HOVER_Y.0,
-                        SPRING_HOVER_Y.1,
-                        dt,
-                    );
+                    if prs {
+                        s.grow_x.snap(0.0);
+                        s.grow_y.snap(0.0);
+                    }
+                    let target_hov = if hov && !prs { 1.0 } else { 0.0 };
+                    let ax = s
+                        .grow_x
+                        .step(target_hov, SPRING_HOVER_X.0, SPRING_HOVER_X.1, dt);
+                    let ay = s
+                        .grow_y
+                        .step(target_hov, SPRING_HOVER_Y.0, SPRING_HOVER_Y.1, dt);
+                    let press_spring = if prs {
+                        SPRING_BUTTON_PRESS_IN
+                    } else {
+                        SPRING_BUTTON_PRESS_OUT
+                    };
                     let ap = s.press.step(
                         if prs { 1.0 } else { 0.0 },
-                        SPRING_PRESS.0,
-                        SPRING_PRESS.1,
+                        press_spring.0,
+                        press_spring.1,
                         dt,
                     );
                     // Critically damped merge and label width prevent bounce before separation.
@@ -586,10 +589,11 @@ impl Render for ActionButton {
                         s.spin_angle = (s.spin_angle + dt * TAU * 1.35) % TAU;
                     }
 
-                    let sx =
-                        (1.0 + 0.028 * s.grow_x.value + 0.036 * s.press.value).clamp(0.92, 1.15);
-                    let sy =
-                        (1.0 + 0.040 * s.grow_y.value + 0.036 * s.press.value).clamp(0.92, 1.15);
+                    let hover_gate = (1.0 - s.press.value.clamp(0.0, 1.0)).max(0.0);
+                    let sx = (1.0 + 0.028 * s.grow_x.value * hover_gate + 0.058 * s.press.value)
+                        .clamp(0.92, 1.15);
+                    let sy = (1.0 + 0.040 * s.grow_y.value * hover_gate + 0.058 * s.press.value)
+                        .clamp(0.92, 1.15);
                     let moving = ax
                         || ay
                         || ap

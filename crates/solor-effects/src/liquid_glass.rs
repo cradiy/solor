@@ -9,10 +9,10 @@ use solor::{
 };
 use std::{rc::Rc, sync::OnceLock};
 
-const LIGHT_REGULAR_TINT: Rgba = Rgba::new(255, 255, 255, 115);
-const DARK_REGULAR_TINT: Rgba = Rgba::new(34, 38, 46, 128);
-const LIGHT_CLEAR_TINT: Rgba = Rgba::new(255, 255, 255, 28);
-const DARK_CLEAR_TINT: Rgba = Rgba::new(255, 255, 255, 18);
+const LIGHT_REGULAR_TINT: Rgba = Rgba::new(255, 255, 255, 112);
+const DARK_REGULAR_TINT: Rgba = Rgba::new(26, 28, 34, 86);
+const LIGHT_CLEAR_TINT: Rgba = Rgba::new(255, 255, 255, 20);
+const DARK_CLEAR_TINT: Rgba = Rgba::new(255, 255, 255, 12);
 
 /// Optical material preset for [`LiquidGlass`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -195,12 +195,12 @@ impl LiquidGlass {
             material: GlassMaterial::Regular,
             radius: px(22.0),
             bevel: px(16.0),
-            frost: 0.78,
+            frost: 0.80,
             refraction: px(7.5),
-            dispersion: 0.25,
+            dispersion: 0.22,
             magnification: 0.02,
-            rim_light: 0.85,
-            saturation: 1.25,
+            rim_light: 0.82,
+            saturation: 1.28,
             tint: LIGHT_REGULAR_TINT,
             dark: false,
             convex_lens: false,
@@ -212,13 +212,13 @@ impl LiquidGlass {
         Self {
             material: GlassMaterial::Clear,
             radius: px(22.0),
-            bevel: px(20.0),
-            frost: 0.06,
-            refraction: px(16.0),
-            dispersion: 0.42,
+            bevel: px(18.0),
+            frost: 0.08,
+            refraction: px(14.5),
+            dispersion: 0.40,
             magnification: 0.04,
             rim_light: 0.95,
-            saturation: 1.15,
+            saturation: 1.18,
             tint: LIGHT_CLEAR_TINT,
             dark: false,
             convex_lens: false,
@@ -230,14 +230,14 @@ impl LiquidGlass {
         Self {
             material: GlassMaterial::Tinted,
             radius: px(22.0),
-            bevel: px(16.0),
-            frost: 0.38,
-            refraction: px(10.0),
-            dispersion: 0.20,
+            bevel: px(15.0),
+            frost: 0.45,
+            refraction: px(9.0),
+            dispersion: 0.18,
             magnification: 0.02,
-            rim_light: 1.15,
-            saturation: 1.25,
-            tint: Rgba::new(accent.red, accent.green, accent.blue, 218),
+            rim_light: 0.78,
+            saturation: 1.40,
+            tint: Rgba::new(accent.red, accent.green, accent.blue, 224),
             dark: false,
             convex_lens: false,
         }
@@ -354,8 +354,10 @@ impl LiquidGlass {
     /// Builds the reusable GPU [`LayerShader`] pass chain for this glass configuration.
     pub fn into_shader(self) -> LayerShader {
         static FROSTED_SHADER: OnceLock<LayerShader> = OnceLock::new();
+        static MEDIUM_FROST_SHADER: OnceLock<LayerShader> = OnceLock::new();
+        static SOFT_CLEAR_SHADER: OnceLock<LayerShader> = OnceLock::new();
         static CLEAR_SHADER: OnceLock<LayerShader> = OnceLock::new();
-        if self.frost > 0.005 {
+        if self.frost > 0.62 {
             FROSTED_SHADER
                 .get_or_init(|| {
                     let reduce = include_str!("liquid_glass/reduce.wgsl");
@@ -364,10 +366,48 @@ impl LiquidGlass {
                         .at_downsample(2)
                         .then(reduce)
                         .at_downsample(4)
-                        .then_with_params(blur, [1.35, 0.0, 0.0, 0.0])
+                        .then_with_params(blur, [1.05, 1.0, 0.0, 0.0])
+                        .at_downsample(8)
+                        .then_with_params(blur, [1.25, 1.0, 0.0, 0.0])
+                        .at_downsample(16)
+                        .then_with_params(blur, [1.35, 1.0, 0.0, 0.0])
+                        .at_downsample(16)
+                        .then_with_params(blur, [1.30, 1.0, 0.0, 0.0])
+                        .at_downsample(8)
+                        .then_with_params(blur, [1.15, 1.0, 0.0, 0.0])
                         .at_downsample(4)
-                        .then_with_params(blur, [2.35, 0.0, 0.0, 0.0])
+                        .then(include_str!("liquid_glass/compose.wgsl"))
+                })
+                .clone()
+        } else if self.frost > 0.30 {
+            MEDIUM_FROST_SHADER
+                .get_or_init(|| {
+                    let reduce = include_str!("liquid_glass/reduce.wgsl");
+                    let blur = include_str!("liquid_glass/blur.wgsl");
+                    LayerShader::new(reduce)
+                        .at_downsample(2)
+                        .then(reduce)
                         .at_downsample(4)
+                        .then_with_params(blur, [1.25, 0.0, 0.0, 0.0])
+                        .at_downsample(4)
+                        .then_with_params(blur, [2.15, 0.0, 0.0, 0.0])
+                        .at_downsample(8)
+                        .then_with_params(blur, [1.85, 0.0, 0.0, 0.0])
+                        .at_downsample(8)
+                        .then_with_params(blur, [1.40, 0.0, 0.0, 0.0])
+                        .at_downsample(4)
+                        .then(include_str!("liquid_glass/compose.wgsl"))
+                })
+                .clone()
+        } else if self.frost > 0.005 {
+            SOFT_CLEAR_SHADER
+                .get_or_init(|| {
+                    let reduce = include_str!("liquid_glass/reduce.wgsl");
+                    let blur = include_str!("liquid_glass/blur.wgsl");
+                    LayerShader::new(reduce)
+                        .at_downsample(2)
+                        .then_with_params(blur, [1.10, 0.0, 0.0, 0.0])
+                        .at_downsample(2)
                         .then(include_str!("liquid_glass/compose.wgsl"))
                 })
                 .clone()
@@ -457,18 +497,39 @@ impl LiquidGlass {
         [params[0], new_p1 as f32, new_p2 as f32, new_p3 as f32]
     }
 
-    /// Overrides the packed outer corner radius in logical pixels (passing `>= 126.0` selects
+    /// Overrides the packed outer corner radius in logical pixels (passing `>= 126.5` selects
     /// full capsule pill rounding) without reallocating shaders.
     pub fn with_radius_params(params: [f32; 4], radius_px: f32) -> [f32; 4] {
         if !radius_px.is_finite() {
             return params;
         }
         let p1 = params[1].max(0.0) as u32;
-        let radius_7 = if radius_px >= 126.0 {
+        let radius_7 = if radius_px >= 126.5 {
             127
+        } else if radius_px >= 96.0 {
+            radius_px.round().clamp(96.0, 126.0) as u32
         } else {
-            radius_px.clamp(0.0, 125.0).round() as u32
+            radius_px.clamp(0.0, 95.0).round() as u32
         };
+        let new_p1 = (p1 & !(127 << 11)) | (radius_7 << 11);
+        [params[0], new_p1 as f32, params[2], params[3]]
+    }
+
+    /// Updates the horizontal elliptical end-cap stretch ratio (`1.0..=2.0`) on a `.lens()`
+    /// droplet so high-speed sliding lenses deform into tapered water droplets while keeping
+    /// constant physical-pixel rim highlight thickness.
+    pub fn with_stretch_params(params: [f32; 4], stretch: f32) -> [f32; 4] {
+        let p1 = params[1].max(0.0) as u32;
+        let cur_bits = (p1 >> 11) & 127;
+        if !(96..=126).contains(&cur_bits) {
+            return params;
+        }
+        let s = if stretch.is_finite() {
+            stretch.clamp(1.0, 2.0)
+        } else {
+            1.0
+        };
+        let radius_7 = (126.0 - (s - 1.0) * 30.0).round().clamp(96.0, 126.0) as u32;
         let new_p1 = (p1 & !(127 << 11)) | (radius_7 << 11);
         [params[0], new_p1 as f32, params[2], params[3]]
     }
@@ -480,6 +541,42 @@ impl LiquidGlass {
             static FILTER: CpuSubtreeFilter = CpuSubtreeFilter::new(cpu::apply);
         }
         FILTER.with(Clone::clone)
+    }
+
+    /// Returns the single-pass GPU inverse-capsule cutout shader used to mask unselected
+    /// foreground items cleanly outside an active curved or elliptical droplet indicator.
+    pub fn droplet_cutout_shader() -> LayerShader {
+        static SHADER: OnceLock<LayerShader> = OnceLock::new();
+        SHADER
+            .get_or_init(|| LayerShader::new(include_str!("liquid_glass/droplet_cutout.wgsl")))
+            .clone()
+    }
+
+    /// CPU software filter matching [`Self::droplet_cutout_shader`].
+    pub fn apply_droplet_cutout_cpu(
+        pixels: &mut [[u8; 4]],
+        region: solor::FilterRegion,
+        params: [f32; 4],
+    ) {
+        cpu::droplet::apply_cutout(pixels, region, params);
+    }
+
+    /// Returns the single-pass GPU inward edge-magnification and chromatic-prism shader used to
+    /// stretch and disperse selected foreground glyphs/icons inside a clear droplet indicator.
+    pub fn droplet_content_shader() -> LayerShader {
+        static SHADER: OnceLock<LayerShader> = OnceLock::new();
+        SHADER
+            .get_or_init(|| LayerShader::new(include_str!("liquid_glass/droplet_content.wgsl")))
+            .clone()
+    }
+
+    /// CPU software filter matching [`Self::droplet_content_shader`].
+    pub fn apply_droplet_content_cpu(
+        pixels: &mut [[u8; 4]],
+        region: solor::FilterRegion,
+        params: [f32; 4],
+    ) {
+        cpu::droplet::apply_content(pixels, region, params);
     }
 
     /// Records the optical backdrop pass (GPU) and matching CPU software filter onto `cx`.
@@ -575,6 +672,7 @@ struct UnpackedGlass {
     radius: f32,
     pill: bool,
     convex_lens: bool,
+    cap_stretch: f32,
     bevel: f32,
     refraction: f32,
     frost: f32,
@@ -614,7 +712,7 @@ pub(crate) fn pack_params(glass: LiquidGlass, light: GlassLight) -> [f32; 4] {
     } else if raw_radius.is_finite() && raw_radius >= 126.0 {
         127
     } else {
-        clamp_range(raw_radius, 0.0, 125.0).round() as u32
+        clamp_range(raw_radius, 0.0, 95.0).round() as u32
     };
     let bevel_5 = clamp_range(glass.bevel.get(), 0.0, 31.0).round() as u32;
     let refract_6 = (clamp_range(glass.refraction.get(), 0.0, 31.5) * 2.0).round() as u32;
@@ -644,6 +742,12 @@ fn unpack_params(params: [f32; 4]) -> UnpackedGlass {
     let p3 = params[3].max(0.0) as u32;
 
     let radius_bits = (p1 >> 11) & 127;
+    let convex_lens = (96..=126).contains(&radius_bits);
+    let cap_stretch = if convex_lens {
+        1.0 + (126 - radius_bits) as f32 / 30.0
+    } else {
+        1.0
+    };
     UnpackedGlass {
         tint_rgb: [
             ((p0 >> 16) & 255) as f32 / 255.0,
@@ -652,8 +756,9 @@ fn unpack_params(params: [f32; 4]) -> UnpackedGlass {
         ],
         tint_alpha: ((p1 >> 18) & 63) as f32 / 63.0,
         radius: radius_bits as f32,
-        pill: radius_bits >= 126,
-        convex_lens: radius_bits == 126,
+        pill: radius_bits >= 96,
+        convex_lens,
+        cap_stretch,
         bevel: ((p1 >> 6) & 31) as f32,
         refraction: (p1 & 63) as f32 * 0.5,
         frost: ((p2 >> 18) & 63) as f32 / 63.0,

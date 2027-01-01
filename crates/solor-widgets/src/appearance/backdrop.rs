@@ -24,7 +24,7 @@ impl BackdropMotion {
         Self {
             hover_scale_x: 1.032,
             hover_scale_y: 1.044,
-            press_scale: 1.072,
+            press_scale: 1.185,
         }
     }
 }
@@ -41,6 +41,75 @@ pub type BackdropFadeParamsFn = fn([f32; 4], f32) -> [f32; 4];
 
 /// Function signature overriding the shader corner radius in logical pixels during morph transitions.
 pub type BackdropRadiusParamsFn = fn([f32; 4], f32) -> [f32; 4];
+
+/// Function signature updating horizontal elliptical end-cap stretch (`1.0..=2.0`) on a lens droplet.
+pub type BackdropStretchParamsFn = fn([f32; 4], f32) -> [f32; 4];
+
+/// CPU filter callback signature matching [`solor::subtree_filter_with_params`].
+pub type SubtreeCpuFilterFn = fn(&mut [[u8; 4]], solor::FilterRegion, [f32; 4]);
+
+/// Paired GPU/CPU foreground subtree filters attached to a clear optical droplet indicator:
+/// - `exterior_cutout` masks unselected items cleanly outside the curved or elliptical droplet arc;
+/// - `interior_lens` radially stretches and chromatically disperses selected items near the rim.
+#[derive(Clone, Debug)]
+pub struct DropletOverlay {
+    /// Single-pass GPU inverse-capsule cutout shader for unselected exterior items.
+    pub exterior_cutout_shader: LayerShader,
+    /// Matching CPU inverse-capsule cutout callback.
+    pub exterior_cutout_cpu: SubtreeCpuFilterFn,
+    /// Single-pass GPU inward edge-magnification & prismatic dispersion shader for interior items.
+    pub interior_lens_shader: LayerShader,
+    /// Matching CPU inward edge-magnification & prismatic dispersion callback.
+    pub interior_lens_cpu: SubtreeCpuFilterFn,
+    /// Interior content edge-magnification bevel width in logical pixels.
+    pub content_bevel: f32,
+    /// Interior content peak radial pull in logical pixels.
+    pub content_refraction: f32,
+    /// Interior content RGB chromatic dispersion spread in logical pixels.
+    pub content_dispersion: f32,
+}
+
+impl PartialEq for DropletOverlay {
+    fn eq(&self, other: &Self) -> bool {
+        self.exterior_cutout_shader == other.exterior_cutout_shader
+            && std::ptr::fn_addr_eq(self.exterior_cutout_cpu, other.exterior_cutout_cpu)
+            && self.interior_lens_shader == other.interior_lens_shader
+            && std::ptr::fn_addr_eq(self.interior_lens_cpu, other.interior_lens_cpu)
+            && self.content_bevel == other.content_bevel
+            && self.content_refraction == other.content_refraction
+            && self.content_dispersion == other.content_dispersion
+    }
+}
+
+impl DropletOverlay {
+    /// Packs droplet center `(cx, cy)`, half-extents `(half_w, half_h)`, and `cap_stretch`
+    /// (`1.0..=2.0`) into `[f32; 4]` uniform parameters for `exterior_cutout`.
+    pub fn pack_cutout_params(
+        cx: f32,
+        cy: f32,
+        half_w: f32,
+        half_h: f32,
+        cap_stretch: f32,
+    ) -> [f32; 4] {
+        let s = if cap_stretch.is_finite() {
+            cap_stretch.clamp(1.0, 2.0)
+        } else {
+            1.0
+        };
+        let s_idx = ((s - 1.0) * 100.0).round().clamp(0.0, 100.0);
+        let hh = if half_h.is_finite() {
+            half_h.clamp(0.0, 512.0)
+        } else {
+            0.0
+        };
+        let hw = if half_w.is_finite() {
+            half_w.max(0.0)
+        } else {
+            0.0
+        };
+        [cx, cy, hw, s_idx * 1024.0 + hh]
+    }
+}
 
 /// Optional GPU shader + CPU fallback backdrop filter attached by themes to widget surfaces.
 #[derive(Clone, Debug)]
@@ -66,6 +135,10 @@ pub struct SurfaceBackdrop {
     pub fade_params: Option<BackdropFadeParamsFn>,
     /// Optional parameter updater overriding the corner radius in logical pixels.
     pub radius_params: Option<BackdropRadiusParamsFn>,
+    /// Optional parameter updater applying horizontal elliptical water-drop stretch (`1.0..=2.0`).
+    pub stretch_params: Option<BackdropStretchParamsFn>,
+    /// Optional foreground subtree filters separating unselected cutout and selected prism stretch.
+    pub droplet_overlay: Option<DropletOverlay>,
 }
 
 impl PartialEq for SurfaceBackdrop {
@@ -90,6 +163,11 @@ impl PartialEq for SurfaceBackdrop {
             (None, None) => true,
             _ => false,
         };
+        let eq_stretch = match (self.stretch_params, other.stretch_params) {
+            (Some(a), Some(b)) => std::ptr::fn_addr_eq(a, b),
+            (None, None) => true,
+            _ => false,
+        };
         self.shader == other.shader
             && self.params == other.params
             && self.cpu == other.cpu
@@ -100,6 +178,8 @@ impl PartialEq for SurfaceBackdrop {
             && eq_cursor_light
             && eq_fade
             && eq_radius
+            && eq_stretch
+            && self.droplet_overlay == other.droplet_overlay
     }
 }
 
@@ -117,6 +197,8 @@ impl SurfaceBackdrop {
             cursor_light_params: None,
             fade_params: None,
             radius_params: None,
+            stretch_params: None,
+            droplet_overlay: None,
         }
     }
 
@@ -171,6 +253,18 @@ impl SurfaceBackdrop {
         self
     }
 
+    /// Attaches a callback updating horizontal elliptical end-cap stretch (`1.0..=2.0`) during fast motion.
+    pub fn with_stretch_params(mut self, f: BackdropStretchParamsFn) -> Self {
+        self.stretch_params = Some(f);
+        self
+    }
+
+    /// Attaches foreground subtree cutout and content-prism filters for optical droplet indicators.
+    pub fn with_droplet_overlay(mut self, overlay: DropletOverlay) -> Self {
+        self.droplet_overlay = Some(overlay);
+        self
+    }
+
     /// Records the backdrop pass over the current paint context bounds.
     pub fn paint(&self, cx: &mut PaintContext<'_>) -> Result<()> {
         self.paint_in(cx, Origin::default(), cx.size)
@@ -212,7 +306,34 @@ impl SurfaceBackdrop {
         light: Option<(f32, f32, f32)>,
         fade: f32,
     ) -> Result<()> {
-        self.paint_in_morphed_scaled(cx, origin, size, scale_x, scale_y, None, light, fade)
+        self.paint_in_morphed_scaled(cx, origin, size, scale_x, scale_y, None, 1.0, light, fade)
+    }
+
+    /// Records the backdrop pass within (`origin`, `size`) with explicit `(scale_x, scale_y)`,
+    /// elliptical end-cap stretch (`1.0..=2.0`), optional dynamic press light, and fade (`0..=1`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn paint_in_deformed(
+        &self,
+        cx: &mut PaintContext<'_>,
+        origin: Origin,
+        size: Size,
+        scale_x: f32,
+        scale_y: f32,
+        cap_stretch: f32,
+        light: Option<(f32, f32, f32)>,
+        fade: f32,
+    ) -> Result<()> {
+        self.paint_in_morphed_scaled(
+            cx,
+            origin,
+            size,
+            scale_x,
+            scale_y,
+            None,
+            cap_stretch,
+            light,
+            fade,
+        )
     }
 
     /// Records the backdrop pass within (`origin`, `size`) with optional dynamic corner radius
@@ -227,7 +348,17 @@ impl SurfaceBackdrop {
         light: Option<(f32, f32, f32)>,
         fade: f32,
     ) -> Result<()> {
-        self.paint_in_morphed_scaled(cx, origin, size, 1.0, 1.0, radius_override, light, fade)
+        self.paint_in_morphed_scaled(
+            cx,
+            origin,
+            size,
+            1.0,
+            1.0,
+            radius_override,
+            1.0,
+            light,
+            fade,
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -239,6 +370,7 @@ impl SurfaceBackdrop {
         scale_x: f32,
         scale_y: f32,
         radius_override: Option<f32>,
+        cap_stretch: f32,
         light: Option<(f32, f32, f32)>,
         fade: f32,
     ) -> Result<()> {
@@ -312,6 +444,11 @@ impl SurfaceBackdrop {
         }
         if let (Some(radius), Some(update_radius)) = (radius_override, self.radius_params) {
             params = update_radius(params, radius);
+        }
+        if cap_stretch > 1.005
+            && let Some(update_stretch) = self.stretch_params
+        {
+            params = update_stretch(params, cap_stretch);
         }
         if fade < 0.999
             && let Some(update_fade) = self.fade_params

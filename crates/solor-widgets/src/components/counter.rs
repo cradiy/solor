@@ -686,7 +686,6 @@ impl Render for Counter {
             .max(1.0);
         let cell_h = (font_px * 1.25).round();
         let digit_w = (font_px * 0.62).ceil();
-        let sep_w = (font_px * 0.38).ceil();
         let font_weight = explicit_font_weight.unwrap_or(initial_style.font_weight);
 
         let fg_sig = cx
@@ -812,18 +811,18 @@ impl Render for Counter {
                     } else if sl.is_digit {
                         s.w(px(digit_w))
                     } else {
-                        s.w(px(sep_w))
+                        s.w_auto()
                     }
                 })
                 .child_when(slot_is_static, move || {
                     div()
-                        .w(px(sep_w))
                         .h(px(cell_h))
                         .flex()
                         .items_center()
                         .justify_center()
                         .child(
                             text(static_text.clone())
+                                .whitespace_nowrap()
                                 .text_size(px(font_px))
                                 .font_weight(font_weight)
                                 .bind_base_style(fg_sig, true, |&c, s| s.text_color(c)),
