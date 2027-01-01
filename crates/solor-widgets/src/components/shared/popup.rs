@@ -4,12 +4,14 @@ use std::{
     time::Duration,
 };
 
+use anyhow::Result;
 use solor::{
-    Context, Instant, OverlayAlignment, OverlayPlacement, Signal,
+    Context, Edges, Fill, Instant, OverlayAlignment, OverlayPlacement, PaintContext, Pixels, Rgba,
+    Signal,
     layout::{Origin, Size},
     platform::SurfaceRect,
     px,
-    style::Transform,
+    style::{BorderPaint, BorderStyle, BoxShadow, CornerCurve, Corners, Transform},
 };
 
 use super::motion::{FIRST_FRAME_LEAD, FrameClock, SpringState, eased_progress, smoothstep};
@@ -888,6 +890,91 @@ pub(crate) fn placement_entrance_transform(
         OverlayPlacement::Left => (shift, 0.0),
     };
     Rc::from([Transform::Translate(px(tx).into(), px(ty).into())])
+}
+
+/// Paints a spring-morphed overlay surface's shadows, optional backdrop, background fill, and
+/// border using one shared geometry so none of the layers split apart mid-animation.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn paint_morphed_surface_chrome(
+    paint_cx: &mut PaintContext<'_>,
+    origin: Origin,
+    size: Size,
+    radius: Pixels,
+    shadows: &[BoxShadow],
+    shadow_fade: f32,
+    bg: &Fill,
+    border_width: Pixels,
+    border_style: BorderStyle,
+    border_color: Rgba,
+    surface_fade: f32,
+    paint_backdrop: impl FnOnce(&mut PaintContext<'_>) -> Result<()>,
+) -> Result<()> {
+    let radii = Corners::all(radius);
+    if shadow_fade > 0.01 {
+        for shadow in shadows.iter().filter(|s| !s.inset) {
+            let mut s = *shadow;
+            s.color.alpha = (f32::from(s.color.alpha) * shadow_fade).round() as u8;
+            if s.color.alpha > 0 {
+                paint_cx.paint_shadow(origin, size, radii, s)?;
+            }
+        }
+    }
+    paint_backdrop(paint_cx)?;
+    let fade = if surface_fade.is_finite() {
+        surface_fade.clamp(0.0, 1.0)
+    } else {
+        1.0
+    };
+    if fade <= 0.01 || size.width.get() <= 0.0 || size.height.get() <= 0.0 {
+        return Ok(());
+    }
+    match bg {
+        Fill::Solid(c) => {
+            let alpha = (f32::from(c.alpha) * fade).round() as u8;
+            if alpha > 0 {
+                paint_cx.fill_rounded_rect(
+                    origin,
+                    size,
+                    radii,
+                    Fill::Solid(Rgba::new(c.red, c.green, c.blue, alpha)),
+                )?;
+            }
+        }
+        other => {
+            if fade >= 0.999 {
+                paint_cx.fill_rounded_rect(origin, size, radii, other.clone())?;
+            } else {
+                paint_cx.with_opacity(fade, |cx| {
+                    cx.fill_rounded_rect(origin, size, radii, other.clone())
+                })?;
+            }
+        }
+    }
+    if border_width.get() > 0.0 && border_style != BorderStyle::None && border_color.alpha > 0 {
+        let alpha = (f32::from(border_color.alpha) * fade).round() as u8;
+        if alpha > 0 {
+            let fill = Some(Fill::Solid(Rgba::new(
+                border_color.red,
+                border_color.green,
+                border_color.blue,
+                alpha,
+            )));
+            let paint = BorderPaint {
+                widths: Edges::all(border_width),
+                styles: Edges::all(border_style),
+                fills: Edges {
+                    top: fill.clone(),
+                    right: fill.clone(),
+                    bottom: fill.clone(),
+                    left: fill,
+                },
+                radii,
+                corner_curve: CornerCurve::Circular,
+            };
+            paint_cx.stroke_rect(origin, size, paint)?;
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

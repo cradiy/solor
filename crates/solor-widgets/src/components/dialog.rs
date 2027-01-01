@@ -11,15 +11,17 @@ use solor::{
     provide_context, px,
     semantics::Role,
     style::{
-        Background, BorderStyle, Corners, Cursor, Display, PointerEvents, Property,
-        StyleRefinement, Transform,
+        Background, BorderStyle, Cursor, Display, PointerEvents, Property, StyleRefinement,
+        Transform,
     },
     text,
 };
 
 use super::{
     Button, ThemedScrollbar,
-    shared::{EntranceMotion, SpringOverlayMotion, key_context, smoothstep},
+    shared::{
+        EntranceMotion, SpringOverlayMotion, key_context, paint_morphed_surface_chrome, smoothstep,
+    },
 };
 use crate::{
     appearance::{
@@ -530,8 +532,16 @@ impl Render for Dialog {
                                 } else {
                                     BorderStyle::None
                                 })
-                                .border_color(st.surface_border_color)
-                                .bg(Background::Fixed(st.surface_bg.clone()))
+                                .border_color(if use_spring {
+                                    solor::rgba(0)
+                                } else {
+                                    st.surface_border_color
+                                })
+                                .bg(Background::Fixed(if use_spring {
+                                    Fill::Solid(solor::rgba(0))
+                                } else {
+                                    st.surface_bg.clone()
+                                }))
                                 .outline_style(v.focus_ring.style)
                                 .outline_width(v.focus_ring.width)
                                 .outline_offset(v.focus_ring.offset)
@@ -598,31 +608,35 @@ impl Render for Dialog {
                                     height: px(rh),
                                 };
                                 let r = st.surface_radius.get().min(rw * 0.5).min(rh * 0.5);
-                                let radii = Corners::all(px(r));
                                 let sh_fade = smoothstep(0.0, 0.75, p);
-                                if sh_fade > 0.01 {
-                                    for shadow in st.surface_shadows.iter().filter(|s| !s.inset) {
-                                        let mut s = *shadow;
-                                        s.color.alpha =
-                                            (f32::from(s.color.alpha) * sh_fade).round() as u8;
-                                        if s.color.alpha > 0 {
-                                            paint_cx.paint_shadow(sh_origin, sh_size, radii, s)?;
+                                let fade = smoothstep(0.0, 0.72, p);
+                                paint_morphed_surface_chrome(
+                                    paint_cx,
+                                    sh_origin,
+                                    sh_size,
+                                    px(r),
+                                    &st.surface_shadows,
+                                    sh_fade,
+                                    &st.surface_bg,
+                                    st.surface_border_width,
+                                    st.surface_border_style,
+                                    st.surface_border_color,
+                                    fade,
+                                    |cx| {
+                                        if let Some(bd) = &st.surface_backdrop {
+                                            bd.paint_in_transformed(
+                                                cx,
+                                                full_origin,
+                                                full_size,
+                                                sx,
+                                                sy,
+                                                None,
+                                                fade,
+                                            )?;
                                         }
-                                    }
-                                }
-                                if let Some(bd) = &st.surface_backdrop {
-                                    let fade = smoothstep(0.0, 0.72, p);
-                                    bd.paint_in_transformed(
-                                        paint_cx,
-                                        full_origin,
-                                        full_size,
-                                        sx,
-                                        sy,
-                                        None,
-                                        fade,
-                                    )?;
-                                }
-                                Ok(())
+                                        Ok(())
+                                    },
+                                )
                             })
                             .on_frame_when(sp.needs_tick(cx), move |now, cx| sp.step(now, cx));
                     } else if let Some(ent) = entrance {

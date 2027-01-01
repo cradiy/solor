@@ -18,7 +18,7 @@ use solor::{
     platform::SurfaceRect,
     px,
     semantics::Role,
-    style::{Background, BorderStyle, Corners, Display, PointerEvents, Property, Transform},
+    style::{Background, BorderStyle, Display, PointerEvents, Property, Transform},
     text,
 };
 
@@ -26,7 +26,8 @@ use super::{
     ThemedScrollbar,
     shared::{
         EntranceMotion, IntoSelectionValue, PopupMorphSpring, PopupMorphTarget, PopupOpeningMode,
-        SelectionValue, key_context, placement_entrance_transform, relative_trigger_box,
+        SelectionValue, key_context, paint_morphed_surface_chrome, placement_entrance_transform,
+        relative_trigger_box,
     },
 };
 use crate::{
@@ -1067,14 +1068,22 @@ impl Render for Select {
                             let styled = s
                                 .min_w(st.min_width)
                                 .rounded(st.radius)
-                                .bg(Background::Fixed(st.bg.clone()))
+                                .bg(Background::Fixed(if use_spring {
+                                    solor::Fill::Solid(solor::rgba(0))
+                                } else {
+                                    st.bg.clone()
+                                }))
                                 .border(st.border_width)
                                 .border_style(if st.border_width.get() > 0.0 {
                                     st.border_style
                                 } else {
                                     BorderStyle::None
                                 })
-                                .border_color(st.border_color);
+                                .border_color(if use_spring {
+                                    solor::rgba(0)
+                                } else {
+                                    st.border_color
+                                });
                             if !use_spring {
                                 styled.shadow(Rc::clone(&st.shadows))
                             } else {
@@ -1101,34 +1110,32 @@ impl Render for Select {
                                 );
                                 let geom =
                                     sample.evaluate(panel_box, trig_box, v.style.radius.get());
-                                let radii = Corners::all(px(geom.radius));
-                                if geom.shadow_fade > 0.01 {
-                                    for shadow in v.style.shadows.iter().filter(|s| !s.inset) {
-                                        let mut s = *shadow;
-                                        s.color.alpha =
-                                            (f32::from(s.color.alpha) * geom.shadow_fade).round()
-                                                as u8;
-                                        if s.color.alpha > 0 {
-                                            paint_cx.paint_shadow(
+                                paint_morphed_surface_chrome(
+                                    paint_cx,
+                                    geom.origin,
+                                    geom.size,
+                                    px(geom.radius),
+                                    &v.style.shadows,
+                                    geom.shadow_fade,
+                                    &v.style.bg,
+                                    v.style.border_width,
+                                    v.style.border_style,
+                                    v.style.border_color,
+                                    geom.glass_fade,
+                                    |cx| {
+                                        if let Some(backdrop) = &v.style.backdrop {
+                                            backdrop.paint_in_morphed(
+                                                cx,
                                                 geom.origin,
                                                 geom.size,
-                                                radii,
-                                                s,
+                                                Some(geom.shader_radius),
+                                                None,
+                                                geom.glass_fade,
                                             )?;
                                         }
-                                    }
-                                }
-                                if let Some(backdrop) = &v.style.backdrop {
-                                    backdrop.paint_in_morphed(
-                                        paint_cx,
-                                        geom.origin,
-                                        geom.size,
-                                        Some(geom.shader_radius),
-                                        None,
-                                        geom.glass_fade,
-                                    )?;
-                                }
-                                Ok(())
+                                        Ok(())
+                                    },
+                                )
                             })
                             .on_frame_when(sp.needs_tick(cx), move |now, cx| {
                                 let r = cx.read(popup_visual)?.style.radius.get();

@@ -17,7 +17,7 @@ pub(crate) use motion::{
 };
 pub(crate) use popup::{
     EntranceMotion, PopupMorphSpring, PopupMorphTarget, PopupOpeningMode, SpringOverlayMotion,
-    placement_entrance_transform, relative_trigger_box,
+    paint_morphed_surface_chrome, placement_entrance_transform, relative_trigger_box,
 };
 pub(crate) use tactile::{
     ActiveIndicatorMotion, ButtonPullState, PILL_TRACK_SWELL_X, PILL_TRACK_SWELL_Y, PillLensSpring,

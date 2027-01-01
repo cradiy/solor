@@ -2211,3 +2211,232 @@ fn glass_toast_backdrop_covers_padded_border_box() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn spring_morphed_popover_menu_select_and_dialog_morph_bg_and_border_with_backdrop() -> Result<()> {
+    use solor::Draw;
+    use solor_widgets::{Dialog, DropdownMenu, MenuItem, Select, SelectOption};
+
+    let custom_bg = solor::rgba(0x1020_30cc);
+    let custom_border = solor::rgba(0x88aa_ccff);
+    let backdrop = SurfaceBackdrop::new(PASS_THROUGH_WGSL, [1.0; 4]);
+    let viewport = solor::layout::Size {
+        width: px(420.0),
+        height: px(320.0),
+    };
+
+    let collect_morphed_draws = |frame: &solor::ViewFrame| {
+        let mut bd_rects = Vec::new();
+        let mut bg_rects = Vec::new();
+        let mut border_rects = Vec::new();
+        for draw in frame.draws() {
+            match draw {
+                Draw::BackdropEffect { origin, size, .. } => bd_rects.push((*origin, *size)),
+                Draw::Fill {
+                    origin,
+                    size,
+                    fill: Fill::Solid(c),
+                    ..
+                } if c.red == custom_bg.red
+                    && c.green == custom_bg.green
+                    && c.blue == custom_bg.blue
+                    && c.alpha > 0 =>
+                {
+                    bg_rects.push((*origin, *size, c.alpha));
+                }
+                Draw::Border {
+                    origin,
+                    size,
+                    paint,
+                    ..
+                } if matches!(
+                    paint.fills.top,
+                    Some(Fill::Solid(c))
+                        if c.red == custom_border.red
+                            && c.green == custom_border.green
+                            && c.blue == custom_border.blue
+                            && c.alpha > 0
+                ) =>
+                {
+                    let alpha = match paint.fills.top {
+                        Some(Fill::Solid(c)) => c.alpha,
+                        _ => 0,
+                    };
+                    border_rects.push((*origin, *size, alpha));
+                }
+                _ => {}
+            }
+        }
+        (bd_rects, bg_rects, border_rects)
+    };
+
+    let assert_synced_morph = |name: &str, ui: &mut Ui, view: solor::ViewId| -> Result<()> {
+        let mut saw_mid_morph = false;
+        let mut settled_bgs = Vec::new();
+        let mut settled_borders = Vec::new();
+        for step in 0..=120 {
+            if step > 0 {
+                ui.dispatch_frame(view, Duration::from_millis(step * 16))?;
+            }
+            ui.flush()?;
+            ui.layout(view, viewport)?;
+            let frame = ui.record_frame(view)?;
+            let wants = frame.requests_animation_frame();
+            let (bds, bgs, borders) = collect_morphed_draws(&frame);
+            // Never split into two boxes: at most one custom bg rect and one custom border rect.
+            assert!(
+                bgs.len() <= 1,
+                "{name} step {step}: expected at most 1 bg fill, found {bgs:?}"
+            );
+            assert!(
+                borders.len() <= 1,
+                "{name} step {step}: expected at most 1 border draw, found {borders:?}"
+            );
+            if let (Some((bd_o, bd_s)), Some((bg_o, bg_s, _)), Some((br_o, br_s, _))) =
+                (bds.first(), bgs.first(), borders.first())
+            {
+                assert!(
+                    (bg_o.x.get() - bd_o.x.get()).abs() < 0.5
+                        && (bg_o.y.get() - bd_o.y.get()).abs() < 0.5
+                        && (bg_s.width.get() - bd_s.width.get()).abs() < 0.5
+                        && (bg_s.height.get() - bd_s.height.get()).abs() < 0.5,
+                    "{name} step {step}: bg ({bg_o:?}, {bg_s:?}) split from backdrop ({bd_o:?}, {bd_s:?})"
+                );
+                assert!(
+                    (br_o.x.get() - bd_o.x.get()).abs() < 0.5
+                        && (br_o.y.get() - bd_o.y.get()).abs() < 0.5
+                        && (br_s.width.get() - bd_s.width.get()).abs() < 0.5
+                        && (br_s.height.get() - bd_s.height.get()).abs() < 0.5,
+                    "{name} step {step}: border ({br_o:?}, {br_s:?}) split from backdrop ({bd_o:?}, {bd_s:?})"
+                );
+                if step > 0 && wants {
+                    saw_mid_morph = true;
+                }
+            }
+            settled_bgs = bgs;
+            settled_borders = borders;
+            ui.accept_pointer_frame(frame.into_pointer_frame())?;
+            if step > 0 && !wants {
+                break;
+            }
+        }
+        assert!(
+            saw_mid_morph,
+            "{name}: expected to observe mid-morph frames"
+        );
+        // Final settled frame must show full-alpha custom bg and border.
+        assert_eq!(settled_bgs.len(), 1, "{name}: missing settled bg");
+        assert_eq!(settled_borders.len(), 1, "{name}: missing settled border");
+        assert_eq!(
+            settled_bgs[0].2, custom_bg.alpha,
+            "{name}: settled bg alpha"
+        );
+        assert_eq!(
+            settled_borders[0].2, custom_border.alpha,
+            "{name}: settled border alpha"
+        );
+        Ok(())
+    };
+
+    // 1. Popover
+    {
+        let mut ui = Ui::new();
+        let open = ui.context().signal(true);
+        let bd = backdrop.clone();
+        let view = ui.mount(component(move |_| {
+            div().w_full().h_full().p(px(16.0)).child(
+                Popover::new("Trigger", |_| div().w(px(180.0)).h(px(120.0)).child("Body"))
+                    .open(open)
+                    .style_with(move |st| {
+                        st.bg = Fill::Solid(custom_bg);
+                        st.border_width = px(1.0);
+                        st.border_color = custom_border;
+                        st.spring_motion = true;
+                        st.backdrop = Some(bd.clone());
+                    }),
+            )
+        }))?;
+        assert_synced_morph("Popover", &mut ui, view)?;
+    }
+
+    // 2. DropdownMenu
+    {
+        let mut ui = Ui::new();
+        let open = ui.context().signal(true);
+        let bd = backdrop.clone();
+        let view = ui.mount(component(move |_| {
+            div().w_full().h_full().p(px(16.0)).child(
+                DropdownMenu::new(
+                    "Menu",
+                    vec![
+                        MenuItem::action("Item A", |_| Ok(())),
+                        MenuItem::action("Item B", |_| Ok(())),
+                        MenuItem::action("Item C", |_| Ok(())),
+                    ],
+                )
+                .open(open)
+                .style_with(move |st| {
+                    st.bg = Fill::Solid(custom_bg);
+                    st.border_width = px(1.0);
+                    st.border_color = custom_border;
+                    st.spring_motion = true;
+                    st.backdrop = Some(bd.clone());
+                }),
+            )
+        }))?;
+        assert_synced_morph("DropdownMenu", &mut ui, view)?;
+    }
+
+    // 3. Select
+    {
+        let mut ui = Ui::new();
+        let open = ui.context().signal(true);
+        let selected = ui.context().signal(Some(solor::SharedString::from("a")));
+        let bd = backdrop.clone();
+        let view = ui.mount(component(move |_| {
+            div().w_full().h_full().p(px(16.0)).child(
+                Select::new(
+                    selected,
+                    vec![
+                        SelectOption::new("a", "Alpha"),
+                        SelectOption::new("b", "Beta"),
+                        SelectOption::new("c", "Gamma"),
+                    ],
+                )
+                .open(open)
+                .popup_style_with(move |st| {
+                    st.bg = Fill::Solid(custom_bg);
+                    st.border_width = px(1.0);
+                    st.border_color = custom_border;
+                    st.spring_motion = true;
+                    st.backdrop = Some(bd.clone());
+                }),
+            )
+        }))?;
+        assert_synced_morph("Select", &mut ui, view)?;
+    }
+
+    // 4. Dialog
+    {
+        let mut ui = Ui::new();
+        let open = ui.context().signal(true);
+        let bd = backdrop.clone();
+        let view = ui.mount(component(move |_| {
+            div().w_full().h_full().child(
+                Dialog::new(open)
+                    .title("Confirm")
+                    .body(|| div().w(px(220.0)).h(px(80.0)).child("Dialog body"))
+                    .style_with(move |st| {
+                        st.surface_bg = Fill::Solid(custom_bg);
+                        st.surface_border_width = px(1.0);
+                        st.surface_border_color = custom_border;
+                        st.spring_motion = true;
+                        st.surface_backdrop = Some(bd.clone());
+                    }),
+            )
+        }))?;
+        assert_synced_morph("Dialog", &mut ui, view)?;
+    }
+
+    Ok(())
+}
