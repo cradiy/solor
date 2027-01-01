@@ -1,6 +1,6 @@
 # UI icons
 
-Use `solor_widgets::BuiltinIcon` for standard controls such as `Search`, `Check` and `ChevronDown`. These already support pixel displays and terminal grids. Use `solor-icons` for a particular drawing, a consistent icon family or application-owned SVGs. For launcher icons and favicons, use [package metadata](cli-metadata.md).
+Use `solor_icons::BuiltinIcon` for standard glyphs such as `Search`, `Check` and `SidebarLeft`. No collection feature is required. Widgets re-export the same type, so `Button::new("Sidebar").icon(BuiltinIcon::SidebarLeft)` works with just `solor-widgets`. Outside widgets, use `IconSource::from(glyph).render(&icon_context, cx)` for automatic character-grid support or `glyph.paint(cx, color)` inside a custom paint callback. For launcher icons and favicons, use [package metadata](cli-metadata.md).
 
 ## Select a collection
 
@@ -74,4 +74,4 @@ Pass a `Signal<SharedString>` of registered names to `solor::svg` to change the 
 
 An SVG string is a resource name, even when it ends in `.svg`. For a runtime file, pass a `PathBuf`. To keep an existing asset pack, register `ui.with_assets((icons::ASSETS, app_pack))` once. Sources are searched left to right until a match or error. Return `Ok(None)` to let another source handle the name.
 
-[Collections and macros](https://github.com/cradiy/solor/blob/main/crates/solor-icons/src/lib.rs) · [Widget icons](https://github.com/cradiy/solor/blob/main/crates/solor-widgets/src/icon.rs) · [Asset lookup](https://github.com/cradiy/solor/blob/main/crates/solor/src/assets.rs) · [Direct and named SVG example](https://github.com/cradiy/solor/blob/main/crates/solor-icons/tests/icon_set.rs)
+[Built-in glyphs](https://github.com/cradiy/solor/blob/main/crates/solor-icons/src/builtin.rs) · [Collections and macros](https://github.com/cradiy/solor/blob/main/crates/solor-icons/src/lib.rs) · [Widget overrides](https://github.com/cradiy/solor/blob/main/crates/solor-widgets/src/icon.rs) · [Asset lookup](https://github.com/cradiy/solor/blob/main/crates/solor/src/assets.rs) · [Direct and named SVG example](https://github.com/cradiy/solor/blob/main/crates/solor-icons/tests/icon_set.rs)

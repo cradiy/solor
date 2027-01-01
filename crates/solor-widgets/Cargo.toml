@@ -12,6 +12,7 @@ log = { workspace = true }
 smallvec.workspace = true
 solor = { workspace = true }
 solor-effects = { workspace = true }
+solor-icons.workspace = true
 
 [target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
 jiff = { workspace = true, features = ["js"] }

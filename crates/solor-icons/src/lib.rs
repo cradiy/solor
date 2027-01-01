@@ -1,11 +1,17 @@
-//! Use an icon directly with `svg(lucide::SEARCH)` or a widget's `.icon(...)`.
+//! Pass a [`BuiltinIcon`] to a widget's `.icon(...)` or draw it with [`BuiltinIcon::paint`].
+//! Built-ins and their character-grid symbols require no collection features.
 //! Enable `lucide`, `tabler`, `fluent`, or `material-symbols` independently.
 //! Application sets can also use local SVGs without enabling a collection.
 //! Names starting with a number use a leading underscore, e.g. `tabler::_2FA`.
 
+mod builtin;
+mod source;
+
 use std::borrow::Cow;
 
+pub use builtin::BuiltinIcon;
 pub use solor::EmbeddedSvg;
+pub use source::{CustomIconBuilder, IconContext, IconSource};
 
 /// Lucide SVGs named after their source files, e.g. `arrow-left.svg` is `ARROW_LEFT`.
 #[cfg(feature = "lucide")]
