@@ -1506,6 +1506,15 @@ fn publish_layout(
     scratch.draft.iter_mut().map(publish).sum()
 }
 
+pub(crate) struct SceneInspectEntry {
+    pub(crate) geometry: Option<Geometry>,
+    pub(crate) flex_grow: f32,
+    pub(crate) flex_shrink: f32,
+    pub(crate) align_self: Align,
+    pub(crate) positioning: &'static str,
+    pub(crate) body: crate::inspect::LayoutInspectInfo,
+}
+
 /// Owns the ordered layout tree, measurement caches and last published geometry.
 pub struct Scene {
     store: NodeStore<Entry>,
@@ -2293,7 +2302,7 @@ impl Scene {
         &self,
         id: NodeId,
         inline_width: Option<Pixels>,
-    ) -> Option<crate::inspect::SceneInspectEntry> {
+    ) -> Option<SceneInspectEntry> {
         let entry = self.store.get(id).ok()?;
         let positioning = match entry.item_sizing.as_deref().map(|s| &s.position) {
             Some(Positioning::Relative(_)) => "relative",
@@ -2301,7 +2310,7 @@ impl Scene {
             _ => "flow",
         };
         let body = entry.body.inspect(inline_width).unwrap_or_default();
-        Some(crate::inspect::SceneInspectEntry {
+        Some(SceneInspectEntry {
             geometry: entry.geometry,
             flex_grow: entry.item_style.grow,
             flex_shrink: entry.item_style.shrink,
