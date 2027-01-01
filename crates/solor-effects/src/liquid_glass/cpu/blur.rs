@@ -55,7 +55,7 @@ pub(super) fn prepare_blur(
         let raw_blur_px = if frost <= 0.30 {
             frost * 7.5 * scale
         } else if frost <= 0.62 {
-            (8.5 + (frost - 0.30) * 10.0) * scale
+            (15.5 + (frost - 0.30) * 6.0) * scale
         } else {
             (11.7 + (frost - 0.62) * 12.0) * scale
         };

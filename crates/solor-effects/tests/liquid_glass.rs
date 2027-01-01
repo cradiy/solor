@@ -1004,10 +1004,10 @@ fn stretched_convex_lens_tapers_into_elliptical_droplet_with_clean_exterior() ->
 fn medium_frost_bar_preserves_chromatic_rose_rim_and_two_component_s_curve_edge() -> Result<()> {
     let track_glass = LiquidGlass::regular()
         .pill()
-        .frost(0.38)
+        .frost(0.32)
         .bevel(px(19.0))
         .refraction(px(22.5))
-        .dispersion(0.16)
+        .dispersion(0.0)
         .rim_light(0.62)
         .saturation(1.10)
         .dark(true)

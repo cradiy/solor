@@ -880,7 +880,7 @@ fn bevel_at(p: &GlassRasterParams, pos_x: f32, pos_y: f32) -> Option<Bevel> {
     let frost_mix = if cfg.convex_lens {
         (p.eff_frost * 1.35 * smoothstep(0.04, 0.55, lens_bump)).clamp(0.0, 0.82)
     } else {
-        (p.eff_frost * (0.82 + 0.18 * smoothstep(0.0, 0.38, bevel_x))).clamp(0.0, 1.0)
+        (p.eff_frost * (0.76 + 0.24 * smoothstep(0.0, 0.42, bevel_x))).clamp(0.0, 1.0)
     };
     let graze = 1.0 - smoothstep(0.0, p.graze_w, -dist);
     let side_graze = if p.clear_like {

@@ -158,7 +158,7 @@ fn compose(uv: vec2f, params: vec4f, size: vec2f) -> vec4f {
     if frost > 0.005 {
         let frost_rgb = sample_previous_clamped(clamp(bent_uv, vec2f(0.0), vec2f(0.9999)));
         let frost_unpremul = frost_rgb.rgb / max(frost_rgb.a, 1e-4);
-        let std_frost_mix = clamp(eff_frost * mix(0.82, 1.0, smoothstep(0.0, 0.38, x)), 0.0, 1.0);
+        let std_frost_mix = clamp(eff_frost * mix(0.76, 1.0, smoothstep(0.0, 0.42, x)), 0.0, 1.0);
         let lens_rim_mix = clamp(eff_frost * 1.35 * smoothstep(0.04, 0.55, lens_bump), 0.0, 0.82);
         let frost_mix = select(std_frost_mix, lens_rim_mix, convex_lens);
         rgb = mix(sharp_rgb, frost_unpremul, frost_mix);
