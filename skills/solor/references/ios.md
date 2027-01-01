@@ -59,4 +59,5 @@ solor build ios -p my-app --bin my-app --release --format ipa \
 ```
 
 - Physical device builds and `.ipa` archives require a macOS host with Xcode, `aarch64-apple-ios` installed, a valid `codesign` identity, and a `.mobileprovision` file.
+- When signing with `--provisioning-profile`, `solor` validates `CFBundleIdentifier` against the profile's `application-identifier` pattern and automatically synthesizes concrete Mach-O entitlements (`application-identifier`, `com.apple.developer.team-id`, `get-task-allow`, narrowed `keychain-access-groups`, and `beta-reports-active` when enabled). Pass `--entitlements <path>` to merge additional capabilities (`aps-environment`, app groups, associated domains, iCloud); `$(AppIdentifierPrefix)`, `$(TeamIdentifierPrefix)`, and `$(CFBundleIdentifier)` placeholders are expanded automatically. Verify embedded entitlements with `codesign -d --entitlements - --xml path/to/App.app`.
 - Outbound system drags (`UIDragInteraction`), incoming share extensions, CoreBluetooth BLE, and runtime alternate app icons are not currently implemented on iOS.

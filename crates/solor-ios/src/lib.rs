@@ -20,7 +20,7 @@ mod display_link;
 mod drop;
 #[cfg_attr(not(target_os = "ios"), allow(dead_code))]
 mod events;
-#[cfg(target_os = "ios")]
+#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
 mod file_picker;
 #[cfg(target_os = "ios")]
 mod font;
@@ -30,6 +30,8 @@ mod gestures;
 mod gpu;
 #[cfg(target_os = "ios")]
 mod haptics;
+#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+mod host;
 #[cfg_attr(not(target_os = "ios"), allow(dead_code))]
 mod ime;
 #[cfg_attr(not(target_os = "ios"), allow(dead_code))]

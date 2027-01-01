@@ -1,6 +1,6 @@
 //! System share sheet (`UIActivityViewController`) and file preview/open-in
 //! (`UIDocumentInteractionController`) integration for iOS / iPadOS.
-use crate::app::active_view_controller_and_view;
+use crate::app::{active_view_controller_and_view, present_modal_when_ready};
 use anyhow::{Context as _, Result, ensure};
 use objc2::{
     DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send,
@@ -70,7 +70,7 @@ pub async fn share(
         popover.setPermittedArrowDirections(UIPopoverArrowDirection::empty());
     }
 
-    vc.presentViewController_animated_completion(&controller, true, None);
+    present_modal_when_ready(vc, Retained::into_super(controller), None, None);
     Ok(())
 }
 
