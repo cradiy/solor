@@ -1,12 +1,23 @@
 # UI icons
 
-Use `solor_icons::BuiltinIcon` for standard glyphs such as `Search`, `Check` and `SidebarLeft`. No collection feature is required. Widgets re-export the same type, so `Button::new("Sidebar").icon(BuiltinIcon::SidebarLeft)` works with just `solor-widgets`. Outside widgets, use `IconSource::from(glyph).render(&icon_context, cx)` for automatic character-grid support or `glyph.paint(cx, color)` inside a custom paint callback. For launcher icons and favicons, use [package metadata](cli-metadata.md).
+Use `solor_icons::icon` for standalone icons. Built-in glyphs such as `Search`, `Check` and `SidebarLeft` need no collection feature. `solor-widgets` re-exports `icon` and `BuiltinIcon`. For launcher icons and favicons, use [package metadata](cli-metadata.md).
+
+```rust
+use solor::{Styled, div, px, rgb};
+use solor_icons::{BuiltinIcon, icon, lucide};
+
+let tools = div().flex_row().text_color(rgb(0x9499a6))
+    .child(icon(BuiltinIcon::SidebarLeft).size(px(20.)))
+    .child(icon(lucide::SEARCH).size(px(20.)).cell_glyph("/"));
+```
+
+Icons default to one rem and inherit the foreground. Both `.size(...)` and `.text_color(...)` accept signals. On a terminal grid, built-ins have default symbols and `.cell_glyph(...)` selects a text replacement for either kind of icon. Use `icon(artwork).preserve_colors()` for a multicolor SVG.
 
 ## Select a collection
 
 Check that the application's [pinned Solor revision](capabilities.md#choose-the-dependency-source) contains `crates/solor-icons` and the requested features. Keep all Solor crates on the same source and revision. On an older revision, use the existing widget glyphs or local SVGs until the app can upgrade.
 
-This example uses Lucide. Replace every `<SOLOR_REV>` with the same full commit. Omit `solor-widgets` for plain `solor::svg` elements.
+This example uses Lucide. Replace every `<SOLOR_REV>` with the same full commit. Omit `solor-widgets` if you only need standalone icons.
 
 ```toml
 [dependencies]
@@ -28,7 +39,7 @@ Names use uppercase snake case with a leading underscore for a digit, as in `tab
 
 ## Use icons in widgets
 
-For one drawing, use `solor::svg(lucide::SEARCH)` or `Button::new("Find").icon(lucide::SEARCH)` directly. To switch icon families in one place, declare aliases in the application and use them throughout the UI. This example shares a search icon between a button and a search field.
+Pass the source directly to widget slots, for example `Button::new("Sidebar").icon(BuiltinIcon::SidebarLeft)` or `Button::new("Find").icon(lucide::SEARCH)`. To switch SVG families in one place, declare aliases in the application and use them throughout the UI. This example shares a search icon between a button and a search field.
 
 ```rust
 use solor::{Signal, text::TextInputState};

@@ -1,15 +1,17 @@
-//! Pass a [`BuiltinIcon`] to a widget's `.icon(...)` or draw it with [`BuiltinIcon::paint`].
+//! Use [`icon()`] or a widget's `.icon(...)` with a [`BuiltinIcon`] or an SVG.
 //! Built-ins and their character-grid symbols require no collection features.
 //! Enable `lucide`, `tabler`, `fluent`, or `material-symbols` independently.
 //! Application sets can also use local SVGs without enabling a collection.
 //! Names starting with a number use a leading underscore, e.g. `tabler::_2FA`.
 
 mod builtin;
+mod icon;
 mod source;
 
 use std::borrow::Cow;
 
 pub use builtin::BuiltinIcon;
+pub use icon::{Icon, icon};
 pub use solor::EmbeddedSvg;
 pub use source::{CustomIconBuilder, IconContext, IconSource};
 

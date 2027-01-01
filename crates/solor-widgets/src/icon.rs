@@ -2,7 +2,7 @@
 use std::rc::Rc;
 
 use solor::{Context, IntoElement, component, provide_context};
-pub use solor_icons::{BuiltinIcon, CustomIconBuilder, IconContext, IconSource};
+pub use solor_icons::{BuiltinIcon, CustomIconBuilder, Icon, IconContext, IconSource, icon};
 
 /// Configurable icon pack for built-in widget icon slots.
 ///

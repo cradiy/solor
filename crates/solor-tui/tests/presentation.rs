@@ -50,6 +50,33 @@ fn mounted_widgets_edit_and_activate_from_terminal_input() -> Result<()> {
 }
 
 #[test]
+fn standalone_icons_use_cell_width_and_inherit_the_foreground() -> Result<()> {
+    use solor::rgb;
+    use solor_widgets::{BuiltinIcon, IconSource, icon};
+
+    let mut view = Tui::default().graphics(GraphicsProtocol::None).mount(
+        Ui::new(),
+        component(|cx| {
+            let size = cx.signal(px(48.));
+            div()
+                .flex_row()
+                .text_color(rgb(0x8cd49c))
+                .child(icon(BuiltinIcon::SidebarLeft).size(size))
+                .child(icon("search.svg").cell_glyph("/"))
+                .child(icon(IconSource::svg("add.svg").cell_glyph("+")).size(size))
+                .child(text("A"))
+        }),
+    )?;
+    let frame = view.draw_cells(16, 1)?;
+    let row = frame.rows().next().unwrap();
+    for (cell, expected) in row.iter().zip(["◧", "/", "+", "A"]) {
+        assert_eq!(cell.text(), expected);
+        assert_eq!(cell.style().fg, Some(rgb(0x8cd49c)));
+    }
+    Ok(())
+}
+
+#[test]
 fn icon_buttons_show_their_state_and_accept_clicks_on_the_glyph() -> Result<()> {
     use crossterm::event::{
         MouseButton::Left,

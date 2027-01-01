@@ -1,7 +1,7 @@
 use std::{array, rc::Rc};
 
 use anyhow::Result;
-use solor::{PaintContext, Rgba, layout::Origin, px};
+use solor::{Ink, PaintContext, layout::Origin, px};
 
 /// Vector icons with a matching symbol for character grids.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -81,7 +81,7 @@ impl BuiltinIcon {
     }
 
     /// Draws the icon centered in the current paint bounds.
-    pub fn paint(self, cx: &mut PaintContext<'_>, color: Rgba) -> Result<()> {
+    pub fn paint(self, cx: &mut PaintContext<'_>, color: impl Into<Ink>) -> Result<()> {
         let w = cx.size.width.get();
         let h = cx.size.height.get();
         let side = w.min(h);
@@ -89,6 +89,7 @@ impl BuiltinIcon {
             return Ok(());
         }
 
+        let color = color.into();
         let unit = side / 24.;
         let pt = |x: f32, y: f32| Origin {
             x: px((w - side) * 0.5 + x * unit),
@@ -110,7 +111,7 @@ impl BuiltinIcon {
             cx.stroke_polygon(
                 points(4 * n, |i| polar(12., 12., 9.5, i as f32 * step)),
                 stroke,
-                color,
+                color.clone(),
             )
         };
         let rounded_rect = |[left, top, right, bottom]: [f32; 4], r, corner_count| {
@@ -173,13 +174,13 @@ impl BuiltinIcon {
                         1 => pt(3., 3.),
                         _ => polar(12., 12., 3., 225. - (i - 2) as f32 * 22.5),
                     });
-                    cx.stroke_polyline(upper, stroke, color)?;
-                    cx.stroke_polyline(lower, stroke, color)?;
+                    cx.stroke_polyline(upper, stroke, color.clone())?;
+                    cx.stroke_polyline(lower, stroke, color.clone())?;
                     cx.stroke_polyline(slash, stroke, color)?;
                 }
             }
             Self::ResizeGrip => {
-                cx.stroke_polyline([pt(6., 21.), pt(21., 6.)], stroke * 0.9, color)?;
+                cx.stroke_polyline([pt(6., 21.), pt(21., 6.)], stroke * 0.9, color.clone())?;
                 cx.stroke_polyline([pt(14., 21.), pt(21., 14.)], stroke * 0.9, color)?;
             }
             Self::Check => cx.stroke_polyline(
@@ -233,7 +234,7 @@ impl BuiltinIcon {
             )?,
             Self::WindowRestore => {
                 let back = rounded_rect([7., 3., 21., 17.], 2., 3);
-                cx.stroke_polyline(back, window_stroke, color)?;
+                cx.stroke_polyline(back, window_stroke, color.clone())?;
                 cx.stroke_polygon(
                     rounded_rect([3., 7., 17., 21.], 2., 4),
                     window_stroke,
@@ -248,7 +249,7 @@ impl BuiltinIcon {
                 } else {
                     (16.5, 7.5, 12.5)
                 };
-                cx.fill_circle(pt(12., dot), stroke * 0.62, color)?;
+                cx.fill_circle(pt(12., dot), stroke * 0.62, color.clone())?;
                 cx.stroke_polyline([pt(12., start), pt(12., end)], stroke, color)?;
             }
             Self::CircleCheck => {
@@ -275,7 +276,7 @@ impl BuiltinIcon {
                         pin(16.5),
                     ],
                     stroke,
-                    color,
+                    color.clone(),
                 )?;
                 cx.fill_circle(pt(16., 15.5), px(1.85 * unit), color)?;
             }

@@ -1,18 +1,11 @@
-use std::{
-    borrow::Cow,
-    fmt,
-    path::{Path, PathBuf},
-    rc::Rc,
-};
+use std::{fmt, rc::Rc};
 
 use solor::{
-    AnyElement, Context, IntoElement, Length, Rgba, SharedString, Signal, Styled, SvgAsset,
-    SvgSource, div,
+    AnyElement, Context, IntoElement, Length, Rgba, SharedString, Signal, Styled, SvgSource, div,
     style::{PointerEvents, Property},
-    svg, text,
 };
 
-use crate::BuiltinIcon;
+use crate::{BuiltinIcon, icon};
 
 /// Reactive size and foreground for an [`IconSource`].
 #[derive(Clone)]
@@ -43,6 +36,8 @@ pub enum IconSource {
     Svg(SvgSource),
     /// Multi-color vector SVG preserving its embedded colors.
     ColorSvg(SvgSource),
+    /// A pixel icon paired with a text symbol for character grids.
+    WithCellGlyph(Rc<IconSource>, SharedString),
     /// Arbitrary custom element builder receiving reactive [`IconContext`].
     Custom(CustomIconBuilder),
 }
@@ -53,6 +48,11 @@ impl fmt::Debug for IconSource {
             Self::Builtin(icon) => f.debug_tuple("Builtin").field(icon).finish(),
             Self::Svg(_) => f.write_str("Svg(..)"),
             Self::ColorSvg(_) => f.write_str("ColorSvg(..)"),
+            Self::WithCellGlyph(source, glyph) => f
+                .debug_tuple("WithCellGlyph")
+                .field(source)
+                .field(glyph)
+                .finish(),
             Self::Custom(_) => f.write_str("Custom(..)"),
         }
     }
@@ -76,14 +76,11 @@ impl IconSource {
 
     /// Uses a tinted text symbol on character grids, keeping the artwork on pixel displays.
     pub fn cell_glyph(self, glyph: impl Into<SharedString>) -> Self {
-        let glyph = glyph.into();
-        Self::custom(move |icon_cx, cx| {
-            if cx.text_cell_size().is_some() {
-                render_cell_glyph(glyph.clone(), icon_cx)
-            } else {
-                self.render(icon_cx, cx)
-            }
-        })
+        let source = match self {
+            Self::WithCellGlyph(source, _) => source,
+            other => Rc::new(other),
+        };
+        Self::WithCellGlyph(source, glyph.into())
     }
 
     /// Selects a custom element builder rendered with reactive size and color.
@@ -116,56 +113,24 @@ impl IconSource {
         pointer_events: Option<PointerEvents>,
     ) -> AnyElement {
         match self {
-            Self::Builtin(glyph) if cx.text_cell_size().is_some() => {
-                render_cell_glyph(glyph.cell_glyph().into(), icon_cx)
-            }
-            Self::Builtin(glyph) => {
-                let glyph = *glyph;
-                let color_sig = icon_cx.color;
-                let fallback = cx
-                    .read(color_sig)
-                    .copied()
-                    .unwrap_or(Rgba::new(0, 0, 0, 255));
-                div()
-                    .size(icon_cx.size.clone())
-                    .flex_shrink(0.0)
-                    .when_some(pointer_events, |el, pe| el.pointer_events(pe))
-                    .paint(move |paint_cx| {
-                        let color = paint_cx.read(color_sig).copied().unwrap_or(fallback);
-                        glyph.paint(paint_cx, color)
-                    })
-                    .into_element()
-            }
-            Self::Svg(source) | Self::ColorSvg(source) => {
-                let el = svg(source.clone())
-                    .size(icon_cx.size.clone())
-                    .flex_shrink(0.0)
-                    .when_some(pointer_events, |el, pe| el.pointer_events(pe));
-                if matches!(self, Self::ColorSvg(_)) {
-                    el.preserve_colors().into_element()
-                } else {
-                    el.text_color(Property::from_signal(icon_cx.color, |c| *c))
-                        .into_element()
-                }
+            Self::WithCellGlyph(source, _) if cx.text_cell_size().is_none() => {
+                return source.render_with_pointer_events(icon_cx, cx, pointer_events);
             }
             Self::Custom(builder) => {
                 let inner = builder(icon_cx, cx);
-                match pointer_events {
+                return match pointer_events {
                     Some(pe) => div().pointer_events(pe).child(inner).into_element(),
                     None => inner,
-                }
+                };
             }
+            _ => {}
         }
+        icon(self.clone())
+            .size(icon_cx.size.clone())
+            .text_color(icon_cx.color)
+            .when_some(pointer_events, |el, pe| el.pointer_events(pe))
+            .build(cx)
     }
-}
-
-fn render_cell_glyph(glyph: SharedString, icon_cx: &IconContext) -> AnyElement {
-    text(glyph)
-        .whitespace_nowrap()
-        .flex_shrink(0.0)
-        .pointer_events(PointerEvents::None)
-        .text_color(Property::from_signal(icon_cx.color, |color| *color))
-        .into_element()
 }
 
 impl From<BuiltinIcon> for IconSource {
@@ -174,40 +139,8 @@ impl From<BuiltinIcon> for IconSource {
     }
 }
 
-impl From<SvgSource> for IconSource {
-    fn from(value: SvgSource) -> Self {
-        Self::Svg(value)
-    }
-}
-
-macro_rules! impl_icon_from_svg {
-    ($($ty:ty),+ $(,)?) => {
-        $(
-            impl From<$ty> for IconSource {
-                fn from(value: $ty) -> Self {
-                    Self::Svg(value.into())
-                }
-            }
-        )+
-    };
-}
-
-impl_icon_from_svg!(
-    solor::EmbeddedSvg,
-    SvgAsset,
-    Signal<SvgAsset>,
-    &str,
-    String,
-    SharedString,
-    PathBuf,
-    &Path,
-    Vec<u8>,
-    Cow<'static, [u8]>,
-    &[u8],
-);
-
-impl<const N: usize> From<&'static [u8; N]> for IconSource {
-    fn from(value: &'static [u8; N]) -> Self {
-        Self::Svg(value.into())
+impl<T: Into<SvgSource>> From<T> for IconSource {
+    fn from(value: T) -> Self {
+        Self::svg(value)
     }
 }
