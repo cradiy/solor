@@ -2,9 +2,7 @@
 
 /// Control size preset shared across `solor-widgets` controls.
 ///
-/// A design pack supplies the geometry for each preset through
-/// [`crate::style::Recipe::sizes`]. A preset absent from a recipe leaves the
-/// recipe's base geometry in effect.
+/// The active [`crate::WidgetTheme`] determines the dimensions for each preset.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum ControlSize {
     /// Compact height, padding, and typography for dense toolbars or tables.

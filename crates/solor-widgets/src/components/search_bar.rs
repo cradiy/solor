@@ -3,8 +3,8 @@
 //! Because `SearchBar` delegates directly to [`TextInput`], editing, IME composition, selection,
 //! clipboard, undo, focus handling, and the clear button behave like every other single-line
 //! field while inheriting the active [`crate::WidgetTheme`]'s `"search_bar"` variant and
-//! supporting direct [`solor::Styled`] overrides, [`.style_with`](Self::style_with),
-//! [`.style_with_cx`](Self::style_with_cx), and [`.decorate`](Self::decorate).
+//! supporting direct [`solor::Styled`] overrides, [`SearchBar::style_with`],
+//! [`SearchBar::style_with_cx`], and [`SearchBar::decorate`].
 use std::rc::Rc;
 
 use anyhow::Result;

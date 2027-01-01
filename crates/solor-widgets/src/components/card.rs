@@ -1,4 +1,4 @@
-//! Structured surface container [`Card`] widget built on Solor primitives and [`WidgetTheme`].
+//! Structured surface container [`Card`] widget built on Solor primitives and [`crate::WidgetTheme`].
 use std::{rc::Rc, time::Duration};
 
 use anyhow::Result;

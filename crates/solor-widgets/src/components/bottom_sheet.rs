@@ -1,7 +1,7 @@
 //! Animated, draggable modal [`BottomSheet`] styled through the `"bottom_sheet"` recipe.
 //!
 //! Features:
-//! - Two-pass [`SheetFrame`] layout that measures intrinsic content height, fits a collapsed
+//! - Two-pass layout that measures intrinsic content height, fits a collapsed
 //!   detent (capped at `72%` of the safe viewport when [`BottomSheet::expandable`] is enabled,
 //!   or `90%` otherwise), and slides by the sheet's true rendered height;
 //! - Safe-area and IME keyboard avoidance ([`BottomSheet::avoid_safe_area`]): top/side safe areas

@@ -13,7 +13,7 @@ enum SelectionSource {
     ValueProperty(Property<SharedString>),
 }
 
-/// Reactive optional string selection passed to [`super::Segmented::new`] and [`super::Tabs::new`].
+/// Reactive optional string selection passed to [`crate::Segmented::new`] and [`crate::Tabs::new`].
 #[derive(Clone)]
 pub struct SelectionValue(SelectionSource);
 

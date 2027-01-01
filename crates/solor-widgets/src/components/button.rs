@@ -1,4 +1,4 @@
-//! Highly customizable [`Button`] widget built on Solor primitives and [`WidgetTheme`].
+//! Highly customizable [`Button`] widget built on Solor primitives and [`crate::WidgetTheme`].
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
@@ -345,7 +345,7 @@ impl Button {
     /// Animates the button between a circular icon-only state and a pill with its label revealed.
     ///
     /// By default (`reveal_keep_icon(true)`), the leading icon stays anchored while the label and
-    /// pill width smoothly expand or collapse. Pair with [`Self::reveal_keep_icon(false)`] to
+    /// pill width smoothly expand or collapse. Pair with [`reveal_keep_icon(false)`](Self::reveal_keep_icon) to
     /// crossfade between the centered icon and the revealed text label.
     pub fn label_revealed(mut self, revealed: impl Into<Property<bool>>) -> Self {
         self.label_revealed = Some(revealed.into());

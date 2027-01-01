@@ -376,7 +376,7 @@ impl Disclosure {
         self
     }
 
-    /// Places a leading icon before [`Self::title`].
+    /// Places a leading icon before the title.
     pub fn icon(mut self, icon: impl Into<IconSource>) -> Self {
         self.icon = Some(icon.into());
         self
