@@ -116,8 +116,7 @@ impl LiquidGlassTheme {
             style.indicator_bg = Fill::Solid(pill_indicator_fill(is_dark));
             style.indicator_shadows = Rc::clone(&self.pill_indicator_shadows);
             style.indicator_backdrop = None;
-            style.indicator_lens_backdrop =
-                Some(self.thumb_lens_backdrop(px(13.0), px(7.5), 0.32, 0.04));
+            style.indicator_lens_backdrop = Some(self.segmented_lens_backdrop());
         }
         style
     }
@@ -130,18 +129,13 @@ impl LiquidGlassTheme {
         let mut style = self.base.segment_item_style(spec, state);
         let p = self.base.neutral_palette();
         style.radius = Corners::all(px(999.0));
-        style.font_weight = 600;
+        style.font_weight = if state.selected { 600 } else { 500 };
         style.feedback.state_opacity = 0.0;
         style.feedback.ripple = None;
         if !state.disabled {
             style.bg = TRANSPARENT;
-            let fg = if state.selected || state.hovered {
-                p.foreground
-            } else {
-                p.foreground_secondary
-            };
-            style.fg = fg;
-            style.icon_color = fg;
+            style.fg = p.foreground;
+            style.icon_color = p.foreground;
         }
         style
     }
@@ -354,31 +348,35 @@ impl LiquidGlassTheme {
     pub(crate) fn resolve_popover_style(&self, spec: PopoverSpec<'_>) -> PopoverStyle {
         let mut style = self.base.popover_style(spec);
 
-        style.radius = px(20.0);
+        style.radius = px(24.0);
         style.bg = Fill::Solid(TRANSPARENT);
         style.border_width = px(0.0);
         style.border_style = BorderStyle::None;
         style.border_color = TRANSPARENT;
         style.shadows = Rc::clone(&self.elevation_shadows);
         style.backdrop =
-            Some(self.backdrop(self.surface_glass(px(20.0)), GlassLight::studio(), 1.0));
+            Some(self.backdrop(self.surface_glass(px(24.0)), GlassLight::studio(), 1.0));
         style.spring_motion = true;
         style
     }
 
     pub(crate) fn resolve_menu_style(&self, spec: MenuSpec<'_>) -> MenuStyle {
         let mut style = self.base.menu_style(spec);
+        let p = self.base.neutral_palette();
+        let is_dark = self.mode.is_dark();
 
-        style.radius = px(18.0);
-        style.padding = Edges::all(px(6.0));
-        style.section_px = px(10.0);
+        style.radius = px(24.0);
+        style.padding = Edges::all(px(8.0));
+        style.section_px = px(12.0);
+        style.section_font_size = px(12.0);
+        style.separator_color = color_with_alpha(p.foreground, if is_dark { 0.14 } else { 0.10 });
         style.bg = Fill::Solid(TRANSPARENT);
         style.border_width = px(0.0);
         style.border_style = BorderStyle::None;
         style.border_color = TRANSPARENT;
         style.shadows = Rc::clone(&self.elevation_shadows);
         style.backdrop =
-            Some(self.backdrop(self.surface_glass(px(18.0)), GlassLight::studio(), 1.0));
+            Some(self.backdrop(self.surface_glass(px(24.0)), GlassLight::studio(), 1.0));
         style.spring_motion = true;
         style
     }
@@ -390,11 +388,21 @@ impl LiquidGlassTheme {
     ) -> MenuItemStyle {
         let mut style = self.base.menu_item_style(spec, state);
         let p = self.base.neutral_palette();
-        style.min_height = px(34.0);
-        style.padding_x = px(10.0);
-        style.gap = px(10.0);
-        style.radius = px(10.0);
+        let (min_h, pad_x, font_size, icon_size) = match spec.size {
+            ControlSize::Sm => (px(34.0), px(10.0), px(13.5), px(15.5)),
+            ControlSize::Md => (px(40.0), px(12.0), px(15.0), px(17.5)),
+            ControlSize::Lg => (px(44.0), px(14.0), px(16.0), px(19.0)),
+        };
+        style.min_height = min_h;
+        style.padding_x = pad_x;
+        style.gap = px(12.0);
+        style.radius = px(12.0);
+        style.font_size = font_size;
+        style.icon_size = icon_size;
         if !state.disabled {
+            if !state.destructive {
+                style.icon_fg = p.foreground;
+            }
             if state.highlighted || state.hovered {
                 style.bg = Fill::Solid(color_with_alpha(self.accent, 0.16));
             } else if state.pressed {
@@ -500,15 +508,21 @@ impl LiquidGlassTheme {
 
     pub(crate) fn resolve_dialog_style(&self, spec: DialogSpec<'_>) -> DialogStyle {
         let mut style = self.base.dialog_style(spec);
+        let is_dark = self.mode.is_dark();
 
-        style.surface_radius = px(28.0);
+        style.backdrop_bg = Fill::Solid(rgba(if is_dark { 0x00000052 } else { 0x00000024 }));
+        style.surface_radius = px(32.0);
+        style.surface_padding = Edges::all(px(22.0));
+        style.title_size = px(17.5);
+        style.title_weight = 700;
+        style.description_size = px(14.0);
         style.surface_bg = Fill::Solid(TRANSPARENT);
         style.surface_border_width = px(0.0);
         style.surface_border_style = BorderStyle::None;
         style.surface_border_color = TRANSPARENT;
         style.surface_shadows = Rc::clone(&self.elevation_shadows);
         style.surface_backdrop =
-            Some(self.backdrop(self.surface_glass(px(28.0)), GlassLight::studio(), 1.0));
+            Some(self.backdrop(self.surface_glass(px(32.0)), GlassLight::studio(), 1.0));
         style.spring_motion = true;
         style
     }

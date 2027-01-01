@@ -205,13 +205,13 @@ impl LiquidGlassTheme {
 
         if matches!(spec.variant, Some("elevated" | "glass")) {
             let light = GlassLight::studio();
-            style.radius = Corners::all(px(22.0));
+            style.radius = Corners::all(px(24.0));
             style.bg = Fill::Solid(TRANSPARENT);
             style.border_width = px(0.0);
             style.border_style = BorderStyle::None;
             style.border_fill = Fill::Solid(TRANSPARENT);
             style.shadows = Rc::clone(&self.elevation_shadows);
-            style.backdrop = Some(self.backdrop(self.card_glass(px(22.0)), light, 1.0));
+            style.backdrop = Some(self.backdrop(self.card_glass(px(24.0)), light, 1.0));
         } else {
             style.radius = Corners::all(px(16.0));
         }
@@ -302,9 +302,9 @@ impl LiquidGlassTheme {
                     rgb(0x34c759)
                 }
             } else if is_dark {
-                rgba(0xebebf530)
+                rgba(0xebebf542)
             } else {
-                rgba(0x3c3c432e)
+                rgba(0x3c3c4348)
             };
             style.track_bg = Fill::Solid(track_fill);
 
@@ -313,7 +313,7 @@ impl LiquidGlassTheme {
             style.thumb_backdrop = None;
             style.thumb_lens_backdrop = Some(
                 self.interactive_backdrop(
-                    self.lens_glass(px(11.0), px(4.0)),
+                    self.lens_glass(px(11.0), px(4.2)),
                     GlassLight::studio(),
                     1.50,
                 )
@@ -387,9 +387,9 @@ impl LiquidGlassTheme {
             let border_color = if invalid {
                 p.error
             } else if state.hovered {
-                rgba(if is_dark { 0xffffff28 } else { 0x0f172a1e })
+                rgba(if is_dark { 0xffffff22 } else { 0x0f172a18 })
             } else {
-                rgba(if is_dark { 0xffffff18 } else { 0x0f172a12 })
+                rgba(if is_dark { 0xffffff12 } else { 0x0f172a0c })
             };
             style.border_fill = Fill::Solid(border_color);
         }
@@ -499,7 +499,7 @@ impl LiquidGlassTheme {
         };
         style.height = height.into();
         style.track_height = track_h;
-        style.track_bg = Fill::Solid(rgba(if is_dark { 0xebebf52e } else { 0x3c3c4329 }));
+        style.track_bg = Fill::Solid(rgba(if is_dark { 0xebebf538 } else { 0x3c3c4338 }));
         style.inset_thumb = true;
         style.thumb_width = thumb_w;
         style.thumb_height = thumb_h;
@@ -513,9 +513,9 @@ impl LiquidGlassTheme {
             style.thumb_shadows = Rc::clone(&self.control_shadows);
             style.thumb_backdrop = None;
             style.thumb_lens_backdrop = Some(self.interactive_backdrop(
-                self.lens_glass(px(12.0), px(5.2)),
+                self.lens_glass(px(12.0), px(4.8)),
                 GlassLight::studio(),
-                1.62,
+                1.64,
             ));
         }
         style

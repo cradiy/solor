@@ -196,9 +196,9 @@ fn liquid_glass_theme_resolves_glass_surfaces_and_preserves_calm_content() {
                 .is_some()
         );
 
-        // Tactile sliding controls: Segmented & Tabs use a static frosted glass capsule track
-        // paired with a standard `.pill()` refracting thumb lens (distinct from NavigationBar's
-        // concentric `convex_lens`, radius_bits == 126).
+        // Tactile sliding controls: Segmented & NavigationBar use concentric `.lens()` convex
+        // droplets (`radius_bits == 126`) with foreground prism overlays, while Tabs uses a
+        // standard `.pill()` refracting thumb lens (`radius_bits == 127`).
         let packed_radius_bits = |bd: &solor_widgets::SurfaceBackdrop| -> u32 {
             ((bd.params[1].max(0.0) as u32) >> 11) & 127
         };
@@ -215,10 +215,9 @@ fn liquid_glass_theme_resolves_glass_surfaces_and_preserves_calm_content() {
         assert!(seg.indicator_backdrop.is_none());
         assert!(seg.sliding_indicator);
         assert_eq!(seg.radius, px(999.0));
-        assert_eq!(
-            packed_radius_bits(seg.indicator_lens_backdrop.as_ref().unwrap()),
-            127
-        );
+        let seg_lens = seg.indicator_lens_backdrop.as_ref().unwrap();
+        assert_eq!(packed_radius_bits(seg_lens), 126);
+        assert!(seg_lens.droplet_overlay.is_some());
 
         let nav = theme.navigation_bar_style();
         assert_eq!(nav.radius, px(999.0));
@@ -248,6 +247,10 @@ fn liquid_glass_theme_resolves_glass_surfaces_and_preserves_calm_content() {
         assert_eq!(sw_rest.thumb_bg, Fill::Solid(rgb(0xffffff)));
         assert!(sw_rest.thumb_width.unwrap().get() > sw_rest.thumb_height.unwrap().get());
         assert!(sw_rest.thumb_lens_backdrop.as_ref().unwrap().scale >= 1.5);
+        assert_eq!(
+            packed_radius_bits(sw_rest.thumb_lens_backdrop.as_ref().unwrap()),
+            127
+        );
 
         let sw_pressed = theme.switch_style(
             SwitchSpec {
@@ -277,6 +280,10 @@ fn liquid_glass_theme_resolves_glass_surfaces_and_preserves_calm_content() {
         assert_eq!(sl_rest.thumb_bg, Fill::Solid(rgb(0xffffff)));
         assert!(sl_rest.thumb_width.get() > sl_rest.thumb_height.get());
         assert!(sl_rest.thumb_lens_backdrop.as_ref().unwrap().scale >= 1.6);
+        assert_eq!(
+            packed_radius_bits(sl_rest.thumb_lens_backdrop.as_ref().unwrap()),
+            127
+        );
 
         let sl_pressed = theme.slider_style(
             SliderSpec {
@@ -2602,7 +2609,8 @@ fn liquid_glass_theme_applies_ios_specular_rim_hierarchy() {
             .as_ref()
             .expect("segmented lens backdrop");
         assert_interactive_rim("segmented lens", seg_lens);
-        assert_eq!(radius_bits(seg_lens), 127);
+        assert_eq!(radius_bits(seg_lens), 126);
+        assert!(seg_lens.droplet_overlay.is_some());
         assert_static_rim(
             "popover",
             theme

@@ -8,17 +8,18 @@ impl LiquidGlassTheme {
     pub(crate) fn regular_glass(&self, radius: Pixels) -> LiquidGlass {
         let is_dark = self.mode.is_dark();
         let tint = if is_dark {
-            Rgba::new(26, 28, 34, 86)
+            Rgba::new(26, 30, 38, 88)
         } else {
-            Rgba::new(255, 255, 255, 118)
+            Rgba::new(255, 255, 255, 142)
         };
         LiquidGlass::regular()
             .radius(radius)
-            .frost(0.84)
-            .refraction(px(9.5))
-            .dispersion(0.24)
-            .saturation(if is_dark { 1.42 } else { 1.32 })
-            .rim_light(if is_dark { 0.80 } else { 0.86 })
+            .frost(0.90)
+            .bevel(px(12.0))
+            .refraction(px(5.0))
+            .dispersion(0.10)
+            .saturation(if is_dark { 1.42 } else { 1.34 })
+            .rim_light(if is_dark { 0.46 } else { 0.52 })
             .dark(is_dark)
             .tint(tint)
     }
@@ -38,19 +39,19 @@ impl LiquidGlassTheme {
     pub(crate) fn card_glass(&self, radius: Pixels) -> LiquidGlass {
         let is_dark = self.mode.is_dark();
         let tint = if is_dark {
-            Rgba::new(22, 24, 30, 74)
+            Rgba::new(24, 28, 36, 86)
         } else {
-            Rgba::new(255, 255, 255, 108)
+            Rgba::new(255, 255, 255, 146)
         };
         LiquidGlass::regular()
             .radius(radius)
-            .bevel(px(20.0))
-            .refraction(px(11.0))
-            .frost(0.84)
-            .dispersion(0.24)
+            .bevel(px(11.0))
+            .refraction(px(4.5))
+            .frost(0.92)
+            .dispersion(0.08)
             .magnification(0.0)
-            .saturation(if is_dark { 1.44 } else { 1.36 })
-            .rim_light(if is_dark { 0.84 } else { 0.90 })
+            .saturation(if is_dark { 1.44 } else { 1.38 })
+            .rim_light(if is_dark { 0.44 } else { 0.50 })
             .dark(is_dark)
             .tint(tint)
     }
@@ -58,34 +59,34 @@ impl LiquidGlassTheme {
     pub(crate) fn surface_glass(&self, radius: Pixels) -> LiquidGlass {
         let is_dark = self.mode.is_dark();
         let tint = if is_dark {
-            Rgba::new(28, 30, 36, 138)
+            Rgba::new(26, 30, 38, 96)
         } else {
-            Rgba::new(250, 251, 253, 162)
+            Rgba::new(252, 253, 255, 156)
         };
         LiquidGlass::regular()
             .radius(radius)
-            .bevel(px(18.0))
-            .refraction(px(9.0))
-            .frost(0.88)
+            .bevel(px(11.0))
+            .refraction(px(4.5))
+            .frost(0.92)
             .magnification(0.0)
-            .dispersion(0.20)
-            .saturation(if is_dark { 1.38 } else { 1.34 })
-            .rim_light(if is_dark { 0.80 } else { 0.86 })
+            .dispersion(0.08)
+            .saturation(if is_dark { 1.42 } else { 1.36 })
+            .rim_light(if is_dark { 0.44 } else { 0.50 })
             .dark(is_dark)
             .tint(tint)
     }
 
     pub(crate) fn lens_glass(&self, bevel: Pixels, refraction: Pixels) -> LiquidGlass {
         let is_dark = self.mode.is_dark();
-        let tint = rgba(if is_dark { 0xffffff0c } else { 0xffffff12 });
+        let tint = rgba(if is_dark { 0xffffff08 } else { 0xffffff0c });
         LiquidGlass::clear()
             .pill()
             .frost(0.0)
             .bevel(bevel)
             .refraction(refraction)
-            .dispersion(0.24)
-            .magnification(0.04)
-            .rim_light(if is_dark { 0.88 } else { 0.96 })
+            .dispersion(0.28)
+            .magnification(0.06)
+            .rim_light(if is_dark { 0.54 } else { 0.40 })
             .saturation(1.20)
             .dark(is_dark)
             .tint(tint)
@@ -120,21 +121,47 @@ impl LiquidGlassTheme {
     pub(crate) fn segmented_well_backdrop(&self) -> SurfaceBackdrop {
         let is_dark = self.mode.is_dark();
         let well_tint = if is_dark {
-            Rgba::new(255, 255, 255, 22)
+            Rgba::new(255, 255, 255, 24)
         } else {
-            Rgba::new(20, 24, 34, 20)
+            Rgba::new(18, 22, 32, 22)
         };
         let well_glass = LiquidGlass::regular()
             .pill()
-            .frost(0.76)
-            .bevel(px(10.0))
-            .refraction(px(1.5))
-            .dispersion(0.06)
-            .rim_light(0.07)
-            .saturation(1.18)
+            .frost(0.28)
+            .bevel(px(6.0))
+            .refraction(px(0.5))
+            .dispersion(0.0)
+            .rim_light(0.05)
+            .saturation(1.10)
             .dark(is_dark)
             .tint(well_tint);
         self.backdrop(well_glass, GlassLight::studio(), 1.0)
+    }
+
+    pub(crate) fn segmented_lens_backdrop(&self) -> SurfaceBackdrop {
+        let is_dark = self.mode.is_dark();
+        let lens_tint = rgba(if is_dark { 0xffffff05 } else { 0xffffff06 });
+        let lens_glass = LiquidGlass::clear()
+            .lens()
+            .frost(0.06)
+            .bevel(px(10.0))
+            .refraction(px(2.8))
+            .dispersion(0.28)
+            .magnification(0.02)
+            .rim_light(if is_dark { 0.52 } else { 0.38 })
+            .saturation(1.16)
+            .dark(is_dark)
+            .tint(lens_tint);
+        self.interactive_backdrop(lens_glass, GlassLight::studio(), 1.0)
+            .with_droplet_overlay(DropletOverlay {
+                exterior_cutout_shader: LiquidGlass::droplet_cutout_shader(),
+                exterior_cutout_cpu: LiquidGlass::apply_droplet_cutout_cpu,
+                interior_lens_shader: LiquidGlass::droplet_content_shader(),
+                interior_lens_cpu: LiquidGlass::apply_droplet_content_cpu,
+                content_bevel: 7.5,
+                content_refraction: 5.2,
+                content_dispersion: if is_dark { -1.8 } else { 1.8 },
+            })
     }
 
     pub(crate) fn pill_lens_backdrop(
@@ -253,23 +280,23 @@ impl LiquidGlassTheme {
     pub(crate) fn field_glass(&self, radius: Pixels, focused: bool) -> LiquidGlass {
         let is_dark = self.mode.is_dark();
         let tint = if is_dark {
-            Rgba::new(32, 34, 40, if focused { 148 } else { 128 })
+            Rgba::new(30, 34, 42, if focused { 126 } else { 78 })
         } else {
-            Rgba::new(255, 255, 255, if focused { 156 } else { 132 })
+            Rgba::new(255, 255, 255, if focused { 156 } else { 116 })
         };
         let rim = if focused {
-            if is_dark { 0.90 } else { 0.98 }
+            if is_dark { 0.72 } else { 0.80 }
         } else {
             0.0
         };
         LiquidGlass::regular()
             .radius(radius)
-            .frost(0.80)
-            .bevel(px(14.0))
-            .refraction(px(6.5))
-            .dispersion(0.18)
+            .frost(0.76)
+            .bevel(px(11.0))
+            .refraction(px(4.5))
+            .dispersion(0.10)
             .magnification(0.0)
-            .saturation(1.34)
+            .saturation(1.32)
             .rim_light(rim)
             .dark(is_dark)
             .tint(tint)

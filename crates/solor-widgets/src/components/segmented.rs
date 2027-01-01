@@ -8,7 +8,7 @@ use std::{
 use crate::{Interactive, Pressable, RovingFocus, RovingItem, RovingOrientation};
 use anyhow::Result;
 use solor::{
-    Context, Div, Fill, FocusHandle, IntoElement, Length, ReadContext, Render, SharedString,
+    Context, Div, Fill, FocusHandle, IntoElement, Length, ReadContext, Render, Rgba, SharedString,
     Signal, Styled, Transition, TransitionProperty, component, div,
     layout::{Origin, Size},
     pointer::PointerId,
@@ -377,6 +377,16 @@ impl Render for Segmented {
                     && seg_count > 0)
             })
             .expect("segmented lens clip active");
+        let has_droplet_sig = cx
+            .derived(move |r| {
+                let rv = r.read(root_visual)?;
+                Ok(rv.sliding_indicator
+                    && rv
+                        .indicator_lens_backdrop
+                        .as_ref()
+                        .is_some_and(|b| b.droplet_overlay.is_some()))
+            })
+            .expect("segmented droplet overlay presence");
         let lens_geom = cx
             .derived(move |r| {
                 let rv = r.read(root_visual)?;
@@ -384,29 +394,36 @@ impl Render for Segmented {
                 let pad_y = rv.padding_y.get().max(0.0);
                 let Some((inner_w, inner_h)) = *r.read(measured_inner)? else {
                     return Ok((
-                        0.0_f32, 0.0_f32, 0.0_f32, 0.0_f32, pad_x, pad_y, 0.0_f32, 0.0_f32,
+                        0.0_f32, 0.0_f32, 0.0_f32, 0.0_f32, 1.0_f32, pad_x, pad_y, 0.0_f32, 0.0_f32,
                     ));
                 };
                 if seg_count == 0 || inner_w <= 0.0 || inner_h <= 0.0 {
-                    return Ok((0.0, 0.0, 0.0, 0.0, pad_x, pad_y, inner_w, inner_h));
+                    return Ok((0.0, 0.0, 0.0, 0.0, 1.0, pad_x, pad_y, inner_w, inner_h));
                 }
                 let outer_h = inner_h + 2.0 * pad_y;
                 let slot_w = inner_w / (seg_count as f32);
                 let pos = *r.read(anim_index)?;
-                let (sx, sy) = pill_thumb_lens_deformed_scale(
-                    outer_h,
-                    inner_h,
-                    slot_w,
-                    pad_x,
-                    *r.read(travel_val)?,
-                    *r.read(deform_val)?,
-                );
+                let travel = *r.read(travel_val)?;
+                let deform = *r.read(deform_val)?;
+                let (sx, sy) =
+                    pill_thumb_lens_deformed_scale(outer_h, inner_h, slot_w, pad_x, travel, deform);
+                let cap_stretch =
+                    (1.0 + 0.16 * travel.clamp(0.0, 1.0) + deform.clamp(0.0, 0.38) * 0.55)
+                        .clamp(1.0, 1.85);
                 let clip_w = slot_w * sx;
                 let clip_h = inner_h * sy;
                 let clip_left = pad_x + slot_w * pos - (clip_w - slot_w) * 0.5;
                 let clip_top = pad_y - (clip_h - inner_h) * 0.5;
                 Ok((
-                    clip_left, clip_top, clip_w, clip_h, pad_x, pad_y, inner_w, inner_h,
+                    clip_left,
+                    clip_top,
+                    clip_w,
+                    clip_h,
+                    cap_stretch,
+                    pad_x,
+                    pad_y,
+                    inner_w,
+                    inner_h,
                 ))
             })
             .expect("segmented lens geometry");
@@ -887,6 +904,12 @@ impl Render for Segmented {
                         if let Some(f) = &item_cx_override {
                             f(&mut resolved, st, r)?;
                         }
+                        if lens_on && *r.read(has_droplet_sig)? {
+                            let clear = Rgba::new(0, 0, 0, 0);
+                            resolved.bg = clear;
+                            resolved.fg = clear;
+                            resolved.icon_color = clear;
+                        }
                         Ok(resolved)
                     }
                 })
@@ -1188,130 +1211,7 @@ impl Render for Segmented {
             container = container.child(item);
         }
 
-        container = container.child_when(lens_clip_active, {
-            let highlight_entries = Rc::clone(&highlight_entries);
-            let variant = variant.clone();
-            let item_override = item_override.clone();
-            let item_cx_override = item_cx_override.clone();
-            move || {
-                let highlight_entries = Rc::clone(&highlight_entries);
-                let variant = variant.clone();
-                let item_override = item_override.clone();
-                let item_cx_override = item_cx_override.clone();
-                component(move |cx| {
-                    let mut mirror_row = div()
-                        .absolute()
-                        .pointer_events(PointerEvents::None)
-                        .flex()
-                        .flex_row()
-                        .items_stretch()
-                        .bind_base_style(
-                            lens_geom,
-                            true,
-                            |&(lx, ly, _, _, px_pad, py_pad, iw, ih), s| {
-                                s.left(px(px_pad - lx))
-                                    .top(px(py_pad - ly))
-                                    .w(px(iw))
-                                    .h(px(ih))
-                            },
-                        );
-
-                    for (index, entry) in highlight_entries.iter().enumerate() {
-                        let entry_disabled = entry.disabled;
-                        let is_first = index == 0;
-                        let is_last = index + 1 == count;
-                        let hl_visual = cx
-                            .derived({
-                                let variant = variant.clone();
-                                let item_override = item_override.clone();
-                                let item_cx_override = item_cx_override.clone();
-                                move |r| {
-                                    let disabled = entry_disabled || *r.read(group_disabled_sig)?;
-                                    let st = SegmentState {
-                                        selected: !disabled,
-                                        hovered: false,
-                                        pressed: false,
-                                        focused: false,
-                                        disabled,
-                                        is_first,
-                                        is_last,
-                                    };
-                                    let spec = SegmentedSpec {
-                                        variant: variant.as_deref(),
-                                        size,
-                                        full_width,
-                                    };
-                                    let mut resolved = match theme_runtime {
-                                        Some(rt) => r
-                                            .read(rt.state_signal())?
-                                            .theme
-                                            .segment_item_style(spec, st),
-                                        None => SegmentItemStyle::unstyled(spec, st),
-                                    };
-                                    if let Some(f) = &item_override {
-                                        f(&mut resolved, st);
-                                    }
-                                    if let Some(f) = &item_cx_override {
-                                        f(&mut resolved, st, r)?;
-                                    }
-                                    Ok(resolved)
-                                }
-                            })
-                            .expect("segmented highlight item visual");
-
-                        let mut hl_item = div()
-                            .pointer_events(PointerEvents::None)
-                            .flex()
-                            .flex_row()
-                            .flex_1()
-                            .min_w(px(0.0))
-                            .items_center()
-                            .justify_center()
-                            .bind_base_style(hl_visual, true, |v, s| s.px(v.padding_x).gap(v.gap));
-
-                        if let Some(icon) = entry.icon.clone() {
-                            let icon_fg = cx
-                                .derived(move |r| Ok(r.read(hl_visual)?.icon_color))
-                                .expect("segmented hl icon_fg");
-                            let icon_cx = IconContext {
-                                size: Property::from_signal(hl_visual, |v| {
-                                    Length::from(v.icon_size)
-                                }),
-                                color: icon_fg,
-                            };
-                            hl_item = hl_item.child(icon.render_non_interactive(&icon_cx, cx));
-                        }
-
-                        if entry.show_label {
-                            hl_item = hl_item.child(
-                                text(entry.label.clone())
-                                    .pointer_events(PointerEvents::None)
-                                    .whitespace_nowrap()
-                                    .bind_base_style(hl_visual, true, |v, s| {
-                                        s.text_color(v.fg)
-                                            .text_size(v.font_size)
-                                            .font_weight(v.font_weight)
-                                    }),
-                            );
-                        }
-
-                        mirror_row = mirror_row.child(hl_item);
-                    }
-
-                    div()
-                        .absolute()
-                        .pointer_events(PointerEvents::None)
-                        .overflow_hidden()
-                        .rounded(px(999.0))
-                        .bind_base_style(lens_geom, true, |&(lx, ly, lw, lh, _, _, _, _), s| {
-                            s.left(px(lx)).top(px(ly)).w(px(lw)).h(px(lh))
-                        })
-                        .child(mirror_row)
-                })
-            }
-        });
-
-        container = container.child_when(has_lens_sig, move || {
+        let paint_above_lens = move |droplet_pass: bool| {
             div()
                 .absolute()
                 .inset(px(0.0))
@@ -1324,6 +1224,9 @@ impl Render for Segmented {
                     let Some(lens) = &rv.indicator_lens_backdrop else {
                         return Ok(());
                     };
+                    if lens.droplet_overlay.is_some() != droplet_pass {
+                        return Ok(());
+                    }
                     let anim_on = *paint_cx.read(animations_enabled)?;
                     if !anim_on {
                         return Ok(());
@@ -1352,7 +1255,10 @@ impl Render for Segmented {
                     let (sx, sy) = pill_thumb_lens_deformed_scale(
                         outer_h, inner_h, slot_w, pad_x, travel, deform,
                     );
-                    lens.paint_in_transformed(
+                    let cap_stretch =
+                        (1.0 + 0.16 * travel.clamp(0.0, 1.0) + deform.clamp(0.0, 0.38) * 0.55)
+                            .clamp(1.0, 1.85);
+                    lens.paint_in_deformed(
                         paint_cx,
                         Origin {
                             x: px(pad_x + slot_w * pos),
@@ -1364,11 +1270,250 @@ impl Render for Segmented {
                         },
                         sx,
                         sy,
+                        cap_stretch,
                         (glow > 0.005).then_some((0.5, 0.5, glow)),
                         lens_fade,
                     )
                 })
+        };
+
+        container = container.child_when(has_lens_sig, move || paint_above_lens(true));
+
+        container = container.child_when(lens_clip_active, {
+            let highlight_entries = Rc::clone(&highlight_entries);
+            let variant = variant.clone();
+            let item_override = item_override.clone();
+            let item_cx_override = item_cx_override.clone();
+            move || {
+                let highlight_entries = Rc::clone(&highlight_entries);
+                let variant = variant.clone();
+                let item_override = item_override.clone();
+                let item_cx_override = item_cx_override.clone();
+                component(move |cx| {
+                    let droplet_overlay = cx.read(root_visual).ok().and_then(|rv| {
+                        rv.indicator_lens_backdrop
+                            .as_ref()
+                            .and_then(|b| b.droplet_overlay.clone())
+                    });
+
+                    let build_row = |cx: &mut Context<'_>, selected_mode: bool| -> Div {
+                        let mut row = div()
+                            .absolute()
+                            .pointer_events(PointerEvents::None)
+                            .flex()
+                            .flex_row()
+                            .items_stretch();
+
+                        for (index, entry) in highlight_entries.iter().enumerate() {
+                            let entry_disabled = entry.disabled;
+                            let is_first = index == 0;
+                            let is_last = index + 1 == count;
+                            let hl_visual = cx
+                                .derived({
+                                    let variant = variant.clone();
+                                    let item_override = item_override.clone();
+                                    let item_cx_override = item_cx_override.clone();
+                                    move |r| {
+                                        let disabled =
+                                            entry_disabled || *r.read(group_disabled_sig)?;
+                                        let st = SegmentState {
+                                            selected: selected_mode && !disabled,
+                                            hovered: false,
+                                            pressed: false,
+                                            focused: false,
+                                            disabled,
+                                            is_first,
+                                            is_last,
+                                        };
+                                        let spec = SegmentedSpec {
+                                            variant: variant.as_deref(),
+                                            size,
+                                            full_width,
+                                        };
+                                        let mut resolved = match theme_runtime {
+                                            Some(rt) => r
+                                                .read(rt.state_signal())?
+                                                .theme
+                                                .segment_item_style(spec, st),
+                                            None => SegmentItemStyle::unstyled(spec, st),
+                                        };
+                                        if let Some(f) = &item_override {
+                                            f(&mut resolved, st);
+                                        }
+                                        if let Some(f) = &item_cx_override {
+                                            f(&mut resolved, st, r)?;
+                                        }
+                                        Ok(resolved)
+                                    }
+                                })
+                                .expect("segmented highlight item visual");
+
+                            let mut hl_item = div()
+                                .pointer_events(PointerEvents::None)
+                                .flex()
+                                .flex_row()
+                                .flex_1()
+                                .min_w(px(0.0))
+                                .items_center()
+                                .justify_center()
+                                .bind_base_style(hl_visual, true, |v, s| {
+                                    s.px(v.padding_x).gap(v.gap)
+                                });
+
+                            if let Some(icon) = entry.icon.clone() {
+                                let icon_fg = cx
+                                    .derived(move |r| Ok(r.read(hl_visual)?.icon_color))
+                                    .expect("segmented hl icon_fg");
+                                let icon_cx = IconContext {
+                                    size: Property::from_signal(hl_visual, |v| {
+                                        Length::from(v.icon_size)
+                                    }),
+                                    color: icon_fg,
+                                };
+                                hl_item = hl_item.child(icon.render_non_interactive(&icon_cx, cx));
+                            }
+
+                            if entry.show_label {
+                                hl_item = hl_item.child(
+                                    text(entry.label.clone())
+                                        .pointer_events(PointerEvents::None)
+                                        .whitespace_nowrap()
+                                        .bind_base_style(hl_visual, true, |v, s| {
+                                            s.text_color(v.fg)
+                                                .text_size(v.font_size)
+                                                .font_weight(v.font_weight)
+                                        }),
+                                );
+                            }
+
+                            row = row.child(hl_item);
+                        }
+                        row
+                    };
+
+                    if let Some(overlay) = droplet_overlay {
+                        let cutout_params = cx
+                            .derived(move |r| {
+                                let (lx, ly, lw, lh, cap_stretch, _, _, _, _) =
+                                    *r.read(lens_geom)?;
+                                Ok(crate::appearance::DropletOverlay::pack_cutout_params(
+                                    lx + lw * 0.5,
+                                    ly + lh * 0.5,
+                                    lw * 0.5,
+                                    lh * 0.5,
+                                    cap_stretch,
+                                ))
+                            })
+                            .expect("segmented droplet cutout params");
+                        let exterior_row = build_row(cx, false).bind_base_style(
+                            lens_geom,
+                            true,
+                            |&(_, _, _, _, _, px_pad, py_pad, iw, ih), s| {
+                                s.left(px(px_pad)).top(px(py_pad)).w(px(iw)).h(px(ih))
+                            },
+                        );
+                        let exterior_layer = div()
+                            .absolute()
+                            .pointer_events(PointerEvents::None)
+                            .bind_base_style(
+                                lens_geom,
+                                true,
+                                |&(_, _, _, _, _, px_pad, py_pad, iw, ih), s| {
+                                    s.left(px(0.0))
+                                        .top(px(0.0))
+                                        .w(px(iw + 2.0 * px_pad))
+                                        .h(px(ih + 2.0 * py_pad))
+                                },
+                            )
+                            .child(solor::subtree_filter_with_params(
+                                exterior_row,
+                                overlay.exterior_cutout_shader,
+                                Property::from_signal(cutout_params, |&p| p),
+                                overlay.exterior_cutout_cpu,
+                            ));
+
+                        let c_bevel = overlay.content_bevel;
+                        let c_refract = overlay.content_refraction;
+                        let c_disp = overlay.content_dispersion;
+                        let content_params = cx
+                            .derived(move |r| {
+                                let (_, _, _, _, cap_stretch, _, _, _, _) = *r.read(lens_geom)?;
+                                let (_, lens_fade) = pill_lens_crossfade(*r.read(travel_val)?);
+                                Ok([
+                                    cap_stretch,
+                                    c_bevel,
+                                    c_refract * lens_fade,
+                                    c_disp * lens_fade,
+                                ])
+                            })
+                            .expect("segmented droplet content lens params");
+                        let mirror_row = build_row(cx, false).bind_base_style(
+                            lens_geom,
+                            true,
+                            |&(lx, ly, _, _, _, px_pad, py_pad, iw, ih), s| {
+                                s.left(px(px_pad - lx))
+                                    .top(px(py_pad - ly))
+                                    .w(px(iw))
+                                    .h(px(ih))
+                            },
+                        );
+                        let mirror_interior = div()
+                            .absolute()
+                            .pointer_events(PointerEvents::None)
+                            .bind_base_style(
+                                lens_geom,
+                                true,
+                                |&(lx, ly, lw, lh, _, _, _, _, _), s| {
+                                    s.left(px(lx))
+                                        .top(px(ly))
+                                        .w(px(lw.max(0.0)))
+                                        .h(px(lh.max(0.0)))
+                                },
+                            )
+                            .child(solor::subtree_filter_with_params(
+                                mirror_row,
+                                overlay.interior_lens_shader,
+                                Property::from_signal(content_params, |&p| p),
+                                overlay.interior_lens_cpu,
+                            ));
+
+                        div()
+                            .absolute()
+                            .inset(px(0.0))
+                            .pointer_events(PointerEvents::None)
+                            .overflow_visible()
+                            .child(exterior_layer)
+                            .child(mirror_interior)
+                    } else {
+                        let mirror_row = build_row(cx, true).bind_base_style(
+                            lens_geom,
+                            true,
+                            |&(lx, ly, _, _, _, px_pad, py_pad, iw, ih), s| {
+                                s.left(px(px_pad - lx))
+                                    .top(px(py_pad - ly))
+                                    .w(px(iw))
+                                    .h(px(ih))
+                            },
+                        );
+                        div()
+                            .absolute()
+                            .pointer_events(PointerEvents::None)
+                            .overflow_hidden()
+                            .rounded(px(999.0))
+                            .bind_base_style(
+                                lens_geom,
+                                true,
+                                |&(lx, ly, lw, lh, _, _, _, _, _), s| {
+                                    s.left(px(lx)).top(px(ly)).w(px(lw)).h(px(lh))
+                                },
+                            )
+                            .child(mirror_row)
+                    }
+                })
+            }
         });
+
+        container = container.child_when(has_lens_sig, move || paint_above_lens(false));
 
         if let Some(decorator) = self.decorator {
             container = decorator(container, cx);

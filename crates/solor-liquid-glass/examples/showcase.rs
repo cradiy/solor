@@ -78,6 +78,12 @@ struct ShowcaseState {
     stop_slide_state: Signal<SlideToConfirmPhase>,
     counter_val: Signal<i64>,
     reel_val: Signal<DateReelValue>,
+    scene_scope: Signal<SharedString>,
+    scene_live: Signal<bool>,
+    scene_hdr: Signal<bool>,
+    scene_brilliance: Signal<f64>,
+    scene_search: Signal<TextInputState>,
+    scene_share_open: Signal<bool>,
 }
 
 impl ShowcaseState {
@@ -132,6 +138,12 @@ impl ShowcaseState {
             stop_slide_state: cx.signal(SlideToConfirmPhase::Idle),
             counter_val: cx.signal(1240),
             reel_val: cx.signal(DateReelValue::new(2026, 6, 15, 14, 30)),
+            scene_scope: cx.signal(SharedString::from("months")),
+            scene_live: cx.signal(true),
+            scene_hdr: cx.signal(false),
+            scene_brilliance: cx.signal(68.0),
+            scene_search: cx.signal(TextInputState::new("")),
+            scene_share_open: cx.signal(false),
         })
     }
 
@@ -828,7 +840,10 @@ fn badges_tags_disclosure_card(state: ShowcaseState) -> impl IntoElement {
         )
 }
 
-fn action_slide_counter_card(state: ShowcaseState, cx: &mut Context<'_>) -> impl IntoElement {
+fn action_slide_counter_card(
+    state: ShowcaseState,
+    cx: &mut Context<'_>,
+) -> impl IntoElement + use<> {
     let any_pending = cx
         .derived(move |r| {
             Ok(*r.read(state.action_state)? == ActionButtonPhase::Pending
@@ -1029,7 +1044,7 @@ fn action_slide_counter_card(state: ShowcaseState, cx: &mut Context<'_>) -> impl
         )
 }
 
-fn date_reel_card(state: ShowcaseState, cx: &mut Context<'_>) -> impl IntoElement {
+fn date_reel_card(state: ShowcaseState, cx: &mut Context<'_>) -> impl IntoElement + use<> {
     let iso_text = cx
         .derived(move |r| {
             Ok(SharedString::from(
@@ -1079,6 +1094,363 @@ fn date_reel_card(state: ShowcaseState, cx: &mut Context<'_>) -> impl IntoElemen
                                     cx.set(state.reel_val, DateReelValue::new(2026, 12, 31, 0, 0))
                                 })),
                         ),
+                ),
+        )
+}
+
+fn photo_mosaic_tile(
+    c0: u32,
+    c1: u32,
+    accent: u32,
+    tag: &'static str,
+    height: f32,
+) -> impl IntoElement {
+    div()
+        .flex_1()
+        .h(px(height))
+        .rounded(px(18.0))
+        .overflow_hidden()
+        .relative()
+        .paint(move |cx| {
+            let grad =
+                linear_gradient(135.0, [color_stop(rgb(c0), 0.0), color_stop(rgb(c1), 1.0)])?;
+            cx.fill(cx.size, grad);
+            let w = cx.size.width.get();
+            let h = cx.size.height.get();
+            let cr = w.min(h) * 0.30;
+            let ac = rgb(accent);
+            cx.fill_circle(
+                Origin {
+                    x: px(w - cr * 1.3),
+                    y: px(cr * 1.45),
+                },
+                px(cr),
+                Rgba::new(ac.red, ac.green, ac.blue, 199),
+            )?;
+            for i in 0..5 {
+                let y = 24.0 + i as f32 * 28.0;
+                let pts: Rc<[Origin]> = [
+                    Origin {
+                        x: px(-10.0),
+                        y: px(y + 26.0),
+                    },
+                    Origin {
+                        x: px(w + 10.0),
+                        y: px(y - 14.0),
+                    },
+                ]
+                .into();
+                cx.stroke_polyline(pts, px(2.0), rgba(0xffffff3d))?;
+            }
+            Ok(())
+        })
+        .child(
+            div().absolute().left(px(12.0)).bottom(px(10.0)).child(
+                text(tag)
+                    .text_size(px(12.5))
+                    .font_weight(700)
+                    .text_color(rgba(0xffffffeb)),
+            ),
+        )
+}
+
+fn ios_photos_scene(
+    state: ShowcaseState,
+    insets_sig: Signal<WindowInsets>,
+    cx: &mut Context<'_>,
+) -> impl IntoElement + use<> {
+    let top_chrome_y = Property::from_signal(insets_sig, |i: &WindowInsets| {
+        AbsoluteLength::from(px((i.safe_area.top.get() - 4.0).max(16.0)))
+    });
+    let scope_y = Property::from_signal(insets_sig, |i: &WindowInsets| {
+        AbsoluteLength::from(px((i.safe_area.top.get() - 4.0).max(16.0) + 52.0))
+    });
+    let inspector_top = Property::from_signal(insets_sig, |i: &WindowInsets| {
+        AbsoluteLength::from(px((i.safe_area.top.get() - 4.0).max(16.0) + 398.0))
+    });
+    let search_top = Property::from_signal(insets_sig, |i: &WindowInsets| {
+        AbsoluteLength::from(px((i.safe_area.top.get() - 4.0).max(16.0) + 620.0))
+    });
+    let pad_left = Property::from_signal(insets_sig, |i: &WindowInsets| {
+        AbsoluteLength::from(px(i.safe_area.left.get() + 16.0))
+    });
+    let pad_right = Property::from_signal(insets_sig, |i: &WindowInsets| {
+        AbsoluteLength::from(px(i.safe_area.right.get() + 16.0))
+    });
+    let mosaic_top = Property::from_signal(insets_sig, |i: &WindowInsets| {
+        AbsoluteLength::from(px((i.safe_area.top.get() - 10.0).max(12.0)))
+    });
+    let bg_color = cx
+        .derived(move |r| {
+            Ok(if *r.read(state.dark)? {
+                rgb(0x090d16)
+            } else {
+                rgb(0xf2f4f8)
+            })
+        })
+        .expect("scene bg");
+
+    let actions_menu = DropdownMenu::new(
+        "Actions",
+        vec![
+            MenuItem::section("Photo Options"),
+            MenuItem::action("Favorite Memory", move |cx| {
+                cx.set(
+                    state.overlay_status,
+                    SharedString::from("Scene · Favorite Memory"),
+                )
+            })
+            .icon(BuiltinIcon::Check),
+            MenuItem::action("Duplicate Photo", move |cx| {
+                cx.set(
+                    state.overlay_status,
+                    SharedString::from("Scene · Duplicate Photo"),
+                )
+            })
+            .icon(BuiltinIcon::Plus),
+            MenuItem::action("Copy Edits", move |cx| {
+                cx.set(
+                    state.overlay_status,
+                    SharedString::from("Scene · Copy Edits"),
+                )
+            })
+            .icon(BuiltinIcon::Eye),
+            MenuItem::separator(),
+            MenuItem::action("Hide Photo", move |cx| {
+                cx.set(
+                    state.overlay_status,
+                    SharedString::from("Scene · Hide Photo"),
+                )
+            })
+            .icon(BuiltinIcon::CircleX),
+        ],
+    )
+    .variant("menu");
+
+    let inspector = Card::new()
+        .variant("glass")
+        .w_full()
+        .child(
+            div()
+                .w_full()
+                .flex_row()
+                .justify_between()
+                .items_center()
+                .child(
+                    div()
+                        .flex_col()
+                        .gap(px(2.0))
+                        .child(
+                            text("Kyoto Blossoms · Live")
+                                .text_size(px(16.5))
+                                .font_weight(700)
+                                .text_color(state.fg),
+                        )
+                        .child(
+                            text("RAW · 48 MP · f/1.78")
+                                .text_size(px(12.5))
+                                .font_weight(500)
+                                .text_color(state.muted),
+                        ),
+                )
+                .child(
+                    Button::new("Reset")
+                        .variant("clear")
+                        .size(solor_widgets::ControlSize::Sm)
+                        .on_press(move |cx| cx.set(state.scene_brilliance, 68.0)),
+                ),
+        )
+        .child(
+            div()
+                .flex_row()
+                .gap(px(24.0))
+                .py(px(4.0))
+                .items_center()
+                .child(Switch::new(state.scene_live).label("Live"))
+                .child(Switch::new(state.scene_hdr).label("HDR")),
+        )
+        .child(
+            div()
+                .flex_col()
+                .gap(px(4.0))
+                .child(
+                    div()
+                        .w_full()
+                        .flex_row()
+                        .justify_between()
+                        .items_center()
+                        .child(text("Brilliance").text_size(px(13.0)).text_color(state.fg))
+                        .child(
+                            Counter::from_f64(state.scene_brilliance, 0)
+                                .suffix("%")
+                                .font_size(px(13.0)),
+                        ),
+                )
+                .child(
+                    Slider::new(state.scene_brilliance)
+                        .accessible_label("Brilliance")
+                        .w_full()
+                        .range(SliderRange::new(0.0, 100.0, None).unwrap()),
+                ),
+        );
+
+    div()
+        .absolute()
+        .inset(px(0.0))
+        .bg(Property::from_signal(bg_color, |&c| c))
+        .child(
+            div()
+                .absolute()
+                .inset(px(0.0))
+                .pt(mosaic_top)
+                .pl(pad_left.clone())
+                .pr(pad_right.clone())
+                .flex_col()
+                .gap(px(8.0))
+                .child(
+                    div()
+                        .w_full()
+                        .flex_row()
+                        .gap(px(8.0))
+                        .child(photo_mosaic_tile(
+                            0x0d5c3b,
+                            0x22c55e,
+                            0xfacc15,
+                            "FOREST · RAW",
+                            186.0,
+                        ))
+                        .child(photo_mosaic_tile(
+                            0x0369a1,
+                            0x38bdf8,
+                            0xe0f2fe,
+                            "ICELAND · LIVE",
+                            186.0,
+                        )),
+                )
+                .child(
+                    div()
+                        .w_full()
+                        .flex_row()
+                        .gap(px(8.0))
+                        .child(photo_mosaic_tile(
+                            0x9d174d,
+                            0xf43f5e,
+                            0xfda4af,
+                            "KYOTO · HDR",
+                            190.0,
+                        ))
+                        .child(photo_mosaic_tile(
+                            0xc2410c,
+                            0xfbbf24,
+                            0x312e81,
+                            "SAHARA · 4K",
+                            190.0,
+                        )),
+                )
+                .child(
+                    div()
+                        .w_full()
+                        .flex_row()
+                        .gap(px(8.0))
+                        .child(photo_mosaic_tile(
+                            0x1e1b4b,
+                            0x6366f1,
+                            0xe0e7ff,
+                            "ALPINE · NIGHT",
+                            200.0,
+                        ))
+                        .child(photo_mosaic_tile(
+                            0x0f766e,
+                            0x2dd4bf,
+                            0xfb7185,
+                            "CORAL · MACRO",
+                            200.0,
+                        )),
+                )
+                .child(div().w_full().flex_row().child(photo_mosaic_tile(
+                    0x581c87,
+                    0xec4899,
+                    0xf59e0b,
+                    "248 PHOTOS · 18 LIVE MEMORIES",
+                    208.0,
+                ))),
+        )
+        .child(
+            div()
+                .absolute()
+                .top(top_chrome_y)
+                .left(pad_left.clone())
+                .right(pad_right.clone())
+                .flex_row()
+                .justify_between()
+                .items_center()
+                .child(
+                    Button::new("Albums")
+                        .icon(BuiltinIcon::ChevronLeft)
+                        .on_press(move |cx| cx.set(state.nav, 0)),
+                )
+                .child(
+                    div()
+                        .flex_row()
+                        .gap(px(8.0))
+                        .items_center()
+                        .child(actions_menu)
+                        .child(
+                            Button::new("Share")
+                                .variant("primary")
+                                .on_press(move |cx| cx.set(state.scene_share_open, true)),
+                        ),
+                ),
+        )
+        .child(
+            div()
+                .absolute()
+                .top(scope_y)
+                .left(pad_left.clone())
+                .right(pad_right.clone())
+                .child(
+                    Segmented::new(
+                        [
+                            Segment::new("years", "Years"),
+                            Segment::new("months", "Months"),
+                            Segment::new("days", "Days"),
+                            Segment::new("all", "All"),
+                        ],
+                        state.scene_scope,
+                    )
+                    .full_width(true),
+                ),
+        )
+        .child(
+            div()
+                .absolute()
+                .top(inspector_top)
+                .left(pad_left.clone())
+                .right(pad_right.clone())
+                .child(inspector),
+        )
+        .child(
+            div()
+                .absolute()
+                .top(search_top)
+                .left(pad_left)
+                .right(pad_right)
+                .flex_row()
+                .gap(px(8.0))
+                .items_center()
+                .child(
+                    div().flex_1().child(
+                        SearchBar::new(state.scene_search)
+                            .w_full()
+                            .placeholder("Search Photos, Places..."),
+                    ),
+                )
+                .child(
+                    Button::new("")
+                        .icon(BuiltinIcon::Plus)
+                        .w(px(42.0))
+                        .h(px(42.0))
+                        .accessible_label("New Album"),
                 ),
         )
 }
@@ -1275,6 +1647,38 @@ fn main() -> Result<()> {
                     AbsoluteLength::from(px((i.safe_area.bottom.get() - 10.0).max(14.0) + 104.0))
                 });
 
+                let is_scene_tab = cx
+                    .derived(move |r| Ok(*r.read(state.nav)? == 1))
+                    .expect("is scene tab");
+                let is_catalog_tab = cx
+                    .derived(move |r| Ok(*r.read(state.nav)? != 1))
+                    .expect("is catalog tab");
+
+                let share_dialog = Dialog::new(state.scene_share_open)
+                    .show_close_button(false)
+                    .width(px(312.0))
+                    .title("Share “Kyoto Trip”?")
+                    .description(
+                        "Include Live Photo motion and location metadata for 24 selected photos.",
+                    )
+                    .footer(move || {
+                        div()
+                            .w_full()
+                            .flex_row()
+                            .gap(px(10.0))
+                            .child(
+                                Button::new("Cancel")
+                                    .flex_1()
+                                    .on_press(move |cx| cx.set(state.scene_share_open, false)),
+                            )
+                            .child(
+                                Button::new("Share")
+                                    .variant("primary")
+                                    .flex_1()
+                                    .on_press(move |cx| cx.set(state.scene_share_open, false)),
+                            )
+                    });
+
                 let dialog = Dialog::new(state.dialog_open)
                     .title("Liquid Glass Dialog")
                     .description("Backdrop-blurred modal sheet styled by LiquidGlassTheme.")
@@ -1320,83 +1724,103 @@ fn main() -> Result<()> {
                                 .relative()
                                 .overflow_hidden()
                                 .child(atmospheric_backdrop(state))
-                                .child(
-                                    div().absolute().inset(px(0.0)).overflow_y_scroll().child(
-                                        div()
-                                            .w_full()
-                                            .flex_col()
-                                            .gap(px(16.0))
-                                            .pt(scroll_pad_top)
-                                            .pb(scroll_pad_bottom)
-                                            .pl(pad_left.clone())
-                                            .pr(pad_right.clone())
-                                            .child(
-                                                div()
-                                                    .w_full()
-                                                    .flex_shrink(0.0)
-                                                    .flex_row()
-                                                    .flex_wrap()
-                                                    .gap(px(16.0))
-                                                    .items_stretch()
-                                                    .child(buttons_card(state))
-                                                    .child(sliding_controls_card(state)),
-                                            )
-                                            .child(
-                                                div()
-                                                    .w_full()
-                                                    .flex_shrink(0.0)
-                                                    .flex_row()
-                                                    .flex_wrap()
-                                                    .gap(px(16.0))
-                                                    .items_stretch()
-                                                    .child(overlays_and_toolbar_card(
-                                                        state,
-                                                        toast_handle.clone(),
-                                                    ))
-                                                    .child(hierarchy_card(state)),
-                                            )
-                                            .child(
-                                                div()
-                                                    .w_full()
-                                                    .flex_shrink(0.0)
-                                                    .flex_row()
-                                                    .flex_wrap()
-                                                    .gap(px(16.0))
-                                                    .items_stretch()
-                                                    .child(inputs_and_selection_card(state))
-                                                    .child(badges_tags_disclosure_card(state)),
-                                            )
-                                            .child(
-                                                div()
-                                                    .w_full()
-                                                    .flex_shrink(0.0)
-                                                    .flex_row()
-                                                    .flex_wrap()
-                                                    .gap(px(16.0))
-                                                    .items_stretch()
-                                                    .child(action_slide_counter_card(state, cx))
-                                                    .child(date_reel_card(state, cx)),
-                                            ),
-                                    ),
-                                )
-                                .child(
-                                    div()
-                                        .absolute()
-                                        .top(bar_top)
-                                        .left(pad_left.clone())
-                                        .right(pad_right.clone())
-                                        .pointer_events(solor::style::PointerEvents::None)
-                                        .child(
+                                .child_when(is_catalog_tab, {
+                                    let pad_left = pad_left.clone();
+                                    let pad_right = pad_right.clone();
+                                    let toast_handle = toast_handle.clone();
+                                    move || {
+                                        div().absolute().inset(px(0.0)).overflow_y_scroll().child(
                                             div()
                                                 .w_full()
-                                                .pointer_events(solor::style::PointerEvents::Auto)
-                                                .child(header_bar(
-                                                    state,
-                                                    theme_transition.clone(),
-                                                    Rc::clone(&transition_origin),
-                                                )),
-                                        ),
-                                )
+                                                .flex_col()
+                                                .gap(px(16.0))
+                                                .pt(scroll_pad_top.clone())
+                                                .pb(scroll_pad_bottom.clone())
+                                                .pl(pad_left.clone())
+                                                .pr(pad_right.clone())
+                                                .child(
+                                                    div()
+                                                        .w_full()
+                                                        .flex_shrink(0.0)
+                                                        .flex_row()
+                                                        .flex_wrap()
+                                                        .gap(px(16.0))
+                                                        .items_stretch()
+                                                        .child(buttons_card(state))
+                                                        .child(sliding_controls_card(state)),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .w_full()
+                                                        .flex_shrink(0.0)
+                                                        .flex_row()
+                                                        .flex_wrap()
+                                                        .gap(px(16.0))
+                                                        .items_stretch()
+                                                        .child(overlays_and_toolbar_card(
+                                                            state,
+                                                            toast_handle.clone(),
+                                                        ))
+                                                        .child(hierarchy_card(state)),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .w_full()
+                                                        .flex_shrink(0.0)
+                                                        .flex_row()
+                                                        .flex_wrap()
+                                                        .gap(px(16.0))
+                                                        .items_stretch()
+                                                        .child(inputs_and_selection_card(state))
+                                                        .child(badges_tags_disclosure_card(state)),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .w_full()
+                                                        .flex_shrink(0.0)
+                                                        .flex_row()
+                                                        .flex_wrap()
+                                                        .gap(px(16.0))
+                                                        .items_stretch()
+                                                        .child(component(move |cx| {
+                                                            action_slide_counter_card(state, cx)
+                                                        }))
+                                                        .child(component(move |cx| {
+                                                            date_reel_card(state, cx)
+                                                        })),
+                                                ),
+                                        )
+                                    }
+                                })
+                                .child_when(is_scene_tab, move || {
+                                    component(move |cx| ios_photos_scene(state, insets_sig, cx))
+                                })
+                                .child_when(is_catalog_tab, {
+                                    let pad_left = pad_left.clone();
+                                    let pad_right = pad_right.clone();
+                                    let theme_transition = theme_transition.clone();
+                                    let transition_origin = Rc::clone(&transition_origin);
+                                    move || {
+                                        div()
+                                            .absolute()
+                                            .top(bar_top.clone())
+                                            .left(pad_left.clone())
+                                            .right(pad_right.clone())
+                                            .pointer_events(solor::style::PointerEvents::None)
+                                            .child(
+                                                div()
+                                                    .w_full()
+                                                    .pointer_events(
+                                                        solor::style::PointerEvents::Auto,
+                                                    )
+                                                    .child(header_bar(
+                                                        state,
+                                                        theme_transition.clone(),
+                                                        Rc::clone(&transition_origin),
+                                                    )),
+                                            )
+                                    }
+                                })
                                 .child(
                                     div()
                                         .absolute()
@@ -1407,6 +1831,7 @@ fn main() -> Result<()> {
                                         .child(bottom_nav(state)),
                                 )
                                 .child(dialog)
+                                .child(share_dialog)
                                 .child(ToastHost::new(toast_handle)),
                         )
                         .on_hover_position(move |pos, _| {
