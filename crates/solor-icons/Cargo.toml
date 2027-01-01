@@ -8,7 +8,14 @@ description = "Selectable SVG icon collections and application icon sets for Sol
 
 [features]
 default = []
-lucide = []
+lucide = ["dep:flate2", "dep:serde_json"]
+tabler = ["dep:flate2", "dep:serde_json"]
+fluent = ["dep:flate2", "dep:serde_json"]
+material-symbols = ["dep:flate2", "dep:serde_json"]
+
+[build-dependencies]
+flate2 = { version = "1", optional = true }
+serde_json = { version = "1", optional = true }
 
 [dependencies]
 anyhow.workspace = true

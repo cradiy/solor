@@ -1,6 +1,7 @@
 //! Use an icon directly with `svg(lucide::SEARCH)` or a widget's `.icon(...)`.
-//! Enable the `lucide` feature for Lucide artwork. Application sets can also use
-//! local SVGs without enabling a collection.
+//! Enable `lucide`, `tabler`, `fluent`, or `material-symbols` independently.
+//! Application sets can also use local SVGs without enabling a collection.
+//! Names starting with a number use a leading underscore, e.g. `tabler::_2FA`.
 
 use std::borrow::Cow;
 
@@ -13,6 +14,39 @@ pub mod lucide {
     pub const LICENSE: &str = include_str!("../assets/lucide/LICENSE");
 
     include!(concat!(env!("OUT_DIR"), "/lucide.rs"));
+}
+
+/// [Tabler](https://tabler.io/icons) outlines such as `tabler::FOLDER` and
+/// filled variants such as `tabler::filled::FOLDER`. Use `outline::LICENSE` for the license glyph.
+#[cfg(feature = "tabler")]
+pub mod tabler {
+    /// The Tabler Icons license notice.
+    pub const LICENSE: &str = include_str!("../assets/tabler/LICENSE");
+
+    include!(concat!(env!("OUT_DIR"), "/tabler.rs"));
+    pub use outline::*;
+}
+
+/// [Fluent UI System Icons](https://github.com/microsoft/fluentui-system-icons).
+/// `regular::SETTINGS` selects the drawing closest to 24px. Pick an exact optical
+/// size with `regular::SETTINGS_16` or localized artwork with `regular::zh::TEXT_PARAGRAPH`.
+/// Use `solor::svg(fluent::color::HOME).preserve_colors()` for the original palette.
+#[cfg(feature = "fluent")]
+pub mod fluent {
+    /// The Fluent UI System Icons license notice.
+    pub const LICENSE: &str = include_str!("../assets/fluent/LICENSE");
+
+    include!(concat!(env!("OUT_DIR"), "/fluent.rs"));
+}
+
+/// [Material Symbols](https://fonts.google.com/icons) at weight 400 in
+/// `outlined`, `rounded` and `sharp` styles, e.g. `rounded::HOME` and `rounded::filled::HOME`.
+#[cfg(feature = "material-symbols")]
+pub mod material_symbols {
+    /// The Material Symbols license notice.
+    pub const LICENSE: &str = include_str!("../assets/material-symbols/LICENSE");
+
+    include!(concat!(env!("OUT_DIR"), "/material-symbols.rs"));
 }
 
 /// Embeds an SVG relative to the source file that invokes the macro.
@@ -52,19 +86,22 @@ impl solor::AssetSource for IconSet {
 /// the module's `ASSETS` to resolve all declared names at runtime.
 ///
 /// ```
-/// # #[cfg(feature = "lucide")]
+/// # #[cfg(all(feature = "lucide", feature = "tabler", feature = "fluent", feature = "material-symbols"))]
 /// # mod example {
-/// use solor_icons::lucide;
+/// use solor_icons::{fluent, lucide, material_symbols, tabler};
 ///
 /// solor_icons::icon_set! {
 ///     pub mod icons {
 ///         SEARCH = lucide::SEARCH,
-///         CLOSE = lucide::X,
+///         FILES = tabler::FOLDER,
+///         SETTINGS = fluent::regular::SETTINGS,
+///         HOME = material_symbols::rounded::HOME,
+///         HOME_ACTIVE = material_symbols::rounded::filled::HOME,
 ///     }
 /// }
 ///
 /// # fn build() {
-/// let close = solor::svg(icons::CLOSE);
+/// let home = solor::svg(icons::HOME);
 /// let ui = solor::Ui::new().with_assets(icons::ASSETS);
 /// let search = solor::svg("icons/search");
 /// # }

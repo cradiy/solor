@@ -7,7 +7,7 @@ use solor_icons::icon_set;
 
 icon_set! {
     mod nav {
-        BACK = svg!("../assets/lucide/arrow-left.svg"),
+        BACK = svg!("back.svg"),
         PREVIOUS = BACK,
     }
 }
