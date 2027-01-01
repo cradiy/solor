@@ -24,7 +24,7 @@ impl BackdropMotion {
         Self {
             hover_scale_x: 1.032,
             hover_scale_y: 1.044,
-            press_scale: 1.145,
+            press_scale: 1.185,
         }
     }
 }

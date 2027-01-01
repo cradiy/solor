@@ -1266,3 +1266,96 @@ fn droplet_cutout_and_content_prism_stretch_text_to_rim_without_exterior_guillot
     );
     Ok(())
 }
+
+#[test]
+fn capsule_buttons_preserve_saturated_rim_contact_hairline_and_hue_aware_press_shimmer()
+-> Result<()> {
+    let render_pill = |glass: LiquidGlass, light: GlassLight| -> Result<Vec<[u8; 4]>> {
+        let mut window = CpuWindow::mount_with_background(
+            Ui::new(),
+            component(move |_| {
+                div().w_full().h_full().relative().bg(rgb(0xc4dcf8)).child(
+                    div()
+                        .absolute()
+                        .left(px(16.0))
+                        .top(px(16.0))
+                        .w(px(108.0))
+                        .h(px(40.0))
+                        .paint(move |cx| {
+                            glass.paint(cx, light);
+                            Ok(())
+                        }),
+                )
+            }),
+            WindowBackground::Opaque,
+        )?;
+        let frame = window.frame(
+            solor::layout::Size {
+                width: px(140.0),
+                height: px(72.0),
+            },
+            RasterScale(3.0),
+        )?;
+        Ok(frame.rgba.as_chunks::<4>().0.to_vec())
+    };
+
+    let blue_pill = LiquidGlass::tinted(rgb(0x008dff))
+        .pill()
+        .frost(0.48)
+        .bevel(px(15.0))
+        .refraction(px(9.0))
+        .dispersion(0.18)
+        .tint(Rgba::new(0, 141, 255, 216))
+        .rim_light(0.86);
+    let rest_blue = render_pill(blue_pill, GlassLight::studio())?;
+    let w = 140 * 3;
+    // Pill spans x = 48..372, y = 48..168 (center x = 210, center y = 108).
+    let interior = rest_blue[108 * w + 210];
+    let top_hair = rest_blue[48 * w + 210];
+    let top_lip = (49..=52)
+        .map(|y| rest_blue[y * w + 210])
+        .max_by_key(|p| p[1])
+        .unwrap();
+    let left_hair = rest_blue[108 * w + 48];
+    let left_equator_in = rest_blue[108 * w + 53];
+
+    assert!(
+        top_lip[0] <= 8 && top_lip[1] >= 182 && top_lip[2] >= 248,
+        "blue capsule top specular lip ({top_lip:?}) must glow saturated electric cyan-blue without chalky white wash"
+    );
+    assert!(
+        top_hair[1] < interior[1] && left_hair[1] < interior[1] - 8,
+        "blue capsule perimeter must have a crisp dark grazing contact hairline (top_hair={top_hair:?}, left_hair={left_hair:?}, interior={interior:?})"
+    );
+    assert!(
+        (i32::from(left_equator_in[1]) - i32::from(interior[1])).abs() <= 6,
+        "capsule horizontal equator ({left_equator_in:?}) must stay free of artificial vertical-wall specular stripes vs interior ({interior:?})"
+    );
+
+    // Under active press, blue capsule blooms into a bright sky-cyan inner pool while red
+    // destructive capsule blooms warm coral-red without turning bubblegum pink.
+    let pressed_blue = render_pill(blue_pill, GlassLight::at(0.5, 0.5).press_glow(0.85))?;
+    let blue_center = pressed_blue[108 * w + 210];
+    assert!(
+        blue_center[0] >= 80 && blue_center[1] >= 190 && blue_center[2] == 255,
+        "pressed blue capsule center ({blue_center:?}) should bloom luminous sky-cyan"
+    );
+
+    let red_pill = LiquidGlass::tinted(rgb(0xff3b30))
+        .pill()
+        .frost(0.48)
+        .bevel(px(15.0))
+        .refraction(px(9.0))
+        .dispersion(0.18)
+        .tint(Rgba::new(255, 59, 48, 216))
+        .rim_light(0.86);
+    let pressed_red = render_pill(red_pill, GlassLight::at(0.5, 0.5).press_glow(0.85))?;
+    let red_center = pressed_red[108 * w + 210];
+    assert!(
+        red_center[0] >= 250
+            && (80..=125).contains(&red_center[1])
+            && i32::from(red_center[0]) - i32::from(red_center[2]) >= 145,
+        "pressed red capsule center ({red_center:?}) should glow warm fiery coral without pink desaturation"
+    );
+    Ok(())
+}

@@ -208,6 +208,10 @@ impl ButtonPullState {
         }
         let px = window_pos.x.get();
         let py = window_pos.y.get();
+        self.light_xy = (
+            ((px - self.bounds_x) / self.bounds_w.max(1.0)).clamp(0.0, 1.0),
+            ((py - self.bounds_y) / self.bounds_h.max(1.0)).clamp(0.0, 1.0),
+        );
         let longer = self.bounds_w.max(self.bounds_h);
         let (raw_x, raw_y, limit) = if longer <= 72.0 {
             (px - self.down_x, py - self.down_y, 4.0 + 0.15 * longer)
@@ -246,6 +250,19 @@ impl ButtonPullState {
         true
     }
 
+    /// Extra press swell boost (`0.0..=0.215`) applied to compact circular/square icon buttons
+    /// (`40x40` droplets swell `~1.40x` like native iOS circular glass controls, while wide
+    /// labeled capsule pills keep `BackdropMotion::press_scale`).
+    pub(crate) fn compact_press_boost(&self) -> f32 {
+        if self.bounds_w <= 4.0 {
+            return 0.0;
+        }
+        let aspect = self.bounds_w / self.bounds_h.max(1.0);
+        0.215
+            * (1.0 - smoothstep(1.15, 1.85, aspect))
+            * (1.0 - smoothstep(48.0, 76.0, self.bounds_w))
+    }
+
     pub(crate) fn step(
         &mut self,
         dt: f32,
@@ -262,9 +279,9 @@ impl ButtonPullState {
         let my = self.pull_y.step(self.target_y, omega, zeta, dt);
 
         let (glow_target, glow_omega, glow_zeta) = if self.held || pressed_for_light {
-            (0.68, 14.0, 0.92)
+            (0.85, 18.0, 0.92)
         } else {
-            (0.0, 9.0, 1.0)
+            (0.0, 10.5, 1.0)
         };
         let mg = self.glow.step(glow_target, glow_omega, glow_zeta, dt);
 

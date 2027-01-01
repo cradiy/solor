@@ -540,9 +540,12 @@ pub(crate) fn paint_builtin_icon(
 
     match icon {
         BuiltinIcon::Search => {
-            let circle = circle_points(ox + 0.43 * s, oy + 0.43 * s, 0.25 * s, 14);
-            cx.stroke_polygon(circle, stroke, color)?;
-            cx.stroke_polyline([pt(0.61, 0.61), pt(0.84, 0.84)], stroke, color)?;
+            let r = 0.28 * s;
+            let thin = px((s * 0.092).max(1.25));
+            let circle = circle_points(ox + 0.44 * s, oy + 0.44 * s, r, 28);
+            cx.stroke_polygon(circle, thin, color)?;
+            let joint = 0.44 + ((r + thin.get() * 0.85) / s) * std::f32::consts::FRAC_1_SQRT_2;
+            cx.stroke_polyline([pt(joint, joint), pt(0.87, 0.87)], thin, color)?;
         }
         BuiltinIcon::Clear => {
             cx.stroke_polyline([pt(0.28, 0.28), pt(0.72, 0.72)], stroke, color)?;

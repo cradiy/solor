@@ -366,6 +366,12 @@ fn buttons_card(state: ShowcaseState) -> impl IntoElement {
                         .on_press(move |cx| state.record_press("Clear", cx)),
                 )
                 .child(
+                    Button::new("")
+                        .icon(BuiltinIcon::Search)
+                        .accessible_label("Search")
+                        .on_press(move |cx| state.record_press("Search", cx)),
+                )
+                .child(
                     Button::new("Destructive")
                         .variant("destructive")
                         .on_press(move |cx| state.record_press("Destructive", cx)),

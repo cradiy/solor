@@ -157,6 +157,9 @@ fn compose(uv: vec2f, params: vec4f, size: vec2f) -> vec4f {
     let inv_f2 = inv_f * inv_f;
     let eff_frost = clamp(1.0 - inv_f * inv_f2, 0.0, 1.0);
     let clear_like = convex_lens || frost < 0.25;
+    let capsule_button = is_pill && !convex_lens && (frost < 0.25 || (frost >= 0.42 && frost <= 0.72));
+    let inset_rim = clear_like || capsule_button;
+    let vertical_sky_rim = convex_lens || capsule_button;
 
     var rgb = sharp_rgb;
     if frost > 0.005 {
@@ -179,18 +182,24 @@ fn compose(uv: vec2f, params: vec4f, size: vec2f) -> vec4f {
     let bg_alpha = clamp(max(orig.a, sharp_a), 0.0, 1.0);
     rgb = mix(tint_rgb, rgb, bg_alpha);
 
+    let tint_chroma = (max(tint_rgb.r, max(tint_rgb.g, tint_rgb.b))
+        - min(tint_rgb.r, min(tint_rgb.g, tint_rgb.b))) * tint_a;
+    let dye_strength = smoothstep(0.35, 0.72, tint_chroma);
+    let dye_trans = mix(vec3f(1.0), clamp(tint_rgb * 1.45, vec3f(0.0), vec3f(1.0)), dye_strength);
+
     let luma = dot(rgb, vec3f(0.2126, 0.7152, 0.0722));
-    rgb = clamp(mix(vec3f(luma), rgb, saturation), vec3f(0.0), vec3f(1.0));
-    let tint_mix = tint_a * (1.0 - edge * 0.16);
+    rgb = clamp(mix(vec3f(luma), rgb, saturation), vec3f(0.0), vec3f(1.0)) * dye_trans;
+    let tint_mix = tint_a * (1.0 - edge * 0.16 * (1.0 - dye_strength));
     rgb = mix(rgb, tint_rgb, tint_mix);
 
     let presence = clamp((tint_a + frost + rim_light + min(refract * 0.16, 0.4)) * 2.5, 0.0, 1.0);
+    let sheen_chroma_guard = 1.0 - smoothstep(0.25, 0.65, tint_chroma);
     let ny = clamp(pos.y / max(half.y, 1.0), -1.0, 1.0);
     let sheen_amp = select(
         select(0.020, 0.016, dark),
         select(0.008, 0.006, dark),
         convex_lens,
-    ) * presence;
+    ) * presence * sheen_chroma_guard;
     let top_sheen = (1.0 - smoothstep(-0.9, 0.4, ny)) * sheen_amp;
     rgb = clamp(rgb + vec3f(top_sheen), vec3f(0.0), vec3f(1.0));
 
@@ -215,19 +224,22 @@ fn compose(uv: vec2f, params: vec4f, size: vec2f) -> vec4f {
         rgb = clamp(rgb + vec3f(1.0, 0.94, 0.88) * caustic, vec3f(0.0), vec3f(1.0));
     }
 
-    // Localized touch-point luminance & chromatic liquid shimmer bloom.
+    // Localized touch-point luminance & hue-aware liquid shimmer bloom.
     if press_glow > 0.005 {
         let press_delta = pos - (vec2f(lx, ly) - 0.5) * size;
         let glow_r = clamp(max(size.x, size.y) * 0.72, 36.0, 128.0);
         let falloff = exp(-dot(press_delta, press_delta) / (glow_r * glow_r));
-        let g_at = press_glow * select(0.55, 0.68, dark) * falloff;
+        let g_at = press_glow * select(0.58, 0.70, dark) * falloff;
         let lum = max(dot(rgb, vec3f(0.2126, 0.7152, 0.0722)), 1e-4);
         let ratio = pow(clamp(lum, 1e-4, 1.0), 1.0 / (1.0 + g_at)) / lum;
         let lifted = clamp(rgb * ratio, vec3f(0.0), vec3f(1.0));
-        let bloom_vivid = clamp(lifted * 1.25 + vec3f(0.22), vec3f(0.0), vec3f(1.0));
-        let bloom_tint = mix(bloom_vivid, vec3f(1.0), 0.34);
-        let bloom = press_glow * select(0.26, 0.22, dark) * falloff;
-        rgb = clamp(lifted + (vec3f(1.0) - lifted) * bloom_tint * bloom, vec3f(0.0), vec3f(1.0));
+        let warm_dom = clamp((rgb.r - max(rgb.g, rgb.b)) * 1.45, 0.0, 1.0);
+        let cool_dom = clamp((rgb.b - rgb.r) * 1.25, 0.0, 1.0);
+        let neutral_tint = mix(vec3f(0.96, 0.99, 1.0), vec3f(0.82, 0.95, 1.0), cool_dom);
+        let shimmer_tint = mix(neutral_tint, vec3f(1.0, 0.44, 0.40), warm_dom);
+        let bloom_amp = select(0.56, 0.46, dark) * (1.0 - warm_dom * 0.52);
+        let bloom = press_glow * bloom_amp * falloff;
+        rgb = clamp(lifted + (vec3f(1.0) - lifted) * shimmer_tint * bloom, vec3f(0.0), vec3f(1.0));
     }
 
     if !interior {
@@ -244,14 +256,14 @@ fn compose(uv: vec2f, params: vec4f, size: vec2f) -> vec4f {
             let dy2 = dir.y * dir.y;
             let dy4 = dy2 * dy2;
             let horiz_sky = 0.88 * dy4;
-            let studio_diag = select(max(abs(studio_dot), horiz_sky), 0.92 * dy2, convex_lens);
+            let studio_diag = select(max(abs(studio_dot), horiz_sky), 0.92 * dy2, vertical_sky_rim);
             let echo_back = mix(0.80, 0.97, dy4);
-            let studio_echo = select(select(echo_back, 1.0, studio_dot >= -0.05), 1.0, convex_lens);
-            let studio_rim = (select(0.05, 0.0, convex_lens)
-                + select(0.95, 1.0, convex_lens) * pow(clamp(studio_diag * 1.08, 0.0, 1.0), 1.80))
+            let studio_echo = select(select(echo_back, 1.0, studio_dot >= -0.05), 1.0, vertical_sky_rim);
+            let studio_rim = (select(0.05, 0.0, vertical_sky_rim)
+                + select(0.95, 1.0, vertical_sky_rim) * pow(clamp(studio_diag * 1.08, 0.0, 1.0), 1.80))
                 * studio_echo;
-            let studio_fresnel_dir = (select(0.16, 0.02, convex_lens)
-                + select(0.84, 0.98, convex_lens) * studio_diag)
+            let studio_fresnel_dir = (select(0.16, 0.02, vertical_sky_rim)
+                + select(0.84, 0.98, vertical_sky_rim) * studio_diag)
                 * studio_echo;
 
             let raw_aim = vec2f(lx - 0.5, ly - 0.5);
@@ -265,13 +277,13 @@ fn compose(uv: vec2f, params: vec4f, size: vec2f) -> vec4f {
                 + pow(clamp(away * 1.08, 0.0, 1.0), 1.80) * 0.62);
             let aimed_fresnel_dir = 0.14 + 0.86 * (facing + away * 0.52);
 
-            let lean = clamp(max(cursor_lean, press_glow * 0.72), 0.0, 1.0);
+            let lean = clamp(cursor_lean, 0.0, 1.0);
             diag = mix(studio_diag, aimed_diag, lean);
             let rim_dir = mix(studio_rim, aimed_rim, lean);
             let fresnel_dir = mix(studio_fresnel_dir, aimed_fresnel_dir, lean);
 
-            let rim_boost = 1.0 + press_glow * 0.65;
-            let fresnel_boost = 1.0 + press_glow * 0.55;
+            let rim_boost = 1.0 + press_glow * 0.22;
+            let fresnel_boost = 1.0 + press_glow * 0.18;
             let max_rim = select(0.84, 0.68, dark) * rim_light * rim_boost;
             dir_rim = rim_dir * max_rim;
 
@@ -285,43 +297,52 @@ fn compose(uv: vec2f, params: vec4f, size: vec2f) -> vec4f {
             fresnel = clamp(fresnel_pow * fresnel_dir * rim_light * fresnel_boost, 0.0, 0.34);
         }
 
-        // Frosted Regular glass has a crisp flush outer specular rim (0..1.35pt), whereas Clear
-        // droplets have a thin inset specular lip inside a crisp dark contact hairline.
+        // Frosted panel/bar glass has a flush outer specular rim, whereas Clear droplets and
+        // capsule buttons have an inset specular lip inside a crisp dark contact hairline.
         let rim_inner_rise = select(
             1.0,
             mix(1.0, smoothstep(0.16, 0.58, -dist), hi_dpi),
-            clear_like,
+            inset_rim,
         );
         let diag_reach = mix(0.40, 0.24, hi_dpi) * diag;
         let lip_outer_end = select(
             1.32 + diag_reach,
             mix(1.25, 1.52, hi_dpi) + diag_reach,
-            clear_like,
+            inset_rim,
         );
-        let fall_start = select(0.15 * hi_dpi, 0.55 * hi_dpi, clear_like);
+        let fall_start = select(0.15 * hi_dpi, 0.55 * hi_dpi, inset_rim);
         let rim_outer_fall = 1.0 - smoothstep(fall_start, lip_outer_end, -dist);
         let lip_profile = rim_inner_rise * rim_outer_fall;
 
         let total_rim = clamp((amb_lip + dir_rim) * lip_profile + fresnel, 0.0, 0.94);
         if total_rim > 0.001 {
+            let rim_max_c = max(rgb.r, max(rgb.g, rgb.b));
+            let rim_min_c = min(rgb.r, min(rgb.g, rgb.b));
+            let neutral_rim = 1.0 - smoothstep(0.42, 0.78, rim_max_c - rim_min_c);
             let clear_gain = select(1.15, select(0.65, 1.05, dark), convex_lens);
             let clear_lift = select(0.30, select(0.11, 0.24, dark), convex_lens);
-            let self_gain = 1.0 + select(1.82, clear_gain, clear_like) * total_rim;
-            let white_lift = select(0.13, clear_lift, clear_like) * total_rim;
+            let frosted_gain = mix(1.08, 1.82, neutral_rim);
+            let base_gain = select(frosted_gain, clear_gain, clear_like);
+            let self_gain = 1.0 + base_gain * total_rim;
+            let white_lift = select(0.13, clear_lift, clear_like) * total_rim * neutral_rim;
             let lin = clamp(rgb * rgb * self_gain + vec3f(white_lift), vec3f(0.0), vec3f(1.0));
             rgb = sqrt(lin);
         }
 
-        // Crisp dark grazing contact hairline on Clear droplets (Regular glass stays flush).
-        if clear_like {
-            let hair_reach = select(mix(0.42, 0.62, hi_dpi), mix(0.46, 0.74, hi_dpi), convex_lens);
+        // Crisp dark grazing contact hairline on Clear droplets and capsule buttons.
+        if inset_rim {
+            let pill_reach = select(mix(0.42, 0.62, hi_dpi), mix(0.46, 0.76, hi_dpi), capsule_button);
+            let hair_reach = select(pill_reach, mix(0.46, 0.74, hi_dpi), convex_lens);
             if -dist < hair_reach && presence > 0.005 {
                 let hair = 1.0 - smoothstep(0.0, hair_reach, -dist);
-                let base_hair = select(
-                    select(0.28, 0.36, dark),
+                let press_hair = select(press_glow * 0.10, 0.0, convex_lens);
+                let frosted_pill_hair = select(0.36, 0.44, dark) + press_hair;
+                let clear_pill_hair = select(
+                    select(0.34, 0.42, dark) + press_hair,
                     select(0.36, 0.42, dark),
                     convex_lens,
                 );
+                let base_hair = select(frosted_pill_hair, clear_pill_hair, clear_like);
                 let dpi_gate = mix(select(0.30, 0.0, dark), 1.0, hi_dpi);
                 let hair_alpha = clamp(hair * base_hair * presence * dpi_gate, 0.0, 0.56);
                 rgb *= 1.0 - hair_alpha;

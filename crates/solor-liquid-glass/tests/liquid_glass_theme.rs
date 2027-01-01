@@ -3196,3 +3196,171 @@ fn glass_foreground_colors_meet_wcag_aa_contrast_in_light_and_dark_modes() {
         }
     }
 }
+
+#[test]
+fn glass_buttons_align_dark_polarity_icon_circle_swell_and_live_pull_light() -> Result<()> {
+    fn sample(x: f32, y: f32) -> PointerSample {
+        PointerSample {
+            id: PointerId(1),
+            kind: PointerKind::Mouse,
+            position: Origin { x: px(x), y: px(y) },
+            modifiers: Modifiers::default(),
+        }
+    }
+
+    fn luma(px: [u8; 4]) -> f32 {
+        0.2126 * f32::from(px[0]) + 0.7152 * f32::from(px[1]) + 0.0722 * f32::from(px[2])
+    }
+
+    // 1. Dark Mode Regular button must be luminous frosted glass (brighter than Clear button)
+    //    over a dark backdrop, and pressed foreground must remain crisp bright white (>= 0.88 alpha).
+    let dark_theme = LiquidGlassTheme::dark();
+    let pressed_dark = dark_theme.button_style(
+        ButtonSpec {
+            variant: None,
+            size: ControlSize::Md,
+            full_width: false,
+            default_action: false,
+            has_label: true,
+            has_icon: false,
+        },
+        ButtonState {
+            pressed: true,
+            ..ButtonState::default()
+        },
+    );
+    assert!(
+        pressed_dark.label_color.alpha >= 224,
+        "dark mode pressed Regular button label ({:?}) must stay crisp white",
+        pressed_dark.label_color
+    );
+
+    let mut dark_win = CpuWindow::mount_with_background(
+        Ui::new(),
+        component(|cx| {
+            let runtime = WidgetThemeRuntime::new(cx, LiquidGlassTheme::dark());
+            provide_widget_theme(
+                runtime,
+                div()
+                    .w_full()
+                    .h_full()
+                    .relative()
+                    .bg(rgb(0x1f3a68))
+                    .child(
+                        div()
+                            .absolute()
+                            .left(px(16.0))
+                            .top(px(20.0))
+                            .child(Button::new("Regular")),
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .left(px(140.0))
+                            .top(px(20.0))
+                            .child(Button::new("Clear").variant("clear")),
+                    )
+                    .into_element(),
+            )
+        }),
+        WindowBackground::Opaque,
+    )?;
+    let size = solor::layout::Size {
+        width: px(280.0),
+        height: px(100.0),
+    };
+    let dark_px = {
+        let f = dark_win.frame(size, RasterScale::ONE)?;
+        f.rgba.as_chunks::<4>().0.to_vec()
+    };
+    dark_win.frame_submitted()?;
+    // Sample near upper-inner glass body (y = 26, above centered text glyphs).
+    let reg_luma = luma(dark_px[26 * 280 + 55]);
+    let clr_luma = luma(dark_px[26 * 280 + 175]);
+    assert!(
+        reg_luma > clr_luma + 8.0,
+        "Dark Mode Regular glass interior ({reg_luma:.1}) must be brighter than Clear glass ({clr_luma:.1})"
+    );
+
+    // 2. Icon-only circular button resolves to 40x40 at ControlSize::Md and blooms wider (~1.40x)
+    //    on press than standard labeled pills (~1.185x), while tracking pointer drag light live.
+    let icon_bounds = std::rc::Rc::new(std::cell::Cell::new((0.0_f32, 0.0_f32)));
+    let icon_bounds_cb = std::rc::Rc::clone(&icon_bounds);
+    let mut icon_win = CpuWindow::mount_with_background(
+        Ui::new(),
+        component(move |cx| {
+            let icon_bounds_cb = std::rc::Rc::clone(&icon_bounds_cb);
+            let runtime = WidgetThemeRuntime::new(cx, LiquidGlassTheme::light());
+            provide_widget_theme(
+                runtime,
+                div()
+                    .w_full()
+                    .h_full()
+                    .relative()
+                    .bg(rgb(0x4888d8))
+                    .child(
+                        div()
+                            .absolute()
+                            .left(px(40.0))
+                            .top(px(30.0))
+                            .paint(move |paint_cx| {
+                                icon_bounds_cb
+                                    .set((paint_cx.size.width.get(), paint_cx.size.height.get()));
+                                Ok(())
+                            })
+                            .child(
+                                Button::new("")
+                                    .icon(solor_widgets::BuiltinIcon::Search)
+                                    .accessible_label("Search"),
+                            ),
+                    )
+                    .into_element(),
+            )
+        }),
+        WindowBackground::Opaque,
+    )?;
+    let icon_size = solor::layout::Size {
+        width: px(160.0),
+        height: px(120.0),
+    };
+    let rest_icon_px = {
+        let f = icon_win.frame(icon_size, RasterScale::ONE)?;
+        f.rgba.as_chunks::<4>().0.to_vec()
+    };
+    icon_win.frame_submitted()?;
+    assert_eq!(icon_bounds.get(), (40.0, 40.0));
+
+    // Press & drag horizontally right to (92, 50) and advance spring frames (~220 ms).
+    icon_win.event(WindowEvent::Pointer(PointerInput::Down(
+        sample(60.0, 50.0),
+        solor::pointer::PointerButton::Primary,
+    )))?;
+    icon_win.event(WindowEvent::Pointer(PointerInput::Move(sample(92.0, 50.0))))?;
+    for step in 1..=14 {
+        icon_win.event(WindowEvent::FrameReady(std::time::Duration::from_millis(
+            step * 16,
+        )))?;
+        let _ = icon_win.frame(icon_size, RasterScale::ONE)?;
+        icon_win.frame_submitted()?;
+    }
+    let held_icon_px = {
+        let f = icon_win.frame(icon_size, RasterScale::ONE)?;
+        f.rgba.as_chunks::<4>().0.to_vec()
+    };
+    icon_win.frame_submitted()?;
+    // Compact 40x40 circular droplet swells ~1.40x (+8px radius), reaching (60, 26) above the
+    // resting top edge (y=30), and steers brighter press shimmer into the right half (76, 36) vs left (44, 36).
+    assert!(
+        luma(held_icon_px[26 * 160 + 60]) > luma(rest_icon_px[26 * 160 + 60]) + 18.0,
+        "compact 40x40 circular icon button should bloom >4px beyond resting top edge: held={:?}, rest={:?}",
+        held_icon_px[26 * 160 + 60],
+        rest_icon_px[26 * 160 + 60],
+    );
+    let right_shimmer = luma(held_icon_px[36 * 160 + 76]);
+    let left_shimmer = luma(held_icon_px[36 * 160 + 44]);
+    assert!(
+        right_shimmer > left_shimmer + 6.0,
+        "dragging right should steer internal press shimmer live: right={right_shimmer:.1}, left={left_shimmer:.1}"
+    );
+    Ok(())
+}

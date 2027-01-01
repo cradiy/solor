@@ -76,11 +76,26 @@ pub(crate) fn vibrant_selected_accent(accent: Rgba, is_dark: bool) -> Rgba {
     color_mix(shifted, rgb(0xffffff), 0.12)
 }
 
+pub(crate) fn vibrant_button_accent(accent: Rgba, is_dark: bool) -> Rgba {
+    let cyan_lift = accent.blue.saturating_sub(accent.green) / if is_dark { 5 } else { 7 };
+    let red_trim = if accent.blue > 200 && accent.red <= 16 {
+        accent.red
+    } else {
+        0
+    };
+    Rgba::new(
+        accent.red.saturating_sub(red_trim),
+        accent.green.saturating_add(cyan_lift),
+        accent.blue,
+        accent.alpha,
+    )
+}
+
 pub(crate) const fn pill_surface_tint(is_dark: bool) -> Rgba {
     if is_dark {
-        Rgba::new(54, 58, 68, 82)
+        Rgba::new(236, 242, 255, 42)
     } else {
-        Rgba::new(255, 255, 255, 134)
+        Rgba::new(255, 255, 255, 88)
     }
 }
 

@@ -628,8 +628,8 @@ impl Render for Button {
                     let has_tx = total_x.abs() >= 0.05 || total_y.abs() >= 0.05;
                     let has_sc = (sx - 1.0).abs() >= 1e-4 || (sy - 1.0).abs() >= 1e-4;
                     if has_tx || has_sc {
-                        let fx = 1.0 + (sx - 1.0) * 0.72;
-                        let fy = 1.0 + (sy - 1.0) * 0.72;
+                        let fx = 1.0 + (sx - 1.0) * 0.85;
+                        let fy = 1.0 + (sy - 1.0) * 0.85;
                         return Ok(Rc::from([
                             Transform::Translate(px(total_x).into(), px(total_y).into()),
                             Transform::Scale(fx, fy),
@@ -649,9 +649,28 @@ impl Render for Button {
             .expect("button foreground transform");
 
         let a11y_label = self.accessible_label.unwrap_or_else(|| label_prop.clone());
+        let stack_z_sig = cx
+            .derived({
+                let disabled_prop = disabled_prop.clone();
+                move |r| {
+                    if r.read_prop(&disabled_prop)? || !*r.read(has_backdrop)? {
+                        return Ok(0);
+                    }
+                    let raw = *r.read(interaction)?;
+                    if raw.pressed {
+                        Ok(20)
+                    } else if *r.read(jelly_active)? || raw.hovered {
+                        Ok(10)
+                    } else {
+                        Ok(0)
+                    }
+                }
+            })
+            .expect("button active stacking z_index");
 
         let mut node = div()
             .relative()
+            .z_index(Property::from_signal(stack_z_sig, |&z| z))
             .bind_base_style(visual, true, move |v, s| {
                 let mut s = v.apply_root(s, full_width);
                 if has_reveal {
@@ -941,14 +960,15 @@ impl Render for Button {
                         .step(target_prs, SPRING_PRESS.0, SPRING_PRESS.1, dt);
                     let (tx, ty, pull_sx, pull_sy, lx, ly, glow, apull) = st.pull.step(dt, prs);
                     let moving = ax || ay || ap || apull;
+                    let eff_press_scale = motion.press_scale + st.pull.compact_press_boost();
                     let base_sx = 1.0
                         + (motion.hover_scale_x - 1.0) * st.grow_x.value
-                        + (motion.press_scale - motion.hover_scale_x).max(0.0) * st.press.value;
+                        + (eff_press_scale - motion.hover_scale_x).max(0.0) * st.press.value;
                     let base_sy = 1.0
                         + (motion.hover_scale_y - 1.0) * st.grow_y.value
-                        + (motion.press_scale - motion.hover_scale_y).max(0.0) * st.press.value;
-                    let sx = (base_sx * pull_sx).clamp(0.82, 1.45);
-                    let sy = (base_sy * pull_sy).clamp(0.82, 1.45);
+                        + (eff_press_scale - motion.hover_scale_y).max(0.0) * st.press.value;
+                    let sx = (base_sx * pull_sx).clamp(0.82, 1.52);
+                    let sy = (base_sy * pull_sy).clamp(0.82, 1.52);
                     if !moving {
                         st.clock.reset();
                     }

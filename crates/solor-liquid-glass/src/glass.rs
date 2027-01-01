@@ -26,9 +26,12 @@ impl LiquidGlassTheme {
     pub(crate) fn pill_surface_glass(&self) -> LiquidGlass {
         let is_dark = self.mode.is_dark();
         self.regular_glass(px(999.0))
-            .frost(0.80)
-            .refraction(px(8.5))
-            .rim_light(if is_dark { 0.78 } else { 0.84 })
+            .frost(0.56)
+            .bevel(px(14.0))
+            .refraction(px(9.0))
+            .dispersion(0.20)
+            .saturation(if is_dark { 1.28 } else { 1.24 })
+            .rim_light(if is_dark { 0.56 } else { 0.50 })
             .tint(pill_surface_tint(is_dark))
     }
 
