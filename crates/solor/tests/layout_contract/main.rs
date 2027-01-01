@@ -1,6 +1,6 @@
 //! Regression tests for incremental layout and dependency validation.
 
-use solor::{Pixels, node_store, style::Align, tree};
+use solor::{Pixels, inspect, node_store, style::Align, tree};
 
 const MEASUREMENT_CACHE_SLOTS: usize = 3;
 

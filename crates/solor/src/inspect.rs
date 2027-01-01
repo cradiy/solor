@@ -743,15 +743,6 @@ impl Default for LayoutInspectInfo {
     }
 }
 
-pub(crate) struct SceneInspectEntry {
-    pub(crate) geometry: Option<crate::layout::Geometry>,
-    pub(crate) flex_grow: f32,
-    pub(crate) flex_shrink: f32,
-    pub(crate) align_self: Align,
-    pub(crate) positioning: &'static str,
-    pub(crate) body: LayoutInspectInfo,
-}
-
 #[derive(Clone, Debug, Default)]
 pub(crate) struct MountedInspectAppearance {
     pub(crate) background: Option<SharedString>,

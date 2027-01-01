@@ -3847,6 +3847,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "solor-icons"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "flate2",
+ "serde_json",
+ "solor",
+]
+
+[[package]]
 name = "solor-inspector"
 version = "0.1.0"
 dependencies = [
@@ -4224,6 +4234,7 @@ dependencies = [
  "smallvec",
  "solor",
  "solor-effects",
+ "solor-icons",
  "solor-neutral",
  "solor-platform",
  "solor-render-cpu",

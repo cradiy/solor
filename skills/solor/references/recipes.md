@@ -46,7 +46,7 @@ On Web, first poll a picker, download, external link or share operation from the
 
 ## Choose an image source
 
-When the selected file exposes a native path, pass it as an absolute `PathBuf`. For a provider-backed handle, read the bytes and build an `ImageAsset`. An unavailable or invalid local image leaves the styled box empty. Use explicit decoding in an application that wants its own placeholder or error state. For icons shipped by another library, accept names and compose its `AssetSource` with your application's pack using `with_assets((app_pack, library_pack))`; the first pack to return a value wins. A pack returns `Ok(None)` for names it does not own. For a remote cover, enable `network` and the source format (e.g. `webp`) on the application's `solor` dependency. The URL itself carries the source kind.
+For UI icons, [pass an embedded SVG directly or register a set of names](icons.md). For user-selected images, pass an absolute `PathBuf` when available. For a provider-backed handle, read the bytes and build an `ImageAsset`. An unavailable or invalid local image leaves the styled box empty. Use explicit decoding in an application that wants its own placeholder or error state. For a remote cover, enable `network` and the source format (e.g. `webp`) on the application's `solor` dependency. The URL itself carries the source kind.
 
 ```rust
 use solor::{IntoElement, Styled, Url, image, px, style::ObjectFit};

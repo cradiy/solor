@@ -60,7 +60,7 @@ use tasks::{TaskScope, Tasks};
 pub use url::Url;
 mod assets;
 mod back;
-pub use assets::{AssetSource, Assets, ImageResource};
+pub use assets::{AssetSource, Assets, EmbeddedSvg, ImageResource};
 pub use back::{BackEdge, BackEvent, BackGesture};
 mod capacity;
 mod clip;

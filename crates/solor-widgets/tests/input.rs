@@ -832,7 +832,7 @@ fn configurable_icons_provider_overrides_and_prefix_suffix_actions() -> Result<(
         let runtime = setup_runtime(cx);
         let outer_icons = WidgetIcons::default()
             .clear(sentinel(outer_clear_color))
-            .search(TEST_ICON_SVG)
+            .search(solor_icons::lucide::SEARCH)
             .resize_handle(sentinel(grip_color));
         let inner_icons = WidgetIcons::default().search(sentinel(inner_search_color));
 

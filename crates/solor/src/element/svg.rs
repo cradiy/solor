@@ -212,6 +212,12 @@ impl From<SvgAsset> for SvgSource {
     }
 }
 
+impl From<crate::EmbeddedSvg> for SvgSource {
+    fn from(asset: crate::EmbeddedSvg) -> Self {
+        Self::Bytes(std::borrow::Cow::Borrowed(asset.bytes()))
+    }
+}
+
 impl From<crate::Signal<SvgAsset>> for SvgSource {
     fn from(signal: crate::Signal<SvgAsset>) -> Self {
         Self::Bound(signal)
@@ -261,7 +267,7 @@ pub(crate) fn resolve_dynamic_svg_name(
     if name.is_empty() {
         None
     } else {
-        load_image_for_view(assets.named.svg(name))
+        load_image_for_view(assets.svg(name))
     }
 }
 
@@ -313,7 +319,7 @@ impl IntoElement for Svg {
                     ));
                     Some(cx.read(signal)?.clone())
                 }
-                SvgSource::Name(name) => Some(assets.named.svg(&name)?),
+                SvgSource::Name(name) => Some(assets.svg(&name)?),
                 SvgSource::BoundName(name) => {
                     let initial = name.read_in(cx)?;
                     if let Some(source) = name.source_id() {
@@ -324,7 +330,12 @@ impl IntoElement for Svg {
                     }
                     resolve_dynamic_svg_name(assets, &initial)
                 }
-                SvgSource::Bytes(bytes) => load_image_for_view(SvgAsset::from_bytes(&bytes)),
+                SvgSource::Bytes(std::borrow::Cow::Borrowed(bytes)) => {
+                    load_image_for_view(assets.embedded_svg(bytes))
+                }
+                SvgSource::Bytes(std::borrow::Cow::Owned(bytes)) => {
+                    load_image_for_view(SvgAsset::from_bytes(&bytes))
+                }
                 SvgSource::Path(path) => load_image_for_view(SvgAsset::from_path(path)),
             };
             let content = asset.map_or(ImageContent::Empty, |asset| {

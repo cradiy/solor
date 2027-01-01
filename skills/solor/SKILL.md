@@ -1,6 +1,6 @@
 ---
 name: solor
-description: Build, debug, or package Rust apps using Solor. Use for shared GUI and TUI views, signals and virtual lists, navigation and gestures, Android and iOS/iPadOS input, state restoration and native views, widgets, notifications, system tray, Wayland surfaces and extensions, media, charts, game views, 3D rendering, or the Solor CLI.
+description: Build, debug, or package Rust apps using Solor. Use for shared GUI and TUI views, signals and virtual lists, navigation and gestures, Android and iOS/iPadOS input, state restoration and native views, widgets, SVG icons, notifications, system tray, Wayland surfaces and extensions, media, charts, game views, 3D rendering, or the Solor CLI.
 ---
 
 # Build applications with Solor
@@ -72,6 +72,7 @@ Read only the relevant references. Use the application's target and feature flag
 | Diagnose Android list stutter, idle redraws or missing glyphs | [Android scrolling and fonts](references/platforms.md#check-android-scrolling-and-fonts) |
 | Build a custom component, bind actions, edit text or schedule paint | [Components and input](references/components.md) |
 | Use controls, charts, themes, responsive layouts and overlays | [Widgets and themes](references/widgets.md) |
+| Embed UI icons from Lucide, Tabler, Fluent UI, Material Symbols or local SVGs | [`solor-icons` and widget overrides](references/icons.md) |
 | Share GUI and TUI code, choose Kitty output, handle terminal keys, cursor or cell coordinates | [Terminal applications](references/tui.md) |
 | Integrate simulation, gamepads, 3D scenes or custom GPU passes | [Games and 3D](references/games.md) |
 | Send system notifications, handle Android replies or keep a desktop tray item alive | [Notifications and tray](references/system-services.md) |
