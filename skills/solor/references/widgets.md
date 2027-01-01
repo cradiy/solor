@@ -61,6 +61,8 @@ Choose the smallest customization supported by the concrete widget. Check its bu
 
 Use `.variant(...)` and `.size(ControlSize::Sm | Md | Lg)` for semantic presets interpreted by the active `WidgetTheme`. [Widget exports](https://github.com/cradiy/solor/blob/main/crates/solor-widgets/src/lib.rs)
 
+For a button, pass an icon directly to `.icon(...)`. For a shared slot such as the search or password glyph, use `WidgetIcons` and `provide_icons`. See [embedded icons, slot overrides and terminal glyphs](icons.md#use-icons-in-widgets).
+
 ## Bind labels without changing identity
 
 Keep each option value, menu action ID and tab key stable across renames, counts and locale changes. Pass the live label to constructors accepting `Into<Property<SharedString>>`. A fixed label, a `Signal<SharedString>` and a mapped string all work. This example uses `solor` and `solor-widgets`. Initialize the selection in the parent with `cx.signal(SharedString::from("inbox"))`.
@@ -101,7 +103,7 @@ For controls with two-way bindings such as `Switch` and `Checkbox`, pass a `Sign
 
 ## Adapt the layout to the available space
 
-Use `.flex_1().min_w(px(0.0))` for a flexible column next to fixed actions. Constrain the height of a scrolling child. Keep form state, selected IDs and navigation state above layout branches so those values survive a switch between a sidebar and a narrow view. For a terminal host, reserve whole rows and use `IconSource::svg("save.svg").cell_glyph("↓")` to supply the grid symbol without loading the SVG on the grid. [Shared widget example](https://github.com/cradiy/solor/blob/main/crates/solor-gallery/examples/field_notes.rs) · [Icon API](https://github.com/cradiy/solor/blob/main/crates/solor-widgets/src/icon.rs)
+Use `.flex_1().min_w(px(0.0))` for a flexible column next to fixed actions. Constrain the height of a scrolling child. Keep form state, selected IDs and navigation state above layout branches so those values survive a switch between a sidebar and a narrow view. For a terminal host, reserve whole rows and [supply a grid symbol for custom icons](tui.md). [Shared widget example](https://github.com/cradiy/solor/blob/main/crates/solor-gallery/examples/field_notes.rs)
 
 ## Charts and streaming data
 

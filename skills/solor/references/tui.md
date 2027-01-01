@@ -70,7 +70,8 @@ cargo run -p solor-gallery -F tui --example field_notes -- --tui --graphics kitt
 ## Keep one view usable in both hosts
 
 - Use flexible widths and bounded scroll areas. `cx.text_cell_size()` returns `Some(size)` for a character grid. Use that size when a row must fit one line. In terminal-only code, `cols(n)` and `rows(n)` express layout dimensions. Use `.min_w(px(0.0))` on a shrinking editor next to fixed actions.
-- Prefer `TextInput` with `Signal<TextInputState>` for editing. Share the command between `.on_submit` and `Button::on_press`. Give icon-only actions a meaningful label or `IconSource::svg("save.svg").cell_glyph("↓")`. Built-in widget icons already select glyphs. A custom vector path or chart needs a grid representation or canvas output.
+- Prefer `TextInput` with `Signal<TextInputState>` for editing. Share the command between `.on_submit` and `Button::on_press`.
+- Built-in widget icons already select grid glyphs. For a custom [embedded icon](icons.md#use-icons-in-widgets), use `IconSource::svg(solor_icons::lucide::DOWNLOAD).cell_glyph("↓")` with the `lucide` feature. Give icon-only buttons an accessible label. A custom vector path or chart needs a grid representation or canvas output.
 - Keep important state legible in monochrome. Use a mark or short label alongside color. For a custom terminal editor use `cell_canvas`, `CellStyle` and `pointer_cell`. A paint read inside the callback tracks the signal. The canvas only contributes to cell output.
 - Share one `CellMetrics` configuration with `.cell_metrics(metrics)` and the editor. Convert UTF-8 bytes with `column_at` and screen columns with `byte_at`. Use `clip_mapped` plus `map_range` for selections across tabs and wide glyphs. Cache `metrics.index(line)` across repeated queries on an unchanged long line. Keep `CellViewport` in editor state, call `reveal_span` for the caret, and use `to_screen` or `to_document` to map positions.
 
