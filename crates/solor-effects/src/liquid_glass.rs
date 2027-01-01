@@ -539,6 +539,42 @@ impl LiquidGlass {
         FILTER.with(Clone::clone)
     }
 
+    /// Returns the single-pass GPU inverse-capsule cutout shader used to mask unselected
+    /// foreground items cleanly outside an active curved or elliptical droplet indicator.
+    pub fn droplet_cutout_shader() -> LayerShader {
+        static SHADER: OnceLock<LayerShader> = OnceLock::new();
+        SHADER
+            .get_or_init(|| LayerShader::new(include_str!("liquid_glass/droplet_cutout.wgsl")))
+            .clone()
+    }
+
+    /// CPU software filter matching [`Self::droplet_cutout_shader`].
+    pub fn apply_droplet_cutout_cpu(
+        pixels: &mut [[u8; 4]],
+        region: solor::FilterRegion,
+        params: [f32; 4],
+    ) {
+        cpu::droplet::apply_cutout(pixels, region, params);
+    }
+
+    /// Returns the single-pass GPU inward edge-magnification and chromatic-prism shader used to
+    /// stretch and disperse selected foreground glyphs/icons inside a clear droplet indicator.
+    pub fn droplet_content_shader() -> LayerShader {
+        static SHADER: OnceLock<LayerShader> = OnceLock::new();
+        SHADER
+            .get_or_init(|| LayerShader::new(include_str!("liquid_glass/droplet_content.wgsl")))
+            .clone()
+    }
+
+    /// CPU software filter matching [`Self::droplet_content_shader`].
+    pub fn apply_droplet_content_cpu(
+        pixels: &mut [[u8; 4]],
+        region: solor::FilterRegion,
+        params: [f32; 4],
+    ) {
+        cpu::droplet::apply_content(pixels, region, params);
+    }
+
     /// Records the optical backdrop pass (GPU) and matching CPU software filter onto `cx`.
     pub fn paint(self, cx: &mut PaintContext<'_>, light: GlassLight) {
         cx.backdrop_effect_with_cpu(

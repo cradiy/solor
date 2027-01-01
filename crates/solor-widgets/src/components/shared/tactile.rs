@@ -16,7 +16,7 @@ use super::motion::{
 pub(crate) const PILL_TRACK_SWELL_X: f32 = 0.014;
 pub(crate) const PILL_TRACK_SWELL_Y: f32 = 0.042;
 pub(crate) const PILL_LENS_SWELL_X: f32 = 0.14;
-pub(crate) const PILL_LENS_OVERHANG_Y: f32 = 0.175;
+pub(crate) const PILL_LENS_OVERHANG_Y: f32 = 0.195;
 pub(crate) const PILL_LENS_OVERHANG_X: f32 = PILL_LENS_OVERHANG_Y * 0.5;
 pub(crate) const SPRING_PILL_DRAG: (f32, f32) = (26.0, 0.90);
 pub(crate) const SPRING_PILL_SLIDE: (f32, f32) = (17.0, 0.78);
@@ -95,18 +95,19 @@ pub(crate) fn pill_lens_deformed_scale(
     deform: f32,
 ) -> (f32, f32, f32) {
     let (base_sx, base_sy) = pill_lens_scale(outer_w, outer_h, inner_h, slot_w, pad_x, travel);
+    let base_cap = 1.0 + 0.18 * travel.clamp(0.0, 1.0);
     let d = deform.clamp(-0.16, 0.38);
     if d.abs() <= 1e-4 {
-        return (base_sx, base_sy, 1.0);
+        return (base_sx, base_sy, base_cap);
     }
     let stretch_x = 1.0 + d;
-    let squash_y = 1.0 / (1.0 + d * 0.82).max(0.74);
+    let squash_y = 1.0 / (1.0 + d * 0.96).max(0.72);
     let sx = (base_sx * stretch_x).clamp(1.0, 1.98);
     let sy = (base_sy * squash_y).clamp(0.86, 2.15);
     let cap_stretch = if d > 0.0 {
-        (stretch_x / squash_y).clamp(1.0, 1.95)
+        (base_cap * stretch_x / squash_y).clamp(1.0, 1.98)
     } else {
-        1.0
+        (base_cap * (1.0 + d * 0.45)).clamp(1.0, base_cap)
     };
     (sx, sy, cap_stretch)
 }

@@ -1131,3 +1131,138 @@ fn medium_frost_bar_preserves_chromatic_rose_rim_and_two_component_s_curve_edge(
     );
     Ok(())
 }
+
+#[test]
+fn droplet_cutout_and_content_prism_stretch_text_to_rim_without_exterior_guillotine() -> Result<()>
+{
+    let cutout_shader = LiquidGlass::droplet_cutout_shader();
+    let content_shader = LiquidGlass::droplet_content_shader();
+    // Droplet occupies (40..140, 10..70) -> center (90, 40), half (50, 30), radius = 30.
+    let cutout_params = [90.0_f32, 40.0, 50.0, 30.0];
+    let content_params = [1.0_f32, 15.5, 10.2, 2.3];
+
+    let mut window = CpuWindow::mount_with_background(
+        Ui::new(),
+        component(move |_| {
+            let cutout_shader = cutout_shader.clone();
+            let content_shader = content_shader.clone();
+            div()
+                .w_full()
+                .h_full()
+                .relative()
+                .bg(rgb(0xf4f4fb))
+                // 1. Exterior unselected black bar spanning x=20..80 at y=66 (near bottom, where the
+                //    circular capsule chord at dy=26 only starts at x = 90 - 20 - sqrt(30^2 - 26^2) = 55!).
+                //    A vertical rectangle guillotine at x=40 would chop x=44..52, whereas curved cutout keeps it!
+                .child(
+                    div()
+                        .absolute()
+                        .left(px(0.0))
+                        .top(px(0.0))
+                        .w(px(180.0))
+                        .h(px(80.0))
+                        .child(solor::subtree_filter_with_params(
+                            div()
+                                .absolute()
+                                .left(px(20.0))
+                                .top(px(65.0))
+                                .w(px(60.0))
+                                .h(px(3.0))
+                                .bg(rgb(0x111118)),
+                            cutout_shader,
+                            cutout_params,
+                            LiquidGlass::apply_droplet_cutout_cpu,
+                        )),
+                )
+                // 2. Interior selected blue glyph stroke at x=50..53 (10..13pt inside left rim x=40, midline y=38..42)
+                //    plus a centered glyph stroke at x=88..92 (deep interior).
+                .child(
+                    div()
+                        .absolute()
+                        .left(px(40.0))
+                        .top(px(10.0))
+                        .w(px(100.0))
+                        .h(px(60.0))
+                        .child(solor::subtree_filter_with_params(
+                            div()
+                                .w_full()
+                                .h_full()
+                                .relative()
+                                .child(
+                                    div()
+                                        .absolute()
+                                        .left(px(10.0))
+                                        .top(px(28.0))
+                                        .w(px(3.0))
+                                        .h(px(4.0))
+                                        .bg(rgb(0x007aff)),
+                                )
+                                .child(
+                                    div()
+                                        .absolute()
+                                        .left(px(48.0))
+                                        .top(px(28.0))
+                                        .w(px(4.0))
+                                        .h(px(4.0))
+                                        .bg(rgb(0x007aff)),
+                                ),
+                            content_shader,
+                            content_params,
+                            LiquidGlass::apply_droplet_content_cpu,
+                        )),
+                )
+        }),
+        WindowBackground::Opaque,
+    )?;
+
+    let size = solor::layout::Size {
+        width: px(180.0),
+        height: px(80.0),
+    };
+    let frame = window.frame(size, RasterScale::ONE)?;
+    let px_buf = frame.rgba.as_chunks::<4>().0;
+
+    // 1. Pixel (48, 66) sits right under the curved lower-left belly of the droplet (outside the
+    //    capsule arc, even though 48 > droplet left tip 40!) and must remain crisp black!
+    let tucked_under_belly = px_buf[66 * 180 + 48];
+    assert_eq!(
+        tucked_under_belly,
+        [0x11, 0x11, 0x18, 0xff],
+        "curved exterior cutout must preserve unselected glyphs tucked under droplet shoulder"
+    );
+    // Pixel (70, 66) sits inside the droplet bottom and must be cleanly cut out to background.
+    assert_eq!(
+        px_buf[66 * 180 + 70],
+        [0xf4, 0xf4, 0xfb, 0xff],
+        "curved exterior cutout must erase unselected glyphs inside droplet"
+    );
+
+    // 2. The blue stroke originally at local x=10..13 (window x=50..53) must stretch outward
+    //    radially toward the left rim (window x=42..49): in Light Mode (`disp > 0`), its outer
+    //    rim-facing edge refracts into a warm golden-amber caustic while the stretched inner lobe
+    //    ahead of x=50 carries vivid blue/cyan chroma!
+    let outer_caustic = (42..=49)
+        .map(|x| px_buf[40 * 180 + x])
+        .max_by_key(|p| i32::from(p[0]) - i32::from(p[2]))
+        .unwrap();
+    assert!(
+        i32::from(outer_caustic[0]) > i32::from(outer_caustic[2]) + 35
+            && i32::from(outer_caustic[1]) > i32::from(outer_caustic[2]) + 30,
+        "outer rim-facing edge in Light Mode must refract into warm golden caustic (got {outer_caustic:?})"
+    );
+    let stretched_blue_core = (42..=49)
+        .map(|x| px_buf[40 * 180 + x])
+        .max_by_key(|p| i32::from(p[2]) - i32::from(p[0]))
+        .unwrap();
+    assert!(
+        i32::from(stretched_blue_core[2]) > i32::from(stretched_blue_core[0]) + 45,
+        "droplet content lens must stretch interior blue/cyan core outward ahead of x=50 (got {stretched_blue_core:?})"
+    );
+    // Meanwhile the centered glyph at window x=90 stays razor-sharp pure #007aff!
+    assert_eq!(
+        px_buf[40 * 180 + 90],
+        [0x00, 0x7a, 0xff, 0xff],
+        "centered droplet glyph must remain razor-sharp and undistorted"
+    );
+    Ok(())
+}

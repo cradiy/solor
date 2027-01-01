@@ -249,7 +249,7 @@ impl LiquidGlassTheme {
         style.indicator_bg = Fill::Solid(nav_indicator_fill(is_dark));
         style.indicator_shadows = Rc::from([]);
         style.backdrop = Some(self.pill_track_backdrop(0.32, px(19.0), px(22.5), 0.0));
-        style.indicator_lens_backdrop = Some(self.pill_lens_backdrop(px(11.5), px(5.5), 0.28, 0.0));
+        style.indicator_lens_backdrop = Some(self.pill_lens_backdrop(px(22.0), px(3.2), 0.36, 0.0));
         style
     }
 

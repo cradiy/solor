@@ -325,11 +325,11 @@ impl<T: Clone + PartialEq + 'static> Render for NavigationBar<T> {
                 let pad_y = rv.padding_y.get().max(0.0);
                 let Some((inner_w, inner_h)) = *r.read(measured_inner)? else {
                     return Ok((
-                        0.0_f32, 0.0_f32, 0.0_f32, 0.0_f32, pad_x, pad_y, 0.0_f32, 0.0_f32,
+                        0.0_f32, 0.0_f32, 0.0_f32, 0.0_f32, 1.0_f32, pad_x, pad_y, 0.0_f32, 0.0_f32,
                     ));
                 };
                 if count == 0 || inner_w <= 0.0 || inner_h <= 0.0 {
-                    return Ok((0.0, 0.0, 0.0, 0.0, pad_x, pad_y, inner_w, inner_h));
+                    return Ok((0.0, 0.0, 0.0, 0.0, 1.0, pad_x, pad_y, inner_w, inner_h));
                 }
                 let outer_w = inner_w + 2.0 * pad_x;
                 let outer_h = inner_h + 2.0 * pad_y;
@@ -349,12 +349,18 @@ impl<T: Clone + PartialEq + 'static> Render for NavigationBar<T> {
                 );
                 let raw_w = slot_w * sx;
                 let clip_h = inner_h * sy;
-                let chord_inset = 0.22 * (clip_h * 0.5) * (cap_stretch - 1.0).max(0.0);
-                let clip_w = (raw_w - 2.0 * chord_inset).max(0.0);
-                let clip_left = pad_x + stride * pos - (raw_w - slot_w) * 0.5 + chord_inset;
-                let clip_top = pad_y - (clip_h - inner_h) * 0.5;
+                let drop_left = pad_x + stride * pos - (raw_w - slot_w) * 0.5;
+                let drop_top = pad_y - (clip_h - inner_h) * 0.5;
                 Ok((
-                    clip_left, clip_top, clip_w, clip_h, pad_x, pad_y, inner_w, inner_h,
+                    drop_left,
+                    drop_top,
+                    raw_w,
+                    clip_h,
+                    cap_stretch,
+                    pad_x,
+                    pad_y,
+                    inner_w,
+                    inner_h,
                 ))
             })
             .expect("navigation bar lens geometry");
@@ -992,6 +998,97 @@ impl<T: Clone + PartialEq + 'static> Render for NavigationBar<T> {
             bar_row = bar_row.child(btn);
         }
 
+        bar_row = bar_row.child_when(has_lens_sig, move || {
+            div()
+                .absolute()
+                .inset(px(0.0))
+                .pointer_events(PointerEvents::None)
+                .paint(move |paint_cx| {
+                    if count == 0 {
+                        return Ok(());
+                    }
+                    let rv = paint_cx.read(container)?;
+                    let Some(lens) = &rv.indicator_lens_backdrop else {
+                        return Ok(());
+                    };
+                    let anim_on = *paint_cx.read(animate_sig)?;
+                    if !anim_on {
+                        return Ok(());
+                    }
+                    let travel = *paint_cx.read(travel_val)?;
+                    let (_, lens_fade) = pill_lens_crossfade(travel);
+                    if lens_fade <= 0.005 {
+                        return Ok(());
+                    }
+                    if paint_cx.read(selected_index)?.is_none() {
+                        return Ok(());
+                    }
+                    let pos = *paint_cx.read(anim_index)?;
+                    let pad_x = rv.padding_x.get().max(0.0);
+                    let pad_y = rv.padding_y.get().max(0.0);
+                    let outer_w = paint_cx.size.width.get();
+                    let outer_h = paint_cx.size.height.get();
+                    let inner_w = (outer_w - 2.0 * pad_x).max(0.0);
+                    let inner_h = (outer_h - 2.0 * pad_y).max(0.0);
+                    if inner_w <= 0.0 || inner_h <= 0.0 {
+                        return Ok(());
+                    }
+                    let gap = rv.gap.get().max(0.0);
+                    let total_gap = gap * (count.saturating_sub(1) as f32);
+                    let slot_w = (inner_w - total_gap).max(0.0) / (count as f32);
+                    if slot_w <= 0.0 {
+                        return Ok(());
+                    }
+                    let stride = slot_w + gap;
+                    let deform = *paint_cx.read(deform_val)?;
+                    let glow = *paint_cx.read(settle_glow)?;
+                    let (sx, sy, cap_stretch) = pill_lens_deformed_scale(
+                        outer_w, outer_h, inner_h, slot_w, pad_x, travel, deform,
+                    );
+                    let item_origin = Origin {
+                        x: px(pad_x + stride * pos),
+                        y: px(pad_y),
+                    };
+                    let item_size = Size {
+                        width: px(slot_w),
+                        height: px(inner_h),
+                    };
+                    lens.paint_in_deformed(
+                        paint_cx,
+                        item_origin,
+                        item_size,
+                        sx,
+                        sy,
+                        cap_stretch,
+                        (glow > 0.005).then_some((0.5, 0.5, glow)),
+                        lens_fade,
+                    )?;
+                    let shadow_alpha = (26.0 * lens_fade).round() as u8;
+                    if shadow_alpha > 0 {
+                        let drop_origin = Origin {
+                            x: px(item_origin.x.get() - slot_w * (sx - 1.0) * 0.5),
+                            y: px(item_origin.y.get() - inner_h * (sy - 1.0) * 0.5),
+                        };
+                        let drop_size = Size {
+                            width: px(slot_w * sx),
+                            height: px(inner_h * sy),
+                        };
+                        paint_cx.paint_shadow(
+                            drop_origin,
+                            drop_size,
+                            Corners::all(px(999.0)),
+                            solor::style::BoxShadow::new(
+                                px(0.0),
+                                px(4.0),
+                                Rgba::new(0, 0, 0, shadow_alpha),
+                            )
+                            .blur(px(12.0)),
+                        )?;
+                    }
+                    Ok(())
+                })
+        });
+
         bar_row = bar_row.child_when(lens_clip_active, {
             let highlight_entries = Rc::clone(&highlight_entries);
             let item_override = item_override.clone();
@@ -1001,10 +1098,20 @@ impl<T: Clone + PartialEq + 'static> Render for NavigationBar<T> {
                 let item_override = item_override.clone();
                 let item_cx_override = item_cx_override.clone();
                 component(move |cx| {
+                    let droplet_overlay = cx.read(container).ok().and_then(|c| {
+                        c.indicator_lens_backdrop
+                            .as_ref()
+                            .and_then(|b| b.droplet_overlay.clone())
+                    });
+                    let scale_gain = if droplet_overlay.is_some() {
+                        0.08
+                    } else {
+                        0.15
+                    };
                     let active_scale = cx
                         .derived(move |r| {
                             let t = r.read(travel_val)?.clamp(0.0, 1.15);
-                            let s = 1.0 + 0.15 * t;
+                            let s = 1.0 + scale_gain * t;
                             if (s - 1.0).abs() > 1e-4 {
                                 Ok(Rc::<[Transform]>::from([Transform::Scale(s, s)]))
                             } else {
@@ -1138,192 +1245,214 @@ impl<T: Clone + PartialEq + 'static> Render for NavigationBar<T> {
                         row
                     };
 
-                    let left_row = build_row(cx, false, None).bind_base_style(
-                        lens_geom,
-                        true,
-                        |&(_, _, _, _, px_pad, py_pad, iw, ih), s| {
-                            s.left(px(px_pad)).top(px(py_pad)).w(px(iw)).h(px(ih))
-                        },
-                    );
-                    let left_exterior = div()
-                        .absolute()
-                        .pointer_events(PointerEvents::None)
-                        .overflow_hidden()
-                        .bind_base_style(
+                    if let Some(overlay) = droplet_overlay {
+                        let cutout_params = cx
+                            .derived(move |r| {
+                                let (lx, ly, lw, lh, cap_stretch, _, _, _, _) =
+                                    *r.read(lens_geom)?;
+                                Ok(crate::appearance::DropletOverlay::pack_cutout_params(
+                                    lx + lw * 0.5,
+                                    ly + lh * 0.5,
+                                    lw * 0.5,
+                                    lh * 0.5,
+                                    cap_stretch,
+                                ))
+                            })
+                            .expect("navigation bar droplet cutout params");
+                        let exterior_row = build_row(cx, false, None).bind_base_style(
                             lens_geom,
                             true,
-                            |&(lx, _, _, _, px_pad, py_pad, iw, ih), s| {
-                                let outer_w = iw + 2.0 * px_pad;
-                                let outer_h = ih + 2.0 * py_pad;
-                                let clip_w = (lx + 0.4).clamp(0.0, outer_w);
-                                s.left(px(0.0)).top(px(0.0)).w(px(clip_w)).h(px(outer_h))
+                            |&(_, _, _, _, _, px_pad, py_pad, iw, ih), s| {
+                                s.left(px(px_pad)).top(px(py_pad)).w(px(iw)).h(px(ih))
                             },
-                        )
-                        .child(left_row);
+                        );
+                        let exterior_layer = div()
+                            .absolute()
+                            .pointer_events(PointerEvents::None)
+                            .bind_base_style(
+                                lens_geom,
+                                true,
+                                |&(_, _, _, _, _, px_pad, py_pad, iw, ih), s| {
+                                    s.left(px(0.0))
+                                        .top(px(0.0))
+                                        .w(px(iw + 2.0 * px_pad))
+                                        .h(px(ih + 2.0 * py_pad))
+                                },
+                            )
+                            .child(solor::subtree_filter_with_params(
+                                exterior_row,
+                                overlay.exterior_cutout_shader,
+                                Property::from_signal(cutout_params, |&p| p),
+                                overlay.exterior_cutout_cpu,
+                            ));
 
-                    let right_row = build_row(cx, false, None).bind_base_style(
-                        lens_geom,
-                        true,
-                        |&(lx, _, lw, _, px_pad, py_pad, iw, ih), s| {
-                            let outer_w = iw + 2.0 * px_pad;
-                            let rx = (lx + lw - 0.4).clamp(0.0, outer_w);
-                            s.left(px(px_pad - rx)).top(px(py_pad)).w(px(iw)).h(px(ih))
-                        },
-                    );
-                    let right_exterior = div()
-                        .absolute()
-                        .pointer_events(PointerEvents::None)
-                        .overflow_hidden()
-                        .bind_base_style(
+                        let c_bevel = overlay.content_bevel;
+                        let c_refract = overlay.content_refraction;
+                        let c_disp = overlay.content_dispersion;
+                        let content_params = cx
+                            .derived(move |r| {
+                                let (_, _, _, _, cap_stretch, _, _, _, _) = *r.read(lens_geom)?;
+                                let (_, lens_fade) = pill_lens_crossfade(*r.read(travel_val)?);
+                                Ok([
+                                    cap_stretch,
+                                    c_bevel,
+                                    c_refract * lens_fade,
+                                    c_disp * lens_fade,
+                                ])
+                            })
+                            .expect("navigation bar droplet content lens params");
+                        let mirror_row = build_row(cx, true, Some(active_scale)).bind_base_style(
                             lens_geom,
+                            true,
+                            |&(lx, ly, _, _, _, px_pad, py_pad, iw, ih), s| {
+                                s.left(px(px_pad - lx))
+                                    .top(px(py_pad - ly))
+                                    .w(px(iw))
+                                    .h(px(ih))
+                            },
+                        );
+                        let mirror_interior = div()
+                            .absolute()
+                            .pointer_events(PointerEvents::None)
+                            .bind_base_style(
+                                lens_geom,
+                                true,
+                                |&(lx, ly, lw, lh, _, _, _, _, _), s| {
+                                    s.left(px(lx))
+                                        .top(px(ly))
+                                        .w(px(lw.max(0.0)))
+                                        .h(px(lh.max(0.0)))
+                                },
+                            )
+                            .child(solor::subtree_filter_with_params(
+                                mirror_row,
+                                overlay.interior_lens_shader,
+                                Property::from_signal(content_params, |&p| p),
+                                overlay.interior_lens_cpu,
+                            ));
+
+                        div()
+                            .absolute()
+                            .inset(px(0.0))
+                            .pointer_events(PointerEvents::None)
+                            .overflow_visible()
+                            .child(exterior_layer)
+                            .child(mirror_interior)
+                    } else {
+                        let fallback_geom = cx
+                            .derived(move |r| {
+                                let (dl, dt, rw, ch, cs, px_pad, py_pad, iw, ih) =
+                                    *r.read(lens_geom)?;
+                                let chord = 0.22 * (ch * 0.5) * (cs - 1.0).max(0.0);
+                                Ok((
+                                    dl + chord,
+                                    dt,
+                                    (rw - 2.0 * chord).max(0.0),
+                                    ch,
+                                    px_pad,
+                                    py_pad,
+                                    iw,
+                                    ih,
+                                ))
+                            })
+                            .expect("navigation bar fallback clip geometry");
+                        let left_row = build_row(cx, false, None).bind_base_style(
+                            fallback_geom,
+                            true,
+                            |&(_, _, _, _, px_pad, py_pad, iw, ih), s| {
+                                s.left(px(px_pad)).top(px(py_pad)).w(px(iw)).h(px(ih))
+                            },
+                        );
+                        let left_exterior = div()
+                            .absolute()
+                            .pointer_events(PointerEvents::None)
+                            .overflow_hidden()
+                            .bind_base_style(
+                                fallback_geom,
+                                true,
+                                |&(lx, _, _, _, px_pad, py_pad, iw, ih), s| {
+                                    let outer_w = iw + 2.0 * px_pad;
+                                    let outer_h = ih + 2.0 * py_pad;
+                                    let clip_w = (lx + 0.4).clamp(0.0, outer_w);
+                                    s.left(px(0.0)).top(px(0.0)).w(px(clip_w)).h(px(outer_h))
+                                },
+                            )
+                            .child(left_row);
+
+                        let right_row = build_row(cx, false, None).bind_base_style(
+                            fallback_geom,
                             true,
                             |&(lx, _, lw, _, px_pad, py_pad, iw, ih), s| {
                                 let outer_w = iw + 2.0 * px_pad;
-                                let outer_h = ih + 2.0 * py_pad;
                                 let rx = (lx + lw - 0.4).clamp(0.0, outer_w);
-                                let rw = (outer_w - rx).max(0.0);
-                                s.left(px(rx)).top(px(0.0)).w(px(rw)).h(px(outer_h))
+                                s.left(px(px_pad - rx)).top(px(py_pad)).w(px(iw)).h(px(ih))
                             },
-                        )
-                        .child(right_row);
+                        );
+                        let right_exterior = div()
+                            .absolute()
+                            .pointer_events(PointerEvents::None)
+                            .overflow_hidden()
+                            .bind_base_style(
+                                fallback_geom,
+                                true,
+                                |&(lx, _, lw, _, px_pad, py_pad, iw, ih), s| {
+                                    let outer_w = iw + 2.0 * px_pad;
+                                    let outer_h = ih + 2.0 * py_pad;
+                                    let rx = (lx + lw - 0.4).clamp(0.0, outer_w);
+                                    let rw = (outer_w - rx).max(0.0);
+                                    s.left(px(rx)).top(px(0.0)).w(px(rw)).h(px(outer_h))
+                                },
+                            )
+                            .child(right_row);
 
-                    let mirror_clip_geom = cx
-                        .derived(move |r| {
-                            let (lx, ly, lw, lh, px_pad, py_pad, iw, ih) = *r.read(lens_geom)?;
-                            let inset = 0.55 * r.read(travel_val)?.clamp(0.0, 1.0);
-                            let mx = lx + inset;
-                            let my = ly + inset;
-                            let mw = (lw - 2.0 * inset).max(0.0);
-                            let mh = (lh - 2.0 * inset).max(0.0);
-                            Ok((mx, my, mw, mh, px_pad, py_pad, iw, ih))
-                        })
-                        .expect("navigation bar mirror clip geometry");
+                        let mirror_clip_geom = cx
+                            .derived(move |r| {
+                                let (lx, ly, lw, lh, px_pad, py_pad, iw, ih) =
+                                    *r.read(fallback_geom)?;
+                                let inset = 0.55 * r.read(travel_val)?.clamp(0.0, 1.0);
+                                let mx = lx + inset;
+                                let my = ly + inset;
+                                let mw = (lw - 2.0 * inset).max(0.0);
+                                let mh = (lh - 2.0 * inset).max(0.0);
+                                Ok((mx, my, mw, mh, px_pad, py_pad, iw, ih))
+                            })
+                            .expect("navigation bar mirror clip geometry");
 
-                    let mirror_row = build_row(cx, true, Some(active_scale)).bind_base_style(
-                        mirror_clip_geom,
-                        true,
-                        |&(mx, my, _, _, px_pad, py_pad, iw, ih), s| {
-                            s.left(px(px_pad - mx))
-                                .top(px(py_pad - my))
-                                .w(px(iw))
-                                .h(px(ih))
-                        },
-                    );
-                    let mirror_interior = div()
-                        .absolute()
-                        .pointer_events(PointerEvents::None)
-                        .overflow_hidden()
-                        .rounded(px(999.0))
-                        .bind_base_style(
+                        let mirror_row = build_row(cx, true, Some(active_scale)).bind_base_style(
                             mirror_clip_geom,
                             true,
-                            |&(mx, my, mw, mh, _, _, _, _), s| {
-                                s.left(px(mx)).top(px(my)).w(px(mw)).h(px(mh))
+                            |&(mx, my, _, _, px_pad, py_pad, iw, ih), s| {
+                                s.left(px(px_pad - mx))
+                                    .top(px(py_pad - my))
+                                    .w(px(iw))
+                                    .h(px(ih))
                             },
-                        )
-                        .child(mirror_row);
+                        );
+                        let mirror_interior = div()
+                            .absolute()
+                            .pointer_events(PointerEvents::None)
+                            .overflow_hidden()
+                            .rounded(px(999.0))
+                            .bind_base_style(
+                                mirror_clip_geom,
+                                true,
+                                |&(mx, my, mw, mh, _, _, _, _), s| {
+                                    s.left(px(mx)).top(px(my)).w(px(mw)).h(px(mh))
+                                },
+                            )
+                            .child(mirror_row);
 
-                    div()
-                        .absolute()
-                        .inset(px(0.0))
-                        .pointer_events(PointerEvents::None)
-                        .overflow_visible()
-                        .child(left_exterior)
-                        .child(right_exterior)
-                        .child(mirror_interior)
+                        div()
+                            .absolute()
+                            .inset(px(0.0))
+                            .pointer_events(PointerEvents::None)
+                            .overflow_visible()
+                            .child(left_exterior)
+                            .child(right_exterior)
+                            .child(mirror_interior)
+                    }
                 })
             }
-        });
-
-        bar_row = bar_row.child_when(has_lens_sig, move || {
-            div()
-                .absolute()
-                .inset(px(0.0))
-                .pointer_events(PointerEvents::None)
-                .paint(move |paint_cx| {
-                    if count == 0 {
-                        return Ok(());
-                    }
-                    let rv = paint_cx.read(container)?;
-                    let Some(lens) = &rv.indicator_lens_backdrop else {
-                        return Ok(());
-                    };
-                    let anim_on = *paint_cx.read(animate_sig)?;
-                    if !anim_on {
-                        return Ok(());
-                    }
-                    let travel = *paint_cx.read(travel_val)?;
-                    let (_, lens_fade) = pill_lens_crossfade(travel);
-                    if lens_fade <= 0.005 {
-                        return Ok(());
-                    }
-                    if paint_cx.read(selected_index)?.is_none() {
-                        return Ok(());
-                    }
-                    let pos = *paint_cx.read(anim_index)?;
-                    let pad_x = rv.padding_x.get().max(0.0);
-                    let pad_y = rv.padding_y.get().max(0.0);
-                    let outer_w = paint_cx.size.width.get();
-                    let outer_h = paint_cx.size.height.get();
-                    let inner_w = (outer_w - 2.0 * pad_x).max(0.0);
-                    let inner_h = (outer_h - 2.0 * pad_y).max(0.0);
-                    if inner_w <= 0.0 || inner_h <= 0.0 {
-                        return Ok(());
-                    }
-                    let gap = rv.gap.get().max(0.0);
-                    let total_gap = gap * (count.saturating_sub(1) as f32);
-                    let slot_w = (inner_w - total_gap).max(0.0) / (count as f32);
-                    if slot_w <= 0.0 {
-                        return Ok(());
-                    }
-                    let stride = slot_w + gap;
-                    let deform = *paint_cx.read(deform_val)?;
-                    let glow = *paint_cx.read(settle_glow)?;
-                    let (sx, sy, cap_stretch) = pill_lens_deformed_scale(
-                        outer_w, outer_h, inner_h, slot_w, pad_x, travel, deform,
-                    );
-                    let item_origin = Origin {
-                        x: px(pad_x + stride * pos),
-                        y: px(pad_y),
-                    };
-                    let item_size = Size {
-                        width: px(slot_w),
-                        height: px(inner_h),
-                    };
-                    lens.paint_in_deformed(
-                        paint_cx,
-                        item_origin,
-                        item_size,
-                        sx,
-                        sy,
-                        cap_stretch,
-                        (glow > 0.005).then_some((0.5, 0.5, glow)),
-                        lens_fade,
-                    )?;
-                    let shadow_alpha = (26.0 * lens_fade).round() as u8;
-                    if shadow_alpha > 0 {
-                        let drop_origin = Origin {
-                            x: px(item_origin.x.get() - slot_w * (sx - 1.0) * 0.5),
-                            y: px(item_origin.y.get() - inner_h * (sy - 1.0) * 0.5),
-                        };
-                        let drop_size = Size {
-                            width: px(slot_w * sx),
-                            height: px(inner_h * sy),
-                        };
-                        paint_cx.paint_shadow(
-                            drop_origin,
-                            drop_size,
-                            Corners::all(px(999.0)),
-                            solor::style::BoxShadow::new(
-                                px(0.0),
-                                px(4.0),
-                                Rgba::new(0, 0, 0, shadow_alpha),
-                            )
-                            .blur(px(12.0)),
-                        )?;
-                    }
-                    Ok(())
-                })
         });
 
         let apply_chrome = |node: Div| {

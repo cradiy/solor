@@ -45,6 +45,72 @@ pub type BackdropRadiusParamsFn = fn([f32; 4], f32) -> [f32; 4];
 /// Function signature updating horizontal elliptical end-cap stretch (`1.0..=2.0`) on a lens droplet.
 pub type BackdropStretchParamsFn = fn([f32; 4], f32) -> [f32; 4];
 
+/// CPU filter callback signature matching [`solor::subtree_filter_with_params`].
+pub type SubtreeCpuFilterFn = fn(&mut [[u8; 4]], solor::FilterRegion, [f32; 4]);
+
+/// Paired GPU/CPU foreground subtree filters attached to a clear optical droplet indicator:
+/// - `exterior_cutout` masks unselected items cleanly outside the curved or elliptical droplet arc;
+/// - `interior_lens` radially stretches and chromatically disperses selected items near the rim.
+#[derive(Clone, Debug)]
+pub struct DropletOverlay {
+    /// Single-pass GPU inverse-capsule cutout shader for unselected exterior items.
+    pub exterior_cutout_shader: LayerShader,
+    /// Matching CPU inverse-capsule cutout callback.
+    pub exterior_cutout_cpu: SubtreeCpuFilterFn,
+    /// Single-pass GPU inward edge-magnification & prismatic dispersion shader for interior items.
+    pub interior_lens_shader: LayerShader,
+    /// Matching CPU inward edge-magnification & prismatic dispersion callback.
+    pub interior_lens_cpu: SubtreeCpuFilterFn,
+    /// Interior content edge-magnification bevel width in logical pixels.
+    pub content_bevel: f32,
+    /// Interior content peak radial pull in logical pixels.
+    pub content_refraction: f32,
+    /// Interior content RGB chromatic dispersion spread in logical pixels.
+    pub content_dispersion: f32,
+}
+
+impl PartialEq for DropletOverlay {
+    fn eq(&self, other: &Self) -> bool {
+        self.exterior_cutout_shader == other.exterior_cutout_shader
+            && std::ptr::fn_addr_eq(self.exterior_cutout_cpu, other.exterior_cutout_cpu)
+            && self.interior_lens_shader == other.interior_lens_shader
+            && std::ptr::fn_addr_eq(self.interior_lens_cpu, other.interior_lens_cpu)
+            && self.content_bevel == other.content_bevel
+            && self.content_refraction == other.content_refraction
+            && self.content_dispersion == other.content_dispersion
+    }
+}
+
+impl DropletOverlay {
+    /// Packs droplet center `(cx, cy)`, half-extents `(half_w, half_h)`, and `cap_stretch`
+    /// (`1.0..=2.0`) into `[f32; 4]` uniform parameters for `exterior_cutout`.
+    pub fn pack_cutout_params(
+        cx: f32,
+        cy: f32,
+        half_w: f32,
+        half_h: f32,
+        cap_stretch: f32,
+    ) -> [f32; 4] {
+        let s = if cap_stretch.is_finite() {
+            cap_stretch.clamp(1.0, 2.0)
+        } else {
+            1.0
+        };
+        let s_idx = ((s - 1.0) * 100.0).round().clamp(0.0, 100.0);
+        let hh = if half_h.is_finite() {
+            half_h.clamp(0.0, 512.0)
+        } else {
+            0.0
+        };
+        let hw = if half_w.is_finite() {
+            half_w.max(0.0)
+        } else {
+            0.0
+        };
+        [cx, cy, hw, s_idx * 1024.0 + hh]
+    }
+}
+
 /// Optional GPU shader + CPU fallback backdrop filter attached by themes to widget surfaces.
 #[derive(Clone, Debug)]
 pub struct SurfaceBackdrop {
@@ -71,6 +137,8 @@ pub struct SurfaceBackdrop {
     pub radius_params: Option<BackdropRadiusParamsFn>,
     /// Optional parameter updater applying horizontal elliptical water-drop stretch (`1.0..=2.0`).
     pub stretch_params: Option<BackdropStretchParamsFn>,
+    /// Optional foreground subtree filters separating unselected cutout and selected prism stretch.
+    pub droplet_overlay: Option<DropletOverlay>,
 }
 
 impl PartialEq for SurfaceBackdrop {
@@ -111,6 +179,7 @@ impl PartialEq for SurfaceBackdrop {
             && eq_fade
             && eq_radius
             && eq_stretch
+            && self.droplet_overlay == other.droplet_overlay
     }
 }
 
@@ -129,6 +198,7 @@ impl SurfaceBackdrop {
             fade_params: None,
             radius_params: None,
             stretch_params: None,
+            droplet_overlay: None,
         }
     }
 
@@ -186,6 +256,12 @@ impl SurfaceBackdrop {
     /// Attaches a callback updating horizontal elliptical end-cap stretch (`1.0..=2.0`) during fast motion.
     pub fn with_stretch_params(mut self, f: BackdropStretchParamsFn) -> Self {
         self.stretch_params = Some(f);
+        self
+    }
+
+    /// Attaches foreground subtree cutout and content-prism filters for optical droplet indicators.
+    pub fn with_droplet_overlay(mut self, overlay: DropletOverlay) -> Self {
+        self.droplet_overlay = Some(overlay);
         self
     }
 

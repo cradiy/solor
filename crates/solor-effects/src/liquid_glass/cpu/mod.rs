@@ -1,4 +1,5 @@
 mod blur;
+pub(crate) mod droplet;
 mod raster;
 mod sample;
 

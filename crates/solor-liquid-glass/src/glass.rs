@@ -1,6 +1,6 @@
 use solor::{Pixels, Rgba, px, rgba};
 use solor_effects::{GlassLight, LiquidGlass};
-use solor_widgets::SurfaceBackdrop;
+use solor_widgets::{DropletOverlay, SurfaceBackdrop};
 
 use crate::{LiquidGlassTheme, palette::pill_surface_tint};
 
@@ -107,7 +107,7 @@ impl LiquidGlassTheme {
             .bevel(bevel)
             .refraction(refraction)
             .dispersion(dispersion)
-            .rim_light(if is_dark { 0.62 } else { 0.44 })
+            .rim_light(if is_dark { 0.62 } else { 0.24 })
             .saturation(if is_dark { 1.10 } else { 1.14 })
             .dark(is_dark)
             .tint(track_tint);
@@ -145,16 +145,25 @@ impl LiquidGlassTheme {
         let lens_tint = rgba(if is_dark { 0xffffff06 } else { 0xffffff08 });
         let lens_glass = LiquidGlass::clear()
             .lens()
-            .frost(0.22)
+            .frost(0.18)
             .bevel(bevel)
             .refraction(refraction)
             .dispersion(dispersion)
             .magnification(magnification)
-            .rim_light(if is_dark { 0.72 } else { 0.84 })
+            .rim_light(if is_dark { 0.56 } else { 0.40 })
             .saturation(1.18)
             .dark(is_dark)
             .tint(lens_tint);
         self.interactive_backdrop(lens_glass, GlassLight::studio(), 1.0)
+            .with_droplet_overlay(DropletOverlay {
+                exterior_cutout_shader: LiquidGlass::droplet_cutout_shader(),
+                exterior_cutout_cpu: LiquidGlass::apply_droplet_cutout_cpu,
+                interior_lens_shader: LiquidGlass::droplet_content_shader(),
+                interior_lens_cpu: LiquidGlass::apply_droplet_content_cpu,
+                content_bevel: 13.5,
+                content_refraction: 8.6,
+                content_dispersion: if is_dark { -3.4 } else { 3.4 },
+            })
     }
 
     pub(crate) fn thumb_lens_backdrop(

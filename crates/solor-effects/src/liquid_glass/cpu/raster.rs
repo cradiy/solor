@@ -135,9 +135,9 @@ impl GlassRasterParams {
             * if clear_like { 1.0 } else { 0.30 }
             * amb_gate
             * presence;
-        let disp_scale = if cfg.convex_lens { 0.40 } else { 0.28 };
+        let disp_scale = if cfg.convex_lens { 0.46 } else { 0.28 };
         let eff_disp = cfg.dispersion * (1.0 - cfg.frost * 0.80);
-        let lens_band = eff_bevel.min(max_r * 0.45).max(3.5);
+        let lens_band = eff_bevel.min(max_r * 0.72).max(5.0);
         let lens_max_refract = cfg.refraction.min(max_r * 0.45);
         let std_rb = (eff_bevel * band_ratio).max(3.5);
         let glow_r = (size[0].max(size[1]) * 0.72).clamp(36.0, 128.0);
@@ -867,8 +867,12 @@ fn bevel_at(p: &GlassRasterParams, pos_x: f32, pos_y: f32) -> Option<Bevel> {
     let dome = ((2.0 - bevel_x) * bevel_x).max(0.0).sqrt();
     let mut lens_bump = 0.0_f32;
     let signed_pull = if cfg.convex_lens {
-        let u = (-dist / p.lens_band).clamp(0.0, 1.0);
-        lens_bump = 5.38 * u * u.sqrt() * (1.0 - u);
+        let rise_end = (p.lens_band * 0.42).max(3.0);
+        let fall_start = (p.lens_band * 0.60).max(rise_end + 0.5);
+        let rt = ((-dist - 0.35) / (rise_end - 0.35).max(1.5)).clamp(0.0, 1.0);
+        let lens_rise = rt * (2.0 - rt);
+        let lens_fall = 1.0 - smoothstep(fall_start, p.lens_band.max(fall_start + 1.5), -dist);
+        lens_bump = lens_rise * lens_fall;
         p.lens_max_refract * lens_bump
     } else {
         let u = (-dist / p.std_rb).clamp(0.0, 1.0);
@@ -878,7 +882,7 @@ fn bevel_at(p: &GlassRasterParams, pos_x: f32, pos_y: f32) -> Option<Bevel> {
 
     let mag_scale = 1.0 + cfg.magnification * (1.0 - edge * edge);
     let frost_mix = if cfg.convex_lens {
-        (p.eff_frost * 1.35 * smoothstep(0.04, 0.55, lens_bump)).clamp(0.0, 0.82)
+        (p.eff_frost * 1.35 * smoothstep(0.04, 0.55, lens_bump.max(0.0))).clamp(0.0, 0.82)
     } else {
         (p.eff_frost * (0.76 + 0.24 * smoothstep(0.0, 0.42, bevel_x))).clamp(0.0, 1.0)
     };
@@ -898,13 +902,23 @@ fn bevel_at(p: &GlassRasterParams, pos_x: f32, pos_y: f32) -> Option<Bevel> {
     let total_rim = total_rim_at(p, dir, dist, dome);
 
     let outer_shade = if p.clear_like && p.presence > 0.005 {
-        let hair_reach = 0.42 + (0.62 - 0.42) * p.hi_dpi;
+        let hair_reach = if cfg.convex_lens {
+            0.46 + (0.74 - 0.46) * p.hi_dpi
+        } else {
+            0.42 + (0.62 - 0.42) * p.hi_dpi
+        };
         if -dist < hair_reach {
             let hair = 1.0 - smoothstep(0.0, hair_reach, -dist);
-            let base_hair = if cfg.dark { 0.36 } else { 0.28 };
+            let base_hair = if cfg.convex_lens {
+                if cfg.dark { 0.42 } else { 0.36 }
+            } else if cfg.dark {
+                0.36
+            } else {
+                0.28
+            };
             let low_dpi_gate = if cfg.dark { 0.0 } else { 0.30 };
             let dpi_gate = low_dpi_gate + (1.0 - low_dpi_gate) * p.hi_dpi;
-            1.0 - (hair * base_hair * p.presence * dpi_gate).clamp(0.0, 0.52)
+            1.0 - (hair * base_hair * p.presence * dpi_gate).clamp(0.0, 0.56)
         } else {
             1.0
         }
@@ -913,11 +927,7 @@ fn bevel_at(p: &GlassRasterParams, pos_x: f32, pos_y: f32) -> Option<Bevel> {
     };
 
     let offset = dir.map(|d| d * signed_pull);
-    let disp_gain = if cfg.convex_lens {
-        0.14 + 0.28 * dir[0].abs()
-    } else {
-        p.disp_scale
-    };
+    let disp_gain = p.disp_scale;
     Some(Bevel {
         coverage,
         mag_scale,
@@ -1017,8 +1027,18 @@ fn shade_bevel(
     }
 
     if bevel.total_rim > 0.001 {
-        let self_gain = 1.0 + if p.clear_like { 1.15 } else { 1.82 } * bevel.total_rim;
-        let white_lift = if p.clear_like { 0.30 } else { 0.13 } * bevel.total_rim;
+        let clear_gain = if cfg.convex_lens {
+            if cfg.dark { 1.05 } else { 0.65 }
+        } else {
+            1.15
+        };
+        let clear_lift = if cfg.convex_lens {
+            if cfg.dark { 0.24 } else { 0.11 }
+        } else {
+            0.30
+        };
+        let self_gain = 1.0 + if p.clear_like { clear_gain } else { 1.82 } * bevel.total_rim;
+        let white_lift = if p.clear_like { clear_lift } else { 0.13 } * bevel.total_rim;
         for c in &mut rgb {
             let lin = (*c * *c * self_gain + white_lift).clamp(0.0, 1.0);
             *c = lin.sqrt();
