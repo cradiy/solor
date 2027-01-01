@@ -18,6 +18,7 @@ jiff = { workspace = true, features = ["js"] }
 
 [dev-dependencies]
 solor = { workspace = true, features = ["rich-clipboard"] }
+solor-icons = { workspace = true, features = ["lucide"] }
 solor-neutral = { workspace = true }
 solor-platform = { workspace = true }
 solor-render-cpu.workspace = true

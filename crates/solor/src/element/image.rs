@@ -295,7 +295,7 @@ impl IntoElement for Image {
                     return ImageBody::from_url(url, self.style, cx, (units, assets));
                 }
                 ImageSource::Name(name) => {
-                    let image = match assets.named.image(&name)? {
+                    let image = match assets.image(&name)? {
                         #[cfg(feature = "network")]
                         crate::ImageResource::Url(url) => {
                             return ImageBody::from_url(url, self.style, cx, (units, assets))

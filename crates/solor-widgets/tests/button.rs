@@ -492,9 +492,6 @@ fn buttons_in_horizontal_row_do_not_shrink_or_wrap_labels() -> Result<()> {
     Ok(())
 }
 
-const TEST_BUTTON_SVG: &[u8] =
-    br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6"/></svg>"#;
-
 #[test]
 fn button_supports_builtin_custom_and_suffix_icons() -> Result<()> {
     let mut ui = Ui::new();
@@ -523,7 +520,7 @@ fn button_supports_builtin_custom_and_suffix_icons() -> Result<()> {
             .child(Button::new("Built-in").icon(BuiltinIcon::Search))
             .child(
                 Button::new("Prefix + Suffix")
-                    .prefix_icon(IconSource::from(TEST_BUTTON_SVG).cell_glyph("↓"))
+                    .prefix_icon(IconSource::from(solor_icons::lucide::ARROW_DOWN).cell_glyph("↓"))
                     .suffix_icon(custom_suffix.clone()),
             )
     }))?;

@@ -292,6 +292,7 @@ macro_rules! impl_icon_from_svg {
 }
 
 impl_icon_from_svg!(
+    solor::EmbeddedSvg,
     SvgAsset,
     Signal<SvgAsset>,
     &str,

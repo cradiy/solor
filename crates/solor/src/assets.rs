@@ -3,7 +3,7 @@ use crate::{SharedString, SvgAsset, Ui, element::svg::SvgDocument};
 use anyhow::{Context as _, Result, ensure};
 use std::{
     borrow::Cow,
-    cell::RefCell,
+    cell::{OnceCell, RefCell},
     collections::HashMap,
     fs::{File, Metadata},
     path::Path,
@@ -14,6 +14,36 @@ use std::{
 pub(crate) fn open_image_file(path: &Path) -> Result<(File, Metadata)> {
     ensure!(path.is_absolute(), "expected an absolute image path");
     Ok(solor_io::open_regular_file(path)?)
+}
+
+/// A self-contained SVG embedded in the program. Creating the handle does not parse it.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub struct EmbeddedSvg {
+    name: &'static str,
+    bytes: &'static [u8],
+}
+
+impl EmbeddedSvg {
+    /// Gives the embedded data a logical name, independent of its filesystem location.
+    pub const fn new(name: &'static str, bytes: &'static [u8]) -> Self {
+        Self { name, bytes }
+    }
+
+    /// The name assigned by the icon library or application.
+    pub const fn name(self) -> &'static str {
+        self.name
+    }
+
+    /// The original encoded SVG, suitable for a custom renderer or resource pack.
+    pub const fn bytes(self) -> &'static [u8] {
+        self.bytes
+    }
+}
+
+impl std::fmt::Debug for EmbeddedSvg {
+    fn fmt(&self, fmt: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        fmt.debug_tuple("EmbeddedSvg").field(&self.name).finish()
+    }
 }
 
 /// A named bitmap returned by a resource pack.
@@ -63,69 +93,101 @@ compose!(A 0, B 1, C 2, D 3);
 
 /// A registered resource pack and its shared, live SVG trees. Clones share both.
 #[derive(Clone, Default)]
-pub struct Assets(Option<Rc<Registry>>);
+pub struct Assets(Rc<Registry>);
 
+#[derive(Default)]
 struct Registry {
-    source: Box<dyn AssetSource>,
-    trees: RefCell<HashMap<SharedString, Weak<SvgDocument>>>,
+    source: Option<Box<dyn AssetSource>>,
+    trees: RefCell<HashMap<SvgKey, Weak<SvgDocument>>>,
+}
+
+#[derive(PartialEq, Eq, Hash)]
+enum SvgKey {
+    Name(SharedString),
+    Borrowed(*const u8, usize),
 }
 
 impl<T: AssetSource + 'static> From<T> for Assets {
     fn from(source: T) -> Self {
-        Self(Some(Rc::new(Registry {
-            source: Box::new(source),
+        Self(Rc::new(Registry {
+            source: Some(Box::new(source)),
             trees: Default::default(),
-        })))
+        }))
     }
 }
 
-impl Assets {
-    pub(crate) fn svg(&self, name: &SharedString) -> Result<SvgAsset> {
-        let registry = self
-            .0
-            .as_ref()
-            .with_context(|| format!("unknown SVG {name}"))?;
-        if let Some(tree) = registry.trees.borrow().get(name).and_then(Weak::upgrade) {
+impl Registry {
+    fn cached(&self, key: SvgKey, load: impl FnOnce() -> Result<SvgAsset>) -> Result<SvgAsset> {
+        if let Some(tree) = self.trees.borrow().get(&key).and_then(Weak::upgrade) {
             return Ok(SvgAsset::from_document(tree));
         }
-        let bytes = registry
-            .source
-            .svg(name)
-            .with_context(|| format!("loading SVG {name}"))?
-            .with_context(|| format!("unknown SVG {name}"))?;
-        let asset = SvgAsset::from_bytes(&bytes).with_context(|| format!("parsing SVG {name}"))?;
-        let mut trees = registry.trees.borrow_mut();
+        let asset = load()?;
+        let mut trees = self.trees.borrow_mut();
         if trees.len() == trees.capacity() {
             trees.retain(|_, t| t.strong_count() > 0);
         }
-        trees.insert(name.clone(), Arc::downgrade(&asset.document));
+        trees.insert(key, Arc::downgrade(&asset.document));
         Ok(asset)
     }
 
+    fn borrowed_svg(&self, bytes: &[u8]) -> Result<SvgAsset> {
+        // Only static data and slices borrowed from this registry's source have stable
+        // addresses. Never key the cache by the address of a temporary owned buffer.
+        self.cached(SvgKey::Borrowed(bytes.as_ptr(), bytes.len()), || {
+            SvgAsset::from_bytes(bytes)
+        })
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct Resources {
+    pack: OnceCell<Assets>,
+    #[cfg(feature = "network")]
+    pub(crate) remote: crate::bitmap::remote::RemoteImages,
+}
+
+impl Resources {
+    fn registry(&self) -> &Registry {
+        &self.pack.get_or_init(Assets::default).0
+    }
+
+    pub(crate) fn embedded_svg(&self, bytes: &'static [u8]) -> Result<SvgAsset> {
+        self.registry().borrowed_svg(bytes)
+    }
+
+    pub(crate) fn svg(&self, name: &SharedString) -> Result<SvgAsset> {
+        let registry = self.registry();
+        registry.cached(SvgKey::Name(name.clone()), || {
+            let bytes = registry
+                .source
+                .as_ref()
+                .with_context(|| format!("unknown SVG {name}"))?
+                .svg(name)
+                .with_context(|| format!("loading SVG {name}"))?
+                .with_context(|| format!("unknown SVG {name}"))?;
+            match bytes {
+                Cow::Borrowed(bytes) => registry.borrowed_svg(bytes),
+                Cow::Owned(bytes) => SvgAsset::from_bytes(&bytes),
+            }
+            .with_context(|| format!("parsing SVG {name}"))
+        })
+    }
+
     pub(crate) fn image(&self, name: &str) -> Result<ImageResource<'_>> {
-        let registry = self
-            .0
-            .as_ref()
-            .with_context(|| format!("unknown image {name}"))?;
-        registry
+        self.registry()
             .source
+            .as_ref()
+            .with_context(|| format!("unknown image {name}"))?
             .image(name)
             .with_context(|| format!("loading image {name}"))?
             .with_context(|| format!("unknown image {name}"))
     }
 }
 
-#[derive(Default)]
-pub(crate) struct Resources {
-    pub(crate) named: Assets,
-    #[cfg(feature = "network")]
-    pub(crate) remote: crate::bitmap::remote::RemoteImages,
-}
-
 impl Ui {
     /// Registers a resource pack for this UI. Its contents are requested on first use.
     pub fn with_assets(mut self, source: impl Into<Assets>) -> Self {
-        self.assets.named = source.into();
+        self.assets.pack = OnceCell::from(source.into());
         self
     }
 }
