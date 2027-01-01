@@ -52,7 +52,9 @@ pub mod __private {
 }
 
 mod tasks;
-pub use solor_base::Instant;
+pub use solor_base::{
+    AbsoluteLength, Instant, Length, Pixels, Rgba, SharedString, percent, px, rem, rgb, rgba,
+};
 pub use solor_io::sleep;
 pub use tasks::{AsyncContext, TaskHandle};
 use tasks::{TaskScope, Tasks};
@@ -91,7 +93,6 @@ pub mod overlay;
 pub use overlay::{
     AnchorHandle, AnchorOptions, Overlay, OverlayAlignment, OverlayPlacement, OverlayPosition,
 };
-mod pixels;
 pub mod platform;
 pub mod pointer;
 pub mod raster;
@@ -102,7 +103,6 @@ pub use semantics::{
     SemanticHandle, SemanticNode, SemanticNodeId, SemanticTree, SemanticUpdate, SyntheticNode,
     TextRun,
 };
-mod shared_string;
 pub mod state;
 pub mod style;
 mod styled_body;
@@ -153,18 +153,15 @@ pub use element::{
 };
 pub use fill::{
     Checkerboard, ColorSpace, ColorStop, DiagonalStripes, Fill, Gradient, GradientColor,
-    GradientError, GradientKind, GradientMap, GradientPoint, Ink, PointGradient, Rgba,
-    checkerboard, color_stop, diagonal_stripes, gradient_bottom_to_top, gradient_left_to_right,
-    gradient_right_to_left, gradient_top_to_bottom, linear_gradient, rgb, rgba,
+    GradientError, GradientKind, GradientMap, GradientPoint, Ink, PointGradient, checkerboard,
+    color_stop, diagonal_stripes, gradient_bottom_to_top, gradient_left_to_right,
+    gradient_right_to_left, gradient_top_to_bottom, linear_gradient,
 };
 pub use keyboard::FocusHandle;
 use length::UnitResolver;
-pub use length::{AbsoluteLength, Length, percent, rem};
-pub use pixels::{Pixels, px};
 pub use platform::{ResizeEdge, WindowControl};
 pub use pointer::{ScrollHandle, ScrollMetrics, TouchFlingConfig};
 pub use scroll_position::{ListScrollPosition, ScrollAxis, ScrollPosition};
-pub use shared_string::SharedString;
 pub use snapshot_transition::{
     SnapshotTransition, SnapshotTransitionSpec, ease_out_cubic, snapshot_transition,
 };

@@ -28,10 +28,7 @@ pub fn rasterize_shader_with_budget(
     output: DeviceSize,
     pixel_budget: Option<u64>,
 ) -> Result<ImageAsset> {
-    anyhow::ensure!(
-        size.width.is_extent() && size.height.is_extent(),
-        "invalid shader dimensions"
-    );
+    anyhow::ensure!(size.is_valid(), "invalid shader dimensions");
     let region = ImageRegion {
         output,
         source_origin: [0.; 2],

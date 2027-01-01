@@ -22,8 +22,7 @@ impl<'a> OpaqueLinearGradient<'a> {
     ) -> Option<Self> {
         if gradient.kind != GradientKind::Linear
             || !OpaqueRamp::supports(gradient)
-            || !size.width.is_extent()
-            || !size.height.is_extent()
+            || !size.is_valid()
             || size.width.get() == 0.0
             || size.height.get() == 0.0
             || !scale.0.is_finite()

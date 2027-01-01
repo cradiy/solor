@@ -425,7 +425,7 @@ impl Placement {
         })
     }
     pub(crate) fn bounds(&self, intrinsic: Size, target: Size) -> Result<(Origin, Size)> {
-        target.validate()?;
+        crate::layout::validate_size(target)?;
         let x = f64::from(target.width) / f64::from(intrinsic.width);
         let y = f64::from(target.height) / f64::from(intrinsic.height);
         let scaled = |factor| Size {
@@ -439,7 +439,7 @@ impl Placement {
             ObjectFit::Cover => scaled(x.max(y)),
             ObjectFit::ScaleDown => scaled(x.min(y).min(1.0)),
         };
-        size.validate()?;
+        crate::layout::validate_size(size)?;
         let [(x, fx), (y, fy)] = self.position;
         let origin = Origin {
             x: x + (target.width - size.width) * fx,

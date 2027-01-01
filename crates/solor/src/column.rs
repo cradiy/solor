@@ -4,67 +4,41 @@ use super::layout::{
     LayoutContext, LayoutError, LayoutNode, LayoutOutput, MeasureContext, Metrics, Origin, Query,
     Result, Size,
 };
+pub use solor_base::Edges;
 
 fn add(a: Pixels, b: Pixels) -> Result<Pixels> {
     a.checked_add(b).ok_or(LayoutError::InvalidSize)
 }
 
-/// Values for the four sides of a box.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Edges<T = Pixels> {
-    /// Value on the upper edge.
-    pub top: T,
-    /// Value on the right edge.
-    pub right: T,
-    /// Value on the lower edge.
-    pub bottom: T,
-    /// Value on the left edge.
-    pub left: T,
-}
-
-impl<T: Copy> Edges<T> {
-    /// Assigns one value to all four sides.
-    pub const fn all(value: T) -> Self {
-        Self {
-            top: value,
-            right: value,
-            bottom: value,
-            left: value,
-        }
-    }
-}
-
 /// Margins on all four edges of a child's border box.
 pub type Margins = Edges<Margin>;
 
-impl Margins {
-    pub(crate) fn has_auto_horizontal(self) -> bool {
-        self.left == Margin::Auto || self.right == Margin::Auto
-    }
+pub(crate) fn has_auto_horizontal(margins: Margins) -> bool {
+    margins.left == Margin::Auto || margins.right == Margin::Auto
+}
 
-    pub(crate) fn horizontal(self) -> Result<Pixels> {
-        add(self.left.fixed_or_zero(), self.right.fixed_or_zero())
-    }
+pub(crate) fn horizontal_margin(margins: Margins) -> Result<Pixels> {
+    add(margins.left.fixed_or_zero(), margins.right.fixed_or_zero())
+}
 
-    pub(crate) fn inner_width(self, width: Pixels) -> Result<Pixels> {
-        let width = width.saturating_sub(self.horizontal()?);
-        if width.is_extent() {
-            Ok(width)
-        } else {
-            Err(LayoutError::InvalidSize)
-        }
+pub(crate) fn width_inside_margins(margins: Margins, width: Pixels) -> Result<Pixels> {
+    let width = width.saturating_sub(horizontal_margin(margins)?);
+    if width.is_extent() {
+        Ok(width)
+    } else {
+        Err(LayoutError::InvalidSize)
     }
+}
 
-    fn left_offset(self, available: Pixels, child: Pixels) -> Pixels {
-        match self.left {
-            Margin::Fixed(value) => value,
-            Margin::Auto => {
-                let free = available.saturating_sub(child);
-                if self.right == Margin::Auto {
-                    free / 2.0
-                } else {
-                    free
-                }
+fn left_offset(margins: Margins, available: Pixels, child: Pixels) -> Pixels {
+    match margins.left {
+        Margin::Fixed(value) => value,
+        Margin::Auto => {
+            let free = available.saturating_sub(child);
+            if margins.right == Margin::Auto {
+                free / 2.0
+            } else {
+                free
             }
         }
     }
@@ -120,13 +94,16 @@ impl Column {
             let (child, margin) = cx.measure_stack_item(index, query)?;
             let y = add(cursor, margin.top.fixed_or_zero())?;
             let end = add(y, child.size.height)?;
-            let available = margin.inner_width(inner_width)?;
+            let available = width_inside_margins(margin, inner_width)?;
             let mut size = child.size;
             if stretch == Some(index) {
                 size.width = available;
             }
             let output = cx.layout_child(index, size)?;
-            let x = add(self.padding.left, margin.left_offset(available, size.width))?;
+            let x = add(
+                self.padding.left,
+                left_offset(margin, available, size.width),
+            )?;
             cx.place_child(index, Origin { x, y })?;
             if index == 0 {
                 baseline = output.baseline.map(|value| add(value, y)).transpose()?;
@@ -168,7 +145,7 @@ impl LayoutNode for Column {
                 add(height, child.size.height)?,
                 margin.bottom.fixed_or_zero(),
             )?;
-            width = width.max(add(child.size.width, margin.horizontal()?)?);
+            width = width.max(add(child.size.width, horizontal_margin(margin)?)?);
         }
         let height = add(height, self.padding.bottom)?.max(Pixels::default());
         Ok(Metrics {

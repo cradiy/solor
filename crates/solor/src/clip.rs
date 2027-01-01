@@ -92,10 +92,7 @@ impl RoundedClip {
 
 impl ContentClip {
     pub(crate) fn intersect_rect(mut self, origin: Origin, size: Size) -> Result<Self> {
-        anyhow::ensure!(
-            size.width.is_extent() && size.height.is_extent(),
-            "invalid clip extent"
-        );
+        anyhow::ensure!(size.is_valid(), "invalid clip extent");
         intersect_axis(&mut self.x, origin.x, size.width)?;
         intersect_axis(&mut self.y, origin.y, size.height)?;
         Ok(self)

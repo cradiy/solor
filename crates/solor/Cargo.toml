@@ -10,7 +10,7 @@ description = "Platform-independent Solor GUI framework"
 web-image-worker = true
 
 [features]
-rich-clipboard = ["dep:serde", "dep:serde_json", "smol_str/serde"]
+rich-clipboard = ["dep:serde", "dep:serde_json", "solor-base/serde"]
 svg-raster = ["dep:resvg", "solor-io/wait-for-capacity", "dep:js-sys", "dep:wasm-bindgen", "dep:wasm-bindgen-futures"]
 glyph-raster = ["dep:swash", "dep:zeno", "dep:skrifa", "dep:tiny-skia"]
 shader = ["dep:solor-shader"]
@@ -59,7 +59,6 @@ smallvec.workspace = true
 ttf-parser = { version = "0.25", default-features = false }
 anyhow.workspace = true
 color.workspace = true
-smol_str = { version = "=0.3.7", default-features = false }
 sys-locale = "0.3"
 read-fonts = { version = "0.37", default-features = false, features = ["std"] }
 unicode-bidi = "0.3"

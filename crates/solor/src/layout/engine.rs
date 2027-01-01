@@ -25,8 +25,9 @@ use sizing::{
 };
 
 use super::Align;
-use super::column::Margins;
+use super::column::{Margins, has_auto_horizontal, width_inside_margins};
 use super::{MEASUREMENT_CACHE_SLOTS, Pixels};
+pub use solor_base::{Origin, Size};
 
 const _: () = assert!(MEASUREMENT_CACHE_SLOTS > 0);
 
@@ -142,15 +143,6 @@ impl Query {
     }
 }
 
-/// Extent on both axes in logical pixels.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct Size {
-    /// Horizontal extent.
-    pub width: Pixels,
-    /// Vertical extent.
-    pub height: Pixels,
-}
-
 /// Definite content dimensions of the containing block during measurement.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct ContainingBlock {
@@ -160,13 +152,11 @@ pub struct ContainingBlock {
     pub height: Option<Pixels>,
 }
 
-impl Size {
-    pub(crate) fn validate(self) -> Result<()> {
-        if self.width.is_extent() && self.height.is_extent() {
-            Ok(())
-        } else {
-            Err(LayoutError::InvalidSize)
-        }
+pub(crate) fn validate_size(size: Size) -> Result<()> {
+    if size.is_valid() {
+        Ok(())
+    } else {
+        Err(LayoutError::InvalidSize)
     }
 }
 
@@ -176,24 +166,6 @@ impl From<Size> for ContainingBlock {
             width: Some(size.width),
             height: Some(size.height),
         }
-    }
-}
-
-/// Position relative to the parent's origin in layout units.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct Origin {
-    /// Horizontal offset.
-    pub x: Pixels,
-    /// Vertical offset.
-    pub y: Pixels,
-}
-
-impl Origin {
-    pub(crate) fn checked_add(self, offset: Self) -> Option<Self> {
-        Some(Self {
-            x: self.x.checked_add(offset.x)?,
-            y: self.y.checked_add(offset.y)?,
-        })
     }
 }
 
@@ -209,7 +181,7 @@ pub struct Metrics {
 impl Metrics {
     /// Checks a measurement before it is used to size an enclosing box.
     pub fn validate_for(self, query: Query) -> Result<Self> {
-        self.size.validate()?;
+        validate_size(self.size)?;
         if !query.accepts(self.size.width)
             || self
                 .baseline
@@ -307,7 +279,7 @@ impl LayoutOutput {
 
     /// Checks that the baseline fits within the reported content.
     pub fn validate(self) -> Result<Self> {
-        self.content.validate()?;
+        validate_size(self.content)?;
         if self
             .baseline
             .is_some_and(|value| !value.is_extent() || value > self.content.height)
@@ -773,11 +745,11 @@ fn measure_item(
         let stretch = matches!(mode, ItemQuery::Column(align, _)
             if entry.item_style.preferred.width.is_none() && entry.item_style.alignment(align) == Align::Stretch);
         let query = match query {
-            Query::Exact(width) if stretch && !margins.has_auto_horizontal() => {
-                Query::Exact(margins.inner_width(width)?)
+            Query::Exact(width) if stretch && !has_auto_horizontal(margins) => {
+                Query::Exact(width_inside_margins(margins, width)?)
             }
             Query::Exact(width) | Query::AtMost(width) => {
-                Query::AtMost(margins.inner_width(width)?)
+                Query::AtMost(width_inside_margins(margins, width)?)
             }
             Query::Natural => Query::Natural,
         };
@@ -1191,7 +1163,7 @@ fn layout(
     scratch: &mut Scratch,
     force: bool,
 ) -> Result<(usize, LayoutOutput)> {
-    assigned.validate()?;
+    validate_size(assigned)?;
     #[cfg(feature = "layout-audit")]
     if !force
         && entry.layout_dirty
@@ -2200,10 +2172,10 @@ impl Scene {
                 RootRequest::Measure(query, size) => {
                     query.validate()?;
                     if let Some(size) = size {
-                        size.validate()?;
+                        validate_size(size)?;
                     }
                 }
-                RootRequest::Assigned(size) => size.validate()?,
+                RootRequest::Assigned(size) => validate_size(size)?,
             }
             hidden.push(root);
         } else {

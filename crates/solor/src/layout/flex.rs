@@ -4,6 +4,7 @@ use super::{
     ContainingBlock, LayoutContext, LayoutError, LayoutNode, LayoutOutput, Margin, Margins,
     MeasureContext, Metrics, Origin, Pixels, Query, Result, Size, px,
 };
+use crate::column::horizontal_margin;
 use crate::style::{Align, Distribution, FlexWrap};
 use std::ops::Range;
 mod grow;
@@ -97,7 +98,10 @@ impl FlexLayout {
             } else {
                 size.width = add(size.width, self.gap)?;
             }
-            size.width = add(size.width, add(child.size.width, margins.horizontal()?)?)?;
+            size.width = add(
+                size.width,
+                add(child.size.width, horizontal_margin(margins)?)?,
+            )?;
             size.height = size.height.max(add(add(top, child.size.height)?, bottom)?);
             if shares_row_baseline(item.style.alignment(self.align_items), margins) {
                 let baseline = child.baseline.unwrap_or(child.size.height);
@@ -147,7 +151,7 @@ impl FlexLayout {
             let (child, margins) = (item.metrics, item.margins);
             let (extent, before, after) = self.direction.main_axis(child.size, margins);
             line.push(extent, before, after, self.gap)?;
-            width = width.max(add(child.size.width, margins.horizontal()?)?);
+            width = width.max(add(child.size.width, horizontal_margin(margins)?)?);
             if index == 0 {
                 first = child.baseline.map(|local| (local, extent, before));
             }
@@ -453,7 +457,10 @@ impl FlexLayout {
                 if offset > 0 {
                     line_width = add(line_width, self.gap)?;
                 }
-                line_width = add(line_width, add(child.size.width, margins.horizontal()?)?)?;
+                line_width = add(
+                    line_width,
+                    add(child.size.width, horizontal_margin(margins)?)?,
+                )?;
                 line_height = line_height.max(add(add(top, child.size.height)?, bottom)?);
                 if offset == 0 {
                     first = child.baseline.map(|b| {
@@ -558,7 +565,7 @@ impl FlexLayout {
                         add(margins.top.fixed_or_zero(), margins.bottom.fixed_or_zero())?,
                     )?,
                 )?;
-                col_width = col_width.max(add(child.size.width, margins.horizontal()?)?);
+                col_width = col_width.max(add(child.size.width, horizontal_margin(margins)?)?);
                 if offset == 0 {
                     first = child.baseline.map(|local| (local, extent, before));
                 }

@@ -1815,17 +1815,7 @@ fn box_bounds(
     corner_radii: Corners<Pixels>,
     scale: RasterScale,
 ) -> Result<Clip> {
-    if !size.width.is_extent()
-        || !size.height.is_extent()
-        || [
-            corner_radii.top_left,
-            corner_radii.top_right,
-            corner_radii.bottom_right,
-            corner_radii.bottom_left,
-        ]
-        .iter()
-        .any(|r| !r.is_extent())
-    {
+    if !size.is_valid() || !corner_radii.valid_radii() {
         return Err(Error::other("invalid fill extent"));
     }
     if size.width.get() == 0.0 || size.height.get() == 0.0 {

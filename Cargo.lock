@@ -3731,7 +3731,6 @@ dependencies = [
  "skrifa 0.40.0",
  "slotmap",
  "smallvec",
- "smol_str",
  "solor-base",
  "solor-io",
  "solor-macros",
@@ -3799,6 +3798,8 @@ dependencies = [
 name = "solor-base"
 version = "0.1.0"
 dependencies = [
+ "serde",
+ "smol_str",
  "web-time",
 ]
 

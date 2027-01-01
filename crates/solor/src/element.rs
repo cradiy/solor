@@ -902,10 +902,7 @@ impl<'paint> PaintContext<'paint> {
             .origin
             .checked_add(offset)
             .context("invalid paint offset")?;
-        anyhow::ensure!(
-            size.width.is_extent() && size.height.is_extent(),
-            "invalid host primitive size"
-        );
+        anyhow::ensure!(size.is_valid(), "invalid host primitive size");
         self.commands.push(Draw::Host {
             clip: self.clip.clone(),
             origin,
@@ -1049,7 +1046,7 @@ impl<'paint> PaintContext<'paint> {
         if runs.is_empty() {
             return Ok(());
         }
-        size.validate()?;
+        crate::layout::validate_size(size)?;
         crate::text::InkRun::validate(runs, &paragraph.text)?;
         paragraph.visit_ranges(
             runs,
@@ -1376,7 +1373,7 @@ impl<'paint> PaintContext<'paint> {
         params: [f32; 4],
         cpu: Option<CpuSubtreeFilter>,
     ) -> Result<()> {
-        size.validate()?;
+        crate::layout::validate_size(size)?;
         let origin = self
             .origin
             .checked_add(offset)
@@ -1794,7 +1791,7 @@ impl<'paint> PaintContext<'paint> {
         size: Size,
         border: impl Into<Rc<BorderPaint>>,
     ) -> Result<()> {
-        size.validate()?;
+        crate::layout::validate_size(size)?;
         let origin = self
             .origin
             .checked_add(offset)
@@ -1833,10 +1830,7 @@ impl<'paint> PaintContext<'paint> {
     ) -> Result<()> {
         let radii = radii.into();
         anyhow::ensure!(radii.valid_radii(), "invalid corner radius");
-        anyhow::ensure!(
-            size.width.is_extent() && size.height.is_extent(),
-            "invalid fill extent"
-        );
+        anyhow::ensure!(size.is_valid(), "invalid fill extent");
         let origin = self
             .origin
             .checked_add(offset)

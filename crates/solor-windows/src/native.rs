@@ -325,11 +325,10 @@ fn bounded_size(size: Size, min: Option<Size>, max: Option<Size>) -> Result<Size
         width: px(f32::MAX),
         height: px(f32::MAX),
     });
-    let valid = |s: Size| s.width.is_extent() && s.height.is_extent();
     ensure!(
-        valid(size)
-            && valid(min)
-            && valid(max)
+        size.is_valid()
+            && min.is_valid()
+            && max.is_valid()
             && min.width <= max.width
             && min.height <= max.height,
         "invalid window size or bounds"

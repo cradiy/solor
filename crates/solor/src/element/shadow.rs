@@ -16,7 +16,7 @@ impl PaintContext<'_> {
         radii: impl Into<Corners<Pixels>>,
         shadow: BoxShadow,
     ) -> crate::Result<()> {
-        size.validate()?;
+        crate::layout::validate_size(size)?;
         let origin = self
             .origin
             .checked_add(offset)

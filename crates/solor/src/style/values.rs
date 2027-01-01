@@ -1,6 +1,7 @@
 //! Values used in portable style declarations.
 pub use crate::layout::FlexDirection;
 use crate::{AbsoluteLength, Length, Rgba, Signal};
+pub use solor_base::{CornerCurve, Corners};
 
 macro_rules! keywords {
     ($(#[doc = $doc:literal] $(#[$attr:meta])* $name:ident { $($variant:ident $(($value:ty))?: $meaning:literal),+ $(,)? })+) => {$(
@@ -221,117 +222,4 @@ pub enum Transform {
     Scale(f32, f32),
     /// Clockwise rotation in degrees.
     RotateDegrees(f32),
-}
-
-/// Profile joining the straight edges of a rounded box.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub enum CornerCurve {
-    /// Circular arcs.
-    #[default]
-    Circular,
-    /// Fourth-power superellipse with zero curvature at the straight edges.
-    G2,
-}
-
-impl CornerCurve {
-    /// Tests a point inside the corner square, measured from its outer vertex.
-    pub fn contains(self, x: f64, y: f64, radius: f64) -> bool {
-        if x >= radius || y >= radius {
-            return true;
-        }
-        let dx = radius - x;
-        let dy = radius - y;
-        match self {
-            Self::Circular => dx * dx + dy * dy <= radius * radius,
-            Self::G2 => dx.powi(4) + dy.powi(4) <= radius.powi(4),
-        }
-    }
-
-    /// Horizontal inset at a distance from a horizontal edge.
-    pub fn inset(self, rx: f64, ry: f64, dy: f64) -> f64 {
-        if dy >= ry {
-            return 0.;
-        }
-        let k = 1. - dy / ry;
-        let x = match self {
-            Self::Circular => (1. - k * k).sqrt(),
-            Self::G2 => (1. - k.powi(4)).sqrt().sqrt(),
-        };
-        rx * (1. - x)
-    }
-}
-
-/// Values at each corner of a box.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct Corners<T> {
-    /// Upper left corner.
-    pub top_left: T,
-    /// Upper right corner.
-    pub top_right: T,
-    /// Lower right corner.
-    pub bottom_right: T,
-    /// Lower left corner.
-    pub bottom_left: T,
-}
-
-impl<T: Copy> Corners<T> {
-    /// Assigns the same value to every corner.
-    pub const fn all(value: T) -> Self {
-        Self {
-            top_left: value,
-            top_right: value,
-            bottom_right: value,
-            bottom_left: value,
-        }
-    }
-}
-
-impl<T> Corners<T> {
-    /// Transforms each value while preserving its corner.
-    pub fn map<U>(self, mut f: impl FnMut(T) -> U) -> Corners<U> {
-        Corners {
-            top_left: f(self.top_left),
-            top_right: f(self.top_right),
-            bottom_right: f(self.bottom_right),
-            bottom_left: f(self.bottom_left),
-        }
-    }
-}
-
-impl From<crate::Pixels> for Corners<crate::Pixels> {
-    fn from(radius: crate::Pixels) -> Self {
-        Self::all(radius)
-    }
-}
-
-impl Corners<crate::Pixels> {
-    pub(crate) fn valid_radii(self) -> bool {
-        [
-            self.top_left,
-            self.top_right,
-            self.bottom_right,
-            self.bottom_left,
-        ]
-        .into_iter()
-        .all(crate::Pixels::is_extent)
-    }
-
-    /// Scales all radii proportionally until adjacent corners fit each edge.
-    pub fn fit_to(self, size: crate::layout::Size) -> Self {
-        let r = self.map(f64::from);
-        let horizontal = (r.top_left + r.top_right).max(r.bottom_left + r.bottom_right);
-        let vertical = (r.top_left + r.bottom_left).max(r.top_right + r.bottom_right);
-        let mut factor = 1.0_f64;
-        if horizontal > f64::from(size.width) {
-            factor = f64::from(size.width) / horizontal;
-        }
-        if vertical > f64::from(size.height) {
-            factor = factor.min(f64::from(size.height) / vertical);
-        }
-        if factor == 1.0 {
-            self
-        } else {
-            r.map(|radius| crate::px((radius * factor) as f32))
-        }
-    }
 }

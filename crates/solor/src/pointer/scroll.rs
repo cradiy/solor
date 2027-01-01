@@ -168,10 +168,7 @@ impl ScrollHandle {
             origin.x.get().is_finite() && origin.y.get().is_finite(),
             "reveal origin must be finite"
         );
-        ensure!(
-            size.width.is_extent() && size.height.is_extent(),
-            "invalid reveal extent"
-        );
+        ensure!(size.is_valid(), "invalid reveal extent");
         self.0
             .pending
             .set(Some(ScrollRequest::reveal(origin, size)));

@@ -34,7 +34,7 @@ impl Gradient {
         size: Size,
     ) -> Result<impl Fn(f32, f32) -> Result<f32, GradientError> + '_, GradientError> {
         let (w, h) = (size.width.get(), size.height.get());
-        if !size.width.is_extent() || !size.height.is_extent() || w == 0.0 || h == 0.0 {
+        if !size.is_valid() || w == 0.0 || h == 0.0 {
             return Err(GradientError::InvalidParameter);
         }
         let angle = (self.angle - 90.0).to_radians();

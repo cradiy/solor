@@ -137,7 +137,7 @@ impl PaintContext<'_> {
         image: &ImageFill,
         snap_edges: bool,
     ) -> Result<()> {
-        size.validate()?;
+        crate::layout::validate_size(size)?;
         let origin = self
             .origin
             .checked_add(offset)
