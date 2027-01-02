@@ -330,3 +330,50 @@ fn read_items_tracks_structural_and_item_dependencies_in_derived() -> Result<()>
     assert_eq!(ui.context().read(summary)?, &[30, 25, 40]);
     Ok(())
 }
+
+#[test]
+fn spliced_item_with_only_derived_subscribers_survives_flush_until_unmount() -> Result<()> {
+    let mut ui = Ui::new();
+    let rows = ui.context().signal_vec([1_u32, 2, 3, 4]);
+    let selected = ui.context().signal(Some(1_u32));
+    let view = ui.mount(component(move |_| {
+        uniform_list(rows, px(20.0), move |row_sig| {
+            component(move |cx| {
+                // Subscribe to `row_sig` solely through derived signals (no direct bindings).
+                let is_selected = cx
+                    .derived(move |r| Ok(*r.read(selected)? == Some(*r.read(row_sig)?)))
+                    .expect("row selected derived");
+                let fill = cx
+                    .derived(move |r| {
+                        let _ = *r.read(row_sig)?;
+                        Ok(if *r.read(is_selected)? {
+                            solor::rgb(0x2266cc)
+                        } else {
+                            solor::rgb(0xeeeeee)
+                        })
+                    })
+                    .expect("row fill derived");
+                div().h(px(20.0)).bg(fill)
+            })
+        })
+    }))?;
+    assert_eq!(submit(&mut ui, view)?.len(), 4);
+
+    let old_items = rows.items(&ui.context())?.to_vec();
+    // Same batch: splice out old items AND mutate `selected` so mounted old-row deriveds re-evaluate
+    // during `flush_derived()` before `uniform_list` unmounts the old rows.
+    rows.splice(0..old_items.len(), [10_u32, 20], &mut ui.context())?;
+    ui.context().set(selected, Some(10_u32))?;
+
+    // Must not fail with invalid signal handle during flush.
+    assert_eq!(submit(&mut ui, view)?.len(), 2);
+
+    // Once the old rows are unmounted and their deriveds detach, every retired item is reclaimed.
+    assert!(
+        old_items
+            .iter()
+            .all(|item| ui.context().read(*item).is_err()),
+        "old item signals should be retired after their derived subscribers unmount"
+    );
+    Ok(())
+}

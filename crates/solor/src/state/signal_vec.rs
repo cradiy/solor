@@ -69,10 +69,10 @@ impl Context<'_> {
 impl<N> Runtime<N> {
     fn retire_item<T>(&mut self, item: Signal<T>) -> Option<Box<dyn Any>> {
         let entry = &mut self.signals[item.id.key];
-        if entry.bindings.is_empty() {
+        if entry.bindings.is_empty() && !self.derived.has_subscribers(item.id.key) {
             self.signals.remove(item.id.key).map(|entry| entry.value)
         } else {
-            // A mounted row can still read the value before list reconciliation.
+            // A mounted row or derived signal can still read the value before reconciliation.
             entry.retire_after_unbind = true;
             None
         }
