@@ -195,7 +195,7 @@ impl<'a> App<'a> {
             "windows" => {
                 let config = serde_json::from_value(platform)
                     .context("reading [package.metadata.solor.windows]")?;
-                windows::check(&app)?;
+                windows::check(&app, &config)?;
                 Backend::Windows(config)
             }
             "macos" => {

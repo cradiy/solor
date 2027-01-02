@@ -14,6 +14,7 @@ use zip::{ZipWriter, write::SimpleFileOptions};
 #[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
 pub(super) struct Config {
     install_scope: Scope,
+    installer_app_id: Option<String>,
 }
 
 #[derive(Default, Deserialize)]
@@ -43,8 +44,22 @@ fn compiler() -> Result<PathBuf> {
         .context("Windows setup requires Inno Setup 6.3+; set ISCC to the compiler path")
 }
 
-pub(super) fn check(app: &App<'_>) -> Result<()> {
+pub(super) fn check(app: &App<'_>, config: &Config) -> Result<()> {
     if app.formats.contains(&Format::Setup) {
+        if let Some(id) = &config.installer_app_id {
+            ensure!(
+                !id.is_empty()
+                    && id.trim() == id
+                    && !id.contains(char::is_control)
+                    && !id.starts_with('"')
+                    && !id.contains("{#"),
+                "Windows installer-app-id must be a nonempty, single-line literal: {id:?}"
+            );
+            ensure!(
+                id.encode_utf16().count() <= 127,
+                "Windows installer-app-id exceeds Inno Setup's 127-character limit"
+            );
+        }
         compiler()?;
         ensure!(
             !app.name
@@ -167,7 +182,11 @@ fn installer(app: &App<'_>, config: &Config, stem: &str) -> String {
     };
     let name = &app.name;
     let binary = app.binary;
-    let id = &app.id;
+    let id = config
+        .installer_app_id
+        .as_deref()
+        .unwrap_or(&app.id)
+        .replace('{', "{{");
     let version = &app.version;
     let (icon, shortcut) = if app.icon.is_some() {
         (
@@ -202,3 +221,7 @@ Name: "{{autoprograms}}\{name}"; Filename: "{{app}}\{binary}.exe"{shortcut}
 "#
     )
 }
+
+#[cfg(test)]
+#[path = "../../tests/unit/windows.rs"]
+mod tests;

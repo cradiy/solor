@@ -256,6 +256,7 @@ Use package-relative paths for icons and resources. List only the files and dire
 
 - Linux accepts SVG or square PNG icons. Supply dependency names in each distribution's syntax. `release` is the positive package revision, separate from the Cargo version.
 - Windows installs per user by default. Use `install-scope = "machine"` for an elevated system installation. The ICO file is used by the installer and shortcut. To embed an icon into the executable itself, configure it in the application build.
+- Windows `setup` uses the resolved `application-id` as Inno Setup's `AppId` by default. To keep an existing installer identity across upgrades, set `installer-app-id` under `[package.metadata.solor.windows]` to the original value. Enter a GUID with a single pair of braces. Solor escapes it when writing the installer script.
 - macOS uses a reverse-DNS application ID and ad hoc signing by default. Set `sign-identity` under `[package.metadata.solor.macos]` for runtime-hardened, timestamped application signing. Notarize separately before public distribution.
 
 ### Linux desktop entries
