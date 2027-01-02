@@ -327,7 +327,9 @@ impl ButtonPullState {
         .min(max_s);
         let sx = (1.0 + ax) / (1.0 + ay).sqrt();
         let sy = (1.0 + ay) / (1.0 + ax).sqrt();
-        let moving = mx || my || mg || self.held || self.pulse_remaining > 0.0;
+        // Once press/pull/glow springs and the initial tap pulse settle, stop requesting
+        // frames while held stationary; pointer move, release, and cancel wake the loop.
+        let moving = mx || my || mg || self.pulse_remaining > 0.0;
         (
             self.pull_x.value,
             self.pull_y.value,

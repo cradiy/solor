@@ -2440,3 +2440,168 @@ fn spring_morphed_popover_menu_select_and_dialog_morph_bg_and_border_with_backdr
 
     Ok(())
 }
+
+#[test]
+fn glass_button_stationary_hold_settles_to_idle_and_resumes_on_move_and_release() -> Result<()> {
+    use solor::pointer::{PointerButton, PointerInput};
+
+    let clicks = Rc::new(Cell::new(0_usize));
+    let clicks_cb = Rc::clone(&clicks);
+    let mut ui = Ui::new();
+    let view = ui.mount(component(move |_| {
+        let clicks_cb = Rc::clone(&clicks_cb);
+        div().w_full().h_full().p(px(24.0)).child(
+            Button::new("Hold Me")
+                .on_press(move |_| {
+                    clicks_cb.set(clicks_cb.get() + 1);
+                    Ok(())
+                })
+                .style_with(|st, _| {
+                    st.bg = Fill::Solid(TRANSPARENT);
+                    st.border_width = px(0.0);
+                    st.backdrop = Some(
+                        SurfaceBackdrop::new(PASS_THROUGH_WGSL, [1.0; 4])
+                            .with_motion(BackdropMotion::jelly()),
+                    );
+                }),
+        )
+    }))?;
+    let viewport = solor::layout::Size {
+        width: px(240.0),
+        height: px(120.0),
+    };
+    ui.flush()?;
+    ui.layout(view, viewport)?;
+    let f0 = ui.record_frame(view)?;
+    ui.accept_pointer_frame(f0.into_pointer_frame())?;
+
+    let btn_bounds = ui
+        .semantic_tree(view)?
+        .nodes
+        .values()
+        .find(|n| n.role == Role::Button)
+        .and_then(|n| n.bounds)
+        .expect("button bounds");
+    let center = solor::layout::Origin {
+        x: px(btn_bounds.origin.x.get() + btn_bounds.size.width.get() * 0.5),
+        y: px(btn_bounds.origin.y.get() + btn_bounds.size.height.get() * 0.5),
+    };
+    let sample_at = |pos| PointerSample {
+        id: PointerId(1),
+        kind: PointerKind::Mouse,
+        position: pos,
+        modifiers: Modifiers::default(),
+    };
+
+    // 1. Press and hold stationary: springs settle and stop requesting animation frames.
+    ui.dispatch_pointer(
+        view,
+        PointerInput::Down(sample_at(center), PointerButton::Primary),
+    )?;
+    let mut now_ms = 0_u64;
+    let mut settled_while_held = false;
+    let mut held_scale_w = 0.0_f32;
+    for _ in 0..90 {
+        now_ms += 16;
+        ui.dispatch_frame(view, Duration::from_millis(now_ms))?;
+        ui.flush()?;
+        ui.layout(view, viewport)?;
+        let f = ui.record_frame(view)?;
+        let wants = f.requests_animation_frame();
+        if let Some(size) = f.draws().iter().find_map(|d| match d {
+            solor::Draw::BackdropEffect { size, .. } => Some(*size),
+            _ => None,
+        }) {
+            held_scale_w = size.width.get();
+        }
+        ui.accept_pointer_frame(f.into_pointer_frame())?;
+        if !wants {
+            settled_while_held = true;
+            break;
+        }
+    }
+    assert!(
+        settled_while_held,
+        "stationary held Liquid Glass button must stop requesting frames once springs settle"
+    );
+    assert!(
+        held_scale_w > btn_bounds.size.width.get() + 0.5,
+        "stationary held button must retain its pressed swell ({held_scale_w} vs {})",
+        btn_bounds.size.width.get()
+    );
+    assert_eq!(
+        clicks.get(),
+        0,
+        "holding must not fire click before release"
+    );
+
+    // 2. Drag while still held: immediately resumes ticking, deforms, and settles again when still.
+    let dragged = solor::layout::Origin {
+        x: px(center.x.get() + 14.0),
+        y: px(center.y.get() + 4.0),
+    };
+    ui.dispatch_pointer(view, PointerInput::Move(sample_at(dragged)))?;
+    ui.flush()?;
+    ui.layout(view, viewport)?;
+    let f_move = ui.record_frame(view)?;
+    assert!(
+        f_move.requests_animation_frame(),
+        "moving pointer while held must wake the pull spring"
+    );
+    ui.accept_pointer_frame(f_move.into_pointer_frame())?;
+
+    let mut settled_after_drag = false;
+    for _ in 0..90 {
+        now_ms += 16;
+        ui.dispatch_frame(view, Duration::from_millis(now_ms))?;
+        ui.flush()?;
+        ui.layout(view, viewport)?;
+        let f = ui.record_frame(view)?;
+        let wants = f.requests_animation_frame();
+        ui.accept_pointer_frame(f.into_pointer_frame())?;
+        if !wants {
+            settled_after_drag = true;
+            break;
+        }
+    }
+    assert!(
+        settled_after_drag,
+        "held button must settle back to idle after drag stops"
+    );
+
+    // 3. Release inside button bounds: wakes bounce-back, fires click exactly once, and settles.
+    ui.dispatch_pointer(
+        view,
+        PointerInput::Up(sample_at(center), PointerButton::Primary),
+    )?;
+    ui.flush()?;
+    ui.layout(view, viewport)?;
+    let f_up = ui.record_frame(view)?;
+    assert!(
+        f_up.requests_animation_frame(),
+        "releasing held button must wake the return spring"
+    );
+    ui.accept_pointer_frame(f_up.into_pointer_frame())?;
+    assert_eq!(clicks.get(), 1, "click must fire exactly once on release");
+
+    let mut settled_after_release = false;
+    for _ in 0..120 {
+        now_ms += 16;
+        ui.dispatch_frame(view, Duration::from_millis(now_ms))?;
+        ui.flush()?;
+        ui.layout(view, viewport)?;
+        let f = ui.record_frame(view)?;
+        let wants = f.requests_animation_frame();
+        ui.accept_pointer_frame(f.into_pointer_frame())?;
+        if !wants {
+            settled_after_release = true;
+            break;
+        }
+    }
+    assert!(
+        settled_after_release,
+        "released button must finish bounce-back and return to idle"
+    );
+    assert_eq!(clicks.get(), 1, "no duplicate clicks after settle");
+    Ok(())
+}
