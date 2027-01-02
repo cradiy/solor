@@ -437,7 +437,6 @@ fn validate_no_wildcards(entries: &[(String, PlistValue)]) -> Result<()> {
         "keychain-access-groups",
         "com.apple.security.application-groups",
         "com.apple.developer.icloud-services",
-        "com.apple.developer.associated-domains",
     ] {
         if let Some(val) = dict_get(entries, key)
             && contains_wildcard_string(val)
@@ -447,7 +446,60 @@ fn validate_no_wildcards(entries: &[(String, PlistValue)]) -> Result<()> {
             );
         }
     }
+    if let Some(val) = dict_get(entries, "com.apple.developer.associated-domains")
+        && contains_invalid_associated_domain(val)
+    {
+        bail!(
+            "signed iOS app entitlements contain an invalid wildcard in `com.apple.developer.associated-domains` (only subdomain wildcards like `applinks:*.example.com` are valid)"
+        );
+    }
     Ok(())
+}
+
+fn contains_invalid_associated_domain(value: &PlistValue) -> bool {
+    match value {
+        PlistValue::String(s) => !is_valid_associated_domain_entry(s),
+        PlistValue::Array(items) => items.iter().any(contains_invalid_associated_domain),
+        PlistValue::Dict(entries) => entries
+            .iter()
+            .any(|(_, v)| contains_invalid_associated_domain(v)),
+        _ => false,
+    }
+}
+
+/// Validates a `com.apple.developer.associated-domains` string against Apple's rules:
+/// concrete entries have no `*`, while subdomain wildcards must use `<service>:*.<registrable-domain>`
+/// (optionally followed by `:port` or `?mode=...`). Bare `*` and `applinks:*` remain rejected.
+fn is_valid_associated_domain_entry(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if !trimmed.contains('*') {
+        return true;
+    }
+    let (without_query, query) = match trimmed.split_once('?') {
+        Some((head, q)) => (head, Some(q)),
+        None => (trimmed, None),
+    };
+    if query.is_some_and(|q| q.contains('*')) {
+        return false;
+    }
+    let Some((service, host_port)) = without_query.split_once(':') else {
+        return false;
+    };
+    if service.is_empty() || service.contains('*') {
+        return false;
+    }
+    let host = match host_port.rsplit_once(':') {
+        Some((h, port)) if !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) => h,
+        _ => host_port,
+    };
+    let Some(base_domain) = host.strip_prefix("*.") else {
+        return false;
+    };
+    if base_domain.contains('*') {
+        return false;
+    }
+    let labels: Vec<&str> = base_domain.split('.').collect();
+    labels.len() >= 2 && labels.iter().all(|label| !label.is_empty())
 }
 
 fn contains_wildcard_string(value: &PlistValue) -> bool {

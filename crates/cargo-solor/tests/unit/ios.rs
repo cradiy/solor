@@ -439,6 +439,62 @@ fn synthesizes_entitlements_from_explicit_wildcard_and_dist_profiles() {
     assert!(lookup("com.apple.developer.icloud-services").is_none());
     assert!(lookup("com.apple.developer.associated-domains").is_none());
 
+    // Valid subdomain wildcard associated domains in user entitlements must be preserved.
+    let valid_applinks = r#"<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0">
+<dict>
+  <key>com.apple.developer.associated-domains</key>
+  <array>
+    <string>applinks:*.example.com</string>
+    <string>applinks:*.sub.example.com?mode=developer</string>
+    <string>webcredentials:example.com</string>
+  </array>
+</dict>
+</plist>"#;
+    let merged = signing::resolve_signing_entitlements(
+        "com.example.notes",
+        Some(wildcard_profile),
+        Some(valid_applinks),
+    )
+    .expect("valid subdomain wildcard associated domains must succeed")
+    .expect("entitlements generated");
+    let merged_parsed = signing::parse_plist_xml(&merged).expect("parse merged xcent");
+    let merged_dict = merged_parsed.as_dict().unwrap();
+    let domains = merged_dict
+        .iter()
+        .find(|(k, _)| k == "com.apple.developer.associated-domains")
+        .and_then(|(_, v)| v.as_array())
+        .expect("associated-domains preserved");
+    assert_eq!(domains.len(), 3);
+
+    // Invalid associated-domain wildcards (bare *, applinks:*, *.com, mid-label *) must still fail.
+    for bad in [
+        "*",
+        "applinks:*",
+        "applinks:*.com",
+        "applinks:sub.*.example.com",
+        "*:example.com",
+    ] {
+        let bad_xml = format!(
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0">
+<dict>
+  <key>com.apple.developer.associated-domains</key>
+  <array><string>{bad}</string></array>
+</dict>
+</plist>"#
+        );
+        assert!(
+            signing::resolve_signing_entitlements(
+                "com.example.notes",
+                Some(wildcard_profile),
+                Some(&bad_xml),
+            )
+            .is_err(),
+            "invalid associated domain `{bad}` must be rejected"
+        );
+    }
+
     // Distribution profile with explicit App ID and `beta-reports-active`.
     let dist_profile = r#"<?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0">
