@@ -78,7 +78,7 @@ name = "gradient_map"
 required-features = ["solor/webp"]
 
 [dev-dependencies]
-clap = { version = "4", default-features = false, features = ["std", "help", "usage"] }
+usage-rs.workspace = true
 
 [[example]]
 name = "cpu_shader"

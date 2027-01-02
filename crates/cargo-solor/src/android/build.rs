@@ -9,7 +9,6 @@ use super::{
 use crate::{AndroidAppOptions, BuildOptions, Choice, Project};
 use anyhow::{Context, Result, ensure};
 use cargo_metadata::{DependencyKind, Message, Metadata, Package, PackageId};
-use clap::ValueEnum;
 use std::{
     collections::{BTreeSet, HashSet},
     env,
@@ -18,6 +17,7 @@ use std::{
     path::{Path, PathBuf},
     process::{Command, Stdio},
 };
+use usage_rs::{ValueEnum, spec::ValueEnum as _};
 
 pub(super) const DEFAULT_MIN_SDK: u32 = 26;
 pub(super) const DEFAULT_TARGET_SDK: u32 = 36;
@@ -31,9 +31,9 @@ pub(super) fn sdk_levels(app: &AndroidAppOptions) -> (u32, u32) {
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, ValueEnum)]
 pub(crate) enum Abi {
-    #[value(name = "arm64-v8a")]
+    #[usage(name = "arm64-v8a")]
     Arm64,
-    #[value(name = "x86_64")]
+    #[usage(name = "x86_64")]
     X86_64,
 }
 
@@ -48,7 +48,7 @@ impl Abi {
 
     pub(super) fn from_device(list: &str) -> Result<Self> {
         list.split(',')
-            .find_map(|abi| Self::from_str(abi.trim(), false).ok())
+            .find_map(|abi| Self::from_choice(abi.trim()))
             .with_context(|| format!("no supported Android ABI in {list:?}"))
     }
 

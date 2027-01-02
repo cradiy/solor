@@ -273,18 +273,19 @@ fn view(materials: Materials, scene_only: bool) -> impl Render {
     })
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+#[derive(usage_rs::Cli)]
+#[usage(bin = "pool", unknown_flags = "error", args_override_self = false)]
+struct Options {
+    /// Measure the interactive water scene without the text footer.
+    #[usage(long)]
+    scene_only: bool,
+}
+
 fn main() -> Result<()> {
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    let scene_only = clap::Command::new("pool")
-        .arg(
-            clap::Arg::new("scene-only")
-                .long("scene-only")
-                .action(clap::ArgAction::SetTrue)
-                .help("Measure the interactive water scene without the text footer"),
-        )
-        .get_matches()
-        .get_flag("scene-only");
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+    let scene_only = Options::parse().scene_only;
+    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
     let scene_only = false;
     run_window(
         WindowOptions::new("Stillwater")

@@ -40,7 +40,7 @@
   default user interface text. Use Unix LF and standard rustfmt formatting.
 - Document current behavior, limitations, and usage. Do not write documentation
   as a changelog or describe planned capabilities as implemented.
-- Use `clap` if a command-line interface needs argument parsing.
+- Use `usage-rs` if a command-line interface needs argument parsing.
 
 ## Correctness and performance
 

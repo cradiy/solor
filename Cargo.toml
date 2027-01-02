@@ -46,6 +46,7 @@ pollster = "0.4"
 bytes = "1"
 anyhow = "1"
 log = "0.4"
+usage-rs = { version = "8", default-features = false, features = ["help", "diagnostics"] }
 material-colors = { version = "0.5", default-features = false, features = ["std"] }
 slotmap = "1.1.1"
 smallvec = "1"

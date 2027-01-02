@@ -28,14 +28,34 @@ In an interactive terminal, running `solor run` with no arguments discovers runn
 - `-F <features>` to enable target features (repeatable)
 - `--locked` / `--offline` to enforce lockfile or offline Cargo behavior
 
-### Desktop (Linux Wayland and macOS)
+### Desktop packaging
+
+Use `desktop` for the host OS. Use `linux`, `windows` or `macos` to select an output platform explicitly. Only `run desktop` opens a window or needs a Wayland session on Linux.
 
 ```sh
 solor run desktop -p my-app --bin my-app
-solor run desktop -p my-app --bin my-app --release
+solor doctor desktop -p my-app --bin my-app
+solor build desktop -p my-app --bin my-app --out-dir dist
 ```
 
-`solor run desktop` builds and launches the selected Cargo target and forwards `[package.metadata.solor].application-id` via `SOLOR_APPLICATION_ID`. On Linux, desktop discovery checks for a live Wayland socket (`WAYLAND_SOCKET` or `WAYLAND_DISPLAY`).
+Select formats with a comma-separated list or repeat `--format`. One invocation builds the Cargo target once. Use `all` for every distribution format on the selected OS and `dir` for the unpacked layout. The default Cargo profile is `release`. Pass `--profile <name>` to use an application-defined profile.
+
+| Platform | Default | Additional formats and tools |
+| --- | --- | --- |
+| Linux | `tar.gz` | `deb` needs `dpkg-deb`, `rpm` needs `rpmbuild`, `pkg.tar.zst` needs `bsdtar` with zstd support. `appimage` needs an icon and `appimagetool` on PATH or in `APPIMAGETOOL`. Set `APPIMAGE_RUNTIME_FILE` to a matching runtime for offline builds. |
+| Windows | `zip` | `setup` creates an installer with a Start menu shortcut and uninstaller. Install Inno Setup 6.3+ on the build machine or set `ISCC` to its compiler path. |
+| macOS | `app` | Run on a Mac with `codesign`. `dmg` uses `hdiutil` and includes an Applications link. `zip` uses `ditto`. |
+
+```sh
+solor doctor linux -p my-app --format deb,pkg.tar.zst
+solor build linux -p my-app --format tar.gz,deb,rpm,pkg.tar.zst,appimage
+solor build windows -p my-app --format zip,setup
+solor build macos -p my-app --format app,dmg
+```
+
+For a cross-build, supply `--target <Rust triple>` for x86_64 or aarch64 and provide the matching linker, libraries and format tools. For example, `solor build windows --target x86_64-pc-windows-gnu --format zip` builds a portable archive with an appropriate cross-toolchain. Doctor checks the target and packaging prerequisites. It does not link the application.
+
+Outputs go under `target/solor/<os>/<package>/<bin-or-example>/<target>/` unless `--out-dir` is set. Each archive or installer has a `.sha256` sidecar. Validate the final artifact on a clean target system, including native dependencies. The packager stages the executable and declared files without discovering shared libraries.
 
 ### Web (dev server and static site export)
 
@@ -199,6 +219,45 @@ If `<PATH>` already ends with `/solor`, `solor skills install` writes directly i
 application-id = "com.example.notes"
 ```
 
+## Desktop metadata
+
+Declare application identity once in `[package.metadata.solor]`. Set shared packaging options in `[package.metadata.solor.desktop]` and override them under `linux`, `windows` or `macos`. An OS-specific list replaces the shared list. The command-line options `--application-id`, `--app-name`, `--icon` and `--format` take precedence.
+
+```toml
+[package.metadata.solor]
+application-id = "com.example.notes"
+app-name = "Notes"
+
+[package.metadata.solor.desktop]
+resources = ["assets/fonts", "assets/preferences.json"]
+maintainer = "Notes Team <dev@example.org>"
+
+[package.metadata.solor.linux]
+formats = ["tar.gz", "deb"]
+icon = "icons/notes.svg"
+categories = ["Utility", "TextEditor"]
+release = 1
+
+[package.metadata.solor.linux.dependencies]
+deb = ["libc6"]
+rpm = ["glibc"]
+arch = ["glibc"]
+
+[package.metadata.solor.windows]
+icon = "icons/notes.ico"
+install-scope = "user"
+
+[package.metadata.solor.macos]
+icon = "icons/notes.icns"
+minimum-system-version = "13.0"
+```
+
+Use package-relative paths for icons and resources. List only the files and directories to distribute. Directories are copied recursively without following symlinks. To resolve a packaged file from Rust, use `solor_platform::resource_dir()?.join("assets/preferences.json")`. During `solor run desktop`, the resource root is the selected Cargo package. After packaging it is `share/<binary>` on Linux, `resources` beside the executable on Windows and `Contents/Resources` on macOS.
+
+- Linux accepts SVG or square PNG icons. Supply dependency names in each distribution's syntax. `release` is the positive package revision, separate from the Cargo version.
+- Windows installs per user by default. Use `install-scope = "machine"` for an elevated system installation. The ICO file is used by the installer and shortcut. To embed an icon into the executable itself, configure it in the application build.
+- macOS uses a reverse-DNS application ID and ad hoc signing by default. Set `sign-identity` under `[package.metadata.solor.macos]` for runtime-hardened, timestamped application signing. Notarize separately before public distribution.
+
 ## Web metadata (`[package.metadata.solor.web]`)
 
 Read by `solor run web` and `solor build web`. All paths are relative to the selected package's directory.
@@ -313,14 +372,15 @@ url-schemes = ["notes"]
 | Command | Key flags |
 | --- | --- |
 | `solor run [desktop\|web\|android\|ios]` | Target selection: `-p`, `--bin`, `--example`, `--manifest-path`, `-F`, `--offline`, `--locked`. Build: `--release`, `--profile`, `--renderer cpu\|gpu` (Web), `--wasm-bindgen`, `--split-pages` (Web). Web: `--port`, `--no-open`. Android: `--device`, `--avd`, `--headless`, `--log`, `--application-id`, `--version-code`, `--app-name`, `--min-sdk`, `--target-sdk`, `--compile-sdk`. iOS: `--sim`, `--device`, `--bundle-id`, `--sign-identity`, `--provisioning-profile`, `--entitlements`, `--log`. |
+| `solor build <desktop\|linux\|windows\|macos>` | Target selection flags, `--format`, `--target`, `--release`, `--profile`, `--out-dir`, `--app-name`, `--application-id`, `--icon`. |
 | `solor build web` | Same target and build flags (uses `--release` by default when `--profile` is omitted), plus `--out-dir`. |
 | `solor build android` | Same target, build, and Android app flags, plus `--abi`, `--format apk\|aab` (`aab` requires `--release`), `--keystore`, `--key-alias`, `--out-dir`. |
 | `solor build ios` | Same target and build flags, plus `--format app\|ipa`, `--destination simulator\|device`, `--bundle-id`, `--sign-identity`, `--provisioning-profile`, `--entitlements`, `--out-dir`. |
-| `solor doctor [web\|desktop\|android\|ios]` | Target selection flags, `--wasm-bindgen`, `--abi`. Defaults to `web`. |
+| `solor doctor [web\|desktop\|linux\|windows\|macos\|android\|ios]` | Target selectors, desktop formats and metadata overrides, `--wasm-bindgen` for Web or `--abi` for Android. Defaults to `web`. |
 | `solor android devices` | Lists connected ADB devices and configured AVDs. |
 | `solor android start [AVD] [--headless]` | Starts or reuses an AVD and waits for boot. |
 | `solor ios devices` | Lists installed iOS Simulator runtimes, available simulators, and connected physical iOS devices. |
 | `solor skills list` | Lists embedded Solor agent skills and their bundled files. |
 | `solor skills install <PATH> [--skill <NAME>] [--force]` | Installs embedded skills into `<PATH>` (pass `--force` to update an existing installation). |
 
-[CLI entry point](https://github.com/cradiy/solor/blob/main/crates/cargo-solor/src/lib.rs) · [Web config](https://github.com/cradiy/solor/blob/main/crates/cargo-solor/src/web/config.rs) · [Android config](https://github.com/cradiy/solor/blob/main/crates/cargo-solor/src/android/app_config.rs) · [Android signing](https://github.com/cradiy/solor/blob/main/crates/cargo-solor/src/android/signing.rs) · [iOS tooling](https://github.com/cradiy/solor/blob/main/crates/cargo-solor/src/ios.rs)
+[CLI entry point](https://github.com/cradiy/solor/blob/main/crates/cargo-solor/src/lib.rs) · [Desktop packaging](https://github.com/cradiy/solor/blob/main/crates/cargo-solor/src/desktop.rs) · [Web config](https://github.com/cradiy/solor/blob/main/crates/cargo-solor/src/web/config.rs) · [Android config](https://github.com/cradiy/solor/blob/main/crates/cargo-solor/src/android/app_config.rs) · [Android signing](https://github.com/cradiy/solor/blob/main/crates/cargo-solor/src/android/signing.rs) · [iOS tooling](https://github.com/cradiy/solor/blob/main/crates/cargo-solor/src/ios.rs)

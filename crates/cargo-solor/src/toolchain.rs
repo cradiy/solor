@@ -91,3 +91,29 @@ fn check_bindgen(binary: &Path, version: &str) -> Result<()> {
     );
     Ok(())
 }
+
+pub(super) fn executable(directory: &Path, name: &str) -> Option<PathBuf> {
+    let suffixes: &[&str] = if cfg!(windows) {
+        &[".exe", ".cmd", ".bat"]
+    } else {
+        &[""]
+    };
+    suffixes
+        .iter()
+        .map(|suffix| directory.join(format!("{name}{suffix}")))
+        .find(|path| path.is_file())
+        .and_then(|path| std::path::absolute(path).ok())
+}
+
+pub(super) fn on_path(name: &str) -> Option<PathBuf> {
+    on_paths(name).next()
+}
+
+pub(super) fn on_paths(name: &str) -> impl Iterator<Item = PathBuf> {
+    let entries = env::var_os("PATH")
+        .map(|path| env::split_paths(&path).collect::<Vec<_>>())
+        .unwrap_or_default();
+    entries
+        .into_iter()
+        .filter_map(move |dir| executable(&dir, name))
+}

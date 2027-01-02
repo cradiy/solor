@@ -1,3 +1,4 @@
+pub(super) use crate::toolchain::{executable, on_path, on_paths};
 use anyhow::{Context, Result, bail, ensure};
 use solor_base::Instant;
 use std::{
@@ -118,19 +119,6 @@ fn sdk_for_adb(adb: &Path) -> Option<PathBuf> {
     parent_sdk(adb).or_else(|| parent_sdk(&adb.canonicalize().ok()?))
 }
 
-pub(super) fn executable(directory: &Path, name: &str) -> Option<PathBuf> {
-    let suffixes: &[&str] = if cfg!(windows) {
-        &[".exe", ".cmd", ".bat"]
-    } else {
-        &[""]
-    };
-    suffixes
-        .iter()
-        .map(|suffix| directory.join(format!("{name}{suffix}")))
-        .find(|path| path.is_file())
-        .and_then(|path| std::path::absolute(path).ok())
-}
-
 pub(super) fn build_tool(sdk: &Path, name: &str) -> Result<PathBuf> {
     std::fs::read_dir(sdk.join("build-tools"))
         .with_context(|| format!("locating Android SDK Build-Tools for {name}"))?
@@ -152,19 +140,6 @@ pub(super) fn build_tool(sdk: &Path, name: &str) -> Result<PathBuf> {
 
 fn sdk_tool(root: Option<&Path>, directory: &str, name: &str) -> Option<PathBuf> {
     executable(&root?.join(directory), name)
-}
-
-pub(super) fn on_path(name: &str) -> Option<PathBuf> {
-    on_paths(name).next()
-}
-
-pub(super) fn on_paths(name: &str) -> impl Iterator<Item = PathBuf> {
-    let entries = env::var_os("PATH")
-        .map(|path| env::split_paths(&path).collect::<Vec<_>>())
-        .unwrap_or_default();
-    entries
-        .into_iter()
-        .filter_map(move |dir| executable(&dir, name))
 }
 
 #[derive(Clone, Copy)]

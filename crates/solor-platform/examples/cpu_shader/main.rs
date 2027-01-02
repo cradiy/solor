@@ -2,7 +2,6 @@
 mod surface;
 
 use anyhow::{Context, Result};
-use clap::{Arg, Command, value_parser};
 use solor::{
     EffectShader, Pixels, SharedString, Styled, Ui, component, div,
     pointer::{PointerEvent, PointerId},
@@ -65,15 +64,20 @@ fn pointer_position(event: &PointerEvent, offset: Pixels) -> f32 {
     ((event.content_position().x - offset).get() / width.max(f32::EPSILON)).clamp(0., 1.)
 }
 
+#[derive(usage_rs::Cli)]
+#[usage(
+    bin = "cpu_shader",
+    unknown_flags = "error",
+    args_override_self = false
+)]
+struct Options {
+    /// WGSL effect file (dragging changes the first parameter).
+    shader: Option<PathBuf>,
+}
+
 fn main() -> Result<()> {
-    let args = Command::new("cpu_shader")
-        .arg(
-            Arg::new("shader")
-                .value_parser(value_parser!(PathBuf))
-                .help("WGSL effect file (dragging changes the first parameter)"),
-        )
-        .get_matches();
-    let path = args.get_one::<PathBuf>("shader");
+    let args = Options::parse();
+    let path = args.shader.as_deref();
     let title = path
         .and_then(|path| path.file_stem())
         .and_then(|stem| stem.to_str())

@@ -1,5 +1,41 @@
 use anyhow::Result;
 use solor::platform::{MemoryTrimLevel, ThermalState, WindowSubscription};
+use std::{env, io, path::PathBuf};
+
+/// Resolves the root of the resource paths declared in the desktop package.
+/// `solor run desktop` points this at the Cargo package. Unbundled applications
+/// fall back to their working directory.
+pub fn resource_dir() -> io::Result<PathBuf> {
+    if !cfg!(any(
+        target_os = "linux",
+        target_os = "windows",
+        target_os = "macos"
+    )) {
+        return Err(io::ErrorKind::Unsupported.into());
+    }
+    if let Some(path) = env::var_os("SOLOR_RESOURCE_DIR").filter(|p| !p.is_empty()) {
+        return Ok(path.into());
+    }
+    let exe = env::current_exe()?;
+    if let Some(dir) = exe.parent() {
+        match env::consts::OS {
+            "linux" if dir.ends_with("bin") => {
+                if let (Some(prefix), Some(binary)) = (dir.parent(), exe.file_name())
+                    && let resources = prefix.join("share").join(binary)
+                    && resources.is_dir()
+                {
+                    return Ok(resources);
+                }
+            }
+            "windows" if dir.join("resources").is_dir() => return Ok(dir.join("resources")),
+            "macos" if dir.ends_with("Contents/MacOS") => {
+                return Ok(dir.with_file_name("Resources"));
+            }
+            _ => {}
+        }
+    }
+    env::current_dir()
+}
 
 /// Receives system memory-reclamation requests on the UI thread, including in the background.
 ///

@@ -320,7 +320,7 @@ impl AppConfig {
             "declare share and deep link intent filters in the app-owned Gradle project's AndroidManifest.xml"
         );
         if app.gradle.is_none() && app.application_id.is_none() {
-            app.application_id = crate::configured_application_id(package)?.map(str::to_owned);
+            app.application_id = crate::configured_application_id(package, &[])?.map(str::to_owned);
         }
         Ok(app)
     }

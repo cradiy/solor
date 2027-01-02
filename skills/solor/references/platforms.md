@@ -18,6 +18,7 @@ Use `--manifest-path` to select an application manifest from another directory. 
 
 ```sh
 cargo solor run desktop -p solor-platform --example mounted_window
+cargo solor build desktop -p solor-platform --example mounted_window --out-dir dist
 cargo solor doctor web -p solor-gallery --example web_canvas
 cargo solor run web -p solor-gallery --example web_canvas --no-open
 cargo solor build web -p solor-gallery --example web_canvas --out-dir dist
@@ -26,13 +27,14 @@ cargo solor build web -p solor-gallery --example web_canvas --out-dir dist
 | Target | Develop | Package |
 | --- | --- | --- |
 | Terminal | `cargo run -p <package> --bin <binary>` in an interactive terminal. Pass application arguments after `--`. | Build the binary with Cargo. See [terminal host modes](tui.md). |
-| Linux Wayland or macOS | `solor run desktop` or `cargo run` | Use the application's native packaging workflow. |
-| Windows 11 | `solor run desktop` or `cargo run` with CPU windows by default. Use `WindowOptions::transparent()` for per-pixel alpha on CPU or GPU. For DX12, enable `solor-platform/gpu` and choose `Renderer::Gpu` per application or window. CPU and GPU windows can coexist. Use `.parent(&owner)` for an auxiliary window that can outlive its owner or `.modal_for(&owner)` for a dialog that blocks its owner. | Build the application with Cargo. |
+| Linux Wayland | `solor run desktop` or `cargo run` | `solor build linux --format tar.gz,deb,rpm,pkg.tar.zst,appimage` |
+| macOS | `solor run desktop` or `cargo run` | `solor build macos --format app,dmg,zip` |
+| Windows 11 | `solor run desktop` or `cargo run` with CPU windows by default. Use `WindowOptions::transparent()` for per-pixel alpha on CPU or GPU. For DX12, enable `solor-platform/gpu` and choose `Renderer::Gpu` per application or window. CPU and GPU windows can coexist. Use `.parent(&owner)` for an auxiliary window that can outlive its owner or `.modal_for(&owner)` for a dialog that blocks its owner. | `solor build windows --format zip,setup` |
 | Web | `solor doctor web`, then `solor run web` | `solor build web --out-dir dist` emits a static site. |
 | Android | `solor doctor android`, then `solor run android --log` | `solor build android` emits an APK. Use `--release --format aab` for an App Bundle and configure signing for your distribution workflow. |
 | iOS / iPadOS | `solor doctor ios`, then `solor run ios --log` (macOS + Xcode) | `solor build ios` emits a `.app` bundle; pass `--format ipa --sign-identity ... --provisioning-profile ...` for a signed device `.ipa`. See [iOS and iPadOS guide](ios.md). |
 
-On Linux the CLI offers desktop targets only when it finds `WAYLAND_SOCKET` or a Wayland display socket. In a headless environment, check the target with Cargo directly, for example `cargo check -p solor-gallery -F tui --example field_notes` in this checkout. Run the desktop example in a Wayland session to verify window behavior.
+Use `solor doctor desktop` with the same selectors and formats as `solor build desktop` to check the host packaging tools and resources. See [desktop packaging](cli-metadata.md#desktop-packaging) for defaults, platform requirements and resource paths. Only launching a Linux desktop window needs a Wayland session. Both packaging and tool checks work in headless CI.
 
 The Web runner generates the HTML and bindings from the Cargo target. Use `--no-open` to leave browser launch to the caller. Use `--port` to prefer a port. The default is 8000, and the runner tries another port when the preferred one is busy. Read the actual URL from the runner output. Run `doctor web` with the same selected target and features to check the wasm target and matching wasm-bindgen CLI. For a missing or mismatched CLI, use the exact install command in the diagnostic or pass the matching binary with `--wasm-bindgen`. A WebGPU build needs `solor-platform/gpu`; select it with `--renderer gpu`. The Web host can fall back to CPU when GPU initialization is unavailable. Serve the static output over HTTP. Use a fresh output directory or a previous Solor export.
 
