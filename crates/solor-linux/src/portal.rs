@@ -1,6 +1,8 @@
 use std::{
+    ffi::OsStr,
     os::unix::ffi::OsStrExt,
     path::{Path as FsPath, PathBuf},
+    process::{Command, Stdio},
     thread,
     time::Duration,
 };
@@ -13,7 +15,10 @@ use dbus::{
     message::MatchRule,
 };
 use futures_channel::oneshot;
-use solor::platform::{FileFilter, FilePickerOptions, PickerOptions};
+use solor::{
+    Instant,
+    platform::{FileFilter, FilePickerOptions, PickerOptions},
+};
 
 const PORTAL: &str = "org.freedesktop.portal.Desktop";
 const DESKTOP_PATH: &str = "/org/freedesktop/portal/desktop";
@@ -68,15 +73,21 @@ pub async fn select_save_path(suggested_name: &str) -> Result<Option<PathBuf>> {
     .await
 }
 
-/// Opens a URL with the default application through the desktop portal.
+/// Opens a URL with the default application, preferring native XDG launchers outside sandboxes
+/// and falling back to the desktop portal.
 pub async fn open_url(url: &str) -> Result<()> {
     let url = url.to_owned();
-    on_portal_thread(move |conn, cancelled| {
-        let call = Message::new_method_call(PORTAL, DESKTOP_PATH, OPEN_URI, "OpenURI")
-            .map_err(anyhow::Error::msg)?
-            .append3("", url, PropMap::new());
-        request(conn, call, cancelled)?.context("opening the URL was cancelled")?;
-        Ok(())
+    on_open_thread(move |cancelled| {
+        if is_sandboxed() {
+            return open_url_via_portal(&url, cancelled);
+        }
+        let launcher_err = match open_target_with_desktop_launchers(OsStr::new(&url)) {
+            Ok(()) => return Ok(()),
+            Err(err) => err,
+        };
+        open_url_via_portal(&url, cancelled).with_context(|| {
+            format!("desktop launchers failed ({launcher_err}); portal fallback also failed")
+        })
     })
     .await
 }
@@ -111,28 +122,165 @@ pub async fn reveal_path(path: &FsPath) -> Result<()> {
     .await
 }
 
-/// Opens a local file through the desktop portal without requesting write access.
+/// Opens a local file or directory with the default system handler.
+///
+/// Outside Flatpak/Snap sandboxes this prefers `gio open` and `xdg-open` so sessions without an
+/// `org.freedesktop.portal.AppChooser` backend (such as Afar) still open files reliably, falling
+/// back to `org.freedesktop.portal.OpenURI` when desktop launchers are unavailable or fail.
 pub async fn open_file_with_system(path: &FsPath) -> Result<()> {
+    let path = std::path::absolute(path)?;
+    on_open_thread(move |cancelled| {
+        let metadata = std::fs::metadata(&path)
+            .with_context(|| format!("inspect path to open: {}", path.display()))?;
+        let is_dir = metadata.is_dir();
+        if is_sandboxed() {
+            return open_path_via_portal(&path, is_dir, cancelled);
+        }
+        let launcher_err = match open_target_with_desktop_launchers(path.as_os_str()) {
+            Ok(()) => return Ok(()),
+            Err(err) => err,
+        };
+        open_path_via_portal(&path, is_dir, cancelled).with_context(|| {
+            format!("desktop launchers failed ({launcher_err}); portal fallback also failed")
+        })
+    })
+    .await
+}
+
+fn is_sandboxed() -> bool {
+    FsPath::new("/.flatpak-info").exists() || std::env::var_os("SNAP").is_some()
+}
+
+struct LauncherSpec<'a> {
+    program: &'a str,
+    args: &'a [&'a str],
+    max_wait: Duration,
+}
+
+fn open_target_with_desktop_launchers(target: &OsStr) -> Result<()> {
+    const LAUNCHERS: [LauncherSpec<'static>; 2] = [
+        LauncherSpec {
+            program: "gio",
+            args: &["open"],
+            max_wait: Duration::from_secs(2),
+        },
+        LauncherSpec {
+            program: "xdg-open",
+            args: &[],
+            // Minimal Wayland desktops can run xdg-open's open_generic synchronously until the
+            // launched app closes; only wait long enough to catch immediate launch failures.
+            max_wait: Duration::from_millis(300),
+        },
+    ];
+    run_launchers(&LAUNCHERS, target)
+}
+
+fn run_launchers(launchers: &[LauncherSpec<'_>], target: &OsStr) -> Result<()> {
+    let mut errors = Vec::new();
+    for spec in launchers {
+        match run_single_launcher(spec, target) {
+            Ok(()) => return Ok(()),
+            Err(err) => errors.push(format!("{}: {err}", spec.program)),
+        }
+    }
+    bail!("{}", errors.join("; "))
+}
+
+fn run_single_launcher(spec: &LauncherSpec<'_>, target: &OsStr) -> Result<()> {
+    let mut child = Command::new(spec.program)
+        .args(spec.args)
+        .arg(target)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .with_context(|| format!("spawn `{}`", spec.program))?;
+
+    let deadline = Instant::now() + spec.max_wait;
+    loop {
+        if let Some(status) = child.try_wait()? {
+            ensure!(status.success(), "`{}` exited with {status}", spec.program);
+            return Ok(());
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            // Reap the detached launcher in the background so it never becomes a zombie.
+            let _ = thread::Builder::new()
+                .name("solor-open-reaper".into())
+                .spawn(move || {
+                    let _ = child.wait();
+                });
+            return Ok(());
+        }
+        thread::sleep(remaining.min(Duration::from_millis(10)));
+    }
+}
+
+fn open_url_via_portal(url: &str, cancelled: &dyn Fn() -> bool) -> Result<()> {
+    let conn = Connection::new_session().context("connect to the desktop session bus")?;
+    let call = Message::new_method_call(PORTAL, DESKTOP_PATH, OPEN_URI, "OpenURI")
+        .map_err(anyhow::Error::msg)?
+        .append3("", url, PropMap::new());
+    request(&conn, call, cancelled)?.context("opening the URL was cancelled")?;
+    Ok(())
+}
+
+fn open_path_via_portal(path: &FsPath, is_dir: bool, cancelled: &dyn Fn() -> bool) -> Result<()> {
     use rustix::fs::{Mode, OFlags, open};
 
-    let path = path.to_owned();
-    on_portal_thread(move |conn, cancelled| {
-        let file = open(
+    let conn = Connection::new_session().context("connect to the desktop session bus")?;
+    if is_dir {
+        let dir = open(
             path,
-            OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NONBLOCK,
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
             Mode::empty(),
         )
         .map_err(std::io::Error::from)
-        .context("open the file for the desktop portal")?;
-        let mut options = PropMap::new();
-        options.insert("writable".into(), Variant(Box::new(false)));
-        let call = Message::new_method_call(PORTAL, DESKTOP_PATH, OPEN_URI, "OpenFile")
+        .context("open the directory for the desktop portal")?;
+        let call = Message::new_method_call(PORTAL, DESKTOP_PATH, OPEN_URI, "OpenDirectory")
             .map_err(anyhow::Error::msg)?
-            .append3("", file, options);
-        request(conn, call, cancelled)?.context("opening the file was cancelled")?;
-        Ok(())
-    })
-    .await
+            .append3("", dir, PropMap::new());
+        request(&conn, call, cancelled)?.context("opening the directory was cancelled")?;
+        return Ok(());
+    }
+
+    let (file, writable) = match open(
+        path,
+        OFlags::RDWR | OFlags::CLOEXEC | OFlags::NONBLOCK,
+        Mode::empty(),
+    ) {
+        Ok(file) => (file, true),
+        Err(_) => (
+            open(
+                path,
+                OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NONBLOCK,
+                Mode::empty(),
+            )
+            .map_err(std::io::Error::from)
+            .context("open the file for the desktop portal")?,
+            false,
+        ),
+    };
+    let mut options = PropMap::new();
+    options.insert("writable".into(), Variant(Box::new(writable)));
+    let call = Message::new_method_call(PORTAL, DESKTOP_PATH, OPEN_URI, "OpenFile")
+        .map_err(anyhow::Error::msg)?
+        .append3("", file, options);
+    request(&conn, call, cancelled)?.context("opening the file was cancelled")?;
+    Ok(())
+}
+
+async fn on_open_thread<T: Send + 'static>(
+    work: impl FnOnce(&dyn Fn() -> bool) -> Result<T> + Send + 'static,
+) -> Result<T> {
+    let (tx, rx) = oneshot::channel();
+    thread::Builder::new()
+        .name("solor-desktop-open".into())
+        .spawn(move || {
+            let result = work(&|| tx.is_canceled());
+            let _ = tx.send(result);
+        })?;
+    rx.await?
 }
 
 async fn on_portal_thread<T: Send + 'static>(
@@ -284,3 +432,7 @@ fn extension_glob(extension: &str) -> String {
     }
     glob
 }
+
+#[cfg(test)]
+#[path = "../tests/unit/portal.rs"]
+mod tests;
