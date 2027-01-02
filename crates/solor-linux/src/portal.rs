@@ -75,6 +75,10 @@ pub async fn select_save_path(suggested_name: &str) -> Result<Option<PathBuf>> {
 
 /// Opens a URL with the default application, preferring native XDG launchers outside sandboxes
 /// and falling back to the desktop portal.
+///
+/// Outside sandboxes, `Ok(())` means launching was initiated without an immediate launcher error;
+/// once a launcher outlives its startup probe window it is detached without retrying so the target
+/// application is never opened twice. Late non-zero exits from detached launchers are logged.
 pub async fn open_url(url: &str) -> Result<()> {
     let url = url.to_owned();
     on_open_thread(move |cancelled| {
@@ -126,7 +130,13 @@ pub async fn reveal_path(path: &FsPath) -> Result<()> {
 ///
 /// Outside Flatpak/Snap sandboxes this prefers `gio open` and `xdg-open` so sessions without an
 /// `org.freedesktop.portal.AppChooser` backend (such as Afar) still open files reliably, falling
-/// back to `org.freedesktop.portal.OpenURI` when desktop launchers are unavailable or fail.
+/// back to `org.freedesktop.portal.OpenURI` when desktop launchers are unavailable or fail during
+/// startup.
+///
+/// Because `xdg-open` on minimal desktops can run the launched handler synchronously, `Ok(())`
+/// after the startup probe window indicates that the launch was initiated rather than confirming
+/// final handler success. Detached launchers are never retried (avoiding duplicate opens), and any
+/// late non-zero exit is logged as a warning while reaping the child.
 pub async fn open_file_with_system(path: &FsPath) -> Result<()> {
     let path = std::path::absolute(path)?;
     on_open_thread(move |cancelled| {
@@ -204,11 +214,19 @@ fn run_single_launcher(spec: &LauncherSpec<'_>, target: &OsStr) -> Result<()> {
         }
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
-            // Reap the detached launcher in the background so it never becomes a zombie.
+            // Reap the detached launcher in the background so it never becomes a zombie, and log
+            // late non-zero exits instead of retrying (which could open the target twice).
+            let program = spec.program.to_owned();
             let _ = thread::Builder::new()
                 .name("solor-open-reaper".into())
-                .spawn(move || {
-                    let _ = child.wait();
+                .spawn(move || match child.wait() {
+                    Ok(status) if !status.success() => {
+                        log::warn!("detached launcher `{program}` exited late with {status}");
+                    }
+                    Err(err) => {
+                        log::warn!("failed to reap detached launcher `{program}`: {err}");
+                    }
+                    _ => {}
                 });
             return Ok(());
         }

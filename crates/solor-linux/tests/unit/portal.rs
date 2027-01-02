@@ -86,3 +86,61 @@ fn open_file_with_system_rejects_missing_path_immediately() {
         .expect("io error in chain");
     assert_eq!(io_err.kind(), ErrorKind::NotFound);
 }
+
+#[test]
+fn late_failing_launcher_initiates_without_retrying_unlike_early_failure() {
+    let dir = std::env::temp_dir().join(format!("solor-open-late-fail-{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&dir);
+    let late_marker = dir.join("late-fallback-ran");
+    let early_marker = dir.join("early-fallback-ran");
+    let _ = std::fs::remove_file(&late_marker);
+    let _ = std::fs::remove_file(&early_marker);
+
+    // 1. A launcher that exits non-zero AFTER the startup probe window is treated as "launch
+    //    initiated" and must NOT retry the fallback launcher (preventing duplicate opens).
+    let touch_late = format!("touch '{}'", late_marker.display());
+    let late_chain = [
+        LauncherSpec {
+            program: "sh",
+            args: &["-c", "sleep 0.16; exit 2", "--"],
+            max_wait: Duration::from_millis(60),
+        },
+        LauncherSpec {
+            program: "sh",
+            args: &["-c", &touch_late, "--"],
+            max_wait: Duration::from_millis(200),
+        },
+    ];
+    let started = Instant::now();
+    run_launchers(&late_chain, OsStr::new("/tmp/sample.txt"))
+        .expect("late-failing launcher detaches as launch initiated");
+    assert!(started.elapsed() < Duration::from_millis(140));
+    thread::sleep(Duration::from_millis(200));
+    assert!(
+        !late_marker.exists(),
+        "detached launcher must not trigger a fallback retry after timeout"
+    );
+
+    // 2. Contrast: an immediate failure BEFORE max_wait falls through to the fallback launcher.
+    let touch_early = format!("touch '{}'", early_marker.display());
+    let early_chain = [
+        LauncherSpec {
+            program: "sh",
+            args: &["-c", "exit 2", "--"],
+            max_wait: Duration::from_millis(200),
+        },
+        LauncherSpec {
+            program: "sh",
+            args: &["-c", &touch_early, "--"],
+            max_wait: Duration::from_millis(200),
+        },
+    ];
+    run_launchers(&early_chain, OsStr::new("/tmp/sample.txt"))
+        .expect("early-failing launcher falls back to next handler");
+    assert!(
+        early_marker.exists(),
+        "early failure before timeout should fall back to the next launcher"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
