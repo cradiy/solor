@@ -53,6 +53,10 @@ pub enum SystemLocation {
     AppConfig,
     /// Application cache directory.
     Cache,
+    /// User home directory.
+    Home,
+    /// User desktop directory.
+    Desktop,
     /// User downloads directory or collection.
     Downloads,
     /// User documents directory or collection.
@@ -63,6 +67,35 @@ pub enum SystemLocation {
     Music,
     /// User videos directory or collection.
     Videos,
+}
+
+/// Returns the current user's home directory on desktop platforms (`Linux`, `macOS`, `Windows`).
+///
+/// Returns `None` when the home directory cannot be determined or on mobile/web platforms
+/// without a user home directory.
+pub fn home_dir() -> Option<PathBuf> {
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+    {
+        std::env::home_dir()
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+    {
+        None
+    }
+}
+
+/// Returns the current user's desktop directory on desktop platforms (`Linux`, `macOS`, `Windows`).
+///
+/// Returns `None` when the desktop directory cannot be determined or on mobile/web platforms.
+pub fn desktop_dir() -> Option<PathBuf> {
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+    {
+        dirs::desktop_dir()
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+    {
+        None
+    }
 }
 
 /// Metadata used when creating a file. Providers may require a concrete MIME type.
@@ -423,6 +456,8 @@ impl PlatformLocations for DesktopLocations {
                 SystemLocation::AppData => dirs::data_local_dir(),
                 SystemLocation::AppConfig => dirs::config_local_dir(),
                 SystemLocation::Cache => dirs::cache_dir(),
+                SystemLocation::Home => home_dir(),
+                SystemLocation::Desktop => desktop_dir(),
                 SystemLocation::Downloads => dirs::download_dir(),
                 SystemLocation::Documents => dirs::document_dir(),
                 SystemLocation::Pictures => dirs::picture_dir(),

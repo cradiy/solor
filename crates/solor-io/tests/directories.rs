@@ -126,3 +126,34 @@ fn listings_and_lookup_preserve_names_and_reject_missing_or_wrong_kind() {
         }
     });
 }
+
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+#[test]
+fn home_and_desktop_locations_match_convenience_helpers() {
+    use solor_io::{FileSystem, SystemLocation, desktop_dir, home_dir};
+
+    block_on(async {
+        let fs = FileSystem::current("solor-io-test").unwrap();
+
+        let expected_home = home_dir();
+        assert_eq!(expected_home, std::env::home_dir());
+        let resolved_home = fs.location(SystemLocation::Home).await;
+        match expected_home {
+            Some(path) => {
+                assert!(path.is_absolute());
+                assert_eq!(resolved_home.unwrap().path(), Some(path.as_path()));
+            }
+            None => assert!(resolved_home.is_err()),
+        }
+
+        let expected_desktop = desktop_dir();
+        let resolved_desktop = fs.location(SystemLocation::Desktop).await;
+        match expected_desktop {
+            Some(path) => {
+                assert!(path.is_absolute());
+                assert_eq!(resolved_desktop.unwrap().path(), Some(path.as_path()));
+            }
+            None => assert!(resolved_desktop.is_err()),
+        }
+    });
+}
