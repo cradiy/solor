@@ -1,19 +1,22 @@
 //! iOS and iPadOS Simulator/device discovery, doctor checks, `.app`/`.ipa` assembly, signing, and launching.
 mod signing;
 
-use crate::{BuildOptions, Choice, IosBuild, Run, cargo_target_args};
+use crate::{
+    BuildOptions, Choice, IosBuild, Run,
+    apple::{default_bundle_id, validate_bundle_id, xml_escape},
+    associations::valid_scheme,
+};
 use anyhow::{Context, Result, bail, ensure};
 use cargo_metadata::{Metadata, Package, Target};
-use clap::{Subcommand, ValueEnum};
 use serde_json::Value;
 use std::{
     env,
     fmt::Write as _,
     fs,
-    io::{BufRead, BufReader},
     path::{Path, PathBuf},
     process::{Command, Stdio},
 };
+use usage_rs::{Subcommands, ValueEnum};
 
 const DEFAULT_DEPLOYMENT_TARGET: &str = "16.0";
 const DEFAULT_SCENE_CONFIG_NAME: &str = "SolorDefaultConfiguration";
@@ -27,7 +30,7 @@ const DEFAULT_ORIENTATIONS: [&str; 4] = [
     "UIInterfaceOrientationPortraitUpsideDown",
 ];
 
-#[derive(Subcommand)]
+#[derive(Subcommands)]
 pub(crate) enum Action {
     /// List installed iOS Simulator runtimes, available simulators, and connected physical devices.
     Devices,
@@ -666,43 +669,8 @@ fn build_ios_binary(
     let mut cargo = options.cargo("build", choice.package);
     cargo
         .args(["--target", rust_target])
-        .args(cargo_target_args(choice.target))
-        .arg("--message-format=json-render-diagnostics")
-        .env("IPHONEOS_DEPLOYMENT_TARGET", deployment_target)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::inherit());
-
-    let mut child = cargo
-        .spawn()
-        .with_context(|| format!("building iOS target {rust_target}"))?;
-    let stdout = child
-        .stdout
-        .take()
-        .context("capturing Cargo JSON artifact stream")?;
-
-    let mut executable: Option<PathBuf> = None;
-    for line in BufReader::new(stdout).lines() {
-        let line = line.context("reading Cargo JSON message")?;
-        if let Ok(message) = serde_json::from_str::<Value>(&line)
-            && message.get("reason").and_then(Value::as_str) == Some("compiler-artifact")
-            && message
-                .pointer("/target/name")
-                .and_then(Value::as_str)
-                .is_some_and(|name| name == choice.target.name)
-            && let Some(path) = message.get("executable").and_then(Value::as_str)
-        {
-            executable = Some(PathBuf::from(path));
-        }
-    }
-
-    let status = child.wait().context("waiting for Cargo iOS build")?;
-    ensure!(status.success(), "Cargo iOS build exited with {status}");
-    executable.with_context(|| {
-        format!(
-            "Cargo did not emit an executable artifact for target `{}`",
-            choice.target.name
-        )
-    })
+        .env("IPHONEOS_DEPLOYMENT_TARGET", deployment_target);
+    choice.build_executable(&mut cargo)
 }
 
 pub(crate) fn parse_physical_devices(json_bytes: &[u8]) -> Result<Vec<PhysicalDevice>> {
@@ -1259,13 +1227,8 @@ fn parse_url_schemes(value: &Value) -> Result<Vec<String>> {
         let scheme = item
             .as_str()
             .context("iOS url-schemes entries must be strings")?;
-        let mut chars = scheme.chars();
-        let valid = chars
-            .next()
-            .is_some_and(|first| first.is_ascii_alphabetic())
-            && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'));
         ensure!(
-            valid,
+            valid_scheme(scheme),
             "invalid iOS URL scheme `{scheme}`; expected RFC 3986 scheme such as `myapp`"
         );
         let lower = scheme.to_ascii_lowercase();
@@ -1274,48 +1237,6 @@ fn parse_url_schemes(value: &Value) -> Result<Vec<String>> {
         }
     }
     Ok(result)
-}
-
-fn validate_bundle_id(id: &str) -> Result<()> {
-    ensure!(
-        !id.is_empty()
-            && id.contains('.')
-            && id.split('.').all(|segment| {
-                !segment.is_empty()
-                    && segment
-                        .chars()
-                        .all(|c| c.is_ascii_alphanumeric() || c == '-')
-            }),
-        "invalid iOS bundle-id `{id}`; expected reverse-DNS identifier using ASCII letters, digits, hyphens, and dots"
-    );
-    Ok(())
-}
-
-fn default_bundle_id(package_name: &str, target_name: &str) -> String {
-    let pkg = sanitize_bundle_segment(package_name);
-    let tgt = sanitize_bundle_segment(target_name);
-    if pkg == tgt {
-        format!("dev.solor.{pkg}")
-    } else {
-        format!("dev.solor.{pkg}.{tgt}")
-    }
-}
-
-fn sanitize_bundle_segment(raw: &str) -> String {
-    let mut out = String::with_capacity(raw.len());
-    for ch in raw.chars() {
-        if ch.is_ascii_alphanumeric() || ch == '-' {
-            out.push(ch.to_ascii_lowercase());
-        } else {
-            out.push('-');
-        }
-    }
-    let trimmed = out.trim_matches('-');
-    if trimmed.is_empty() {
-        "app".to_owned()
-    } else {
-        trimmed.to_owned()
-    }
 }
 
 fn sanitize_filename(raw: &str) -> String {
@@ -1348,21 +1269,6 @@ fn format_runtime_label(runtime_key: &str) -> String {
     } else {
         format!("{os} {}", rest.join("."))
     }
-}
-
-fn xml_escape(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    for ch in input.chars() {
-        match ch {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' => out.push_str("&quot;"),
-            '\'' => out.push_str("&apos;"),
-            other => out.push(other),
-        }
-    }
-    out
 }
 
 pub(crate) fn render_info_plist(config: &IosAppConfig) -> String {

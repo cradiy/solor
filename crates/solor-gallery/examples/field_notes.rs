@@ -1,8 +1,7 @@
 //! A shared window and terminal view for collecting field notes.
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 mod desktop {
     use anyhow::Result;
-    use clap::{Arg, ArgAction, Command};
     use solor::{
         Context, ImageAsset, Render, SharedString, Signal, SignalVec, Styled, Ui, component, div,
         image, px, rgb, text, text::TextInputState, uniform_list,
@@ -106,39 +105,42 @@ mod desktop {
         })
     }
 
+    #[derive(usage_rs::Cli)]
+    #[usage(
+        bin = "field_notes",
+        unknown_flags = "error",
+        args_override_self = false
+    )]
+    struct Options {
+        /// Use the current terminal.
+        #[usage(long)]
+        tui: bool,
+        /// Render the entire interface as graphics when supported.
+        #[usage(long, requires = "--tui")]
+        canvas: bool,
+        /// Override automatic terminal graphics detection.
+        #[usage(long, requires = "--tui", value_enum)]
+        graphics: Option<Graphics>,
+    }
+
+    #[derive(usage_rs::ValueEnum)]
+    enum Graphics {
+        Kitty,
+        None,
+    }
+
     pub fn main() -> Result<()> {
-        let args = Command::new("field_notes")
-            .arg(
-                Arg::new("tui")
-                    .long("tui")
-                    .action(ArgAction::SetTrue)
-                    .help("Use the current terminal"),
-            )
-            .arg(
-                Arg::new("canvas")
-                    .long("canvas")
-                    .requires("tui")
-                    .action(ArgAction::SetTrue)
-                    .help("Render the entire interface as graphics when supported"),
-            )
-            .arg(
-                Arg::new("graphics")
-                    .long("graphics")
-                    .requires("tui")
-                    .value_parser(["kitty", "none"])
-                    .help("Override automatic terminal graphics detection"),
-            )
-            .get_matches();
+        let args = Options::parse();
         let view = notebook(ImageAsset::from_bytes(include_bytes!("moonbound/sky.png"))?);
-        if args.get_flag("tui") {
+        if args.tui {
             let mut tui = Tui::default();
-            if args.get_flag("canvas") {
+            if args.canvas {
                 tui = tui.canvas_mode();
             }
-            match args.get_one::<String>("graphics").map(String::as_str) {
-                Some("kitty") => tui.graphics(GraphicsProtocol::Kitty),
-                Some("none") => tui.graphics(GraphicsProtocol::None),
-                _ => tui,
+            match args.graphics {
+                Some(Graphics::Kitty) => tui.graphics(GraphicsProtocol::Kitty),
+                Some(Graphics::None) => tui.graphics(GraphicsProtocol::None),
+                None => tui,
             }
             .run(Ui::new(), view)
         } else {
@@ -150,10 +152,10 @@ mod desktop {
         }
     }
 }
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 fn main() -> anyhow::Result<()> {
     desktop::main()
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
 fn main() {}

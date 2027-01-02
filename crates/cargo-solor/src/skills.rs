@@ -1,28 +1,32 @@
 use anyhow::{Context, Result, bail, ensure};
-use clap::Subcommand;
 use std::{
     fs,
     path::{Path, PathBuf},
 };
+use usage_rs::Subcommands;
 
 include!(concat!(env!("OUT_DIR"), "/embedded_skills.rs"));
 
-#[derive(Subcommand)]
+#[derive(Subcommands)]
 pub(crate) enum Action {
     /// List embedded Solor agent skills and their bundled files.
     List,
     /// Install embedded Solor agent skills into a target directory.
-    Install {
-        /// Destination skills directory (for example `.agents/skills` or `~/.claude/skills`).
-        #[arg(value_name = "PATH")]
-        dest: PathBuf,
-        /// Install only the named embedded skill (defaults to all bundled skills).
-        #[arg(long, value_name = "NAME")]
-        skill: Option<String>,
-        /// Overwrite existing files in the destination skill directory.
-        #[arg(long)]
-        force: bool,
-    },
+    Install(Install),
+}
+
+#[derive(usage_rs::Args)]
+#[usage(unknown_flags = "error", args_override_self = false)]
+pub(crate) struct Install {
+    /// Destination skills directory (for example `.agents/skills` or `~/.claude/skills`).
+    #[usage(value_name = "PATH")]
+    dest: PathBuf,
+    /// Install only the named embedded skill (defaults to all bundled skills).
+    #[usage(long, value_name = "NAME")]
+    skill: Option<String>,
+    /// Overwrite existing files in the destination skill directory.
+    #[usage(long)]
+    force: bool,
 }
 
 pub(crate) fn run(action: Action) -> Result<()> {
@@ -36,7 +40,7 @@ pub(crate) fn run(action: Action) -> Result<()> {
             }
             Ok(())
         }
-        Action::Install { dest, skill, force } => {
+        Action::Install(Install { dest, skill, force }) => {
             let installed = install(&dest, skill.as_deref(), force)?;
             for report in installed {
                 println!(

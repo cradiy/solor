@@ -13,7 +13,6 @@ pub(crate) use toolchain::SdkVersion;
 
 use crate::AndroidAppOptions;
 use anyhow::{Context, Result, bail, ensure};
-use clap::Subcommand;
 use solor_base::Instant;
 use std::{
     io::{self, BufRead, IsTerminal, Write},
@@ -22,22 +21,27 @@ use std::{
     thread,
     time::Duration,
 };
+use usage_rs::Subcommands;
 
 use tools::{Avd, Backend, Tools, emulator_serial, output, probe_deadline};
 const BOOT_TIMEOUT: Duration = Duration::from_secs(180);
 
-#[derive(Subcommand)]
+#[derive(Subcommands)]
 pub(crate) enum Action {
     /// List attached devices and configured Android Virtual Devices.
     Devices,
     /// Start or reuse an Android Virtual Device and wait for Android to boot.
-    Start {
-        #[arg(value_name = "AVD")]
-        avd: Option<String>,
-        /// Start the emulator without a graphical window.
-        #[arg(long)]
-        headless: bool,
-    },
+    Start(Start),
+}
+
+#[derive(usage_rs::Args)]
+#[usage(unknown_flags = "error", args_override_self = false)]
+pub(crate) struct Start {
+    #[usage(value_name = "AVD")]
+    avd: Option<String>,
+    /// Start the emulator without a graphical window.
+    #[usage(long)]
+    headless: bool,
 }
 
 pub(crate) fn run(action: Action) -> Result<()> {
@@ -80,7 +84,7 @@ pub(crate) fn run(action: Action) -> Result<()> {
             }
             Ok(())
         }
-        Action::Start { avd, headless } => {
+        Action::Start(Start { avd, headless }) => {
             let (id, serial, abis) = start(&tools, adb, avd.as_deref(), headless)?;
             println!("{id} | {serial} | {abis}");
             Ok(())

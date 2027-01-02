@@ -4,12 +4,12 @@
 
 For a terminal-only package, depend on `anyhow`, `solor` and `solor-tui`. Use `solor_tui::{Tui, GraphicsProtocol}`. Add `solor-widgets` for shared controls. For a desktop app with both entry points, use `solor-platform/tui`. The platform crate re-exports `Tui`, `run_tui`, `GraphicsProtocol` and the rest under `solor_platform::tui` on Linux, macOS and Windows. Gate these imports when also building for Web or Android.
 
-The following Linux/macOS example selects the host at runtime. Replace every `<SOLOR_REV>` with [the same resolved commit](capabilities.md#choose-the-dependency-source). `clap` handles the example's command-line switch.
+The following desktop example selects the host at runtime. Replace every `<SOLOR_REV>` with [the same resolved commit](capabilities.md#choose-the-dependency-source). `usage-rs` handles the example's command-line switch.
 
 ```toml
 [dependencies]
 anyhow = "1"
-clap = "4"
+usage-rs = "8"
 solor = { git = "https://github.com/cradiy/solor.git", rev = "<SOLOR_REV>" }
 solor-platform = { git = "https://github.com/cradiy/solor.git", rev = "<SOLOR_REV>", features = ["tui"] }
 solor-widgets = { git = "https://github.com/cradiy/solor.git", rev = "<SOLOR_REV>" }
@@ -37,11 +37,16 @@ fn notes() -> impl Render {
     })
 }
 
+#[derive(usage_rs::Cli)]
+#[usage(bin = "notes", unknown_flags = "error")]
+struct Options {
+    /// Use the current terminal.
+    #[usage(long)]
+    tui: bool,
+}
+
 fn main() -> anyhow::Result<()> {
-    let args = clap::Command::new("notes")
-        .arg(clap::arg!(--tui "Use the current terminal"))
-        .get_matches();
-    if args.get_flag("tui") {
+    if Options::parse().tui {
         Tui::default().run(Ui::new(), notes())
     } else {
         run_window(WindowOptions::new("Notes"), Ui::new(), notes())
@@ -59,7 +64,7 @@ Use `cargo run` for the window or `cargo run -- --tui` in an interactive termina
 
 Let the application choose graphics support. `Tui::default()` uses an environment heuristic. `.detect_graphics(|| ...)` replaces it once at mount. `.canvas_mode()` alone keeps the grid when the selected protocol is `None`. Multiplexer passthrough and protocol selection are independent. For direct control of an application-owned output stream see [Kitty commands](https://github.com/cradiy/solor/blob/main/crates/solor-tui/src/kitty/command.rs).
 
-From a Solor checkout, compare the [same view](https://github.com/cradiy/solor/blob/main/crates/solor-gallery/examples/field_notes.rs) on Linux or macOS. Omit everything after `--example field_notes` to open the window.
+From a Solor checkout, compare the [same view](https://github.com/cradiy/solor/blob/main/crates/solor-gallery/examples/field_notes.rs) on Linux, macOS or Windows. Omit everything after `--example field_notes` to open the window.
 
 ```sh
 cargo run -p solor-gallery -F tui --example field_notes -- --tui --graphics none

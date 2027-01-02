@@ -1,7 +1,5 @@
 use super::timeline;
 use anyhow::Result;
-#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
-use clap::{Arg, ArgAction, Command, value_parser};
 use solor::{
     Context, Div, Fill, IntoElement, Rgba, SharedString, Styled, Ui, component, div, px, rgb, svg,
     text,
@@ -59,58 +57,45 @@ fn source(input: PathBuf) -> Result<MediaSource> {
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+#[derive(usage_rs::Cli)]
+#[usage(bin = "video", unknown_flags = "error", args_override_self = false)]
+struct Options {
+    #[cfg_attr(
+        any(target_os = "macos", feature = "network", feature = "media"),
+        doc = "Video file or HTTP(S) URL."
+    )]
+    #[cfg_attr(
+        not(any(target_os = "macos", feature = "network", feature = "media")),
+        doc = "Video file."
+    )]
+    source: Option<PathBuf>,
+    /// Play in a draggable, undecorated window (Space to pause, Escape to close).
+    #[usage(long, requires = "source")]
+    borderless: bool,
+    /// Draw embedded text subtitles with Solor.
+    #[usage(long)]
+    text_subtitles: bool,
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 pub(super) fn run() -> Result<()> {
-    let urls = cfg!(any(
-        target_os = "macos",
-        feature = "network",
-        feature = "media"
-    ));
-    let args = Command::new("video")
-        .arg(
-            Arg::new("source")
-                .help(if urls {
-                    "Video file or HTTP(S) URL"
-                } else {
-                    "Video file"
-                })
-                .value_parser(value_parser!(PathBuf)),
-        )
-        .arg(
-            Arg::new("borderless")
-                .long("borderless")
-                .action(ArgAction::SetTrue)
-                .requires("source")
-                .help("Play in a draggable, undecorated window (Space to pause, Escape to close)"),
-        );
-    let args = args.arg(
-        Arg::new("text-subtitles")
-            .long("text-subtitles")
-            .action(ArgAction::SetTrue)
-            .help("Draw embedded text subtitles with Solor"),
-    );
-    let mut args = args.get_matches();
-    let text_subtitles = args.get_flag("text-subtitles");
+    let args = Options::parse();
+    let text_subtitles = args.text_subtitles;
     let backend = if text_subtitles {
         SystemVideoBackend::with_subtitle_cues()
     } else {
         SystemVideoBackend::default()
     };
     let player = VideoPlayer::with_backend(backend)?;
-    let source = args
-        .remove_one::<PathBuf>("source")
-        .map(source)
-        .transpose()?;
+    let source = args.source.map(source).transpose()?;
     let title = source
         .as_ref()
         .map(|s| SharedString::from(s.display_name().as_ref()))
         .unwrap_or_else(|| "Video player".into());
-    if args.get_flag("borderless") {
-        return super::borderless::run(
-            player,
-            source.expect("borderless requires a source"),
-            &title,
-            text_subtitles,
-        );
+    if args.borderless
+        && let Some(source) = source
+    {
+        return super::borderless::run(player, source, &title, text_subtitles);
     }
     current_platform()?.run(move |app| {
         let window = app.open_window(

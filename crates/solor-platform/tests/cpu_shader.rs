@@ -1,5 +1,5 @@
 //! Shader fills through retained backgrounds, custom painting and CPU frame repair.
-#![cfg(any(target_os = "linux", target_os = "macos"))]
+#![cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 
 use anyhow::Result;
 use solor::{EffectShader, Instant, raster::DeviceSize};

@@ -1,6 +1,9 @@
 //! Command-line tools for Solor applications.
 
 mod android;
+mod apple;
+mod associations;
+mod desktop;
 mod ios;
 mod server;
 mod skills;
@@ -8,23 +11,26 @@ mod toolchain;
 mod web;
 
 use anyhow::{Context, Result, bail, ensure};
-use cargo_metadata::{CrateType, DependencyKind, Metadata, MetadataCommand, Package, Target};
-use clap::{Args, Parser, Subcommand, ValueEnum};
+use cargo_metadata::{
+    CrateType, DependencyKind, Message, Metadata, MetadataCommand, Package, Target,
+};
 use std::{
     env,
-    io::{self, IsTerminal, Write},
+    io::{self, BufReader, IsTerminal, Write},
     path::{Path, PathBuf},
-    process::Command,
+    process::{Command, Stdio},
 };
+use usage_rs::{Args, Subcommands, ValueEnum};
 
-#[derive(Parser)]
-#[command(name = "solor", version, about)]
+/// Build and run Solor Cargo applications.
+#[derive(usage_rs::Cli)]
+#[usage(bin = program_name(), bin_spec = "solor", version, unknown_flags = "error", args_override_self = false)]
 struct Cli {
-    #[command(subcommand)]
+    #[usage(subcommand)]
     command: Action,
 }
 
-#[derive(Subcommand)]
+#[derive(Subcommands)]
 enum Action {
     /// Discover and run a Solor Cargo application.
     Run(Run),
@@ -42,73 +48,82 @@ enum Action {
 
 #[derive(Args)]
 struct Skills {
-    #[command(subcommand)]
+    #[usage(subcommand)]
     action: skills::Action,
 }
 
 #[derive(Args)]
 struct Android {
-    #[command(subcommand)]
+    #[usage(subcommand)]
     action: android::Action,
 }
 
 #[derive(Args)]
 struct Ios {
-    #[command(subcommand)]
+    #[usage(subcommand)]
     action: ios::Action,
 }
 
 #[derive(Args)]
+#[usage(unknown_flags = "error", args_override_self = false)]
 struct Run {
-    #[arg(value_enum)]
+    #[usage(value_enum)]
     platform: Option<Platform>,
-    #[command(flatten)]
+    #[usage(flatten)]
     build: BuildOptions,
-    #[command(flatten)]
+    #[usage(flatten)]
     android: AndroidAppOptions,
     /// Preferred Web port (default 8000). Uses a free port if occupied.
-    #[arg(long, value_name = "PORT")]
+    #[usage(long, value_name = "PORT")]
     port: Option<u16>,
     /// Serve the Web application without opening the default browser.
-    #[arg(long)]
+    #[usage(long)]
     no_open: bool,
     /// Use this connected Android device (ADB serial) or iOS device (UDID/name).
-    #[arg(long, conflicts_with_all = ["avd", "sim"])]
+    #[usage(long, conflicts("--avd", "--sim"))]
     device: Option<String>,
     /// Start or reuse this Android Virtual Device.
-    #[arg(long)]
+    #[usage(long)]
     avd: Option<String>,
     /// Start an Android Virtual Device without a window.
-    #[arg(long, conflicts_with = "device")]
+    #[usage(long, conflicts = "--device")]
     headless: bool,
     /// Follow application logs (Android logcat or iOS console).
-    #[arg(long)]
+    #[usage(long)]
     log: bool,
     /// Select an iOS / iPadOS Simulator by name or UDID.
-    #[arg(long, value_name = "NAME_OR_UDID")]
+    #[usage(long, value_name = "NAME_OR_UDID")]
     sim: Option<String>,
     /// Override the iOS CFBundleIdentifier declared in Cargo.toml.
-    #[arg(long, value_name = "ID")]
+    #[usage(long, value_name = "ID")]
     bundle_id: Option<String>,
     /// Code signing identity for physical iOS device deployment (e.g. "Apple Development: ...").
-    #[arg(long, value_name = "IDENTITY")]
+    #[usage(long, value_name = "IDENTITY")]
     sign_identity: Option<String>,
     /// Path to a `.mobileprovision` profile embedded for physical iOS device deployment.
-    #[arg(long, value_name = "PATH")]
+    #[usage(long, value_name = "PATH")]
     provisioning_profile: Option<PathBuf>,
     /// Optional `.entitlements` plist merged over profile-derived entitlements for iOS signing.
-    #[arg(long, value_name = "PATH")]
+    #[usage(long, value_name = "PATH")]
     entitlements: Option<PathBuf>,
 }
 
 #[derive(Args)]
 struct Build {
-    #[command(subcommand)]
+    #[usage(subcommand)]
     platform: BuildPlatform,
 }
 
-#[derive(Subcommand)]
+#[derive(Subcommands)]
 enum BuildPlatform {
+    /// Package a desktop application for the host system.
+    Desktop(desktop::Build),
+    /// Package Linux dir, tar.gz (default), deb, rpm, pkg.tar.zst or appimage.
+    Linux(desktop::Build),
+    /// Package Windows dir, zip (default) or setup via Inno Setup.
+    Windows(desktop::Build),
+    /// Package macOS app (default), zip or dmg.
+    Macos(desktop::Build),
     /// Export a static Web site using the release profile by default.
     Web(WebBuild),
     /// Build an Android APK or App Bundle without connecting a device.
@@ -118,78 +133,90 @@ enum BuildPlatform {
 }
 
 #[derive(Args)]
+#[usage(unknown_flags = "error", args_override_self = false)]
 struct IosBuild {
-    #[command(flatten)]
+    #[usage(flatten)]
     options: BuildOptions,
     /// Output format (`.app` bundle or signed `.ipa` archive for physical devices).
-    #[arg(long, value_enum, default_value = "app")]
+    #[usage(long, value_enum, default = "app")]
     format: ios::Format,
     /// Target destination (defaults to `device` for `.ipa` or signed builds, otherwise `simulator`).
-    #[arg(long, value_enum)]
+    #[usage(long, value_enum)]
     destination: Option<ios::Destination>,
     /// Override the iOS CFBundleIdentifier declared in Cargo.toml.
-    #[arg(long, value_name = "ID")]
+    #[usage(long, value_name = "ID")]
     bundle_id: Option<String>,
     /// Code signing identity passed to `codesign` (required for `.ipa`).
-    #[arg(long, value_name = "IDENTITY")]
+    #[usage(long, value_name = "IDENTITY")]
     sign_identity: Option<String>,
     /// Path to a `.mobileprovision` profile copied into the `.app` bundle (required for `.ipa`).
-    #[arg(long, value_name = "PATH")]
+    #[usage(long, value_name = "PATH")]
     provisioning_profile: Option<PathBuf>,
     /// Optional `.entitlements` plist merged over profile-derived entitlements during `codesign`.
-    #[arg(long, value_name = "PATH")]
+    #[usage(long, value_name = "PATH")]
     entitlements: Option<PathBuf>,
     /// Destination directory for the built `.app` or `.ipa`.
-    #[arg(long, value_name = "PATH")]
+    #[usage(long, value_name = "PATH")]
     out_dir: Option<PathBuf>,
 }
 
 #[derive(Args)]
+#[usage(unknown_flags = "error", args_override_self = false)]
 struct AndroidBuild {
-    #[command(flatten)]
+    #[usage(flatten)]
     options: BuildOptions,
     /// Android ABIs to package (defaults to the host ABI for debug, both for release).
-    #[arg(long, value_enum, value_delimiter = ',')]
+    #[usage(long, value_enum, delimiter = ',')]
     abi: Vec<android::Abi>,
     /// Output format. App Bundles require --release.
-    #[arg(long, value_enum, default_value = "apk")]
+    #[usage(long, value_enum, default = "apk")]
     format: android::Format,
-    #[command(flatten)]
+    #[usage(flatten)]
     app: AndroidAppOptions,
     /// Keystore for signing a release artifact.
-    #[arg(long, value_name = "PATH", requires_all = ["key_alias", "release"])]
+    #[usage(long, value_name = "PATH", requires = "--key-alias")]
     keystore: Option<PathBuf>,
     /// Signing key alias in the release keystore.
-    #[arg(long, requires = "keystore")]
+    #[usage(long, requires = "--keystore")]
     key_alias: Option<String>,
     /// Destination directory for the built artifact.
-    #[arg(long, value_name = "PATH")]
+    #[usage(long, value_name = "PATH")]
     out_dir: Option<PathBuf>,
 }
 
 #[derive(Args)]
 struct AndroidAppOptions {
     /// Override the Android application ID declared in the selected package's Cargo.toml.
-    #[arg(long)]
+    #[usage(long)]
     application_id: Option<String>,
     /// Android version code (defaults to 1).
-    #[arg(long, value_parser = clap::value_parser!(i32).range(1..))]
+    #[usage(long)]
     version_code: Option<i32>,
     /// Android launcher label (defaults to the Cargo target name).
-    #[arg(long)]
+    #[usage(long)]
     app_name: Option<String>,
     /// Minimum Android API level (defaults to 26).
-    #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
+    #[usage(long)]
     min_sdk: Option<u32>,
     /// Target Android API level (defaults to 36).
-    #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
+    #[usage(long)]
     target_sdk: Option<u32>,
     /// Compile SDK, for example 36.1 (defaults to a compatible installed SDK).
-    #[arg(long)]
+    #[usage(long)]
     compile_sdk: Option<android::SdkVersion>,
 }
 
 impl AndroidAppOptions {
+    fn validate(&self) -> Result<()> {
+        ensure!(
+            self.version_code.is_none_or(|code| code > 0),
+            "--version-code must be positive"
+        );
+        ensure!(self.min_sdk != Some(0), "--min-sdk must be positive");
+        ensure!(self.target_sdk != Some(0), "--target-sdk must be positive");
+        Ok(())
+    }
+
     fn is_specified(&self) -> bool {
         self.application_id.is_some()
             || self.version_code.is_some()
@@ -201,32 +228,33 @@ impl AndroidAppOptions {
 }
 
 #[derive(Args)]
+#[usage(unknown_flags = "error", args_override_self = false)]
 struct WebBuild {
-    #[command(flatten)]
+    #[usage(flatten)]
     options: BuildOptions,
     /// Destination directory for the generated static site.
-    #[arg(long, value_name = "PATH")]
+    #[usage(long, value_name = "PATH")]
     out_dir: Option<PathBuf>,
 }
 
 #[derive(Args, Clone)]
 struct BuildOptions {
-    #[command(flatten)]
+    #[usage(flatten)]
     project: Project,
     /// Build with the Cargo release profile.
-    #[arg(long)]
+    #[usage(long)]
     release: bool,
     /// Use a specific Cargo build profile with the project's settings.
-    #[arg(long, value_name = "PROFILE", conflicts_with = "release")]
+    #[usage(long, value_name = "PROFILE", conflicts = "--release")]
     profile: Option<String>,
     /// Select the Web renderer at startup. GPU requests fall back to CPU if unavailable.
-    #[arg(long, value_enum)]
+    #[usage(long, value_enum)]
     renderer: Option<WebRenderer>,
     /// Path to the matching wasm-bindgen executable.
-    #[arg(long, value_name = "PATH")]
+    #[usage(long, value_name = "PATH")]
     wasm_bindgen: Option<PathBuf>,
     /// Emit annotated pages as WebAssembly modules loaded on first use.
-    #[arg(long)]
+    #[usage(long)]
     split_pages: bool,
 }
 
@@ -237,16 +265,19 @@ enum WebRenderer {
 }
 
 #[derive(Args)]
+#[usage(unknown_flags = "error", args_override_self = false)]
 struct Doctor {
-    #[arg(value_enum, default_value = "web")]
+    #[usage(value_enum, default = "web")]
     platform: DoctorPlatform,
-    #[command(flatten)]
+    #[usage(flatten)]
     project: Project,
+    #[usage(flatten)]
+    desktop: desktop::Options,
     /// Path to the wasm-bindgen executable to check.
-    #[arg(long, value_name = "PATH")]
+    #[usage(long, value_name = "PATH")]
     wasm_bindgen: Option<PathBuf>,
     /// Android ABIs to check (defaults to the host ABI).
-    #[arg(long, value_enum, value_delimiter = ',')]
+    #[usage(long, value_enum, delimiter = ',')]
     abi: Vec<android::Abi>,
 }
 
@@ -254,6 +285,9 @@ struct Doctor {
 enum DoctorPlatform {
     Web,
     Desktop,
+    Linux,
+    Windows,
+    Macos,
     Android,
     Ios,
 }
@@ -261,25 +295,25 @@ enum DoctorPlatform {
 #[derive(Args, Clone)]
 struct Project {
     /// Select a workspace package.
-    #[arg(short, long)]
+    #[usage(short, long)]
     package: Option<String>,
     /// Select a Cargo binary target.
-    #[arg(long, conflicts_with = "example")]
+    #[usage(long, conflicts = "--example")]
     bin: Option<String>,
     /// Select a Cargo example target.
-    #[arg(long)]
+    #[usage(long)]
     example: Option<String>,
     /// Path to the project's Cargo manifest.
-    #[arg(long, value_name = "PATH")]
+    #[usage(long, value_name = "PATH")]
     manifest_path: Option<PathBuf>,
     /// Enable Cargo features for the selected package.
-    #[arg(short = 'F', long, value_name = "FEATURES")]
+    #[usage(short = 'F', long, value_name = "FEATURES")]
     features: Vec<String>,
     /// Use Cargo's offline mode.
-    #[arg(long)]
+    #[usage(long)]
     offline: bool,
     /// Require the project lockfile to stay unchanged.
-    #[arg(long)]
+    #[usage(long)]
     locked: bool,
 }
 
@@ -305,28 +339,33 @@ impl Project {
         command.other_options(flags);
         command
     }
-}
 
-impl BuildOptions {
     fn cargo(&self, command: &str, package: &Package) -> Command {
         let mut cargo = Command::new(env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
         cargo
             .arg(command)
             .arg("--manifest-path")
             .arg(&package.manifest_path);
-        if self.project.locked {
+        if self.locked {
             cargo.arg("--locked");
         }
+        if self.offline {
+            cargo.arg("--offline");
+        }
+        for features in &self.features {
+            cargo.args(["--features", features]);
+        }
+        cargo
+    }
+}
+
+impl BuildOptions {
+    fn cargo(&self, command: &str, package: &Package) -> Command {
+        let mut cargo = self.project.cargo(command, package);
         if let Some(profile) = &self.profile {
             cargo.args(["--profile", profile]);
         } else if self.release {
             cargo.arg("--release");
-        }
-        if self.project.offline {
-            cargo.arg("--offline");
-        }
-        for features in &self.project.features {
-            cargo.args(["--features", features]);
         }
         cargo
     }
@@ -358,36 +397,79 @@ struct Choice<'a> {
     platform: Platform,
 }
 
-/// Runs the Solor command line in standalone or Cargo subcommand mode.
-pub fn run_cli() -> Result<()> {
-    use clap::{CommandFactory, FromArgMatches};
+impl Choice<'_> {
+    fn build_executable(self, cargo: &mut Command) -> Result<PathBuf> {
+        let mut child = cargo
+            .args(cargo_target_args(self.target))
+            .arg("--message-format=json-render-diagnostics")
+            .stdout(Stdio::piped())
+            .spawn()
+            .context("starting Cargo build")?;
+        let stdout = child.stdout.take().context("capturing Cargo artifacts")?;
+        let mut executable = None;
+        for message in Message::parse_stream(BufReader::new(stdout)) {
+            if let Message::CompilerArtifact(artifact) =
+                message.context("reading Cargo artifacts")?
+                && artifact.package_id == self.package.id
+                && artifact.target.name == self.target.name
+                && artifact.target.kind == self.target.kind
+                && let Some(path) = artifact.executable
+            {
+                executable = Some(path.into_std_path_buf());
+            }
+        }
+        let status = child.wait().context("waiting for Cargo build")?;
+        ensure!(status.success(), "Cargo build exited with {status}");
+        executable
+            .with_context(|| format!("Cargo did not emit an executable for {}", self.target.name))
+    }
+}
 
-    let mut args: Vec<_> = env::args_os().collect();
-    let mut command = Cli::command();
-    if args
-        .first()
-        .and_then(|arg| Path::new(arg).file_stem())
+fn program_name() -> &'static str {
+    if env::args_os()
+        .next()
+        .as_deref()
+        .and_then(|p| Path::new(p).file_stem())
         .is_some_and(|name| name == "cargo-solor")
     {
-        command = command.name("cargo solor").bin_name("cargo solor");
-        // Cargo passes its external subcommand name as the first argument.
-        if args.get(1).is_some_and(|arg| arg == "solor") {
-            args.remove(1);
-        }
+        "cargo solor"
+    } else {
+        "solor"
     }
-    let cli =
-        Cli::from_arg_matches(&command.get_matches_from(args)).unwrap_or_else(|error| error.exit());
+}
+
+/// Runs the Solor command line in standalone or Cargo subcommand mode.
+pub fn run_cli() -> Result<()> {
+    use usage_rs::embedded::Outcome;
+
+    let args: Vec<_> = env::args_os().skip(1).collect();
+    // Cargo passes the external subcommand name as the first argument.
+    let args = match args.as_slice() {
+        [name, rest @ ..] if name == "solor" && program_name() == "cargo solor" => rest,
+        args => args,
+    };
+    let cli = match Cli::embedded_outcome(args) {
+        Outcome::Parsed(cli) => cli,
+        Outcome::Exit(exit) => {
+            if exit.stderr {
+                eprint!("{}", exit.text);
+            } else {
+                print!("{}", exit.text);
+            }
+            std::process::exit(exit.code);
+        }
+    };
     match cli.command {
         Action::Run(options) => run(options),
-        Action::Build(Build {
-            platform: BuildPlatform::Web(options),
-        }) => build_web(options),
-        Action::Build(Build {
-            platform: BuildPlatform::Android(options),
-        }) => build_android(options),
-        Action::Build(Build {
-            platform: BuildPlatform::Ios(options),
-        }) => build_ios(options),
+        Action::Build(build) => match build.platform {
+            BuildPlatform::Desktop(options) => desktop::build(options, env::consts::OS),
+            BuildPlatform::Linux(options) => desktop::build(options, "linux"),
+            BuildPlatform::Windows(options) => desktop::build(options, "windows"),
+            BuildPlatform::Macos(options) => desktop::build(options, "macos"),
+            BuildPlatform::Web(options) => build_web(options),
+            BuildPlatform::Android(options) => build_android(options),
+            BuildPlatform::Ios(options) => build_ios(options),
+        },
         Action::Doctor(options) => doctor(options),
         Action::Android(options) => android::run(options.action),
         Action::Ios(options) => ios::run(options.action),
@@ -396,6 +478,7 @@ pub fn run_cli() -> Result<()> {
 }
 
 fn run(options: Run) -> Result<()> {
+    options.android.validate()?;
     let ios_flags = options.sim.is_some()
         || options.bundle_id.is_some()
         || options.sign_identity.is_some()
@@ -434,6 +517,10 @@ fn run(options: Run) -> Result<()> {
         "the chosen platform does not support the specified platform options"
     );
     let platform = options.platform.or(implied);
+    ensure!(
+        platform != Some(Platform::Desktop) || desktop_available(),
+        "running a desktop application requires a desktop session (Wayland on Linux)"
+    );
     let metadata = options
         .build
         .project
@@ -453,7 +540,10 @@ fn run(options: Run) -> Result<()> {
         Platform::Ios => ios::run_app(&options, choice, &metadata),
         Platform::Desktop => {
             let mut command = options.build.cargo("run", choice.package);
-            if let Some(id) = configured_application_id(choice.package)? {
+            command.env("SOLOR_RESOURCE_DIR", desktop::package_dir(choice.package)?);
+            if let Some(id) =
+                configured_application_id(choice.package, &[env::consts::OS, "desktop"])?
+            {
                 command.env("SOLOR_APPLICATION_ID", id);
             } else {
                 command.env_remove("SOLOR_APPLICATION_ID");
@@ -468,17 +558,22 @@ fn run(options: Run) -> Result<()> {
     }
 }
 
-fn configured_application_id(package: &Package) -> Result<Option<&str>> {
-    package
-        .metadata
-        .pointer("/solor/application-id")
+fn configured_application_id<'a>(
+    package: &'a Package,
+    overrides: &[&str],
+) -> Result<Option<&'a str>> {
+    let solor = &package.metadata["solor"];
+    overrides
+        .iter()
+        .find_map(|key| solor[*key].get("application-id"))
+        .or_else(|| solor.get("application-id"))
         .map(|value| {
             let id = value
                 .as_str()
-                .context("application-id under [package.metadata.solor] must be a string")?;
+                .context("Solor application-id must be a string")?;
             ensure!(
                 !id.trim().is_empty() && !id.contains('\0'),
-                "application-id under [package.metadata.solor] must be nonempty and contain no null bytes"
+                "Solor application-id must be nonempty and contain no null bytes"
             );
             Ok(id)
         })
@@ -516,6 +611,11 @@ fn build_web(mut options: WebBuild) -> Result<()> {
 }
 
 fn build_android(options: AndroidBuild) -> Result<()> {
+    options.app.validate()?;
+    ensure!(
+        options.keystore.is_none() || options.options.release,
+        "--keystore requires --release"
+    );
     anyhow::ensure!(
         options.options.renderer.is_none()
             && options.options.wasm_bindgen.is_none()
@@ -579,16 +679,37 @@ fn select<'a>(
 }
 
 fn doctor(options: Doctor) -> Result<()> {
-    let platform = match options.platform {
-        DoctorPlatform::Web => Platform::Web,
-        DoctorPlatform::Desktop => Platform::Desktop,
+    ensure!(
+        matches!(options.platform, DoctorPlatform::Web) || options.wasm_bindgen.is_none(),
+        "--wasm-bindgen requires doctor web"
+    );
+    ensure!(
+        matches!(options.platform, DoctorPlatform::Android) || options.abi.is_empty(),
+        "--abi requires doctor android"
+    );
+    if matches!(
+        options.platform,
+        DoctorPlatform::Web | DoctorPlatform::Android | DoctorPlatform::Ios
+    ) {
+        ensure!(
+            options.desktop == desktop::Options::default(),
+            "desktop packaging options require a desktop platform"
+        );
+    }
+    let system = match options.platform {
+        DoctorPlatform::Web => None,
         DoctorPlatform::Android => return android::doctor(&options.abi),
-        DoctorPlatform::Ios => {
-            ensure!(options.abi.is_empty(), "--abi requires doctor android");
-            return ios::doctor();
-        }
+        DoctorPlatform::Ios => return ios::doctor(),
+        DoctorPlatform::Desktop => Some(env::consts::OS),
+        DoctorPlatform::Linux => Some("linux"),
+        DoctorPlatform::Windows => Some("windows"),
+        DoctorPlatform::Macos => Some("macos"),
     };
-    ensure!(options.abi.is_empty(), "--abi requires doctor android");
+    let platform = if system.is_some() {
+        Platform::Desktop
+    } else {
+        Platform::Web
+    };
     let metadata = options
         .project
         .metadata(None)
@@ -608,15 +729,15 @@ fn doctor(options: Doctor) -> Result<()> {
             continue;
         }
         println!("{} ({})", choice.platform.label(), choice.package.name);
-        if choice.platform == Platform::Web {
+        if let Some(system) = system {
+            desktop::doctor(choice, &options.desktop, system, options.project.offline)?;
+        } else {
             let dependencies = web::dependencies(&options.project, choice.package, choice.target)?;
             ready &= toolchain::WebTools::inspect(
                 &dependencies.bindgen_version,
                 options.wasm_bindgen.as_deref(),
             )
             .report();
-        } else {
-            println!("  Ready: native desktop host");
         }
     }
     ensure!(
@@ -631,7 +752,7 @@ fn discover<'a>(
     project: &Project,
     selected: Option<Platform>,
 ) -> Vec<Choice<'a>> {
-    let desktop = desktop_available();
+    let desktop = selected == Some(Platform::Desktop) || desktop_available();
     let mut choices = Vec::new();
     let packages = if project.package.is_some() {
         metadata.workspace_packages()

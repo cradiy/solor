@@ -36,7 +36,7 @@ pub use file_picker::{
     pick_files,
 };
 pub use logging::init_logging;
-pub use resources::{observe_memory_trim, observe_thermal_state, thermal_state};
+pub use resources::{observe_memory_trim, observe_thermal_state, resource_dir, thermal_state};
 pub use sharing::{
     IncomingShares, ReceivedShare, ShareOptions, incoming_shares, open_file_with_system, share,
 };
@@ -231,6 +231,7 @@ pub async fn rasterize_svg(svg: &str, width: u32, height: u32) -> Result<solor::
         target_os = "linux",
         target_os = "macos",
         target_os = "ios",
+        target_os = "windows",
         target_os = "android"
     ))]
     {
@@ -240,6 +241,7 @@ pub async fn rasterize_svg(svg: &str, width: u32, height: u32) -> Result<solor::
         target_os = "linux",
         target_os = "macos",
         target_os = "ios",
+        target_os = "windows",
         target_os = "android",
         all(target_arch = "wasm32", target_os = "unknown")
     )))]
