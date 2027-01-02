@@ -1,8 +1,11 @@
+mod entry;
+
 use super::{App, Format, copy, run, set_mode, stage_file};
 use anyhow::{Context, Result, bail, ensure};
 use flate2::{Compression, write::GzEncoder};
 use serde::Deserialize;
 use std::{
+    collections::BTreeMap,
     env, fs,
     io::{BufWriter, Read, Write},
     path::{Path, PathBuf},
@@ -11,9 +14,38 @@ use std::{
 
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
-pub(super) struct Config {
+pub(super) struct Settings {
+    desktop_file: Option<PathBuf>,
+    generic_name: Option<String>,
+    comment: Option<String>,
+    icon_name: Option<String>,
     categories: Vec<String>,
+    keywords: Vec<String>,
+    mime_types: Vec<String>,
+    url_schemes: Vec<String>,
+    args: Vec<String>,
+    terminal: bool,
+    try_exec: Option<String>,
+    working_directory: Option<String>,
+    no_display: Option<bool>,
+    only_show_in: Vec<String>,
+    not_show_in: Vec<String>,
+    startup_notify: Option<bool>,
+    startup_wm_class: Option<String>,
+    dbus_activatable: Option<bool>,
+    prefers_non_default_gpu: Option<bool>,
+    single_main_window: Option<bool>,
+    locales: BTreeMap<String, entry::Locale>,
+    actions: Vec<entry::Action>,
+    desktop_keys: BTreeMap<String, entry::Extra>,
     release: Option<u32>,
+    dependencies: Dependencies,
+}
+
+pub(super) struct Config {
+    desktop_entry: String,
+    icon_path: Option<PathBuf>,
+    release: u32,
     dependencies: Dependencies,
 }
 
@@ -32,30 +64,22 @@ fn appimagetool() -> Command {
     command
 }
 
-pub(super) fn check(app: &App<'_>, config: &Config, offline: bool) -> Result<()> {
-    ensure!(
-        config.release != Some(0),
-        "Linux package release must be positive"
-    );
-    for category in &config.categories {
-        ensure!(
-            !category.is_empty()
-                && category
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b == b'-'),
-            "invalid desktop category: {category:?}"
-        );
-    }
-    let deps = &config.dependencies;
+pub(super) fn resolve(app: &App<'_>, settings: Settings, offline: bool) -> Result<Config> {
+    let release = settings.release.unwrap_or(1);
+    ensure!(release > 0, "Linux package release must be positive");
+    let (desktop_entry, icon_name) = entry::resolve(app, &settings)?;
+    let deps = &settings.dependencies;
     for dependency in deps.deb.iter().chain(&deps.rpm).chain(&deps.arch) {
         ensure!(
             !dependency.trim().is_empty() && !dependency.contains(char::is_control),
             "invalid package dependency: {dependency:?}"
         );
     }
-    if let Some(icon) = &app.icon {
-        icon_size(icon)?;
-    }
+    let icon_path = app
+        .icon
+        .as_deref()
+        .map(|source| icon_path(source, icon_name.as_deref().unwrap_or(&app.id)))
+        .transpose()?;
     for format in &app.formats {
         let mut command = match format {
             Format::Dir | Format::TarGz => continue,
@@ -93,7 +117,12 @@ pub(super) fn check(app: &App<'_>, config: &Config, offline: bool) -> Result<()>
             String::from_utf8_lossy(&version.stderr)
         );
     }
-    Ok(())
+    Ok(Config {
+        desktop_entry,
+        icon_path,
+        release,
+        dependencies: settings.dependencies,
+    })
 }
 
 fn check_elf(path: &Path, arch: &str) -> Result<()> {
@@ -110,17 +139,21 @@ fn check_elf(path: &Path, arch: &str) -> Result<()> {
     Ok(())
 }
 
-fn icon_size(path: &Path) -> Result<String> {
-    match path.extension().and_then(|ext| ext.to_str()) {
-        Some("svg") => {
+fn icon_path(path: &Path, name: &str) -> Result<PathBuf> {
+    let extension = path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .unwrap_or_default();
+    let size = match extension {
+        "svg" => {
             ensure!(
                 fs::read_to_string(path)?.contains("<svg"),
                 "invalid SVG icon: {}",
                 path.display()
             );
-            Ok("scalable".into())
+            "scalable".into()
         }
-        Some("png") => {
+        "png" => {
             let mut header = [0; 24];
             fs::File::open(path)?.read_exact(&mut header)?;
             let width = u32::from_be_bytes(header[16..20].try_into()?);
@@ -131,10 +164,14 @@ fn icon_size(path: &Path) -> Result<String> {
                 "expected a square PNG icon: {}",
                 path.display()
             );
-            Ok(format!("{width}x{width}"))
+            format!("{width}x{width}")
         }
         _ => bail!("Linux icons must be SVG or PNG: {}", path.display()),
-    }
+    };
+    Ok(PathBuf::from("share/icons/hicolor")
+        .join(size)
+        .join("apps")
+        .join(format!("{name}.{extension}")))
 }
 
 struct Payload<'a> {
@@ -142,9 +179,7 @@ struct Payload<'a> {
     app: &'a App<'a>,
     config: &'a Config,
     package: String,
-    release: u32,
     size: u64,
-    icon: Option<PathBuf>,
     desktop: PathBuf,
 }
 
@@ -162,47 +197,18 @@ impl<'a> Payload<'a> {
                 false,
             )?;
         }
-        let mut icon = None;
-        if let Some(source) = &app.icon {
-            let path = PathBuf::from("share/icons/hicolor")
-                .join(icon_size(source)?)
-                .join("apps")
-                .join(format!(
-                    "{}.{}",
-                    app.id,
-                    source.extension().unwrap_or_default().to_string_lossy()
-                ));
-            size += copy(source, &usr.join(&path), false)?;
-            icon = Some(path);
+        if let (Some(source), Some(path)) = (&app.icon, &config.icon_path) {
+            size += copy(source, &usr.join(path), false)?;
         }
-        let categories = if config.categories.is_empty() {
-            "Utility".into()
-        } else {
-            config.categories.join(";")
-        };
-        let entry = format!(
-            "[Desktop Entry]\nType=Application\nName={}\nComment={}\nExec=env SOLOR_APPLICATION_ID={} {}\nIcon={}\nTerminal=false\nCategories={categories};\n",
-            app.name.replace('\\', "\\\\"),
-            app.summary.replace('\\', "\\\\"),
-            app.id,
-            app.binary,
-            if icon.is_some() {
-                &app.id
-            } else {
-                "application-x-executable"
-            }
-        );
         let desktop = PathBuf::from(format!("share/applications/{}.desktop", app.id));
-        stage_file(&usr.join(&desktop), &entry)?;
-        size += entry.len() as u64;
+        stage_file(&usr.join(&desktop), &config.desktop_entry)?;
+        size += config.desktop_entry.len() as u64;
         Ok(Self {
             usr,
             app,
             config,
             package,
-            release: config.release.unwrap_or(1),
             size,
-            icon,
             desktop,
         })
     }
@@ -224,7 +230,7 @@ impl<'a> Payload<'a> {
         let metadata = root.join("DEBIAN");
         let mut control = format!(
             "Package: {name}\nVersion: {version}-{}\nArchitecture: {arch}\nMaintainer: {}\nInstalled-Size: {}\nDescription: {}\n",
-            self.release,
+            self.config.release,
             app.maintainer,
             self.size.div_ceil(1024),
             app.summary
@@ -236,7 +242,10 @@ impl<'a> Payload<'a> {
             ));
         }
         stage_file(&metadata.join("control"), control)?;
-        let dest = work.join(format!("{name}_{version}-{}_{arch}.deb", self.release));
+        let dest = work.join(format!(
+            "{name}_{version}-{}_{arch}.deb",
+            self.config.release
+        ));
         run(Command::new("dpkg-deb")
             .args(["--root-owner-group", "--build"])
             .arg(&root)
@@ -259,7 +268,7 @@ impl<'a> Payload<'a> {
         let escape = |value: &str| value.replace('%', "%%");
         let mut spec = format!(
             "Name: {name}\nVersion: {version}\nRelease: {}\nSummary: {}\nLicense: {}\nPackager: {}\n",
-            self.release,
+            self.config.release,
             escape(&app.summary),
             escape(app.license),
             escape(&app.maintainer)
@@ -273,7 +282,7 @@ impl<'a> Payload<'a> {
             app.binary,
             self.desktop.display()
         ));
-        if let Some(icon) = &self.icon {
+        if let Some(icon) = &self.config.icon_path {
             spec.push_str(&format!("/usr/{}\n", icon.display()));
         }
         if app.license_file.is_some() {
@@ -302,7 +311,10 @@ impl<'a> Payload<'a> {
                 "_rpmfilename package.rpm",
             ])
             .arg(path))?;
-        let dest = work.join(format!("{name}-{version}-{}.{arch}.rpm", self.release));
+        let dest = work.join(format!(
+            "{name}-{version}-{}.{arch}.rpm",
+            self.config.release
+        ));
         fs::copy(top.join("RPMS/package.rpm"), &dest).context("collecting RPM")?;
         Ok(dest)
     }
@@ -318,7 +330,7 @@ impl<'a> Payload<'a> {
         };
         let mut info = format!(
             "pkgname = {name}\npkgbase = {name}\nxdata = pkgtype=pkg\npkgver = {version}-{}\npkgdesc = {}\nurl = {}\nbuilddate = {date}\npackager = {}\nsize = {}\narch = {arch}\nlicense = {}\n",
-            self.release, app.summary, app.url, app.maintainer, self.size, app.license
+            self.config.release, app.summary, app.url, app.maintainer, self.size, app.license
         );
         for dependency in &self.config.dependencies.arch {
             info.push_str(&format!("depend = {dependency}\n"));
@@ -340,7 +352,7 @@ impl<'a> Payload<'a> {
         set_mode(&root.join(".MTREE"), 0o644)?;
         let dest = work.join(format!(
             "{name}-{version}-{}-{arch}.pkg.tar.zst",
-            self.release
+            self.config.release
         ));
         run(Command::new("bsdtar")
             .current_dir(&root)
@@ -366,7 +378,11 @@ impl<'a> Payload<'a> {
             ),
         )?;
         set_mode(&launcher, 0o755)?;
-        let icon = self.icon.as_ref().context("missing AppImage icon")?;
+        let icon = self
+            .config
+            .icon_path
+            .as_ref()
+            .context("missing AppImage icon")?;
         for path in [&self.desktop, icon] {
             fs::copy(
                 self.usr.join(path),

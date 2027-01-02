@@ -1,4 +1,5 @@
 use super::{app_project::GradleProject, build::property, manifest::write_changed};
+use crate::associations::{valid_mime_type, valid_scheme};
 use anyhow::{Context, Result, ensure};
 use cargo_metadata::Package;
 use serde_json::Value;
@@ -206,7 +207,7 @@ impl AppConfig {
                             .as_str()
                             .context("Android share-mime-types requires MIME type strings")?;
                         ensure!(
-                            share_mime_type(mime),
+                            valid_mime_type(mime),
                             "invalid Android share MIME type {mime:?}"
                         );
                         app.share_mime_types.insert(mime.to_ascii_lowercase());
@@ -609,13 +610,6 @@ fn xml_attribute(value: &str) -> String {
         .replace('<', "&lt;")
 }
 
-fn valid_scheme(scheme: &str) -> bool {
-    scheme.starts_with(|ch: char| ch.is_ascii_alphabetic())
-        && scheme
-            .bytes()
-            .all(|ch| ch.is_ascii_alphanumeric() || b"+.-".contains(&ch))
-}
-
 fn valid_link_host(host: &str) -> bool {
     if let Some(ipv6) = host
         .strip_prefix('[')
@@ -629,19 +623,6 @@ fn valid_link_host(host: &str) -> bool {
             .unwrap_or(host)
             .bytes()
             .all(|ch| ch.is_ascii_alphanumeric() || b"-._".contains(&ch))
-}
-
-fn share_mime_type(mime: &str) -> bool {
-    let token = |part: &str| {
-        !part.is_empty()
-            && part
-                .bytes()
-                .all(|ch| ch.is_ascii_alphanumeric() || b"!#$%&'+-.^_`|~".contains(&ch))
-    };
-    mime == "*/*"
-        || mime
-            .split_once('/')
-            .is_some_and(|(kind, subtype)| token(kind) && (subtype == "*" || token(subtype)))
 }
 
 impl FeatureManifest {

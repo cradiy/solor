@@ -258,6 +258,42 @@ Use package-relative paths for icons and resources. List only the files and dire
 - Windows installs per user by default. Use `install-scope = "machine"` for an elevated system installation. The ICO file is used by the installer and shortcut. To embed an icon into the executable itself, configure it in the application build.
 - macOS uses a reverse-DNS application ID and ad hoc signing by default. Set `sign-identity` under `[package.metadata.solor.macos]` for runtime-hardened, timestamped application signing. Notarize separately before public distribution.
 
+### Linux desktop entries
+
+Linux packages include `share/applications/<application-id>.desktop`. The generated launcher and each action invoke the selected Cargo executable with `SOLOR_APPLICATION_ID` set. Add the fields your application handles to its existing Linux table.
+
+```toml
+[package.metadata.solor.linux]
+generic-name = "Text Editor"
+comment = "Write and organize notes"
+keywords = ["memo", "markdown"]
+mime-types = ["text/plain", "text/markdown"]
+url-schemes = ["notes"]
+args = ["--open", "%U"]
+startup-wm-class = "Notes"
+
+[package.metadata.solor.linux.locales.fr]
+name = "Carnet"
+keywords = ["texte", "écrire"]
+
+[[package.metadata.solor.linux.actions]]
+id = "new-note"
+name = "New note"
+localized-names = { fr = "Nouvelle note" }
+icon = "document-new"
+args = ["--new"]
+
+[package.metadata.solor.linux.desktop-keys]
+X-GNOME-UsesNotifications = true
+```
+
+- Pass one argument per item. Solor quotes literals. Use one standalone `%f` or `%F` for a file or file list, or `%u` or `%U` for a URL or URL list. The [other supported field codes](https://specifications.freedesktop.org/desktop-entry/latest/exec-variables.html) are `%i`, `%c` and `%k`. Each action has independent arguments.
+- `url-schemes` adds `x-scheme-handler/<scheme>` to `MimeType`. Handle incoming arguments in the application. Actions appear in declaration order and require unique IDs using ASCII letters, digits or hyphens.
+- Localize `name`, `comment`, `generic-name` and `keywords` under `locales.<locale>`. Supply defaults for localized fields. Put each keyword in its own array item.
+- Other [desktop keys](https://specifications.freedesktop.org/desktop-entry/latest/recognized-keys.html) include strings `try-exec` and `working-directory`, lists `only-show-in` or `not-show-in`, and booleans `terminal`, `no-display`, `startup-notify`, `dbus-activatable`, `prefers-non-default-gpu` and `single-main-window`. Enable D-Bus activation only if the app provides the corresponding service. Use `desktop-keys` for vendor-prefixed `X-` strings, booleans and string lists.
+- For an existing launcher, set `desktop-file = "packaging/notes.desktop"` relative to the package under `[package.metadata.solor.linux]`. It replaces all generated fields, including `Exec`. Use `Exec=env SOLOR_APPLICATION_ID=com.example.notes notes %F` to keep the generated launcher's Wayland identity.
+- `icon` points to a file. `icon-name` sets the generated launcher's theme name. Bundled icons use the launcher's main `Icon` name. AppImage requires a name without a path or extension.
+
 ## Web metadata (`[package.metadata.solor.web]`)
 
 Read by `solor run web` and `solor build web`. All paths are relative to the selected package's directory.

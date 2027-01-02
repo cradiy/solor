@@ -188,10 +188,9 @@ impl<'a> App<'a> {
         let platform = Value::Object(platform);
         let backend = match system {
             "linux" => {
-                let config = serde_json::from_value(platform)
+                let settings = serde_json::from_value(platform)
                     .context("reading [package.metadata.solor.linux]")?;
-                linux::check(&app, &config, offline)?;
-                Backend::Linux(config)
+                Backend::Linux(linux::resolve(&app, settings, offline)?)
             }
             "windows" => {
                 let config = serde_json::from_value(platform)
@@ -305,7 +304,7 @@ fn architecture(target: Option<&str>, system: &str) -> Result<String> {
         .to_owned())
 }
 
-fn source_path(root: &Path, relative: &Path) -> Result<PathBuf> {
+pub(super) fn source_path(root: &Path, relative: &Path) -> Result<PathBuf> {
     let mut path = root.to_owned();
     for component in relative.components() {
         match component {

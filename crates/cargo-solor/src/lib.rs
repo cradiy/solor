@@ -2,6 +2,7 @@
 
 mod android;
 mod apple;
+mod associations;
 mod desktop;
 mod ios;
 mod server;

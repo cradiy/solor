@@ -154,6 +154,111 @@ fn desktop_export_uses_the_selected_example_and_preserves_resource_paths() -> Re
     Ok(())
 }
 
+#[cfg(target_os = "linux")]
+fn linux_export(root: &Path, settings: &str) -> Result<std::path::PathBuf> {
+    use std::io::Write;
+    let mut manifest = fs::OpenOptions::new()
+        .append(true)
+        .open(root.join("Cargo.toml"))?;
+    writeln!(manifest, "[package.metadata.solor.linux]\n{settings}")?;
+    let output = cli(root)
+        .args([
+            "build",
+            "linux",
+            "--example",
+            "notes",
+            "-F",
+            "canvas,extra",
+            "--offline",
+            "--out-dir",
+            "dist",
+        ])
+        .output()?;
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    Ok(root.join(format!("dist/notes-1.2.3-linux-{}", std::env::consts::ARCH)))
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn linux_generates_localized_launchers_with_independent_actions() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    project(dir.path())?;
+    let dist = linux_export(
+        dir.path(),
+        r#"
+args = ["--open", 'Draft "A" 50%', "%U"]
+mime-types = ["text/plain", "x-scheme-handler/notes"]
+url-schemes = ["Notes", "notes-dev"]
+keywords = ["memo", "text"]
+[package.metadata.solor.linux.locales.fr]
+name = "Carnet"
+keywords = ["texte", "écrire"]
+[[package.metadata.solor.linux.actions]]
+id = "New"
+name = "New note"
+localized-names = { fr = "Nouvelle note" }
+args = ["--new"]
+"#,
+    )?;
+    let entry = fs::read_to_string(dist.join("share/applications/dev.example.Notes.desktop"))?;
+    let (launcher, action) = entry.split_once("\n[Desktop Action New]\n").unwrap();
+    assert!(launcher.contains(
+        r#"Exec=env SOLOR_APPLICATION_ID=dev.example.Notes notes --open "Draft \\"A\\" 50%%" %U"#
+    ));
+    assert!(
+        launcher
+            .contains("MimeType=text/plain;x-scheme-handler/notes;x-scheme-handler/notes-dev;\n")
+    );
+    assert!(launcher.contains("Name[fr]=Carnet\n"));
+    assert!(launcher.contains("Keywords[fr]=texte;écrire;\n"));
+    assert!(launcher.contains("Actions=New;\n"));
+    assert!(action.contains("Name[fr]=Nouvelle note\n"));
+    assert!(action.contains("Exec=env SOLOR_APPLICATION_ID=dev.example.Notes notes --new\n"));
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn linux_preserves_custom_desktop_actions_and_file_associations() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    project(root)?;
+    let icon = r#"<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"/>"#;
+    fs::write(root.join("assets/logo.svg"), icon)?;
+    let entry = r#"[Desktop Entry]
+Type=Application
+Name=Field Notes
+Name[fr]=Carnet de terrain
+Exec=notes --open %F
+Icon=field-notes
+MimeType=text/plain;
+Actions=New;
+
+[Desktop Action New]
+Name=New note
+Exec=notes --new
+Icon=document-new
+"#;
+    fs::write(root.join("assets/notes.desktop"), entry)?;
+    let dist = linux_export(
+        root,
+        "desktop-file = 'assets/notes.desktop'\nicon = 'assets/logo.svg'",
+    )?;
+    assert_eq!(
+        fs::read_to_string(dist.join("share/applications/dev.example.Notes.desktop"))?,
+        entry
+    );
+    assert_eq!(
+        fs::read_to_string(dist.join("share/icons/hicolor/scalable/apps/field-notes.svg"))?,
+        icon
+    );
+    Ok(())
+}
+
 #[cfg(unix)]
 #[test]
 fn doctor_rejects_symlinks_in_resource_directories() -> Result<()> {

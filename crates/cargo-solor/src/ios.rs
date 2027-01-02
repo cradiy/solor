@@ -4,6 +4,7 @@ mod signing;
 use crate::{
     BuildOptions, Choice, IosBuild, Run,
     apple::{default_bundle_id, validate_bundle_id, xml_escape},
+    associations::valid_scheme,
 };
 use anyhow::{Context, Result, bail, ensure};
 use cargo_metadata::{Metadata, Package, Target};
@@ -1226,13 +1227,8 @@ fn parse_url_schemes(value: &Value) -> Result<Vec<String>> {
         let scheme = item
             .as_str()
             .context("iOS url-schemes entries must be strings")?;
-        let mut chars = scheme.chars();
-        let valid = chars
-            .next()
-            .is_some_and(|first| first.is_ascii_alphabetic())
-            && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'));
         ensure!(
-            valid,
+            valid_scheme(scheme),
             "invalid iOS URL scheme `{scheme}`; expected RFC 3986 scheme such as `myapp`"
         );
         let lower = scheme.to_ascii_lowercase();
